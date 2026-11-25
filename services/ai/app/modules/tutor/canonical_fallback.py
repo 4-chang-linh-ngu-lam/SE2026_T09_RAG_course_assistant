@@ -1,0 +1,848 @@
+"""On-demand canonical document retrieval fallback for unindexed Document grants."""
+
+from __future__ import annotations
+
+import itertools
+import math
+import re
+import unicodedata
+from collections import Counter
+from uuid import UUID
+
+from rag.citations.source_quotes import SourceBoundSchemaError, source_quote_enums
+from rag.generation.contracts.evidence import evidence_items, slice_record
+from rag.retrieval.corpus import chunking_is_current
+from rag.search.retrieval_lexical import accent_fold
+from rag.search.retrieval_plan import terms
+from sqlalchemy import select
+
+from app.common.db import Database
+from app.integrations.document_client import ActiveGrant, GrantSnapshot
+from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
+from app.runtime.rag_runtime import RagRuntime
+
+_PAGE_QUERY_RE = re.compile(r"(?<!\w)(?:trang|page|tr\.)\s*(\d+)(?!\w)", re.IGNORECASE)
+_VERSION_RE = re.compile(r"(?<!\w)(?:phiên\s+bản|phien\s+ban|version|ver\.?)\s*\d+(?!\w)", re.IGNORECASE)
+_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+_TOC_DOTS_RE = re.compile(r"(?:\.\s*){5,}|(?:\.\s*){4,}\s*\d{1,4}\b")
+_TOC_LINE_RE = re.compile(
+    r"(?m)^\s*(?:chương|phần|mục|bài|\d+(?:\.\d+)*)\b[^\n]{2,100}\s+\d{1,4}\s*$",
+    re.IGNORECASE,
+)
+_TOC_QUERY_RE = re.compile(r"\b(?:mục\s*lục|muc\s*luc|table\s+of\s+contents)\b", re.IGNORECASE)
+_NEIGHBOR_INTENT_RE = re.compile(
+    r"\b(?:bài\s*tập|bai\s*tap|ví\s*dụ|vi\s*du|công\s*thức|cong\s*thuc|cách\s*giải|cach\s*giai|"
+    r"chứng\s*minh|chung\s*minh|ứng\s*dụng|ung\s*dung|tính\s*chất|tinh\s*chat|"
+    r"nhược\s*điểm|nhuoc\s*diem|hạn\s*chế|han\s*che|trình\s*bày|trinh\s*bay|giải\s*thích|giai\s*thich)\b",
+    re.IGNORECASE,
+)
+# Search-only splits of formula text: "N_{0}e^{-kt}" flattens to one token
+# "n0e-kt"; a space after a closed script group and the parts of compound
+# terms ("e-kt" -> "e", "kt") let "N0" and "kt" match. Sources are unchanged.
+_SCRIPT_GROUP_END = re.compile(r"\}(?=[^\W\d_])")
+_COMPOUND_JOINER = re.compile(r"[/·^−+\-]")
+# Running headers/footers and image-only blocks are never evidence text
+# (same set as the IDP audit's NON_TEXT_TYPES).
+_SKIPPED_BLOCK_TYPES = {
+    "PageHeader", "PageFooter", "PageNumber", "Picture", "PictureGroup", "Diagram", "Chart",
+}
+_WINDOW_CHARS = 900
+_HEADING_PREFIX_RE = re.compile(
+    r"^\s*(?:chương|phần|mục|tiết|bài)\s+(?:\d+(?:\.\d+)*|[ivxlcdm]+)\b",
+    re.IGNORECASE,
+)
+_EXPLANATORY_CUE_RE = re.compile(
+    r"(?:=|:|\b(?:là|gọi\s+là|được\s+định\s+nghĩa|được\s+xác\s+định|bằng|gồm|cho\s+phép|"
+    r"dùng\s+để|xác\s+định|tính\s+bằng|có\s+dạng|nghiệm|ví\s+dụ|bài\s+tập|áp\s+dụng)\b)",
+    re.IGNORECASE,
+)
+_CHAPTER_OVERVIEW_RE = re.compile(
+    r"\b(?:chương|phần|bài|giáo\s+trình|tài\s+liệu)\s+(?:này|\d+|[ivxlcdm]+)\s+"
+    r"(?:sẽ\s+)?(?:trình\s+bày|giới\s+thiệu|đề\s+cập|nghiên\s+cứu|xét|bao\s+gồm|tập\s+trung)\b",
+    re.IGNORECASE,
+)
+_SUBSTANTIVE_BODY_CUE_RE = re.compile(
+    r"(?:=|\b(?:định\s+nghĩa|định\s+lý|định\s+lí|công\s+thức|chứng\s+minh|ví\s+dụ|bước\s+\d)\b)",
+    re.IGNORECASE,
+)
+_STOP = {
+    accent_fold(word)
+    for word in [
+        "a", "an", "the", "is", "are", "of", "in", "on", "for", "to", "and", "or", "with",
+        "what", "how", "which", "why", "when", "where",
+        "và", "với", "của", "là", "có", "các", "những", "một", "về", "ở", "cho", "nào",
+        "gì", "hãy", "so", "sánh", "sự", "giữa", "được", "trong", "này", "đó", "khi",
+        "thì", "mà", "để", "từ", "theo", "bao", "nhiêu", "như", "thế", "sao", "vì",
+        "nêu", "cho", "biết", "em", "mình", "bạn", "trang", "page", "tr",
+    ]
+}
+# Multi-word Vietnamese conversational/question-framing phrases stripped from
+# the coverage denominator (so verbose or polite rephrasing does not trigger
+# false zero-evidence refusals), while still kept available for BM25 scoring.
+_FRAMING_PHRASES = (
+    "minh dang doc", "em dang doc", "toi dang doc", "to dang doc",
+    "theo sach giao khoa", "trong sach giao khoa", "sach giao khoa",
+    "theo tai lieu", "trong tai lieu", "tai lieu lop", "tai lieu nay", "tai lieu",
+    "theo sach", "trong sach",
+    "phien ban",
+    "giai thich giup", "giai thich lai", "giai thich",
+    "cho minh hoi", "cho em hoi", "cho toi hoi", "cho hoi",
+    "cho minh biet", "cho em biet", "cho biet",
+    "noi ngan gon", "ngan gon", "de hieu", "chi tiet", "cu the",
+    "khai niem", "dinh nghia", "y nghia", "vai tro", "tac dung",
+    "nhuoc diem", "uu diem", "han che", "mat han che", "diem yeu", "diem manh",
+    "cong thuc tinh", "cong thuc", "cach tinh", "cach tim", "lam sao", "lam the nao",
+    "nhu the nao", "the nao", "la gi", "goi la",
+    "trinh bay", "tom tat", "phan tich", "nhan xet", "mo ta", "liet ke",
+    "giup minh", "giup em", "giup toi", "giup to",
+    "huong dan minh", "huong dan em", "huong dan",
+    "tro ly", "giao vien", "hoc sinh",
+)
+_FRAMING_PHRASES_RE = re.compile(
+    r"(?<!\w)(?:" + "|".join(re.escape(p) for p in sorted(_FRAMING_PHRASES, key=len, reverse=True)) + r")(?!\w)"
+)
+# Unambiguous single-word framing terms (carefully avoiding syllables that
+# collide under accent folding with math/science terms such as hieu, dinh,
+# phan, can, diem, de, moi, doc, ban, nhat, so, cung, lai, a).
+_FRAMING_WORDS = {
+    accent_fold(word)
+    for word in [
+        "đang", "giúp", "học", "t", "không", "nhé", "nha", "ơi", "vậy", "muốn", "nên",
+        "lumi", "tôi", "viết", "xem", "nữa", "sgk",
+        "explain", "define", "definition", "meaning", "formula", "describe", "summarize",
+        "please", "help", "understand", "reading", "document", "version", "book",
+        "chapter", "section",
+    ]
+}
+_GENERIC_DOC_NAME = accent_fold("Tài liệu lớp học")
+# Fraction of the question's content weight (IDF of folded terms, unseen
+# terms counting with the highest IDF) the best window must hold for any
+# non-page-matched window to be offered.
+MIN_QUERY_COVERAGE = 0.25
+_BIGRAM_RESCUE_COVERAGE = 0.12
+_BIGRAM_WEIGHT = 0.5
+_EXACT_WEIGHT = 0.25
+_FRAMING_SCORE_WEIGHT = 0.25
+_DOC_MATCH_BOOST = 1.15
+
+
+def _page_number(page: dict, fallback: int) -> int:
+    number = page.get("page_number")
+    if not isinstance(number, int) or number < 1:
+        number = page.get("page_id")
+    return number if isinstance(number, int) and number >= 1 else fallback
+
+
+def _block_text(block: dict) -> str:
+    """Searchable text of one canonical block, or "" when it is not evidence.
+
+    Blocks the IDP publish gate held (``held``), excluded content and
+    non-text types are skipped, so the fallback offers the same text an
+    index built from the audited canonical would.
+    """
+    if (
+        not isinstance(block, dict)
+        or block.get("excluded")
+        or block.get("held")
+        or block.get("retrieval_eligible") is False
+        or (block.get("type") or block.get("block_type")) in _SKIPPED_BLOCK_TYPES
+    ):
+        return ""
+    return (block.get("text") or block.get("markdown") or "").strip()
+
+
+def _extract_pages(artifact: dict) -> list[tuple[int, str, list[str]]]:
+    """Return list of (page_number, title, text segments) from Document canonical JSON."""
+    extracted: list[tuple[int, str, list[str]]] = []
+    reader_pages = artifact.get("reader_pages")
+    if isinstance(reader_pages, list):
+        for idx, page in enumerate(reader_pages, 1):
+            if not isinstance(page, dict):
+                continue
+            num = _page_number(page, idx)
+            title = str(page.get("title") or f"Trang {num}")
+            paragraphs = [str(p).strip() for p in (page.get("paragraphs") or []) if str(p).strip()]
+            if paragraphs:
+                extracted.append((num, title, paragraphs))
+        return extracted
+
+    pages = artifact.get("pages")
+    if isinstance(pages, list):
+        for idx, page in enumerate(pages, 1):
+            if not isinstance(page, dict):
+                continue
+            num = _page_number(page, idx)
+            title = str(page.get("title") or f"Trang {num}")
+            parts = [part for block in page.get("blocks") or [] if (part := _block_text(block))]
+            if parts:
+                extracted.append((num, title, parts))
+    return extracted
+
+
+def _split_long(text: str, start: int, end: int, max_chars: int) -> list[tuple[int, int]]:
+    """Whitespace-bounded pieces of text[start:end]; offsets exclude edge spaces."""
+    pieces = []
+    while start < end:
+        while start < end and text[start].isspace():
+            start += 1
+        if start >= end:
+            break
+        stop = min(end, start + max_chars)
+        if stop < end:
+            cut = text.rfind("\n", start, stop)
+            if cut <= start + max_chars // 3:
+                cut = text.rfind(" ", start, stop)
+            if cut > start + max_chars // 3:
+                stop = cut
+        piece_end = stop
+        while piece_end > start and text[piece_end - 1].isspace():
+            piece_end -= 1
+        if piece_end > start:
+            pieces.append((start, piece_end))
+        start = max(stop, start + 1)
+    return pieces
+
+
+def _windows(segments: list[str], max_chars: int = _WINDOW_CHARS) -> tuple[str, list[tuple[int, int]]]:
+    """Page text and overlapping block windows as exact (start, end) offsets.
+
+    Windows follow block boundaries; consecutive windows share one block so
+    an answer split across a boundary is still whole in one window.
+    """
+    text = "\n".join(segments)
+    units: list[tuple[int, int]] = []
+    position = 0
+    for segment in segments:
+        start, end = position, position + len(segment)
+        position = end + 1
+        if end - start <= max_chars:
+            units.append((start, end))
+        else:
+            units.extend(_split_long(text, start, end, max_chars))
+    windows = []
+    i = 0
+    while i < len(units):
+        j = i
+        while j + 1 < len(units) and units[j + 1][1] - units[i][0] <= max_chars:
+            j += 1
+        windows.append((units[i][0], units[j][1]))
+        if j + 1 >= len(units):
+            break
+        i = j if j > i else j + 1
+    return text, windows
+
+
+def parse_canonical_records(
+    grant: ActiveGrant, artifact: dict, *, document_name: str | None = None
+) -> list[dict]:
+    """Convert Document canonical JSON into evidence_items-compatible records."""
+    doc_name = document_name or "Tài liệu lớp học"
+    records: list[dict] = []
+    for page_num, page_title, segments in _extract_pages(artifact):
+        text, windows = _windows(segments)
+        for start, end in windows:
+            chunk = text[start:end]
+            records.append(
+                {
+                    "source_id": grant.source_id,
+                    "document_name": doc_name,
+                    "page": page_num,
+                    "section_path": [doc_name, page_title],
+                    "text": chunk,
+                    "source_spans": [
+                        {
+                            "start": 0,
+                            "end": len(chunk),
+                            "source_start": start,
+                            "source_end": end,
+                            "page": page_num,
+                        }
+                    ],
+                }
+            )
+    return records
+
+
+def _search_terms(text: str) -> tuple[list[str], list[str], list[str]]:
+    """(folded unigrams, folded syllable bigrams, exact unigrams).
+
+    NFKC first, so typed subscripts/superscripts and letterlike symbols
+    (N₀, x², ℝ) match the flattened LaTeX of the source (N_{0} -> n0).
+    """
+    text = _SCRIPT_GROUP_END.sub("} ", unicodedata.normalize("NFKC", text))
+    exact = []
+    for term in terms(text):
+        exact.append(term)
+        parts = [part for part in _COMPOUND_JOINER.split(term) if part]
+        if len(parts) > 1:
+            exact.extend(parts)
+    folded = [accent_fold(term) for term in exact]
+    bigrams = [f"{a} {b}" for a, b in itertools.pairwise(folded)]
+    return folded, bigrams, exact
+
+
+class _Bm25:
+    def __init__(self, documents: list[list[str]]):
+        self.counts = [Counter(doc) for doc in documents]
+        self.lengths = [len(doc) for doc in documents]
+        self.average = sum(self.lengths) / max(1, len(self.lengths))
+        self.df: Counter = Counter()
+        for row in self.counts:
+            self.df.update(row.keys())
+        self.n = len(documents)
+
+    def idf(self, term: str) -> float:
+        hits = self.df.get(term, 0)
+        return math.log(1 + (self.n - hits + 0.5) / (hits + 0.5))
+
+    def score(self, index: int, query: set[str]) -> float:
+        row, length = self.counts[index], self.lengths[index]
+        eff_length = max(float(length), 0.5 * max(self.average, 1.0))
+        total = 0.0
+        for term in query:
+            tf = row.get(term)
+            if tf:
+                total += self.idf(term) * tf * 2.2 / (
+                    tf + 1.2 * (0.25 + 0.75 * eff_length / max(self.average, 1.0))
+                )
+        return total
+
+
+def _overlaps(a: dict, b: dict) -> bool:
+    if a.get("source_id") != b.get("source_id") or a.get("page") != b.get("page"):
+        return False
+
+    def extent(record: dict) -> tuple[int, int] | None:
+        spans = [s for s in record.get("source_spans") or [] if isinstance(s, dict)]
+        try:
+            return min(s["source_start"] for s in spans), max(s["source_end"] for s in spans)
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    ea, eb = extent(a), extent(b)
+    if ea is None or eb is None:
+        return False
+    shared = min(ea[1], eb[1]) - max(ea[0], eb[0])
+    return shared > 0.5 * min(ea[1] - ea[0], eb[1] - eb[0])
+
+
+def _strip_framing_text(text: str) -> str:
+    cleaned = _VERSION_RE.sub(" ", text)
+    folded = accent_fold(unicodedata.normalize("NFKC", cleaned))
+    return _FRAMING_PHRASES_RE.sub(" ", folded)
+
+
+def _matched_doc_context(records: list[dict], question: str) -> tuple[set[str], set[str]]:
+    """Detect class document titles referenced in the question.
+
+    Returns ``(matched_source_ids, matched_title_terms)`` so title words from
+    prompts like "Mình đang đọc SGK Toán 10 trích 5 trang (VL test)..." boost
+    that document instead of penalizing body-text query coverage.
+    """
+    q_folded = _search_terms(question)[0]
+    if not q_folded:
+        return set(), set()
+    q_set = set(q_folded)
+    q_joined = f" {' '.join(q_folded)} "
+    seen: set[tuple[str, str]] = set()
+    matched_sources: set[str] = set()
+    title_tokens: set[str] = set()
+    for record in records:
+        doc_name = record.get("document_name")
+        source_id = record.get("source_id")
+        if not isinstance(doc_name, str) or not doc_name.strip() or not isinstance(source_id, str):
+            continue
+        if accent_fold(doc_name.strip()) == _GENERIC_DOC_NAME:
+            continue
+        key = (source_id, doc_name)
+        if key in seen:
+            continue
+        seen.add(key)
+        doc_folded = [t for t in _search_terms(doc_name)[0] if t not in _STOP]
+        if not doc_folded:
+            continue
+        doc_joined = f" {' '.join(doc_folded)} "
+        overlap = set(doc_folded) & q_set
+        if doc_joined in q_joined or (
+            len(doc_folded) >= 2 and len(overlap) >= 2 and len(overlap) / len(set(doc_folded)) >= 0.5
+        ):
+            matched_sources.add(source_id)
+            title_tokens.update(overlap)
+    return matched_sources, title_tokens
+
+
+def _is_toc_like(text: str) -> bool:
+    if not text:
+        return False
+    folded = accent_fold(text)
+    if "muc luc" in folded or "table of contents" in folded:
+        return True
+    if len(_TOC_DOTS_RE.findall(text)) >= 2:
+        return True
+    return len(_TOC_LINE_RE.findall(text)) >= 4
+
+
+def _is_heading_only(text: str) -> bool:
+    stripped = (text or "").strip()
+    if not stripped or len(stripped) >= 120 or "\n" in stripped:
+        return False
+    if _EXPLANATORY_CUE_RE.search(stripped):
+        return False
+    if _HEADING_PREFIX_RE.match(stripped):
+        return True
+    words = stripped.split()
+    return len(words) <= 12 and not stripped.endswith((".", "!", "?"))
+
+
+def _is_chapter_overview_like(text: str) -> bool:
+    stripped = (text or "").strip()
+    if not stripped or len(stripped) >= 350:
+        return False
+    if _SUBSTANTIVE_BODY_CUE_RE.search(stripped):
+        return False
+    return bool(_CHAPTER_OVERVIEW_RE.search(stripped))
+
+
+def _passes_coverage_gate(
+    rows: list[tuple[dict, bool, float, float, bool]], min_coverage: float
+) -> bool:
+    best = max((coverage for _, _, coverage, score, _ in rows if score > 0), default=0.0)
+    if best >= min_coverage:
+        return True
+    best_bigram = max(
+        (coverage for _, _, coverage, score, has_bg in rows if score > 0 and has_bg),
+        default=0.0,
+    )
+    return best_bigram >= _BIGRAM_RESCUE_COVERAGE
+
+
+def rank_canonical_scope(
+    record_sets: list[list[dict]],
+    question: str,
+    *,
+    per_source: int = 4,
+    limit: int = 10,
+    min_coverage: float = MIN_QUERY_COVERAGE,
+) -> list[dict]:
+    """Rank canonical windows of several documents with one shared BM25.
+
+    Scores are comparable across the class's documents because all windows
+    share one collection. Windows on a page the question names come first.
+    Other windows are offered only when the best one holds at least
+    ``min_coverage`` of the question's topic weight (or matches a topic
+    bigram with at least ``_BIGRAM_RESCUE_COVERAGE``); this rejects questions
+    unrelated to the class material without falsely dropping verbose or
+    conversational rephrasings.
+    """
+    rows = _score_scope(record_sets, question)
+    gate_ok = _passes_coverage_gate(rows, min_coverage)
+    scored = [
+        (on_page, score, -index, record)
+        for index, (record, on_page, _, score, _) in enumerate(rows)
+        if on_page or (gate_ok and score > 0)
+    ]
+    scored.sort(key=lambda item: item[:3], reverse=True)
+
+    next_in_doc: dict[int, dict] = {}
+    for records in record_sets:
+        for idx in range(len(records) - 1):
+            cur, nxt = records[idx], records[idx + 1]
+            if cur.get("source_id") == nxt.get("source_id"):
+                next_in_doc[id(cur)] = nxt
+
+    kept: list[dict] = []
+    per: Counter = Counter()
+    for _, _, _, record in scored:
+        if per[record["source_id"]] >= per_source:
+            continue
+        if any(_overlaps(record, other) for other in kept):
+            continue
+        kept.append(record)
+        per[record["source_id"]] += 1
+        if len(kept) >= limit:
+            break
+
+    if kept and len(kept) < limit and (
+        _NEIGHBOR_INTENT_RE.search(question) or len(kept[0].get("text", "")) < 260
+    ):
+        neighbors: list[dict] = []
+        neighbor_cap = per_source + 2
+        for seed in kept[:2]:
+            if len(kept) + len(neighbors) >= limit:
+                break
+            nxt = next_in_doc.get(id(seed))
+            if nxt is None:
+                continue
+            sid = nxt["source_id"]
+            if per[sid] >= neighbor_cap:
+                continue
+            seed_page = seed.get("page")
+            nxt_page = nxt.get("page")
+            if isinstance(seed_page, int) and isinstance(nxt_page, int) and nxt_page > seed_page + 1:
+                continue
+            if _is_toc_like(nxt.get("text", "")):
+                continue
+            if any(_overlaps(nxt, other) for other in (*kept, *neighbors)):
+                continue
+            neighbors.append(nxt)
+            per[sid] += 1
+        if neighbors:
+            kept = [*kept[:2], *neighbors, *kept[2:]][:limit]
+    return kept
+
+
+def _score_scope(
+    record_sets: list[list[dict]], question: str
+) -> list[tuple[dict, bool, float, float, bool]]:
+    """(record, on a requested page, query coverage, score, has_topic_bigram) for every window."""
+    records = [record for records in record_sets for record in records]
+    if not records:
+        return []
+    requested_pages = {int(m) for m in _PAGE_QUERY_RE.findall(question)}
+    analysed = [_search_terms(record["text"]) for record in records]
+    folded = _Bm25([a[0] for a in analysed])
+    bigram = _Bm25([a[1] for a in analysed])
+    exact = _Bm25([a[2] for a in analysed])
+
+    clean_q = _VERSION_RE.sub(" ", question)
+    q_folded, q_bigrams, q_exact = _search_terms(clean_q)
+    q_content = {term for term in q_folded if term not in _STOP}
+
+    matched_sources, doc_title_terms = _matched_doc_context(records, clean_q)
+    stripped_folded = _search_terms(_strip_framing_text(clean_q))[0]
+    base_topic = {t for t in stripped_folded if t not in _STOP and t not in _FRAMING_WORDS}
+    without_doc = base_topic - doc_title_terms
+    coverage_terms = without_doc or base_topic or q_content
+    framing_terms = q_content - coverage_terms
+
+    q_bigram_set = {
+        bg for bg in q_bigrams if not all(part in _STOP for part in bg.split(" "))
+    }
+    topic_bigrams = {
+        bg
+        for bg in q_bigram_set
+        if all(part in coverage_terms for part in bg.split(" ")) and bigram.df.get(bg, 0) > 0
+    }
+    q_exact_set = {term for term in q_exact if accent_fold(term) in coverage_terms}
+    max_idf = math.log(1 + (folded.n + 0.5) / 0.5)
+    weights = {
+        term: (folded.idf(term) if folded.df.get(term) else max_idf) for term in coverage_terms
+    }
+    total_weight = sum(weights.values())
+
+    wants_toc = bool(_TOC_QUERY_RE.search(question))
+    scored = []
+    for index, record in enumerate(records):
+        row = folded.counts[index]
+        bg_row = bigram.counts[index]
+        coverage = (
+            sum(w for term, w in weights.items() if term in row) / total_weight
+            if total_weight
+            else 0.0
+        )
+        score = (
+            folded.score(index, coverage_terms)
+            + _FRAMING_SCORE_WEIGHT * folded.score(index, framing_terms)
+            + _BIGRAM_WEIGHT * bigram.score(index, q_bigram_set)
+            + _EXACT_WEIGHT * exact.score(index, q_exact_set)
+        )
+        if score > 0 and record.get("source_id") in matched_sources:
+            score *= _DOC_MATCH_BOOST
+        on_page = record.get("page") in requested_pages
+        text = record.get("text", "")
+        if score > 0 and not on_page and not wants_toc:
+            if _is_toc_like(text):
+                score *= 0.15
+            elif _is_heading_only(text):
+                score *= 0.20
+            elif _is_chapter_overview_like(text):
+                score *= 0.40
+            elif len(text) >= 140:
+                score *= 1.12
+        has_topic_bigram = any(bg in bg_row for bg in topic_bigrams)
+        scored.append(
+            (record, on_page, coverage, score, has_topic_bigram)
+        )
+    return scored
+
+
+_RRF_K = 60
+
+
+def fuse_ranked_lists(
+    ranked_lists: list[list[dict]],
+    question: str,
+    *,
+    per_source: int = 6,
+    limit: int = 10,
+    min_coverage: float = MIN_QUERY_COVERAGE,
+    indexed_sources: set[str] | frozenset[str] = frozenset(),
+) -> list[dict]:
+    """Merge per-document rankings into one class-wide order.
+
+    Each document's retriever ranks only its own text, so its scores are not
+    comparable with another document's. Reciprocal rank fusion combines each
+    record's rank in its own list with its rank under one BM25 shared by all
+    candidates, so a strong passage of one document is not displaced by a
+    weak passage of another. Unindexed lexical pools whose best coverage falls
+    below ``min_coverage`` (and have no requested page) are rejected, while
+    hits from already-indexed dense/hybrid retrievers are preserved so
+    multi-document classes do not lose semantic paraphrase matches.
+    """
+    pool: list[dict] = []
+    own_rank: list[int] = []
+    for records in ranked_lists:
+        for rank, record in enumerate(records):
+            pool.append(record)
+            own_rank.append(rank)
+    if not pool:
+        return []
+    rows = _score_scope([pool], question)
+    if not _passes_coverage_gate(rows, min_coverage) and not any(
+        on_page for _, on_page, _, _, _ in rows
+    ):
+        if not indexed_sources:
+            return []
+        indexed_indices = sorted(
+            (i for i, rec in enumerate(pool) if rec.get("source_id") in indexed_sources),
+            key=lambda i: (own_rank[i], i),
+        )
+        kept: list[dict] = []
+        per: Counter = Counter()
+        for index in indexed_indices:
+            record = pool[index]
+            if per[record["source_id"]] >= per_source:
+                continue
+            if any(_overlaps(record, other) for other in kept):
+                continue
+            kept.append(record)
+            per[record["source_id"]] += 1
+            if len(kept) >= limit:
+                break
+        return kept
+    shared_order = sorted(range(len(rows)), key=lambda i: (not rows[i][1], -rows[i][3], i))
+    shared_rank = {index: rank for rank, index in enumerate(shared_order)}
+    fused = sorted(
+        range(len(pool)),
+        key=lambda i: (
+            not rows[i][1],
+            -(1 / (_RRF_K + own_rank[i]) + 1 / (_RRF_K + shared_rank[i])),
+            i,
+        ),
+    )
+    kept: list[dict] = []
+    per: Counter = Counter()
+    for index in fused:
+        record = pool[index]
+        if per[record["source_id"]] >= per_source:
+            continue
+        if any(_overlaps(record, other) for other in kept):
+            continue
+        kept.append(record)
+        per[record["source_id"]] += 1
+        if len(kept) >= limit:
+            break
+    return kept
+
+
+def fuse_multi_query_records(
+    query_results: list[list[dict]],
+    *,
+    per_source: int = 6,
+    limit: int = 10,
+) -> list[dict]:
+    """Fuse already-gated rankings from multiple expanded queries via RRF."""
+    scores: dict[tuple, float] = {}
+    records_by_key: dict[tuple, dict] = {}
+    first_seen: dict[tuple, int] = {}
+    order = 0
+    for records in query_results:
+        for rank, record in enumerate(records):
+            key = (record.get("source_id"), record.get("page"), record.get("text", ""))
+            if key not in records_by_key:
+                records_by_key[key] = record
+                first_seen[key] = order
+                order += 1
+            scores[key] = scores.get(key, 0.0) + 1.0 / (_RRF_K + rank)
+    ranked_keys = sorted(scores, key=lambda k: (-scores[k], first_seen[k]))
+    kept: list[dict] = []
+    per: Counter = Counter()
+    for key in ranked_keys:
+        record = records_by_key[key]
+        sid = record["source_id"]
+        if per[sid] >= per_source:
+            continue
+        if any(_overlaps(record, other) for other in kept):
+            continue
+        kept.append(record)
+        per[sid] += 1
+        if len(kept) >= limit:
+            break
+    return kept
+
+
+def rank_canonical_records(records: list[dict], question: str, limit: int = 4) -> list[dict]:
+    """Rank one document's canonical windows (see ``rank_canonical_scope``)."""
+    return rank_canonical_scope([records], question, per_source=limit, limit=limit)
+
+
+def resolve_canonical_page(
+    records: list[dict], quote: str | None = None, spans: list[dict] | tuple = ()
+) -> int | None:
+    """Resolve 1-based page number from span metadata or canonical chunk records."""
+    for span in spans or ():
+        if isinstance(span, dict) and isinstance(span.get("page"), int):
+            return span["page"]
+    if not records:
+        return None
+    if isinstance(quote, str) and quote.strip():
+        clean_quote = quote.strip()
+        for record in records:
+            if clean_quote in record.get("text", ""):
+                return record.get("page")
+        norm_quote = " ".join(clean_quote.split()).lower()
+        for record in records:
+            norm_text = " ".join(record.get("text", "").split()).lower()
+            if norm_quote in norm_text:
+                return record.get("page")
+        q_tokens = {tok for tok in _TOKEN_RE.findall(norm_quote) if len(tok) >= 2}
+        if q_tokens:
+            best_page = None
+            best_ratio = 0.0
+            for record in records:
+                text_lower = record.get("text", "").lower()
+                matched = sum(1 for tok in q_tokens if tok in text_lower)
+                ratio = matched / len(q_tokens)
+                if ratio >= 0.5 and ratio > best_ratio:
+                    best_ratio = ratio
+                    best_page = record.get("page")
+            if best_page is not None:
+                return best_page
+    return None
+
+
+def _best_window_slice(text: str, query_terms: set[str], cap: int) -> tuple[int, int] | None:
+    if not query_terms or len(text) <= cap:
+        return None
+    matches = [
+        (m.start(), m.end())
+        for m in _TOKEN_RE.finditer(text)
+        if accent_fold(m.group(0)) in query_terms
+    ]
+    if not matches:
+        return None
+    best_center = matches[0][0]
+    best_count = 0
+    left = 0
+    for right in range(len(matches)):
+        while matches[right][1] - matches[left][0] > cap:
+            left += 1
+        count = right - left + 1
+        if count > best_count:
+            best_count = count
+            best_center = (matches[left][0] + matches[right][1]) // 2
+    start = max(0, best_center - cap // 2)
+    end = min(len(text), start + cap)
+    start = max(0, end - cap)
+    if start > 0:
+        space = text.find(" ", start, min(len(text), start + 40))
+        if space != -1:
+            start = space + 1
+    if end < len(text):
+        space = text.rfind(" ", max(start + cap // 3, end - 40), end)
+        if space > start:
+            end = space
+    while start < end and text[start].isspace():
+        start += 1
+    while end > start and text[end - 1].isspace():
+        end -= 1
+    return (start, end) if end > start else None
+
+
+def fit_quotable_evidence(records: list[dict], *, question: str = "") -> list[dict]:
+    """Build evidence items fitting within source_quote_enums snippet/char budgets.
+
+    Records are tried in rank order. When an oversized record must be shortened,
+    a query-centered slice is tried before falling back to a prefix slice so
+    answers located later in a passage are preserved.
+    """
+    q_terms = (
+        {
+            t
+            for t in _search_terms(question)[0]
+            if t not in _STOP and t not in _FRAMING_WORDS
+        }
+        if question
+        else set()
+    )
+    kept: list[dict] = []
+    for record in records:
+        text = record.get("text", "")
+        text_len = len(text)
+        candidates = [record]
+        for cap in (850, 650, 450, 300):
+            if text_len > cap:
+                focused = _best_window_slice(text, q_terms, cap)
+                if focused is not None and focused[0] > 0:
+                    try:
+                        candidates.append(slice_record(record, focused[0], focused[1]))
+                    except ValueError:
+                        pass
+                try:
+                    candidates.append(slice_record(record, 0, cap))
+                except ValueError:
+                    continue
+        for candidate in candidates:
+            try:
+                source_quote_enums(evidence_items([*kept, candidate]))
+            except (SourceBoundSchemaError, ValueError):
+                continue
+            kept.append(candidate)
+            break
+    return evidence_items(kept) if kept else []
+
+
+async def ensure_canonical_cache(
+    database: Database,
+    runtime: RagRuntime,
+    document: object,
+    snapshot: GrantSnapshot,
+    correlation_id: str,
+) -> None:
+    """Fetch canonical JSON from Document service for active grants lacking a local index."""
+    if not snapshot.grants or not hasattr(document, "canonical_artifact"):
+        return
+    missing_ids: list[UUID] = [
+        grant.document_version_id
+        for grant in snapshot.grants
+        if not runtime.has_canonical_records(grant.document_version_id)
+    ]
+    if not missing_ids:
+        return
+    with database.SessionLocal() as session:
+        rows = session.execute(
+            select(IndexedDocumentVersion.document_version_id, IndexedDocumentVersion.artifact_path).where(
+                IndexedDocumentVersion.document_version_id.in_(missing_ids),
+                IndexedDocumentVersion.status == IndexStatus.READY,
+            )
+        ).all()
+    # A READY index built by an older chunker cannot be served; until it is
+    # rebuilt, its grant needs canonical records like an unindexed one.
+    indexed_versions = {
+        version for version, path in rows if path is not None and chunking_is_current(path)
+    }
+    for grant in snapshot.grants:
+        if grant.document_version_id in indexed_versions:
+            continue
+        if runtime.has_canonical_records(grant.document_version_id):
+            continue
+        artifact = await document.canonical_artifact(grant, correlation_id)
+        if isinstance(artifact, dict):
+            doc_name = (
+                document.document_name(grant.document_version_id)
+                if hasattr(document, "document_name")
+                else None
+            )
+            records = parse_canonical_records(grant, artifact, document_name=doc_name)
+            if records:
+                runtime.store_canonical_records(grant.document_version_id, records)
