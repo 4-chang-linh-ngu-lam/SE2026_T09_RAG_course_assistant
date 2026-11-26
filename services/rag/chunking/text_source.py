@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-TEXT_SOURCE_VERSION = "idp-text-source-3"
+TEXT_SOURCE_VERSION = "idp-text-source-4"
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _QUOTE = re.compile(r"^ {0,3}>")
@@ -82,6 +82,24 @@ def parse_text(text: str, *, format: str = "markdown") -> list[dict]:
         return (index + 1 < len(lines) and "|" in lines[index] and lines[index].strip()
                 and _delimiter_row(lines[index + 1]))
 
+    def math_end(start, is_closing):
+        """Index of the closing line, or of the line where an unclosed formula stops.
+
+        A display formula never spans a blank line, a heading or a fence. An
+        unclosed opener (OCR/IDP damage) is isolated up to that boundary and
+        flagged; the rest of the document is parsed normally. Nothing is added
+        to or removed from the source.
+        """
+        j = start
+        while j < len(lines):
+            if is_closing(lines[j]):
+                return j
+            if (not lines[j].strip() or _FENCE.match(lines[j])
+                    or re.match(r"^ {0,3}#{1,6}[ \t]+\S", lines[j])):
+                return j
+            j += 1
+        return j
+
     def block_start(index):
         """True when line `index` opens a non-prose block (never for setext text)."""
         line = lines[index]
@@ -107,20 +125,18 @@ def parse_text(text: str, *, format: str = "markdown") -> list[dict]:
                 continue
             if lines[i].strip() in {"$$", r"\["}:
                 closing = "$$" if lines[i].strip() == "$$" else r"\]"
-                j = i + 1
-                while j < len(lines) and lines[j].strip() != closing:
-                    j += 1
-                add(i, min(j + 1, len(lines)), "math", closed=j < len(lines))
-                i = min(j + 1, len(lines))
+                j = math_end(i + 1, lambda line: line.strip() == closing)
+                closed = j < len(lines) and lines[j].strip() == closing
+                add(i, j + 1 if closed else j, "math", closed=closed)
+                i = j + 1 if closed else j
                 continue
             environment = _ENV_BEGIN.match(lines[i])
             if environment:
                 end_pattern = re.compile(r"\\end\{" + re.escape(environment[1] + environment[2]) + r"\}")
-                j = i
-                while j < len(lines) and not end_pattern.search(lines[j]):
-                    j += 1
-                add(i, min(j + 1, len(lines)), "math", closed=j < len(lines))
-                i = min(j + 1, len(lines))
+                j = i if end_pattern.search(lines[i]) else math_end(i + 1, end_pattern.search)
+                closed = j < len(lines) and bool(end_pattern.search(lines[j]))
+                add(i, j + 1 if closed else j, "math", closed=closed)
+                i = j + 1 if closed else j
                 continue
             if _QUOTE.match(lines[i]):
                 j = i + 1

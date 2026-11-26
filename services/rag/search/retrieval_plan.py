@@ -5,18 +5,18 @@ from dataclasses import dataclass
 import re
 import unicodedata
 
-PLAN_VERSION = "idp-text-search-plan-3"
+PLAN_VERSION = "idp-text-search-plan-4"
 _COMPARE = re.compile(r"^(?:so sánh|compare)\s+(.+?)\s+(?:và|với|and|with)\s+(.+?)[?.!]*$", re.I)
-# Numbered statement labels match the chunker's statement units (text_units).
+# Numbered statement and table-caption labels match the chunker's units (text_units).
 _ANCHOR = re.compile(r"(?<!\w)(bài tập|câu hỏi|bài|câu|ví dụ|hoạt động|định nghĩa|định lý|định lí|"
-                     r"tính chất|hệ quả|bổ đề|exercise|problem|question|example|activity|definition|"
-                     r"theorem|lemma|corollary|section|mục|slide|trang|page)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)", re.I)
+                     r"tính chất|hệ quả|bổ đề|bảng|exercise|problem|question|example|activity|definition|"
+                     r"theorem|lemma|corollary|table|section|mục|slide|trang|page)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)", re.I)
 _UNACCENTED_ANCHOR = re.compile(r"(?<!\w)(bai tap|cau hoi|bai|cau|vi du|hoat dong|dinh nghia|dinh ly|dinh li|"
-                                r"tinh chat|he qua|bo de|muc)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)", re.I)
+                                r"tinh chat|he qua|bo de|bang|muc)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)", re.I)
 _ACCENTED_LABEL = dict(zip(("bai tap", "cau hoi", "bai", "cau", "vi du", "hoat dong", "dinh nghia",
-                            "dinh ly", "dinh li", "tinh chat", "he qua", "bo de", "muc"),
+                            "dinh ly", "dinh li", "tinh chat", "he qua", "bo de", "bang", "muc"),
                           ("bài tập", "câu hỏi", "bài", "câu", "ví dụ", "hoạt động", "định nghĩa",
-                           "định lý", "định lý", "tính chất", "hệ quả", "bổ đề", "mục")))
+                           "định lý", "định lý", "tính chất", "hệ quả", "bổ đề", "bảng", "mục")))
 # Both Vietnamese spellings name the same label.
 _LABEL_ALIAS = {"định lí": "định lý"}
 _STOP = set("a an the is are of in on for to and or with what how which compare versus và với của là có các những một về ở cho nào gì hãy so sánh sự giữa".split())

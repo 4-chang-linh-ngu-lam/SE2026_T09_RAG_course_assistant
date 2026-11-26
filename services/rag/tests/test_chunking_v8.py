@@ -168,7 +168,10 @@ def test_next_exercise_after_a_solution_starts_a_new_unit():
 def test_numbered_solution_steps_stay_in_the_solution():
     text = ("# Luyện tập\n\n1. Giải phương trình.\nLời giải:\n1. Chuyển vế.\n2. Chia hai vế.\n\n"
             "Ghi chú cuối.\n")
-    assert [p["unit_label"] for p in parents(text)] == ["1"]
+    rows = parents(text)
+    # "2." is both the next task and the next solution step: kept, and flagged.
+    assert [p["unit_label"] for p in rows] == ["1"]
+    assert rows[0]["unit_boundary_ambiguous"] is True
 
 
 def test_instruction_starting_with_giai_does_not_hide_exercises():
@@ -302,7 +305,7 @@ def test_corpus_version_probe_and_retriever_unit_expansion(tmp_path):
     del manifest["chunking_version"]  # how every pre-v8 corpus looks
     (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     assert not chunking_is_current(tmp_path)
-    assert CHUNKING_VERSION == "idp-text-chunking-8"
+    assert CHUNKING_VERSION == "idp-text-chunking-9"
 
 
 def test_canonical_formula_and_table_reach_the_chunker_structured():

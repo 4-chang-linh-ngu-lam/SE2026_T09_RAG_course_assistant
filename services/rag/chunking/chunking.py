@@ -20,12 +20,12 @@ from .chunk_relations import RELATIONS_VERSION, child_refs, shared_passages
 from .chunk_views import index_text
 from .text_atoms import inspect_table, math_closed
 from .hierarchy import HIERARCHY_VERSION, build_hierarchy
-from .text_source import MATH_ENVIRONMENTS, TEXT_SOURCE_VERSION, parse_text
+from .text_source import MATH_ENVIRONMENTS, TEXT_SOURCE_VERSION, is_display_line, parse_text
 from .text_units import TEXT_UNITS_VERSION, plan_units
 from .token_budget import LocalTokenizer, PrefixCounter, Utf8Budget, contextualize
 
-CHUNKING_VERSION = "idp-text-chunking-8"
-CONTENT_POLICY = "idp-text-atoms-2"
+CHUNKING_VERSION = "idp-text-chunking-9"
+CONTENT_POLICY = "idp-text-atoms-3"
 VALIDATION_LEVELS = ("fast", "full")
 # A multi-line formula never spans a blank line: a stray `$$` or `\[` must not
 # turn the rest of a section into one indivisible protected span.
@@ -159,7 +159,8 @@ def split_text(text: str, path: list[str], counter, limit: int, *,
             end = next((b for a, b in protected if a <= start < b), start + 1)
             while end < len(text) and not can_cut(end):
                 end += 1
-            result.append((start, end, "indivisible_text_exceeds_budget"))
+            # The flag follows the exact count of this very input.
+            result.append((start, end, None if fits(start, end) else "indivisible_text_exceeds_budget"))
             start = end
             continue
         for boundaries in preferred:
@@ -192,6 +193,24 @@ def _child_spans(parent, start, end):
     return spans
 
 
+def _formula_lines(text):
+    """Per-formula intervals of a block made of one-line display formulas, else None.
+
+    `$$a$$⏎$$b$$` is two independent formulas and may be split between them; a
+    multi-line `$$…$$` or `\\begin{align}…` is one structure and stays whole.
+    """
+    lines = text.splitlines(keepends=True)
+    if len(lines) < 2 or not all(is_display_line(line) for line in lines):
+        return None
+    result, offset = [], 0
+    for line in lines:
+        body = line.rstrip("\r\n")
+        lead = len(body) - len(body.lstrip())
+        result.append((offset + lead, offset + len(body.rstrip())))
+        offset += len(line)
+    return result
+
+
 def _content_atoms(plan, blocks):
     """Parent-text intervals of formula/code blocks merged into a prose parent."""
     if plan["atomic"]:
@@ -201,11 +220,38 @@ def _content_atoms(plan, blocks):
         if index:
             cursor += 2
         length = fragment["source_end"] - fragment["source_start"]
-        kind = blocks[fragment["block_id"]]["kind"]
-        if kind in {"math", "code"}:
-            atoms.append({"start": cursor, "end": cursor + length, "kind": kind})
+        block = blocks[fragment["block_id"]]
+        if block["kind"] in {"math", "code"}:
+            pieces = (_formula_lines(block["text"]) if block["kind"] == "math" else None) or [(0, length)]
+            atoms.extend({"start": cursor + a, "end": cursor + b, "kind": block["kind"]} for a, b in pieces)
         cursor += length
     return atoms
+
+
+def _boundary_errors(parent, ranges, table):
+    """Structural invariants of a child partition, checked without re-splitting.
+
+    Every cut lies outside formula/code atoms and inline math/code, never splits
+    a combining sequence, falls on a row boundary of a valid table, and an
+    atomic parent has one child. Fast validation relies on these.
+    """
+    text = parent["text"]
+    cuts = [a for a, _ in ranges[1:]]
+    if not cuts:
+        return []
+    if parent["atomic"] and parent["kind"] != "table":
+        return ["atomic parent split into several children"]
+    if table and table["valid"] and table["columns"] > 1:
+        # Row-split table: only row boundaries (rows hold no display formulas).
+        points = {table["header_end"], *(b for _, b in table["rows"])}
+        return ["cut inside a table row or header"] if any(cut not in points for cut in cuts) else []
+    errors = []
+    if any(a < cut < b for cut in cuts for a, b in _hard_ranges(parent)):
+        errors.append("cut inside a formula/code atom")
+    if any(cut < len(text) and (unicodedata.combining(text[cut]) or text[cut] in {"‍", "︎", "️"}
+                                or text[cut - 1] == "‍") for cut in cuts):
+        errors.append("cut inside a combining character sequence")
+    return errors
 
 
 def _hard_ranges(parent):
@@ -256,7 +302,7 @@ def _table_ranges(parent, counter, limit, table):
                 high = middle - 1
         if best is None:
             end = points[point_index]
-            result.append((start, end, "table_row_exceeds_budget"))
+            result.append((start, end, None if count(start, end) <= limit else "table_row_exceeds_budget"))
             point_index += 1
         else:
             end = points[best]
@@ -359,7 +405,8 @@ def chunk_text(text: str, *, counter, source_id: str, format: str = "markdown",
     source_blocks = {b["id"]: b for b in blocks}
     for plan in plan_units(blocks, nodes, assignments):
         section = plan["section_id"]
-        metadata = {k: plan[k] for k in ("unit_kind", "unit_label", "unit_basis", "unit_anchor")}
+        metadata = {k: plan[k] for k in ("unit_kind", "unit_subtype", "unit_label", "unit_basis", "unit_anchor",
+                                         "unit_boundary_ambiguous")}
         path = list(by_node[section]["path"])
         # Body labels need a breadcrumb on continuation children too. Heading
         # labels already occur in the original section path.
@@ -408,7 +455,7 @@ def chunk_text(text: str, *, counter, source_id: str, format: str = "markdown",
                 "source_id": source_id, "section_id": parent["section_id"],
                 "section_path": list(parent["section_path"]), "kind": parent["kind"],
                 "context_path": list(parent["context_path"]),
-                **{k: parent[k] for k in ("unit_id", "unit_kind", "unit_label", "unit_basis")},
+                **{k: parent[k] for k in ("unit_id", "unit_kind", "unit_subtype", "unit_label", "unit_basis")},
                 "text": value, "search_text": search_text, "parent_start": start, "parent_end": end,
                 "context_refs": refs,
                 "index_body": index_body,
@@ -431,6 +478,8 @@ def chunk_text(text: str, *, counter, source_id: str, format: str = "markdown",
     bundle["report"] = {"pass": not errors, "errors": errors,
         "heading_count": len(nodes) - 1, "parent_count": len(parents), "child_count": len(children),
         "exercise_parent_count": sum(p["unit_kind"] == "exercise" and not p["atomic"] for p in parents),
+        "caption_unit_parents": sum(p["unit_kind"] == "caption" for p in parents),
+        "ambiguous_unit_boundaries": sum(p["unit_boundary_ambiguous"] for p in parents),
         "statement_parent_count": sum(p["unit_kind"] in {"statement", "remark"} for p in parents),
         "mixed_content_parents": sum(bool(p["content_atoms"]) for p in parents),
         "atomic_parent_count": sum(p["atomic"] for p in parents),
@@ -511,7 +560,8 @@ def validate_chunking(bundle: dict, source_text: str, counter, *, level: str = "
         pid = parent["id"]
         if parent_index < len(plans):
             plan = plans[parent_index]
-            metadata_keys = ("section_id", "unit_kind", "unit_label", "unit_basis", "unit_anchor", "kind", "atomic")
+            metadata_keys = ("section_id", "unit_kind", "unit_subtype", "unit_label", "unit_basis", "unit_anchor",
+                             "unit_boundary_ambiguous", "kind", "atomic")
             anchor_block = source_blocks.get(plan["unit_anchor"].split(":")[0])
             expected_path = list(node_map[plan["section_id"]]["path"])
             context_path = expected_path + ([plan["unit_label"]] if plan["unit_label"] and
@@ -574,7 +624,7 @@ def validate_chunking(bundle: dict, source_text: str, counter, *, level: str = "
             if child["section_id"] != parent["section_id"] or child["section_path"] != parent["section_path"]:
                 errors.append(f"{child_id}: crossed section boundary")
             if any(child.get(k) != parent.get(k) for k in
-                    ("context_path", "unit_id", "unit_kind", "unit_label", "unit_basis", "kind")):
+                    ("context_path", "unit_id", "unit_kind", "unit_subtype", "unit_label", "unit_basis", "kind")):
                 errors.append(f"{child_id}: changed logical unit metadata")
             refs = child_refs(parent, a, shared=shared, parents=parent_map, table=table)
             if child.get("context_refs") != refs:
@@ -607,10 +657,16 @@ def validate_chunking(bundle: dict, source_text: str, counter, *, level: str = "
                 errors.append(f"{child_id}: invalid document/source metadata")
             if child["retrieval_eligible"] and (not fits or child["review_flags"] or child["budget_unit"] != "tokens"):
                 errors.append(f"{child_id}: ineligible content enabled")
+            if fits and set(flags) & SIZE_ONLY_FLAGS:
+                # A size hold on an input that fits withholds searchable content.
+                errors.append(f"{child_id}: size hold on content that fits the budget")
             if child.get("publishable") is not False:
                 errors.append(f"{child_id}: chunking cannot grant publication")
         if cursor != len(parent["text"]):
             errors.append(f"{pid}: incomplete child coverage")
+        ranges = [(child_map[c]["parent_start"], child_map[c]["parent_end"])
+                  for c in parent["child_ids"] if c in child_map]
+        errors.extend(f"{pid}: {message}" for message in _boundary_errors(parent, ranges, table))
     # Each source block may now be partitioned between several question units.
     # Coalesce only exactly adjacent fragments, then demand the original order
     # and complete intervals. No omissions (including internal whitespace),
