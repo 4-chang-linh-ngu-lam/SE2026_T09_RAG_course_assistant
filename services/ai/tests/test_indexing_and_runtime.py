@@ -381,3 +381,14 @@ def test_multi_doc_retrieve_records_shares_query_cache_and_reranks_once_globally
     assert "Quang hợp" in items[0]["text"]
     assert encoder.query_encode_calls == 1
     assert reranker.calls == 1
+
+    # Second call with identical query hits RagRuntime LRU query vector cache (0 extra encodes).
+    items_repeat = _retrieve_records(
+        sqlite_db,
+        runtime,
+        "Quang hợp là gì?",
+        snapshot,
+        threading.Event(),
+    )
+    assert [it["text"] for it in items_repeat] == [it["text"] for it in items]
+    assert encoder.query_encode_calls == 1

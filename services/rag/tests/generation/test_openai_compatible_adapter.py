@@ -144,6 +144,57 @@ def test_openai_compatible_snaps_valid_quotes_and_rejects_fabricated_quotes():
     assert bad_res["refusal_reason"] == "schema_violation"
 
 
+def test_openai_compatible_httpx_keepalive_security_and_close():
+    import httpx
+    import pytest
+
+    gen = OpenAICompatibleGenerator("https://api.example.com", "sk-test", model="deepseek-chat")
+    assert gen._http_client is not None
+
+    mode = {"case": "ok"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/chat/completions"
+        if mode["case"] == "redirect":
+            return httpx.Response(302, headers={"Location": "https://evil.example.com"})
+        if mode["case"] == "oversized":
+            return httpx.Response(200, content=b"x" * 2_000_005)
+        if mode["case"] == "timeout":
+            raise httpx.ReadTimeout("timed out")
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"status":"ok"}'}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+            },
+        )
+
+    gen._http_client.close()
+    gen._http_client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        follow_redirects=False,
+        timeout=gen.timeout,
+    )
+    try:
+        out = gen.generate([{"role": "user", "content": "hi"}], {"type": "object"})
+        assert out["finish_reason"] == "stop"
+
+        mode["case"] = "redirect"
+        with pytest.raises(OSError, match="redirect blocked"):
+            gen.generate([{"role": "user", "content": "hi"}], {"type": "object"})
+
+        mode["case"] = "oversized"
+        with pytest.raises(ValueError, match="byte limit"):
+            gen.generate([{"role": "user", "content": "hi"}], {"type": "object"})
+
+        mode["case"] = "timeout"
+        with pytest.raises(TimeoutError):
+            gen.generate([{"role": "user", "content": "hi"}], {"type": "object"})
+    finally:
+        gen.close()
+    assert gen._http_client is None
+
+
 def test_source_quote_enums_preserves_coordinate_semicolon_and_snaps_multiline_quotes():
     from rag.citations.source_quotes import source_quote_enums
 

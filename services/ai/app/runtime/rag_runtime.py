@@ -1,9 +1,9 @@
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Lock
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 import httpx
@@ -55,6 +55,7 @@ class CancelRegistry:
 class RagRuntime:
     MAX_CACHED_RETRIEVERS = 32
     MAX_CACHED_CANONICAL = 64
+    MAX_CACHED_QUERY_VECTORS = 256
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -69,6 +70,8 @@ class RagRuntime:
         self._reranker_lock = Lock()
         self._retrievers: OrderedDict[UUID, TextRetriever] = OrderedDict()
         self._retriever_lock = Lock()
+        self._query_vectors: OrderedDict[tuple[str, str], Any] = OrderedDict()
+        self._query_vector_lock = Lock()
         self._canonical_records: OrderedDict[UUID, list[dict]] = OrderedDict()
         self._canonical_lock = Lock()
         self._quiz_facts: dict[str, list[dict]] = {}
@@ -266,6 +269,29 @@ class RagRuntime:
         with self._retriever_lock:
             self._retrievers.pop(generation_id, None)
 
+    def get_query_vectors(
+        self, profile: str, queries: Iterable[str]
+    ) -> dict[tuple[str, str], Any]:
+        out: dict[tuple[str, str], Any] = {}
+        with self._query_vector_lock:
+            for query in queries:
+                key = (profile, query)
+                vec = self._query_vectors.get(key)
+                if vec is not None:
+                    self._query_vectors.move_to_end(key)
+                    out[key] = vec
+        return out
+
+    def store_query_vectors(self, entries: dict[tuple[str, str], Any]) -> None:
+        if not entries:
+            return
+        with self._query_vector_lock:
+            for key, vec in entries.items():
+                self._query_vectors[key] = vec
+                self._query_vectors.move_to_end(key)
+            while len(self._query_vectors) > self.MAX_CACHED_QUERY_VECTORS:
+                self._query_vectors.popitem(last=False)
+
     async def probe_llama(self, client: httpx.AsyncClient) -> Literal["connected", "disabled"]:
         if self.settings.llama_mode == "disabled":
             return "disabled"
@@ -287,4 +313,6 @@ class RagRuntime:
 
     async def close(self) -> None:
         self.cancellations.cancel_all()
+        if self._pipeline is not None and hasattr(self._pipeline.generator, "close"):
+            self._pipeline.generator.close()
         await self.executor.close()

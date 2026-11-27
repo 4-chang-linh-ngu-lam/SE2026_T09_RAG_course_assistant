@@ -450,3 +450,94 @@ def test_opt_in_lexical_folded_boost_default_off_and_ocr_rescue(tmp_path):
     )
     assert len(tie_res["ranked_child_ids"]) == 2
     assert "kết nối" in tie_ret.children[tie_res["ranked_child_ids"][0]]["text"]
+
+
+def test_source_quote_enums_duplicate_quote_span_fallback():
+    from rag.citations.source_quotes import source_quote_enums
+
+    prefix = "Định nghĩa cơ bản. "
+    body = "Hàm số đồng biến trên khoảng đang xét."
+    text = prefix + body + "\n\n" + body
+    # Second occurrence has valid source_spans; first occurrence lies outside spans.
+    first_end = len(prefix) + len(body)
+    second_start = len(prefix) + len(body) + 2
+    ev = [
+        {
+            "id": "S1",
+            "text": text,
+            "record": {
+                "source_id": "doc",
+                "text": text,
+                "source_spans": [
+                    {"start": 0, "end": len(prefix.strip()), "source_start": 0, "source_end": len(prefix.strip())},
+                    {"start": second_start, "end": len(text), "source_start": first_end, "source_end": first_end + len(body)},
+                ],
+            },
+        }
+    ]
+    enums = source_quote_enums(ev)
+    assert body in enums["S1"]
+
+
+def test_neighbor_context_fast_bounds_matches_exact_local_tokenizer(tmp_path):
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from rag.chunking.token_budget import LocalTokenizer
+    from rag.packing.neighbor_context import neighbor_context
+
+    vocab = {"<unk>": 0, "<pad>": 1}
+    words = [
+        "toán", "học", "lớp", "10", "phương", "trình", "đồ", "thị", "hàm", "số",
+        "nghiệm", "bài", "tập", "ví", "dụ", "đoạn", "văn", "mẫu", "s1", "child",
+    ]
+    for idx, w in enumerate(words, 2):
+        vocab[w] = idx
+    tok = Tokenizer(WordLevel(vocab=vocab, unk_token="<unk>"))
+    tok.pre_tokenizer = Whitespace()
+    tok_path = tmp_path / "tok.json"
+    tok.save(str(tok_path))
+
+    real_counter = LocalTokenizer(tok_path)
+
+    class ReferenceCounter:
+        identity = {"kind": "reference_exact", "unit": "tokens"}
+
+        def count(self, text: str) -> int:
+            return real_counter.count(text)
+
+    children = {}
+    child_ids = []
+    for i in range(6):
+        cid = f"child_{i}"
+        child_ids.append(cid)
+        text = " ".join(words[2 + (i % 6) : 12 + (i % 4)])
+        children[cid] = {
+            "id": cid,
+            "source_id": "s1",
+            "section_path": [],
+            "text": text,
+            "search_text": text,
+            "parent_id": "p1",
+            "parent_start": i * 50,
+            "parent_end": (i + 1) * 50,
+            "source_spans": [{"start": 0, "end": len(text), "source_start": i * 50, "source_end": i * 50 + len(text)}],
+            "retrieval_eligible": True,
+        }
+    parent_text = "".join(children[cid]["text"] for cid in child_ids)
+    parents = {"p1": {"id": "p1", "source_id": "s1", "section_path": [], "text": parent_text, "source_spans": [], "child_ids": child_ids}}
+    eligible = set(child_ids)
+    token_map = {cid: real_counter.count(children[cid]["search_text"]) for cid in child_ids}
+
+    for budget in (35, 65, 120):
+        fast = neighbor_context(
+            children, parents, [child_ids[1], child_ids[4]], eligible,
+            counter=real_counter, max_tokens=budget, radius=1, child_token_counts=token_map,
+        )
+        exact = neighbor_context(
+            children, parents, [child_ids[1], child_ids[4]], eligible,
+            counter=ReferenceCounter(), max_tokens=budget, radius=1,
+        )
+        assert [it["id"] for it in fast["items"]] == [it["id"] for it in exact["items"]]
+        assert [it["text"] for it in fast["items"]] == [it["text"] for it in exact["items"]]
+        assert fast["budget_count"] == exact["budget_count"]

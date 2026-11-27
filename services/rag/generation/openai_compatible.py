@@ -9,6 +9,11 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+try:
+    import httpx
+except ImportError:
+    httpx = None  # type: ignore[assignment]
+
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -355,7 +360,17 @@ class OpenAICompatibleGenerator:
             else bool(disable_reasoning)
         )
         self.counter = _ApproxTokenCounter()
-        self.opener = urllib.request.build_opener(_NoRedirect())
+        self._default_opener = urllib.request.build_opener(_NoRedirect())
+        self.opener = self._default_opener
+        self._http_client = (
+            httpx.Client(
+                follow_redirects=False,
+                timeout=self.timeout,
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+            )
+            if httpx is not None
+            else None
+        )
         self.identity = {
             "adapter": "openai-compatible-generator-1",
             "model": self.model,
@@ -365,6 +380,12 @@ class OpenAICompatibleGenerator:
             "output_ceiling": output_ceiling,
             "external_inference": True,
         }
+
+    def close(self) -> None:
+        client = getattr(self, "_http_client", None)
+        if client is not None:
+            client.close()
+            self._http_client = None
 
     def count_messages(self, messages: list[dict[str, str]]) -> int:
         total = 4
@@ -435,18 +456,40 @@ class OpenAICompatibleGenerator:
             payload["seed"] = seed
 
         data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
-        request = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=data,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._api_key}",
-            },
-            method="POST",
-        )
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self._api_key}",
+        }
         started = time.perf_counter()
-        with self.opener.open(request, timeout=self.timeout) as response:
-            raw = response.read(2_000_001)
+        if (
+            self.opener is self._default_opener
+            and self._http_client is not None
+            and httpx is not None
+        ):
+            try:
+                resp = self._http_client.post(
+                    f"{self.base_url}/chat/completions",
+                    content=data,
+                    headers=headers,
+                )
+            except httpx.TimeoutException as exc:
+                raise TimeoutError(str(exc)) from exc
+            except httpx.HTTPError as exc:
+                raise OSError(str(exc)) from exc
+            if 300 <= resp.status_code < 400:
+                raise OSError(f"redirect blocked ({resp.status_code})")
+            if resp.status_code >= 400:
+                raise OSError(f"HTTP {resp.status_code}")
+            raw = resp.content
+        else:
+            request = urllib.request.Request(
+                f"{self.base_url}/chat/completions",
+                data=data,
+                headers=headers,
+                method="POST",
+            )
+            with self.opener.open(request, timeout=self.timeout) as response:
+                raw = response.read(2_000_001)
         seconds = time.perf_counter() - started
         if len(raw) > 2_000_000:
             raise ValueError("generation response byte limit")

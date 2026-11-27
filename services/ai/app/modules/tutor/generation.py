@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import inspect
 import math
 import re
@@ -12,7 +13,7 @@ from rag.generation.tasks.qa.expand import expand_query
 from rag.generation.tasks.qa.quick import answer_quick, refusal
 from rag.generation.tasks.qa.render import render_answer
 from rag.generation.tasks.qa.step import StepSession, check_step, start_session
-from rag.search.retrieval_plan import SearchRequest
+from rag.search.retrieval_plan import SearchRequest, make_plan
 
 from app.common.api import Services
 from app.common.db import Database
@@ -143,7 +144,15 @@ def _retrieve_records(
     vector_cache = query_vector_cache if query_vector_cache is not None else {}
     active = list(active_corpora(database, runtime, scope))
     reranker = runtime.reranker() if len(active) > 1 else None
-    for grant, retriever in active:
+    if active:
+        profile = active[0][1].identity["profile_id"]
+        hint = context_hint.strip()
+        seed_queries = [question, f"{hint}\n{question}"] if hint else [question]
+        for key, vec in runtime.get_query_vectors(profile, seed_queries).items():
+            vector_cache.setdefault(key, vec)
+    before_keys = set(vector_cache)
+    if len(active) == 1:
+        grant, retriever = active[0]
         if cancelled.is_set():
             raise AppError(409)
         indexed_sources.add(grant.source_id)
@@ -161,10 +170,55 @@ def _retrieve_records(
             request,
             authorize=lambda ids=allowed: ids,
             query_vector_cache=vector_cache,
-            skip_rerank=reranker is not None,
+            skip_rerank=False,
             include_trace=False,
         )["context"]["items"]
         ranked.append([record for record in context if record["source_id"] == grant.source_id])
+    elif active:
+        first_ret = active[0][1]
+        if "dense" in first_ret.config.arms:
+            plan = make_plan(
+                SearchRequest(question, context_hint=context_hint),
+                decompose_comparisons=first_ret.config.decompose_comparisons,
+                accent_fallback=first_ret.config.accent_fallback,
+            )
+            for q_text in plan["queries"]:
+                first_ret._query_vector(q_text, vector_cache)
+
+        def _retrieve_one(grant: ActiveGrant, retriever):
+            if cancelled.is_set():
+                raise AppError(409)
+            local_cache = dict(vector_cache)
+            request = SearchRequest(
+                question,
+                context_hint=context_hint,
+                scope_source_ids=frozenset({grant.source_id}),
+            )
+            allowed = {
+                key
+                for key, child in retriever.children.items()
+                if child["source_id"] == grant.source_id
+            }
+            items = retriever.retrieve(
+                request,
+                authorize=lambda ids=allowed: ids,
+                query_vector_cache=local_cache,
+                skip_rerank=reranker is not None,
+                include_trace=False,
+            )["context"]["items"]
+            return [record for record in items if record["source_id"] == grant.source_id], local_cache
+
+        with ThreadPoolExecutor(max_workers=min(len(active), 4), thread_name_prefix="ai-ret") as pool:
+            futures = [pool.submit(_retrieve_one, grant, retriever) for grant, retriever in active]
+            for (grant, _), future in zip(active, futures):
+                items, local_cache = future.result()
+                indexed_sources.add(grant.source_id)
+                ranked.append(items)
+                for key, vec in local_cache.items():
+                    vector_cache.setdefault(key, vec)
+    new_vectors = {k: v for k, v in vector_cache.items() if k not in before_keys}
+    if new_vectors:
+        runtime.store_query_vectors(new_vectors)
     fallback_sets = []
     for grant in scope.grants:
         if grant.source_id in indexed_sources:

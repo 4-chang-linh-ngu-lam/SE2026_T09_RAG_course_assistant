@@ -9,7 +9,13 @@ import unicodedata
 from collections import Counter
 from uuid import UUID
 
-from rag.citations.source_quotes import SourceBoundSchemaError, source_quote_enums
+from rag.citations.source_quotes import (
+    MAX_QUOTED_CHARS,
+    MAX_SNIPPETS,
+    MAX_SOURCE_CHARS,
+    SourceBoundSchemaError,
+    source_quote_enums,
+)
 from rag.generation.contracts.evidence import evidence_items, slice_record
 from rag.retrieval.corpus import chunking_is_current
 from rag.search.retrieval_lexical import accent_fold
@@ -759,6 +765,24 @@ def _best_window_slice(text: str, query_terms: set[str], cap: int) -> tuple[int,
     return (start, end) if end > start else None
 
 
+def _candidate_records(record: dict, q_terms: set[str]):
+    yield record
+    text = record.get("text", "")
+    text_len = len(text)
+    for cap in (1200, 1000, 850, 650, 450, 300):
+        if text_len > cap:
+            focused = _best_window_slice(text, q_terms, cap)
+            if focused is not None and focused[0] > 0:
+                try:
+                    yield slice_record(record, focused[0], focused[1])
+                except ValueError:
+                    pass
+            try:
+                yield slice_record(record, 0, cap)
+            except ValueError:
+                continue
+
+
 def fit_quotable_evidence(records: list[dict], *, question: str = "") -> list[dict]:
     """Build evidence items fitting within source_quote_enums snippet/char budgets.
 
@@ -776,27 +800,31 @@ def fit_quotable_evidence(records: list[dict], *, question: str = "") -> list[di
         else set()
     )
     kept: list[dict] = []
+    total_source_chars = 0
+    total_snippets = 0
+    total_quoted_chars = 0
     for record in records:
-        text = record.get("text", "")
-        text_len = len(text)
-        candidates = [record]
-        for cap in (1200, 1000, 850, 650, 450, 300):
-            if text_len > cap:
-                focused = _best_window_slice(text, q_terms, cap)
-                if focused is not None and focused[0] > 0:
-                    try:
-                        candidates.append(slice_record(record, focused[0], focused[1]))
-                    except ValueError:
-                        pass
-                try:
-                    candidates.append(slice_record(record, 0, cap))
-                except ValueError:
-                    continue
-        for candidate in candidates:
+        for candidate in _candidate_records(record, q_terms):
+            text_len = len(candidate.get("text", ""))
+            if total_source_chars + text_len > MAX_SOURCE_CHARS:
+                continue
             try:
-                source_quote_enums(evidence_items([*kept, candidate]))
+                enums = source_quote_enums(evidence_items([candidate]))
             except (SourceBoundSchemaError, ValueError):
                 continue
+            snippets = next(iter(enums.values()), ())
+            if not snippets:
+                continue
+            snip_count = len(snippets)
+            snip_chars = sum(map(len, snippets))
+            if (
+                total_snippets + snip_count > MAX_SNIPPETS
+                or total_quoted_chars + snip_chars > MAX_QUOTED_CHARS
+            ):
+                continue
+            total_source_chars += text_len
+            total_snippets += snip_count
+            total_quoted_chars += snip_chars
             kept.append(candidate)
             break
     return evidence_items(kept) if kept else []

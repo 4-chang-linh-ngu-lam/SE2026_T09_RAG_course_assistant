@@ -646,3 +646,21 @@ def test_fit_quotable_evidence_prefers_query_centered_slice_on_long_chunk():
     )
     assert len(fitted) == 1
     assert "bậc đạo hàm cao nhất" in fitted[0]["text"]
+
+
+def test_fit_quotable_evidence_incremental_matches_full_schema_validation():
+    pages = [
+        [
+            {
+                "type": "Text",
+                "text": f"Mục {i}. Định nghĩa số {i} về hàm số liên tục và đạo hàm bậc nhất trên đoạn [a, b]. "
+                + ("Chi tiết bổ sung về tính chất đơn điệu của hàm số. " * 12),
+            }
+        ]
+        for i in range(1, 7)
+    ]
+    records = parse_canonical_records(_grant("doc"), _artifact(*pages))
+    fitted = fit_quotable_evidence(records, question="tính chất đơn điệu hàm số")
+    assert len(fitted) == len(records)
+    enums = source_quote_enums(fitted)
+    assert set(enums) == {item["id"] for item in fitted}

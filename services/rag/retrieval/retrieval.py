@@ -220,6 +220,10 @@ class TextRetriever:
             raise ValueError("index does not cover exactly current eligible chunks")
         prefix = encoder.identity.get("passage_prefix", "")
         same_counter = dict(memo_counter.identity) == dict(input_counter(encoder).identity)
+        self._search_text_tokens: dict[str, int] = {}
+        self._has_matching_child_tokens = (
+            dict(self.counter.identity) == dict(input_counter(encoder).identity)
+        )
         for row in rows:
             cid = row["chunk_id"]
             search_text = children[cid]["search_text"]
@@ -229,6 +233,7 @@ class TextRetriever:
                 if same_counter
                 else encoder.counter.count(text)
             )
+            self._search_text_tokens[cid] = input_tokens
             expected = {**bindings[cid], "embedding_input_sha256": _sha(text),
                         "input_tokens": input_tokens}
             if any(row.get(k) != v for k, v in expected.items()):
@@ -551,7 +556,8 @@ class TextRetriever:
                 allowed_child_ids=packing_allowed if packing_allowed is not None else eligible,
                 counter=self.counter, max_tokens=config.context_tokens, mode=config.context_expansion,
                 neighbor_radius=config.neighbor_radius,
-                compact_seed_reservation=config.compact_seed_reservation)
+                compact_seed_reservation=config.compact_seed_reservation,
+                child_token_counts=self._search_text_tokens if self._has_matching_child_tokens else None)
         if config.extend_continuations:
             from ..packing.continuation_context import extend_continuations
             context = extend_continuations(self.bundle, context,
