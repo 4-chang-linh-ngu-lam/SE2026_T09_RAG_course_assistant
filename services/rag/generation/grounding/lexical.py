@@ -43,7 +43,10 @@ _STRUCTURAL_CAP_PHRASES = frozenset(
 def _normalize_math(text: str) -> str:
     """Fold math subscript/superscript notation (x_{0}, x_0, x₀ -> x0) for number checks."""
     value = unicodedata.normalize("NFC", text)
-    value = _LATEX_SCRIPT.sub(r"\1\2", value)
+    previous = None
+    while previous != value:
+        previous = value
+        value = _LATEX_SCRIPT.sub(r"\1\2", value)
     value = _LATEX_SIMPLE_SCRIPT.sub(r"\1\2", value)
     value = _SUB_SUPER_DIGIT.sub(lambda m: m.group(1) + unicodedata.normalize("NFKC", m.group(2)), value)
     return value

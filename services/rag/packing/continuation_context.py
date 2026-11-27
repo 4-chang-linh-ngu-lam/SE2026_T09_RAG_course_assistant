@@ -148,7 +148,7 @@ def extend_continuations(bundle: dict, context: dict, *, allowed_child_ids: set,
     if len(children) != len(child_rows) or len(parents) != len(parent_rows):
         raise ValueError("duplicate chunk IDs in continuation source bundle")
     eligible = {cid for cid, child in children.items()
-                if cid in allowed_child_ids and child.get("retrieval_eligible")}
+                if cid in allowed_child_ids and (child.get("retrieval_eligible") or child.get("context_eligible"))}
     eligible = eligible_with_context(children, parents, eligible)
     rendered_base = _render(items)
     base_context = output.get("context", rendered_base)

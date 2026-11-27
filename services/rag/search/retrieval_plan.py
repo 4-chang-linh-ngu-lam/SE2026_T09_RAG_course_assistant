@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import re
 import unicodedata
 
-PLAN_VERSION = "idp-text-search-plan-4"
+PLAN_VERSION = "idp-text-search-plan-5"
 _COMPARE = re.compile(r"^(?:so sánh|compare)\s+(.+?)\s+(?:và|với|and|with)\s+(.+?)[?.!]*$", re.I)
 # Numbered statement and table-caption labels match the chunker's units (text_units).
 _ANCHOR = re.compile(r"(?<!\w)(bài tập|câu hỏi|bài|câu|ví dụ|hoạt động|định nghĩa|định lý|định lí|"
@@ -19,7 +19,11 @@ _ACCENTED_LABEL = dict(zip(("bai tap", "cau hoi", "bai", "cau", "vi du", "hoat d
                            "định lý", "định lý", "tính chất", "hệ quả", "bổ đề", "bảng", "mục")))
 # Both Vietnamese spellings name the same label.
 _LABEL_ALIAS = {"định lí": "định lý"}
-_STOP = set("a an the is are of in on for to and or with what how which compare versus và với của là có các những một về ở cho nào gì hãy so sánh sự giữa".split())
+_STOP = set(
+    "a an the is are of in on for to and or with what how which compare versus "
+    "và với của là có các những một về ở cho nào gì hãy so sánh sự giữa "
+    "tại sao như thế trong khi được cần hỏi nêu biết theo từ đến này đó kia để mà hay hoặc nhưng nếu thì vì bởi do".split()
+)
 
 
 def normalized(text):
@@ -145,11 +149,15 @@ def make_plan(request, *, decompose_comparisons=True, accent_fallback=False):
     match = _COMPARE.fullmatch(query) if decompose_comparisons and not facets else None
     if match and all(1 <= len(x.strip()) <= 120 for x in match.groups()):
         facets, basis = [x.strip() for x in match.groups()], "simple_explicit_comparison"
-    queries = list(dict.fromkeys([query] + facets))
-    query_anchors = [sorted(anchors(value, accept_unaccented=accent_fallback)) for value in queries]
+    raw_queries = list(dict.fromkeys([query] + facets))
+    query_anchors = [sorted(anchors(value, accept_unaccented=accent_fallback)) for value in raw_queries]
     if request.context_hint.strip():
-        queries = [f"{request.context_hint.strip()}\n{x}" for x in queries]
-    return {"version": PLAN_VERSION, "queries": queries, "facets": facets, "basis": basis,
+        hint = request.context_hint.strip()
+        queries = [f"{hint}\n{x}" for x in raw_queries]
+    else:
+        queries = list(raw_queries)
+    return {"version": PLAN_VERSION, "queries": queries, "raw_queries": raw_queries,
+        "facets": facets, "basis": basis,
         "anchors": query_anchors[0], "query_anchors": query_anchors,
         "has_context_hint": bool(request.context_hint.strip()),
         "claims_semantic_understanding": False}
