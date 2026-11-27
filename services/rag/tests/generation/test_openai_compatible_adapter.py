@@ -142,3 +142,122 @@ def test_openai_compatible_snaps_valid_quotes_and_rejects_fabricated_quotes():
     bad_res = answer_quick(pipeline, question="Khoảng biến thiên là gì?", evidence=ev)
     assert bad_res["status"] == "insufficient_evidence"
     assert bad_res["refusal_reason"] == "schema_violation"
+
+
+def test_source_quote_enums_preserves_coordinate_semicolon_and_snaps_multiline_quotes():
+    from rag.citations.source_quotes import source_quote_enums
+
+    h12_text = (
+        "• Người ta chứng minh được rằng đường thẳng d có phương trình ax + by = c "
+        "chia mặt phẳng toạ độ Oxy thành hai nửa mặt phẳng bờ d:\n\n"
+        "- Một nửa mặt phẳng (không kể bờ d) gồm các điểm có toạ độ (x; y) thoả mãn ax + by > c;\n\n"
+        "- Nửa mặt phẳng còn lại (không kể bờ d) gồm các điểm có toạ độ (x; y) thoả mãn\n\n"
+        "ax + by < c."
+    )
+    h03_text = (
+        "Theo định luật Kirchhoff, ta có\n\n"
+        "I_{2} + I_{C1} = I_{1} ⇔ \\frac{V_{1} − V_{2}}{R_{2}} + C_{1}\\frac{dV_{1}}{dt} = "
+        "\\frac{V_{s} − V_{1}}{R_{1}},\n"
+    )
+    ev = evidence_items(
+        [
+            {
+                "source_id": "scan",
+                "section_path": ["Trang 25"],
+                "text": h12_text,
+                "source_spans": [{"start": 0, "end": len(h12_text), "source_start": 0, "source_end": len(h12_text)}],
+            },
+            {
+                "source_id": "native",
+                "section_path": ["Trang 19"],
+                "text": h03_text,
+                "source_spans": [{"start": 0, "end": len(h03_text), "source_start": 0, "source_end": len(h03_text)}],
+            },
+        ]
+    )
+    enums = source_quote_enums(ev)
+    assert any("(x; y) thoả mãn ax + by > c;" in s for s in enums["S1"])
+
+    responses: list[str] = []
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class FakeOpener:
+        def open(self, request, timeout=None):
+            content = responses.pop(0)
+            payload = {
+                "choices": [{"finish_reason": "stop", "message": {"content": content}}],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 10},
+            }
+            return FakeResponse(json.dumps(payload).encode("utf-8"))
+
+    gen = OpenAICompatibleGenerator("https://api.example.com", "sk-test", model="deepseek-chat")
+    gen.opener = FakeOpener()
+    pipeline = GroundedTaskPipeline(gen)
+
+    # Multiline wrapped quote in H12 + coordinate (x; y) snaps cleanly and passes schema + lexical checks.
+    responses.append(
+        json.dumps(
+            {
+                "status": "answered",
+                "claims": [
+                    {
+                        "text": "Một nửa mặt phẳng gồm các điểm (x; y) thỏa mãn ax + by > c.",
+                        "basis": "source",
+                        "evidence": [
+                            {
+                                "id": "S1",
+                                "quote": "Một nửa mặt phẳng (không kể bờ d) gồm các điểm có toạ độ (x; y) thoả mãn ax + by > c",
+                            }
+                        ],
+                    },
+                    {
+                        "text": "Nửa mặt phẳng còn lại gồm các điểm (x; y) thỏa mãn ax + by < c.",
+                        "basis": "source",
+                        "evidence": [
+                            {
+                                "id": "S1",
+                                "quote": "Nửa mặt phẳng còn lại (không kể bờ d) gồm các điểm có toạ độ (x; y) thoả mãn ax + by < c",
+                            }
+                        ],
+                    },
+                ],
+                "missing_parts": [],
+            },
+            ensure_ascii=False,
+        )
+    )
+    res_h12 = answer_quick(pipeline, question="Đường thẳng ax + by = c chia mặt phẳng thành mấy phần?", evidence=ev)
+    assert res_h12["status"] == "answered"
+    assert len(res_h12["claims"]) == 2
+
+    # Lead-in + formula quote in H03 snaps cleanly to both snippets and passes lexical_gaps.
+    responses.append(
+        json.dumps(
+            {
+                "status": "answered",
+                "claims": [
+                    {
+                        "text": "Theo định luật Kirchhoff, tổng dòng I₂ + I_C1 bằng I₁.",
+                        "basis": "source",
+                        "evidence": [
+                            {
+                                "id": "S2",
+                                "quote": "Theo định luật Kirchhoff, ta có\n\nI_{2} + I_{C1} = I_{1}",
+                            }
+                        ],
+                    }
+                ],
+                "missing_parts": [],
+            },
+            ensure_ascii=False,
+        )
+    )
+    res_h03 = answer_quick(pipeline, question="Theo định luật Kirchhoff, I₂ + I_C1 bằng gì?", evidence=ev)
+    assert res_h03["status"] == "answered"
+    assert len(res_h03["claims"]) == 1

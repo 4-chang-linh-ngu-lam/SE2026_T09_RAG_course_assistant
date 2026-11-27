@@ -90,25 +90,88 @@ def _extract_quote_enums(node: Any, out: dict[str, list[str]]) -> None:
             _extract_quote_enums(item, out)
 
 
-def _match_quote_enum(quote: str, snippets: list[str]) -> str | None:
+def _match_quote_enums(quote: str, snippets: list[str], *, max_snippets: int = 1) -> list[str]:
     if not snippets:
-        return None
+        return []
     if quote in snippets:
-        return quote
+        return [quote]
     q_norm = " ".join(quote.split()).lower()
     if not q_norm:
-        return None
+        return []
     ordered = sorted(snippets, key=lambda s: (len(s.strip()) < 15, len(s)))
     for snippet in ordered:
         if " ".join(snippet.split()).lower() == q_norm:
-            return snippet
+            return [snippet]
     for snippet in ordered:
         s_norm = " ".join(snippet.split()).lower()
         if len(q_norm) >= 16 and q_norm in s_norm:
-            return snippet
+            return [snippet]
         if len(s_norm) >= 15 and s_norm in q_norm and len(s_norm) / len(q_norm) >= 0.75:
-            return snippet
-    return None
+            return [snippet]
+
+    if len(q_norm) < 16:
+        return []
+
+    # Multiline/composite verbatim quote spanning two adjacent source snippets
+    # (e.g. a lead-in line followed by a formula or wrapped line): only snap
+    # when verified enum snippets cover >= 75% of the non-space quote text.
+    covered = [False] * len(q_norm)
+    matched: list[tuple[int, int, str]] = []
+    by_longest = sorted(snippets, key=len, reverse=True)
+    for snippet in by_longest:
+        s_norm = " ".join(snippet.split()).lower()
+        s_core = s_norm.lstrip("•-*–— ").rstrip(".,;:")
+        if len(s_core) < 8:
+            continue
+        pos = q_norm.find(s_core)
+        if pos != -1:
+            end = pos + len(s_core)
+            if not all(covered[pos:end]):
+                for i in range(pos, end):
+                    covered[i] = True
+                matched.append((pos, end - pos, snippet))
+    if not matched:
+        return []
+    # Also allow an uncovered tail/head fragment (>= 10 chars) that is an exact
+    # verbatim substring of an offered snippet (e.g. truncated formula line).
+    idx = 0
+    while idx < len(q_norm):
+        if covered[idx] or q_norm[idx].isspace():
+            idx += 1
+            continue
+        end = idx
+        while end < len(q_norm) and not covered[end]:
+            end += 1
+        frag = q_norm[idx:end].strip(" \t\r\n.,;:-•")
+        if len(frag) >= 10:
+            for snippet in ordered:
+                s_norm = " ".join(snippet.split()).lower()
+                if frag in s_norm:
+                    for i in range(idx, end):
+                        covered[i] = True
+                    matched.append((idx, len(frag), snippet))
+                    break
+        idx = end
+
+    nonspace = [i for i, ch in enumerate(q_norm) if not ch.isspace()]
+    if not nonspace:
+        return []
+    coverage = sum(1 for i in nonspace if covered[i]) / len(nonspace)
+    if coverage < 0.75:
+        return []
+    matched.sort(key=lambda item: (-item[1], item[0]))
+    selected = []
+    for _, _, snip in matched:
+        if snip not in selected:
+            selected.append(snip)
+            if len(selected) >= max(1, max_snippets):
+                break
+    return selected
+
+
+def _match_quote_enum(quote: str, snippets: list[str]) -> str | None:
+    hits = _match_quote_enums(quote, snippets, max_snippets=1)
+    return hits[0] if hits else None
 
 
 def _snap_quote_enums(node: Any, enums_by_id: dict[str, list[str]]) -> Any:
@@ -123,11 +186,27 @@ def _snap_quote_enums(node: Any, enums_by_id: dict[str, list[str]]) -> Any:
                 node["quote"] = matched
             return node
         for key, value in node.items():
-            snapped = _snap_quote_enums(value, enums_by_id)
-            if key in ("evidence", "quotes") and isinstance(snapped, list):
+            if key in ("evidence", "quotes") and isinstance(value, list):
+                expanded = []
+                max_expand = 2 if len(value) == 1 else 1
+                for item in value:
+                    if (
+                        isinstance(item, dict)
+                        and isinstance(item.get("id"), str)
+                        and isinstance(item.get("quote"), str)
+                        and item["id"] in enums_by_id
+                    ):
+                        hits = _match_quote_enums(
+                            item["quote"], enums_by_id[item["id"]], max_snippets=max_expand
+                        )
+                        if hits:
+                            for hit in hits:
+                                expanded.append({**item, "quote": hit})
+                            continue
+                    expanded.append(_snap_quote_enums(item, enums_by_id))
                 deduped = []
                 seen: set[tuple[str, str]] = set()
-                for item in snapped:
+                for item in expanded:
                     if (
                         isinstance(item, dict)
                         and isinstance(item.get("id"), str)
@@ -140,7 +219,7 @@ def _snap_quote_enums(node: Any, enums_by_id: dict[str, list[str]]) -> Any:
                     deduped.append(item)
                 node[key] = deduped
             else:
-                node[key] = snapped
+                node[key] = _snap_quote_enums(value, enums_by_id)
         return node
     if isinstance(node, list):
         return [_snap_quote_enums(item, enums_by_id) for item in node]

@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     llm_api_base: AnyHttpUrl | None = None
     llm_api_key: SecretStr | None = None
     llm_model: str = Field(default="deepseek-chat", min_length=1, max_length=128)
+    llm_context_tokens: int | None = Field(default=None, ge=833, le=131072)
     llama_model_path: Path | None = None
     llama_server_path: Path | None = None
     llama_model_repo: str | None = Field(default=None, min_length=1)

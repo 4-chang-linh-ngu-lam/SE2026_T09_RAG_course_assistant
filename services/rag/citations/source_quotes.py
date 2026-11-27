@@ -39,9 +39,27 @@ def _trim_bounds(text: str, start: int, end: int) -> tuple[int, int]:
     return start, end
 
 
-def _ranges(text: str, start: int, end: int, delimiter: re.Pattern[str]):
+def _ranges(
+    text: str,
+    start: int,
+    end: int,
+    delimiter: re.Pattern[str],
+    *,
+    skip_paren_semicolon: bool = False,
+):
     cursor = start
+    depth = 0
+    scan_pos = start
     for match in delimiter.finditer(text, start, end):
+        if skip_paren_semicolon:
+            for ch in text[scan_pos:match.start()]:
+                if ch == "(":
+                    depth += 1
+                elif ch == ")" and depth > 0:
+                    depth -= 1
+            scan_pos = match.start()
+            if match.group(0) == ";" and depth > 0:
+                continue
         boundary = match.end()
         if cursor < boundary:
             yield cursor, boundary
@@ -51,7 +69,9 @@ def _ranges(text: str, start: int, end: int, delimiter: re.Pattern[str]):
 
 
 def _sentence_and_clause_ranges(text: str):
-    for raw_start, raw_end in _ranges(text, 0, len(text), _SENTENCE_END):
+    for raw_start, raw_end in _ranges(
+        text, 0, len(text), _SENTENCE_END, skip_paren_semicolon=True
+    ):
         start, end = _trim_bounds(text, raw_start, raw_end)
         if start >= end:
             continue
