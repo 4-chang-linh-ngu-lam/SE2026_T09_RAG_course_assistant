@@ -316,6 +316,24 @@ _HEADING_BLOCK_TYPES = frozenset({"Heading", "SectionHeader", "Title"})
 _FORMULA_BLOCK_TYPES = frozenset({"Equation", "Formula"})
 _TABLE_BLOCK_TYPES = frozenset({"Table"})
 _GFM_DELIMITER = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_MATH_ENVIRONMENTS = (
+    "equation",
+    "align",
+    "alignat",
+    "gather",
+    "multline",
+    "flalign",
+    "eqnarray",
+    "displaymath",
+    "math",
+    "split",
+    "cases",
+)
+_MATH_ENV = re.compile(
+    r"^\\begin\{(?P<env>" + "|".join(_MATH_ENVIRONMENTS) + r")(?P<star>\*?)\}"
+    r"([\s\S]+?)\\end\{(?P=env)(?P=star)\}$"
+)
+_BLANK_LINE = re.compile(r"\n[ \t]*\r?\n")
 
 
 class _HtmlTable(HTMLParser):
@@ -383,7 +401,14 @@ def _structured_markdown(block: dict[str, Any]) -> str:
     if block_type in _FORMULA_BLOCK_TYPES:
         for left, right in (("$$", "$$"), ("\\[", "\\]")):
             if (value.startswith(left) and value.endswith(right) and len(value) > 4
-                    and value[2:-2].strip() and left not in value[2:-2] and right not in value[2:-2]):
+                    and value[2:-2].strip() and left not in value[2:-2] and right not in value[2:-2]
+                    and not _BLANK_LINE.search(value)):
+                return value
+        env_match = _MATH_ENV.fullmatch(value)
+        if env_match:
+            closing = f"\\end{{{env_match['env']}{env_match['star']}}}"
+            body = env_match.group(3)
+            if body.strip() and closing not in body and not _BLANK_LINE.search(value):
                 return value
         return ""
     if block_type in _TABLE_BLOCK_TYPES:
@@ -412,14 +437,38 @@ def _canonical_block_text(block: dict[str, Any]) -> str:
     return raw.strip() if isinstance(raw, str) else ""
 
 
-def _format_canonical_heading(text: str) -> tuple[str, str | None]:
+def _heading_level(block: dict[str, Any]) -> int | None:
+    for key in ("heading_level", "level"):
+        value = block.get(key)
+        if type(value) is int and 1 <= value <= 6:
+            return value
+    if (block.get("type") or block.get("block_type")) == "Title":
+        return 1
+    return None
+
+
+def _canonical_block_meta(block: dict[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(block, dict):
+        return None
+    meta: dict[str, Any] = {}
+    block_id = block.get("block_id")
+    if isinstance(block_id, str) and block_id:
+        meta["block_id"] = block_id
+    bbox = block.get("bbox")
+    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+        meta["bbox"] = list(bbox)
+    return meta or None
+
+
+def _format_canonical_heading(text: str, level: int | None = None) -> tuple[str, str | None]:
     collapsed = re.sub(r"\s+", " ", text).strip()
     if collapsed.startswith("#"):
         title = collapsed.lstrip("#").strip()
         if title:
             return collapsed, title
         return "", None
-    return f"## {collapsed}", collapsed
+    depth = level if type(level) is int and 1 <= level <= 6 else 2
+    return f"{'#' * depth} {collapsed}", collapsed
 
 
 def _format_canonical_block(block: dict[str, Any]) -> tuple[str, str | None]:
@@ -428,7 +477,7 @@ def _format_canonical_block(block: dict[str, Any]) -> tuple[str, str | None]:
         return "", None
     block_type = block.get("type") or block.get("block_type")
     if block_type in _HEADING_BLOCK_TYPES:
-        return _format_canonical_heading(text)
+        return _format_canonical_heading(text, _heading_level(block))
     return text, None
 
 
@@ -476,12 +525,12 @@ def _canonical_body_follows(blocks: list[Any], start: int) -> bool:
 
 def _extract_canonical_pages(
     artifact: dict[str, Any],
-) -> list[tuple[int, list[tuple[str, str | None]]]]:
+) -> list[tuple[int, list[tuple[str, str | None, dict[str, Any] | None]]]]:
     if not isinstance(artifact, dict):
         return []
     reader_pages = artifact.get("reader_pages")
     if isinstance(reader_pages, list):
-        extracted: list[tuple[int, list[tuple[str, str | None]]]] = []
+        extracted: list[tuple[int, list[tuple[str, str | None, dict[str, Any] | None]]]] = []
         for idx, page in enumerate(reader_pages, 1):
             if not isinstance(page, dict):
                 continue
@@ -491,7 +540,7 @@ def _extract_canonical_pages(
             if type(num) is not int or num < 1:
                 num = idx
             entries = [
-                (clean, None)
+                (clean, None, None)
                 for p in (page.get("paragraphs") or [])
                 if isinstance(p, str) and (clean := p.strip())
             ]
@@ -520,9 +569,9 @@ def _extract_canonical_pages(
                 and (context := _canonical_context_heading(block))
                 and _canonical_body_follows(blocks, index + 1)
             ):
-                formatted, heading = _format_canonical_heading(context)
+                formatted, heading = _format_canonical_heading(context, _heading_level(block))
             if formatted:
-                entries.append((formatted, heading))
+                entries.append((formatted, heading, _canonical_block_meta(block)))
         if entries:
             extracted.append((num, entries))
     return extracted
@@ -532,6 +581,8 @@ def locate_spans_in_canonical(
     artifact: dict[str, Any],
     spans: Sequence[tuple[int, int]],
     file_type: str = "PDF",
+    *,
+    include_block: bool = False,
 ) -> dict[str, Any] | None:
     """Resolve character spans in projected Markdown back to page/slide and section."""
     if not spans:
@@ -554,7 +605,8 @@ def locate_spans_in_canonical(
         has_parts = True
         page_start = cursor
         sections: list[dict[str, Any]] = []
-        for idx, (formatted, heading_title) in enumerate(entries):
+        block_entries: list[dict[str, Any]] = []
+        for idx, (formatted, heading_title, block_meta) in enumerate(entries):
             if idx > 0:
                 cursor += 2
             block_start = cursor
@@ -562,8 +614,16 @@ def locate_spans_in_canonical(
             block_end = cursor
             if heading_title:
                 sections.append({"start": block_start, "end": block_end, "title": heading_title})
+            if block_meta:
+                block_entries.append({"start": block_start, "end": block_end, **block_meta})
         page_ranges.append(
-            {"page": page_num, "start": page_start, "end": cursor, "sections": sections}
+            {
+                "page": page_num,
+                "start": page_start,
+                "end": cursor,
+                "sections": sections,
+                "blocks": block_entries,
+            }
         )
 
     if not page_ranges:
@@ -599,4 +659,24 @@ def locate_spans_in_canonical(
     location: dict[str, Any] = {key: matched["page"]}
     if section:
         location["section"] = section
+    if include_block:
+        matched_blocks = matched.get("blocks") or []
+        block_match = next(
+            (
+                b
+                for b in matched_blocks
+                if b["start"] <= anchor < b["end"] or (anchor == b["end"] and span_end == b["end"])
+            ),
+            None,
+        )
+        if block_match is None:
+            block_match = next(
+                (b for b in matched_blocks if max(b["start"], anchor) < min(b["end"], span_end)),
+                None,
+            )
+        if block_match is not None:
+            if "block_id" in block_match:
+                location["block_id"] = block_match["block_id"]
+            if "bbox" in block_match:
+                location["bbox"] = block_match["bbox"]
     return location

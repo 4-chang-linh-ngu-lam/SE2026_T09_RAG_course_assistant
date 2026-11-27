@@ -7,26 +7,29 @@ preserving source spans, hierarchy, protected blocks, and retrieval flags.
 Run the focused tests from `services/rag`.
 
 ```powershell
-.venv/Scripts/python.exe -m pytest tests/test_chunking_v8.py tests/test_chunking_review_v8.py tests/test_rag_core.py -q -p no:cacheprovider
+.venv/Scripts/python.exe -m pytest tests/test_chunking_v8.py tests/test_chunking_review_v8.py tests/test_chunking_v10.py tests/test_rag_core.py -q -p no:cacheprovider
 ```
 
 ## Input from Canonical
 
 `indexing/canonical_text.canonical_to_markdown` is the only producer of
 chunker input in the product (AI index builder). An `Equation` block projects
-its `markdown` when it is a delimited display formula (`$$\n…\n$$`), and a
-`Table` block projects its GFM `markdown`, or its plain HTML table converted
-to GFM (no rowspan/colspan/nesting). Otherwise `text` is used as before. Before
-this, formulas arrived as undelimited LaTeX and tables as one flattened line,
-so no math or table policy below ever applied to real documents. The Document
-service keeps an identical copy for citation location
+its `markdown` when it is a delimited display formula (`$$\n…\n$$`, `\[…\]`, or
+`\begin{align}…\end{align}`), and a `Table` block projects its GFM `markdown`,
+or its plain HTML table converted to GFM (no rowspan/colspan/nesting). Heading
+blocks honor explicit `heading_level`/`level` (and `Title` at level 1, defaulting
+to `##`), and `page_ranges` also tracks per-block `block_id`/`bbox` when
+present (`locate_spans_in_canonical(..., include_block=True)`). Otherwise `text`
+is used as before. Before this, formulas arrived as undelimited LaTeX and tables
+as one flattened line, so no math or table policy below ever applied to real
+documents. The Document service keeps an identical copy for citation location
 (`document/app/modules/versions/service.py`, parity test
 `document/tests/test_canonical_projection_parity.py`). On the two real local100
-canonicals the two copies resolve ~8,800 probe spans identically. The mapping
-carries page, offsets and section title only: a citation resolves to its page
-and section, not to a canonical `block_id` or bounding box.
+canonicals the two copies resolve ~8,800 probe spans identically. The default
+location carries page, offsets and section title only (`include_block=True` adds
+`block_id`/`bbox` when available).
 
-## Pipeline (`idp-text-chunking-9`)
+## Pipeline (`idp-text-chunking-10`)
 
 1. `text_source.parse_text` — source blocks. One block-start predicate is used
    at every line, so a table, `$$…$$`, `\[…\]`, `\begin{align}…` or fence that
@@ -34,7 +37,9 @@ and section, not to a canonical `block_id` or bounding box.
    one-line display formulas is `math`. A display line inside prose stays prose.
    A display formula never spans a blank line, heading or fence: an unclosed
    `$$`, `\[` or `\begin{…}` is isolated up to that boundary and flagged, and
-   the rest of the document is parsed normally (nothing is added to the source).
+   an unclosed code fence (`` ``` `` or `~~~`) is likewise isolated up to the
+   next blank line or structural block start so the rest of the document is
+   parsed normally (nothing is added to the source).
 2. `hierarchy.build_hierarchy` — heading tree.
 3. `text_units.plan_units` — logical parents. A closed formula or code block is
    atomic (never cut) but stays inside the step, example or definition it
@@ -66,11 +71,15 @@ and section, not to a canonical `block_id` or bounding box.
      later exercise with that number resolves it.
 4. `chunking._parent_ranges` — budgeted children. Greedy is the default.
    `split_text` gallops from each cut (window doubling then bisection), so the
-   remainder of a long parent is never re-tokenized for every cut. Boundaries
-   are the same as v7 under a monotonic tokenizer; budgets are always checked
-   on the exact complete input. `cost` remains experimental.
+   remainder of a long parent is never re-tokenized for every cut, and guards
+   against snapping back to a paragraph break that leaves less than a third of
+   the fitting window when a sentence break fits. Boundaries are checked on the
+   exact complete input. `cost` remains experimental.
 5. `chunk_relations` / `chunk_views` — table header and shared-passage refs,
-   `search_text` and `index_body`.
+   `search_text` and `index_body` (via `index_parts`).
+6. `validator` / `cli` — validation (`validate_chunking`) and offline CLI
+   (`python -m chunking.cli` / `python -m chunking.chunking`) live in dedicated
+   modules; `token_budget.MemoCounter` is shared with retrieval loading.
 
 ## Bundle fields added in v8/v9
 
@@ -109,7 +118,7 @@ validated when built (`chunk_validation="full"` for audits).
 
 ## Compatibility
 
-Bundles before `idp-text-chunking-9` fail validation and must be rebuilt with
+Bundles before `idp-text-chunking-10` fail validation and must be rebuilt with
 `build_corpus`. The AI index builder rebuilds a READY corpus whose
 manifest has no current `chunking_version`
 (`rag.retrieval.corpus.chunking_is_current`, a manifest-only probe). Until a

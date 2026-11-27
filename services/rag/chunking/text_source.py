@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-TEXT_SOURCE_VERSION = "idp-text-source-4"
+TEXT_SOURCE_VERSION = "idp-text-source-5"
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _QUOTE = re.compile(r"^ {0,3}>")
@@ -115,13 +115,25 @@ def parse_text(text: str, *, format: str = "markdown") -> list[dict]:
         if format == "markdown":
             fence = _FENCE.match(lines[i])
             if fence:
+                close_re = re.compile(
+                    r" {0,3}" + re.escape(fence[1][0]) + "{" + str(len(fence[1])) + r",}[ \t]*\r?\n?"
+                )
                 j = i + 1
-                while j < len(lines) and not re.fullmatch(
-                        r" {0,3}" + re.escape(fence[1][0]) + "{" + str(len(fence[1])) + r",}[ \t]*\r?\n?", lines[j]):
+                while j < len(lines) and not close_re.fullmatch(lines[j]):
                     j += 1
-                closed = j < len(lines)
-                add(i, min(j + 1, len(lines)), "code", closed=closed)
-                i = min(j + 1, len(lines))
+                if j < len(lines):
+                    add(i, j + 1, "code", closed=True)
+                    i = j + 1
+                    continue
+                # Unclosed fence (OCR/IDP damage): isolate up to the next blank line
+                # or structural block start so the rest of the document parses normally.
+                j = i + 1
+                while j < len(lines):
+                    if not lines[j].strip() or block_start(j):
+                        break
+                    j += 1
+                add(i, j, "code", closed=False)
+                i = j
                 continue
             if lines[i].strip() in {"$$", r"\["}:
                 closing = "$$" if lines[i].strip() == "$$" else r"\]"

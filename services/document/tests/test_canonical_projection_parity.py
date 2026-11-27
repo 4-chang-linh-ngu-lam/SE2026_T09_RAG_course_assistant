@@ -57,6 +57,12 @@ FIXTURES = [
                markdown='<table><tr><td rowspan="2">A</td><td>B</td></tr><tr><td>1</td></tr></table>'),
         _block("x = 1", "Equation", markdown="x = 1"),
     ]}]},
+    {"pages": [{"page_number": 6, "blocks": [
+        _block("Hệ phương trình", "Title", block_id="title-6", bbox=[10, 10, 300, 40]),
+        _block("Biến đổi đại số", "SectionHeader", heading_level=3, block_id="h3-6", bbox=[10, 50, 300, 80]),
+        _block("a = b", "Equation", markdown="\\begin{align}\na &= b\\\\\nc &= d\n\\end{align}",
+               block_id="eq-6", bbox=[10, 90, 300, 140]),
+    ]}]},
 ]
 
 
@@ -68,6 +74,10 @@ def test_structured_blocks_project_their_markdown():
     assert "| Bài 1 | 5 |\n| --- | --- |\n| Bài 2 | 12 |" in text
     assert "A B 1" in text and "rowspan" not in text  # spans keep the flat text
     assert text.endswith("x = 1")  # undelimited Markdown keeps the text
+    nested_text, _ = rag.canonical_to_markdown(FIXTURES[3])
+    assert "# Hệ phương trình" in nested_text
+    assert "### Biến đổi đại số" in nested_text
+    assert "\\begin{align}\na &= b\\\\\nc &= d\n\\end{align}" in nested_text
 
 
 @pytest.mark.parametrize("artifact", FIXTURES)
@@ -80,6 +90,29 @@ def test_document_locator_matches_rag_projection(artifact):
     for start in starts:
         span = [(start, min(len(text), start + 3))]
         assert locate_spans_in_canonical(artifact, span) == rag.locate_spans_in_canonical(artifact, span)
+        assert (
+            locate_spans_in_canonical(artifact, span, include_block=True)
+            == rag.locate_spans_in_canonical(artifact, span, include_block=True)
+        )
+
+
+def test_include_block_returns_block_id_and_bbox_when_requested():
+    artifact = FIXTURES[3]
+    rag = _rag_projection()
+    text, _ = rag.canonical_to_markdown(artifact)
+    pos = text.index("a &= b")
+    span = [(pos, pos + 6)]
+    assert locate_spans_in_canonical(artifact, span) == {"page": 6, "section": "Biến đổi đại số"}
+    assert locate_spans_in_canonical(artifact, span, include_block=True) == {
+        "page": 6,
+        "section": "Biến đổi đại số",
+        "block_id": "eq-6",
+        "bbox": [10, 90, 300, 140],
+    }
+    assert (
+        locate_spans_in_canonical(artifact, span, include_block=True)
+        == rag.locate_spans_in_canonical(artifact, span, include_block=True)
+    )
 
 
 def test_held_heading_context_is_located_as_section():

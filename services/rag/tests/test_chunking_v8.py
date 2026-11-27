@@ -305,7 +305,7 @@ def test_corpus_version_probe_and_retriever_unit_expansion(tmp_path):
     del manifest["chunking_version"]  # how every pre-v8 corpus looks
     (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     assert not chunking_is_current(tmp_path)
-    assert CHUNKING_VERSION == "idp-text-chunking-9"
+    assert CHUNKING_VERSION == "idp-text-chunking-10"
 
 
 def test_canonical_formula_and_table_reach_the_chunker_structured():
