@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     ai_reranker_revision: str | None = None
     ai_reranker_variant: str | None = None
     ai_reranker_threads: int = Field(default=2, ge=1, le=16)
-    ai_reranker_max_tokens: int = Field(default=512, ge=8, le=512)
+    ai_reranker_max_tokens: int = Field(default=512, ge=8, le=8192)
     ai_quiz_external_verify: Literal["basic", "solver", "full"] = "solver"
 
     document_mode: Literal["disabled", "http", "local_dev"] = "disabled"

@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import math
 import re
 from threading import Event
 from typing import Literal
@@ -135,10 +136,14 @@ def _retrieve_records(
     cancelled: Event,
     *,
     context_hint: str = "",
+    query_vector_cache: dict | None = None,
 ) -> list[dict]:
     ranked = []
     indexed_sources: set[str] = set()
-    for grant, retriever in active_corpora(database, runtime, scope):
+    vector_cache = query_vector_cache if query_vector_cache is not None else {}
+    active = list(active_corpora(database, runtime, scope))
+    reranker = runtime.reranker() if len(active) > 1 else None
+    for grant, retriever in active:
         if cancelled.is_set():
             raise AppError(409)
         indexed_sources.add(grant.source_id)
@@ -152,7 +157,13 @@ def _retrieve_records(
             for key, child in retriever.children.items()
             if child["source_id"] == grant.source_id
         }
-        context = retriever.retrieve(request, authorize=lambda ids=allowed: ids)["context"]["items"]
+        context = retriever.retrieve(
+            request,
+            authorize=lambda ids=allowed: ids,
+            query_vector_cache=vector_cache,
+            skip_rerank=reranker is not None,
+            include_trace=False,
+        )["context"]["items"]
         ranked.append([record for record in context if record["source_id"] == grant.source_id])
     fallback_sets = []
     for grant in scope.grants:
@@ -170,9 +181,30 @@ def _retrieve_records(
     if len(ranked) > 1:
         # Per-document retriever scores are not comparable; fuse their ranks
         # with one class-wide lexical ranking while preserving indexed semantic hits.
-        return fuse_ranked_lists(
-            ranked, question, per_source=6, limit=10, indexed_sources=indexed_sources
+        candidates = fuse_ranked_lists(
+            ranked,
+            question,
+            per_source=6,
+            limit=16 if reranker is not None else 10,
+            indexed_sources=indexed_sources,
         )
+        if reranker is not None and len(candidates) > 1:
+            try:
+                scores, _ = reranker.score(
+                    question,
+                    [rec.get("search_text") or rec.get("text") or "" for rec in candidates],
+                )
+                if len(scores) == len(candidates) and all(
+                    math.isfinite(float(score)) for score in scores
+                ):
+                    ordered = sorted(
+                        range(len(candidates)),
+                        key=lambda idx: (-float(scores[idx]), idx),
+                    )
+                    return [candidates[idx] for idx in ordered[:10]]
+            except (ValueError, RuntimeError):
+                pass
+        return candidates[:10]
     return ranked[0][:12] if ranked else []
 
 
@@ -201,11 +233,18 @@ def _retrieve_multi(
     context_hint: str = "",
 ) -> list[dict]:
     batches: list[list[dict]] = []
+    vector_cache: dict = {}
     for query in queries:
         if cancelled.is_set():
             raise AppError(409)
         found = _retrieve_records(
-            database, runtime, query, scope, cancelled, context_hint=context_hint
+            database,
+            runtime,
+            query,
+            scope,
+            cancelled,
+            context_hint=context_hint,
+            query_vector_cache=vector_cache,
         )
         if found:
             batches.append(found)

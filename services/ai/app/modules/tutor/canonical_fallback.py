@@ -780,7 +780,7 @@ def fit_quotable_evidence(records: list[dict], *, question: str = "") -> list[di
         text = record.get("text", "")
         text_len = len(text)
         candidates = [record]
-        for cap in (850, 650, 450, 300):
+        for cap in (1200, 1000, 850, 650, 450, 300):
             if text_len > cap:
                 focused = _best_window_slice(text, q_terms, cap)
                 if focused is not None and focused[0] > 0:

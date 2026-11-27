@@ -283,3 +283,101 @@ def test_locate_citations_preserves_explicit_fallback_page():
             }
 
     asyncio.run(run())
+
+
+def test_multi_doc_retrieve_records_shares_query_cache_and_reranks_once_globally(
+    sqlite_db, tmp_path, monkeypatch
+):
+    import threading
+    from rag.indexing.rag_corpus import TextDocument, build_corpus
+    from app.modules.tutor.generation import _retrieve_records
+
+    class CountingEncoder(_StubEncoder):
+        def __init__(self):
+            self.query_encode_calls = 0
+
+        def encode(self, texts, **kwargs):
+            if kwargs.get("role") == "query":
+                self.query_encode_calls += 1
+            return super().encode(texts, **kwargs)
+
+    class ClassReranker:
+        identity: ClassVar = {"kind": "class_reranker"}
+
+        def __init__(self):
+            self.calls = 0
+
+        def score(self, _query, texts):
+            self.calls += 1
+            # Strongly prefer the document mentioning "quang hợp".
+            return (
+                np.asarray(
+                    [10.0 if "quang hợp" in text.lower() else 0.1 for text in texts],
+                    dtype=np.float32,
+                ),
+                {"items": len(texts)},
+            )
+
+    encoder = CountingEncoder()
+    reranker = ClassReranker()
+    doc1_id, ver1_id, gen1_id = uuid4(), uuid4(), uuid4()
+    doc2_id, ver2_id, gen2_id = uuid4(), uuid4(), uuid4()
+    root = tmp_path.resolve()
+    dir1, dir2 = root / str(gen1_id), root / str(gen2_id)
+    build_corpus(
+        [TextDocument(str(ver1_id), "# Chương 1\n\nHô hấp tế bào giải phóng năng lượng ATP.\n")],
+        dir1,
+        encoder=encoder,
+        max_tokens=64,
+    )
+    build_corpus(
+        [TextDocument(str(ver2_id), "# Chương 2\n\nQuang hợp hấp thụ năng lượng ánh sáng mặt trời.\n")],
+        dir2,
+        encoder=encoder,
+        max_tokens=64,
+    )
+
+    with sqlite_db.SessionLocal.begin() as session:
+        session.add_all(
+            [
+                IndexedDocumentVersion(
+                    document_version_id=ver1_id,
+                    corpus_generation_id=gen1_id,
+                    source_sha256="a" * 64,
+                    artifact_path=str(dir1),
+                    status=IndexStatus.READY,
+                ),
+                IndexedDocumentVersion(
+                    document_version_id=ver2_id,
+                    corpus_generation_id=gen2_id,
+                    source_sha256="b" * 64,
+                    artifact_path=str(dir2),
+                    status=IndexStatus.READY,
+                ),
+            ]
+        )
+
+    settings = _base_settings(ai_database_url=None, ai_index_root=root)
+    runtime = RagRuntime(settings)
+    monkeypatch.setattr(runtime, "encoder", lambda: encoder)
+    monkeypatch.setattr(runtime, "reranker", lambda: reranker)
+
+    snapshot = GrantSnapshot(
+        class_id=uuid4(),
+        school_id=uuid4(),
+        grants=(
+            ActiveGrant(document_id=doc1_id, document_version_id=ver1_id, source_id=str(ver1_id)),
+            ActiveGrant(document_id=doc2_id, document_version_id=ver2_id, source_id=str(ver2_id)),
+        ),
+    )
+    items = _retrieve_records(
+        sqlite_db,
+        runtime,
+        "Quang hợp là gì?",
+        snapshot,
+        threading.Event(),
+    )
+    assert items
+    assert "Quang hợp" in items[0]["text"]
+    assert encoder.query_encode_calls == 1
+    assert reranker.calls == 1
