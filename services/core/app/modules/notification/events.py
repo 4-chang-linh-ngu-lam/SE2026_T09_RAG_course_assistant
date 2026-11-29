@@ -116,7 +116,7 @@ def prepare_delivery(session: Session, event: OutboxEvent) -> tuple[list[UUID], 
     recipients = []
     for user_id in sorted(candidates):
         user = users.get(user_id)
-        if user is None or user.school_id != audience.school_id:
+        if user is None or user.status != "ACTIVE" or user.school_id != audience.school_id:
             continue
         if (
             isinstance(payload, (PostCreated, DeadlineChanged))

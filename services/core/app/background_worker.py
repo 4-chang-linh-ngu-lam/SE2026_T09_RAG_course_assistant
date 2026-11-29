@@ -6,7 +6,7 @@ import signal
 from threading import Event
 
 from app.modules.identity.delivery_worker import drain_pending_deliveries
-from app.modules.notification.worker import drain_outbox
+from app.modules.notification.delivery import drain_outbox
 
 logger = logging.getLogger(__name__)
 

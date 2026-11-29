@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     service_jwt_issued_scopes: list[str] = Field(default_factory=list)
     service_jwt_ttl_seconds: int = Field(default=300, gt=0, le=300)
     service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
+    notification_api_url: str | None = None
+    notification_timeout_seconds: float = Field(default=3, gt=0, le=30)
+    notification_backoff_max_seconds: int = Field(default=300, gt=0, le=86400)
     cookie_secure: bool = True
     cookie_httponly: Literal[True] = True
     cookie_samesite: Literal["lax"] = "lax"
@@ -80,6 +83,31 @@ class Settings(BaseSettings):
             raise ValueError("PUBLIC_WEB_URL must be an origin without path, query, or fragment")
         if parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("PUBLIC_WEB_URL must use HTTPS outside local development")
+        return f"{parsed.scheme}://{parsed.netloc}"
+
+    @field_validator("notification_api_url", mode="before")
+    @classmethod
+    def notification_api_url_is_an_origin(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if not isinstance(value, str):
+            raise ValueError("NOTIFICATION_API_URL must be an HTTP origin")  # noqa: TRY004 -- Pydantic validators use ValueError
+        parsed = urlsplit(value.strip())
+        try:
+            port = parsed.port
+        except ValueError:
+            raise ValueError("NOTIFICATION_API_URL must be an HTTP origin") from None
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or (port is not None and not 1 <= port <= 65535)
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("NOTIFICATION_API_URL must be an HTTP origin")
         return f"{parsed.scheme}://{parsed.netloc}"
 
 
