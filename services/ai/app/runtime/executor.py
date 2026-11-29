@@ -1,18 +1,50 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager, suppress
 from functools import partial
 from typing import ParamSpec, TypeVar
 
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
+
 from app.common.errors import AppError
+from app.common.logging import logger
 
 P = ParamSpec("P")
 T = TypeVar("T")
 
 
+@asynccontextmanager
+async def operation_heartbeat(
+    stale_seconds: float, refresh: Callable[[], bool]
+) -> AsyncIterator[None]:
+    async def pulse() -> None:
+        while True:
+            await asyncio.sleep(stale_seconds / 3)
+            try:
+                if not await run_in_threadpool(refresh):
+                    return
+            except SQLAlchemyError:
+                logger.warning("dependency_unready")
+
+    task = asyncio.create_task(pulse())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
 class RagExecutor:
-    def __init__(self, workers: int, admission_seconds: float):
-        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ai-rag")
+    def __init__(
+        self,
+        workers: int,
+        admission_seconds: float,
+        thread_name_prefix: str = "ai-rag",
+    ):
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=thread_name_prefix)
         self._capacity = asyncio.BoundedSemaphore(workers)
         self._admission_seconds = admission_seconds
 

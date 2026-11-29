@@ -42,6 +42,8 @@ class QuizJob(Base, UUIDPrimaryKey, CreatedAt, UpdatedAt):
     school_id: Mapped[UUID]
     class_id: Mapped[UUID]
     requested_by: Mapped[UUID]
+    transient_retries: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    run_id: Mapped[UUID | None]
     status: Mapped[JobStatus] = mapped_column(
         Enum(JobStatus, native_enum=False, create_constraint=True, name="quiz_job_status"),
         default=JobStatus.QUEUED,

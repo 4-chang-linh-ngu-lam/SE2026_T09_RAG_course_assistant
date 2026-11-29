@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncGenerator
 from functools import partial
 from typing import Annotated
@@ -176,12 +177,14 @@ async def send_message(
         if payload.retry_of_message_id is not None and len(payload.text) > max_length:
             raise AppError(422)
     token = credentials.credentials
-    klass = await api.core.get_class(conversation.class_id, user, token, api.correlation_id)
-    policy, _ = await load_tutor_config(db, klass.id, klass.school_id)
+    klass, (policy, _) = await asyncio.gather(
+        api.core.get_class(conversation.class_id, user, token, api.correlation_id),
+        load_tutor_config(db, conversation.class_id, conversation.school_id),
+    )
 
-    async def enrich(result, snapshot):
+    async def enrich(result, snapshot, canonical_records=None):
         await api.core.verify_session(token, user.id, api.correlation_id)
-        await locate_citations(api, result, snapshot)
+        await locate_citations(api, result, snapshot, canonical_records=canonical_records)
 
     events = stream_turn(
         db,
@@ -206,6 +209,7 @@ async def send_message(
         enrich=enrich,
         retry_of_message_id=payload.retry_of_message_id,
         use_history=True,
+        require_step_session=payload.operation != "ASK",
     )
     # Authorization, validation, and the DB transaction occur before the HTTP 200.
     return TurnStreamResponse(await anext(events), events)

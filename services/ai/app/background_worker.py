@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -20,6 +20,7 @@ from app.integrations.document_client import (
     LocalDevDocumentClient,
 )
 from app.integrations.learning_client import HttpLearningClient, LearningPort
+from app.modules.indexing.builder import retry_next_index
 from app.modules.quiz.models import JobStatus, QuizJob
 from app.modules.quiz.service import retry_pending_exports, run_queued_job
 from app.modules.tutor.models import Message, MessageRole, MessageStatus
@@ -37,7 +38,7 @@ def recover_stale_state(database: Database, stale_after_seconds: int = 300) -> d
                 .where(
                     Message.role == MessageRole.ASSISTANT,
                     Message.status == MessageStatus.STREAMING,
-                    Message.created_at <= cutoff,
+                    func.coalesce(Message.heartbeat_at, Message.created_at) <= cutoff,
                 )
                 .values(
                     status=MessageStatus.FAILED,
@@ -55,7 +56,7 @@ def recover_stale_state(database: Database, stale_after_seconds: int = 300) -> d
                     QuizJob.status == JobStatus.RUNNING,
                     QuizJob.updated_at <= cutoff,
                 )
-                .values(status=JobStatus.QUEUED, error_code=None, updated_at=now)
+                .values(status=JobStatus.QUEUED, run_id=None, error_code=None, updated_at=now)
                 .returning(QuizJob.id)
             ).all()
         )
@@ -84,7 +85,7 @@ async def run_worker_cycle(
             return session.scalar(
                 select(QuizJob)
                 .where(QuizJob.status == JobStatus.QUEUED)
-                .order_by(QuizJob.created_at, QuizJob.id)
+                .order_by(QuizJob.updated_at, QuizJob.id)
                 .limit(1)
             )
 
@@ -119,11 +120,12 @@ async def run_worker_cycle(
             logger.error("worker_cycle_failed")
 
     export_counts = await retry_pending_exports(
-        database, document, learning, correlation_id, limit=export_limit
+        database, core, document, learning, correlation_id, limit=export_limit
     )
     if export_counts["exports_sent"] or export_counts["exports_blocked"]:
         logger.info("quiz_export_retried")
 
+    await retry_next_index(database, runtime, document, correlation_id)
     return {
         **recovered,
         "jobs_completed": jobs_completed,
@@ -139,7 +141,9 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
     database = Database(config)
     runtime = RagRuntime(config)
     try:
-        async with httpx.AsyncClient(timeout=config.ai_dependency_timeout_seconds) as http:
+        async with httpx.AsyncClient(
+            timeout=config.ai_dependency_timeout_seconds, trust_env=False
+        ) as http:
             core = CoreClient(http, config)
             document: DocumentPort = (
                 LocalDevDocumentClient({}, {})

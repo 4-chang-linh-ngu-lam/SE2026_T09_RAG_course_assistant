@@ -41,15 +41,16 @@ class IndexPublication(IndexBuild):
 async def build_index(
     document_version_id: UUID, body: IndexBuildTrigger, api: ApiServices
 ) -> Response:
-    await build_and_publish_version(
+    outcome = await build_and_publish_version(
         api.require_db(),
         api.runtime,
         api.document,
         document_id=body.document_id,
         document_version_id=document_version_id,
         correlation_id=api.correlation_id,
+        canonical_sha256=body.canonical_sha256,
     )
-    return Response(status_code=204)
+    return Response(status_code=204, headers={"X-Index-Build-Status": outcome})
 
 
 @router.put("/index", status_code=204)
@@ -61,7 +62,7 @@ async def publish(document_version_id: UUID, body: IndexPublication, api: ApiSer
 
     def persist() -> None:
         with db.SessionLocal.begin() as session:
-            publish_generation(
+            loaded = publish_generation(
                 session,
                 artifact_root=root,
                 document_version_id=document_version_id,
@@ -70,9 +71,11 @@ async def publish(document_version_id: UUID, body: IndexPublication, api: ApiSer
                 source_id=body.source_id,
                 source_sha256=body.source_sha256,
                 encoder=api.runtime.encoder(),
+                reranker=api.runtime.reranker(),
             )
+        api.runtime.store_retriever(body.generation_id, loaded)
 
-    await api.runtime.executor.run(persist)
+    await api.runtime.background_executor.run(persist)
     return Response(status_code=204)
 
 

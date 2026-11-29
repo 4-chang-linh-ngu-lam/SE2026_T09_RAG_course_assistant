@@ -4,7 +4,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rag.generation.contracts.errors import ContractError, clean_text
 from rag.generation.contracts.evidence import evidence_items
 from rag.generation.pipeline import GenerationUnavailable, SchedulerBusy, TaskSpec
@@ -70,6 +70,13 @@ class PinnedSpan(BaseModel):
     end: int = Field(strict=True, gt=0)
     page: int | None = Field(default=None, strict=True, ge=1)
 
+    @model_validator(mode="before")
+    @classmethod
+    def accept_offset_pair(cls, value):
+        if isinstance(value, (tuple, list)) and len(value) == 2:
+            return {"start": value[0], "end": value[1]}
+        return value
+
 
 class PinnedSource(BaseModel):
     source_id: SourceID
@@ -90,6 +97,7 @@ def _generate(
     api: Services,
     scope: GrantSnapshot,
     pins: list[PinnedSource],
+    canonical_records: dict[UUID, list[dict]] | None = None,
 ) -> ExplainMistakeResponse | None:
     records = []
     indexed_sources: set[str] = set()
@@ -123,10 +131,13 @@ def _generate(
     for grant in scope.grants:
         if grant.source_id in indexed_sources:
             continue
-        canonical = api.runtime.canonical_records(grant.document_version_id)
+        canonical = (
+            canonical_records.get(grant.document_version_id, [])
+            if canonical_records is not None
+            else api.runtime.canonical_records(grant.document_version_id)
+        )
         if not canonical:
-            continue
-        pages = {r.get("page") for r in canonical if isinstance(r.get("page"), int)}
+            return None
         for pin in pins:
             if not pin.matches(grant):
                 continue
@@ -135,10 +146,8 @@ def _generate(
                     return None
                 if span.page is not None:
                     candidates = [r for r in canonical if r.get("page") == span.page]
-                elif len(pages) <= 1:
-                    candidates = list(canonical)
                 else:
-                    return None
+                    candidates = canonical
                 matched_rec = None
                 matched_excerpt = ""
                 for r in candidates:
@@ -211,12 +220,13 @@ async def explain(body: ExplainMistakeRequest, api: ApiServices) -> ExplainMista
         if not all(any(pin.matches(grant) for grant in grants) for pin in pins):
             return fallback
         scoped_snapshot = scope.model_copy(update={"grants": grants})
+        canonical_records = None
         if hasattr(api.database, "SessionLocal"):
-            await ensure_canonical_cache(
+            canonical_records = await ensure_canonical_cache(
                 api.require_db(), api.runtime, api.document, scoped_snapshot, api.correlation_id
             )
         result = await api.runtime.executor.run(
-            _generate, body, api, scoped_snapshot, pins
+            _generate, body, api, scoped_snapshot, pins, canonical_records
         )
         if result is None or result.fallback:
             return fallback
@@ -312,7 +322,8 @@ async def grade_hint(body: GradeHintRequest, request: Request) -> GradeHintRespo
     if state.runtime.settings.llama_mode == "disabled":
         raise AppError(503)
     try:
-        await state.runtime.probe_llama(state.http)
+        if state.runtime.settings.llama_mode == "local":
+            await state.runtime.probe_llama(state.http)
         return await state.runtime.executor.run(
             _run_grade_hint, body, state.runtime, state.database
         )

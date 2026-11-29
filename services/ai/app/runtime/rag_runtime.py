@@ -1,5 +1,7 @@
+import asyncio
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Lock
@@ -61,6 +63,15 @@ class RagRuntime:
         self.settings = settings
         self.scheduler = SlotScheduler(settings.effective_llm_slots)
         self.executor = RagExecutor(settings.ai_rag_workers, settings.ai_rag_admission_seconds)
+        self.background_executor = RagExecutor(
+            settings.ai_background_workers,
+            settings.ai_rag_admission_seconds,
+            thread_name_prefix="ai-bg",
+        )
+        self._retrieval_pool = ThreadPoolExecutor(
+            max_workers=max(4, settings.ai_rag_workers),
+            thread_name_prefix="ai-ret",
+        )
         self.cancellations = CancelRegistry()
         self._pipeline: GroundedTaskPipeline | None = None
         self._pipeline_lock = Lock()
@@ -70,6 +81,7 @@ class RagRuntime:
         self._reranker_lock = Lock()
         self._retrievers: OrderedDict[UUID, TextRetriever] = OrderedDict()
         self._retriever_lock = Lock()
+        self._retriever_inflight: dict[UUID, Lock] = {}
         self._query_vectors: OrderedDict[tuple[str, str], Any] = OrderedDict()
         self._query_vector_lock = Lock()
         self._canonical_records: OrderedDict[UUID, list[dict]] = OrderedDict()
@@ -77,6 +89,12 @@ class RagRuntime:
         self._quiz_facts: dict[str, list[dict]] = {}
         self._quiz_fact_versions: dict[str, UUID] = {}
         self._quiz_facts_lock = Lock()
+        self._rebuild_needed: OrderedDict[UUID, tuple[UUID | None, str]] = OrderedDict()
+        self._rebuild_lock = Lock()
+
+    @property
+    def retrieval_pool(self) -> ThreadPoolExecutor:
+        return self._retrieval_pool
 
     def has_canonical_records(self, document_version_id: UUID) -> bool:
         with self._canonical_lock:
@@ -155,6 +173,7 @@ class RagRuntime:
                             str(settings.llm_api_base),
                             settings.llm_api_key.get_secret_value(),
                             model=settings.llm_model,
+                            openrouter_provider=settings.llm_openrouter_provider,
                             context_tokens=api_context_tokens,
                             max_new_tokens=min(settings.llama_output_ceiling, 1024),
                             output_ceiling=settings.llama_output_ceiling,
@@ -210,18 +229,39 @@ class RagRuntime:
                     raise AppError(503) from None
             return self._reranker
 
-    def retriever(self, generation_id: UUID, path: Path, *, encoder) -> TextRetriever:
-        """Load published corpora; callers must prefilter retrieval with current grants."""
-        reranker = self.reranker()
+    def store_retriever(self, generation_id: UUID, loaded: TextRetriever) -> None:
         with self._retriever_lock:
-            loaded = self._retrievers.get(generation_id)
-            if loaded is None:
-                loaded, _, _ = load_retriever(path, encoder=encoder, reranker=reranker)
-                self._retrievers[generation_id] = loaded
+            self._retrievers[generation_id] = loaded
             self._retrievers.move_to_end(generation_id)
             while len(self._retrievers) > self.MAX_CACHED_RETRIEVERS:
                 self._retrievers.popitem(last=False)
-            return loaded
+
+    def retriever(self, generation_id: UUID, path: Path, *, encoder) -> TextRetriever:
+        """Load published corpora; callers must prefilter retrieval with current grants."""
+        with self._retriever_lock:
+            loaded = self._retrievers.get(generation_id)
+            if loaded is not None:
+                self._retrievers.move_to_end(generation_id)
+                return loaded
+            load_lock = self._retriever_inflight.get(generation_id)
+            if load_lock is None:
+                load_lock = Lock()
+                self._retriever_inflight[generation_id] = load_lock
+        with load_lock:
+            with self._retriever_lock:
+                loaded = self._retrievers.get(generation_id)
+                if loaded is not None:
+                    self._retrievers.move_to_end(generation_id)
+                    return loaded
+            try:
+                reranker = self.reranker()
+                loaded, _, _ = load_retriever(path, encoder=encoder, reranker=reranker)
+                self.store_retriever(generation_id, loaded)
+                return loaded
+            finally:
+                with self._retriever_lock:
+                    if self._retriever_inflight.get(generation_id) is load_lock:
+                        self._retriever_inflight.pop(generation_id, None)
 
     def has_embedding_config(self) -> bool:
         config = self.settings
@@ -269,9 +309,36 @@ class RagRuntime:
         with self._retriever_lock:
             self._retrievers.pop(generation_id, None)
 
-    def get_query_vectors(
-        self, profile: str, queries: Iterable[str]
-    ) -> dict[tuple[str, str], Any]:
+    def try_encoder(self) -> OnnxBgeM3 | None:
+        try:
+            return self.encoder()
+        except AppError as exc:
+            if exc.status_code == 503:
+                return None
+            raise
+
+    def mark_index_needs_rebuild(
+        self,
+        document_version_id: UUID,
+        document_id: UUID | None = None,
+        *,
+        reason: str = "INDEX_NEEDS_REBUILD",
+    ) -> None:
+        with self._rebuild_lock:
+            self._rebuild_needed[document_version_id] = (document_id, reason)
+            self._rebuild_needed.move_to_end(document_version_id)
+            while len(self._rebuild_needed) > self.MAX_CACHED_CANONICAL:
+                self._rebuild_needed.popitem(last=False)
+
+    def clear_index_needs_rebuild(self, document_version_id: UUID) -> None:
+        with self._rebuild_lock:
+            self._rebuild_needed.pop(document_version_id, None)
+
+    def versions_needing_rebuild(self) -> dict[UUID, tuple[UUID | None, str]]:
+        with self._rebuild_lock:
+            return dict(self._rebuild_needed)
+
+    def get_query_vectors(self, profile: str, queries: Iterable[str]) -> dict[tuple[str, str], Any]:
         out: dict[tuple[str, str], Any] = {}
         with self._query_vector_lock:
             for query in queries:
@@ -292,18 +359,33 @@ class RagRuntime:
             while len(self._query_vectors) > self.MAX_CACHED_QUERY_VECTORS:
                 self._query_vectors.popitem(last=False)
 
-    async def probe_llama(self, client: httpx.AsyncClient) -> Literal["connected", "disabled"]:
+    async def probe_llama(
+        self, client: httpx.AsyncClient
+    ) -> Literal["connected", "configured", "disabled"]:
         if self.settings.llama_mode == "disabled":
             return "disabled"
-        if self.settings.llama_mode == "openai_compatible":
-            if (
-                self.settings.llm_api_base is not None
-                and self.settings.llm_api_key is not None
-                and self.settings.llm_api_key.get_secret_value().strip()
-            ):
-                return "connected"
-            raise AppError(503)
         try:
+            if self.settings.llama_mode == "openai_compatible":
+                base, key = self.settings.llm_api_base, self.settings.llm_api_key
+                if base is None or key is None or not key.get_secret_value().strip():
+                    raise AppError(503)
+                base_url = str(base).rstrip("/").removesuffix("/chat/completions")
+                response = await client.get(
+                    f"{base_url}/models",
+                    headers={"Authorization": f"Bearer {key.get_secret_value()}"},
+                    follow_redirects=False,
+                )
+                if response.status_code in {404, 405}:
+                    return "configured"
+                if response.status_code == 200:
+                    payload = response.json()
+                    if (
+                        isinstance(payload, dict)
+                        and isinstance(payload.get("data"), list)
+                        and payload["data"]
+                    ):
+                        return "connected"
+                raise AppError(503)
             response = await client.get(f"{str(self.settings.llama_url).rstrip('/')}/health")
             if response.status_code == 200 and response.json() == {"status": "ok"}:
                 return "connected"
@@ -313,6 +395,12 @@ class RagRuntime:
 
     async def close(self) -> None:
         self.cancellations.cancel_all()
-        if self._pipeline is not None and hasattr(self._pipeline.generator, "close"):
-            self._pipeline.generator.close()
-        await self.executor.close()
+        try:
+            await asyncio.gather(
+                self.executor.close(),
+                self.background_executor.close(),
+                asyncio.to_thread(self._retrieval_pool.shutdown, wait=True, cancel_futures=True),
+            )
+        finally:
+            if self._pipeline is not None and hasattr(self._pipeline.generator, "close"):
+                self._pipeline.generator.close()

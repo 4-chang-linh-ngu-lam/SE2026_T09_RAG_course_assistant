@@ -342,7 +342,13 @@ def test_explain_mistake_canonical_out_of_bounds_fails_closed_and_multi_window_e
     long_page = f"{prefix_text} {target_quote}"
     records = parse_canonical_records(
         grant,
-        {"schema_version": "idp-canonical-1", "pages": [{"page_number": 1, "blocks": [{"type": "Text", "text": long_page}]}]},
+        {
+            "schema_version": "idp-canonical-1",
+            "pages": [
+                {"page_number": 1, "blocks": [{"type": "Text", "text": "Intro"}]},
+                {"page_number": 2, "blocks": [{"type": "Text", "text": long_page}]},
+            ],
+        },
     )
     assert len(records) >= 2
 
@@ -386,7 +392,9 @@ def test_explain_mistake_canonical_out_of_bounds_fails_closed_and_multi_window_e
             "pinned_evidence": [
                 {
                     "source_id": grant.source_id,
-                    "source_spans": [{"source_id": grant.source_id, "start": 9000, "end": 9100, "page": 1}],
+                    "source_spans": [
+                        {"source_id": grant.source_id, "start": 9000, "end": 9100, "page": 1}
+                    ],
                     "document_id": str(grant.document_id),
                     "document_version_id": str(grant.document_version_id),
                 }
@@ -401,7 +409,10 @@ def test_explain_mistake_canonical_out_of_bounds_fails_closed_and_multi_window_e
         }
 
         # 2) Valid span residing in window #2 on a multi-window page resolves exact slice
-        start = long_page.index(target_quote)
+        target_record = next(record for record in records if target_quote in record["text"])
+        start = target_record["source_spans"][0]["source_start"] + target_record["text"].index(
+            target_quote
+        )
         good_mistake = {
             **mistake,
             "pinned_evidence": [
@@ -412,7 +423,7 @@ def test_explain_mistake_canonical_out_of_bounds_fails_closed_and_multi_window_e
                             "source_id": grant.source_id,
                             "start": start,
                             "end": start + len(target_quote),
-                            "page": 1,
+                            "page": 2,
                         }
                     ],
                     "document_id": str(grant.document_id),
@@ -424,3 +435,6 @@ def test_explain_mistake_canonical_out_of_bounds_fails_closed_and_multi_window_e
         assert good_resp.status_code == 200
         assert good_resp.json()["fallback"] is False
         assert good_resp.json()["evidence"][0]["quote"] == target_quote
+        good_mistake["pinned_evidence"][0]["source_spans"] = [[start, start + len(target_quote)]]
+        no_page = client.post(EXPLAIN, json=good_mistake, headers=HEADERS)
+        assert no_page.json()["evidence"][0]["quote"] == target_quote

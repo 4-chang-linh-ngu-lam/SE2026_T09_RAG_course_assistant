@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 from uuid import UUID
 
@@ -197,10 +198,22 @@ async def history_sources(
     conversation: Conversation,
     correlation_id: str,
 ) -> frozenset[str]:
-    await require_history_owner(core, user, conversation, correlation_id)
-    scope = await core.check_access(
-        conversation.class_id, user, ClassAction.READ_DOCUMENT_SOURCE, correlation_id
+    if (
+        user.id != conversation.user_id
+        or user.school_id != conversation.school_id
+        or "STUDENT" not in user.roles
+    ):
+        raise AppError(404)
+    access, scope = await asyncio.gather(
+        core.check_access(
+            conversation.class_id, user, ClassAction.READ_OWN_HISTORY, correlation_id
+        ),
+        core.check_access(
+            conversation.class_id, user, ClassAction.READ_DOCUMENT_SOURCE, correlation_id
+        ),
     )
+    if not access.allowed:
+        raise AppError(404)
     if not scope.allowed:
         return frozenset()
     try:
@@ -289,6 +302,15 @@ def read_step_session(conversation: Conversation) -> StepSession | None:
 
 def save_step_session(conversation: Conversation, step: StepSession | None) -> None:
     conversation.step_session_json = step.to_dict() if step is not None else None
+
+
+def step_session_sources_allowed(
+    step: StepSession | None, allowed_source_ids: frozenset[str]
+) -> bool:
+    if step is None:
+        return False
+    planned_sources = step.plan.get("_ai_sources")
+    return isinstance(planned_sources, list) and set(planned_sources) <= allowed_source_ids
 
 
 def store_tutor_config(

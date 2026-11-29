@@ -1,9 +1,11 @@
+from datetime import datetime
 from enum import StrEnum
 from typing import ClassVar
 from uuid import UUID
 
 from sqlalchemy import (
     CheckConstraint,
+    DateTime,
     Enum,
     ForeignKey,
     ForeignKeyConstraint,
@@ -95,6 +97,7 @@ class Message(Base, UUIDPrimaryKey, CreatedAt):
         Index("ix_messages_conversation_created", "conversation_id", "created_at", "id"),
     )
 
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     conversation_id: Mapped[UUID] = mapped_column(
         ForeignKey("ai.conversations.id", ondelete="CASCADE")
     )

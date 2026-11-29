@@ -12,6 +12,7 @@ from app.common.errors import AppError
 from app.config import Settings
 
 SCHEMA = "ai"
+AI_SCHEMA_REVISION = "0003_ai_worker_recovery"
 MIGRATION_LOCK = 41_900_281_055
 
 
@@ -59,8 +60,10 @@ class Database:
 
     def ping(self) -> None:
         with self.engine.connect() as connection:
-            if connection.scalar(text("SELECT 1 FROM ai.alembic_version LIMIT 1")) != 1:
-                raise SQLAlchemyError("AI schema has no applied migration")
+            if connection.scalars(text("SELECT version_num FROM ai.alembic_version")).all() != [
+                AI_SCHEMA_REVISION
+            ]:
+                raise SQLAlchemyError("AI schema requires an upgrade to the current revision")
 
     def close(self) -> None:
         self.engine.dispose()

@@ -26,7 +26,7 @@ class ReadinessResponse(BaseModel):
     status: Literal["ready"] = "ready"
     db: Literal["connected"] = "connected"
     scheduler: SchedulerSnapshot
-    llama: Literal["connected", "disabled"]
+    llama: Literal["connected", "configured", "disabled"]
 
 
 @router.get("/health/live", response_model=LivenessResponse)

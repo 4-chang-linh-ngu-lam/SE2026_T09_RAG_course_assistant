@@ -23,14 +23,11 @@ def _artifact(*pages: list[dict]) -> dict:
 
 
 def _page_text(artifact: dict, page: int) -> str:
-    blocks = artifact["pages"][page - 1]["blocks"]
-    return "\n".join(
-        (b.get("text") or "").strip()
-        for b in blocks
-        if (b.get("text") or "").strip()
-        and not b.get("held")
-        and b.get("type") not in {"PageHeader", "PageFooter", "PageNumber"}
-    )
+    del page
+    from rag.indexing.canonical_text import canonical_to_markdown
+
+    text, _ = canonical_to_markdown(artifact)
+    return text
 
 
 def test_source_offsets_match_page_text_after_whitespace_and_long_blocks():
@@ -80,13 +77,22 @@ def test_ranking_matches_whole_terms_not_substrings():
 def test_shared_ranking_prefers_the_relevant_document_and_rejects_unrelated_questions():
     math = parse_canonical_records(
         _grant("math"),
-        _artifact([{"type": "Text", "text": "Định lý côsin: a² = b² + c² − 2bc cos A trong tam giác ABC."}]),
+        _artifact(
+            [
+                {
+                    "type": "Text",
+                    "text": "Định lý côsin: a² = b² + c² − 2bc cos A trong tam giác ABC.",
+                }
+            ]
+        ),
     )
     bio = parse_canonical_records(
         _grant("bio"),
         _artifact([{"type": "Text", "text": "Quần thể thỏ và linh miêu biến động theo chu kỳ."}]),
     )
-    ranked = rank_canonical_scope([bio, math], "Viết định lý côsin cho tam giác ABC", per_source=4, limit=4)
+    ranked = rank_canonical_scope(
+        [bio, math], "Viết định lý côsin cho tam giác ABC", per_source=4, limit=4
+    )
     assert [r["source_id"] for r in ranked] == ["math"]
     assert rank_canonical_scope([bio, math], "Thời tiết Hà Nội ngày mai thế nào?") == []
 
@@ -124,7 +130,9 @@ def test_requested_page_is_offered_first():
         [{"type": "Text", "text": "Bài tập cuối chương."}],
     )
     records = parse_canonical_records(_grant("s"), artifact)
-    ranked = rank_canonical_records(records, "Giải thích giúp mình trang 2 về phương trình vi phân", limit=2)
+    ranked = rank_canonical_records(
+        records, "Giải thích giúp mình trang 2 về phương trình vi phân", limit=2
+    )
     assert ranked[0]["page"] == 2
 
 
@@ -138,13 +146,24 @@ def test_one_oversized_record_does_not_drop_later_records():
         "source_spans": [],
     }
     huge["source_spans"] = [
-        {"start": 0, "end": len(huge["text"]), "source_start": 0, "source_end": len(huge["text"]), "page": 1}
+        {
+            "start": 0,
+            "end": len(huge["text"]),
+            "source_start": 0,
+            "source_end": len(huge["text"]),
+            "page": 1,
+        }
     ]
     small = parse_canonical_records(
-        grant, _artifact([], [{"type": "Text", "text": "Chu kỳ bán rã là thời gian để một nửa lượng chất phân rã."}])
+        grant,
+        _artifact(
+            [],
+            [{"type": "Text", "text": "Chu kỳ bán rã là thời gian để một nửa lượng chất phân rã."}],
+        ),
     )
     later = parse_canonical_records(
-        grant, _artifact([], [], [{"type": "Text", "text": "Carbon-14 dùng để định tuổi mẫu vật cổ."}])
+        grant,
+        _artifact([], [], [{"type": "Text", "text": "Carbon-14 dùng để định tuổi mẫu vật cổ."}]),
     )
     fitted = fit_quotable_evidence([*small, huge, *later])
     pages = [item["record"]["page"] for item in fitted]
@@ -215,7 +234,9 @@ def test_generate_turn_expands_synonym_paraphrases_when_lexical_misses(sqlite_db
         ),
         document_name="SGK Toán 10 trích 5 trang (VL test)",
     )
-    runtime = RagRuntime(Settings(core_service_key="k", document_mode="disabled", learning_mode="disabled"))
+    runtime = RagRuntime(
+        Settings(core_service_key="k", document_mode="disabled", learning_mode="disabled")
+    )
     runtime.store_canonical_records(grant.document_version_id, records)
     scope = GrantSnapshot(class_id=uuid4(), school_id=uuid4(), grants=(grant,))
 
@@ -310,7 +331,9 @@ def test_generate_turn_rescues_insufficient_evidence_via_query_expansion(sqlite_
         ),
         document_name="SGK Toán 10",
     )
-    runtime = RagRuntime(Settings(core_service_key="k", document_mode="disabled", learning_mode="disabled"))
+    runtime = RagRuntime(
+        Settings(core_service_key="k", document_mode="disabled", learning_mode="disabled")
+    )
     runtime.store_canonical_records(grant.document_version_id, records)
     scope = GrantSnapshot(class_id=uuid4(), school_id=uuid4(), grants=(grant,))
 
@@ -380,22 +403,39 @@ def test_generate_turn_rescues_insufficient_evidence_via_query_expansion(sqlite_
 
 
 def test_toc_demotion_and_neighbor_window_expansion():
-    toc = {"type": "Text", "text": "MỤC LỤC\n2.4 Phương trình vi phân đẳng cấp ............ 26\n3.3 Phương trình tuyến tính thuần nhất ...... 49"}
+    toc = {
+        "type": "Text",
+        "text": "MỤC LỤC\n2.4 Phương trình vi phân đẳng cấp ............ 26\n3.3 Phương trình tuyến tính thuần nhất ...... 49",
+    }
     doc = parse_canonical_records(
         _grant("diff"),
         _artifact(
             [toc],
             [],
-            [{"type": "Text", "text": "3.3 Phương trình tuyến tính cấp hai thuần nhất y'' + p(x)y' + q(x)y = 0."}],
-            [{"type": "Text", "text": "Bài tập áp dụng 3.3: Giải phương trình y'' - 3y' + 2y = 0."}],
+            [
+                {
+                    "type": "Text",
+                    "text": "3.3 Phương trình tuyến tính cấp hai thuần nhất y'' + p(x)y' + q(x)y = 0.",
+                }
+            ],
+            [
+                {
+                    "type": "Text",
+                    "text": "Bài tập áp dụng 3.3: Giải phương trình y'' - 3y' + 2y = 0.",
+                }
+            ],
         ),
         document_name="phương trình vi phân",
     )
     # 1) Query without TOC words ranks real content pages above page 1 TOC.
-    ranked_concept = rank_canonical_scope([doc], "giải thích phương trình vi phân đẳng cấp và tuyến tính thuần nhất", limit=2)
+    ranked_concept = rank_canonical_scope(
+        [doc], "giải thích phương trình vi phân đẳng cấp và tuyến tính thuần nhất", limit=2
+    )
     assert ranked_concept[0]["page"] == 3
     # 2) Query asking for exercises pulls in adjacent neighbor page 4.
-    ranked_ex = rank_canonical_scope([doc], "1 số bài tập về phương trình tuyến tính thuần nhất", limit=3)
+    ranked_ex = rank_canonical_scope(
+        [doc], "1 số bài tập về phương trình tuyến tính thuần nhất", limit=3
+    )
     pages = [r["page"] for r in ranked_ex]
     assert 3 in pages and 4 in pages
 
@@ -430,7 +470,9 @@ def test_generate_turn_rescues_partially_answered_with_missing_parts(sqlite_db, 
         ),
         document_name="phương trình vi phân",
     )
-    runtime = RagRuntime(Settings(core_service_key="k", document_mode="disabled", learning_mode="disabled"))
+    runtime = RagRuntime(
+        Settings(core_service_key="k", document_mode="disabled", learning_mode="disabled")
+    )
     runtime.store_canonical_records(grant.document_version_id, records)
     scope = GrantSnapshot(class_id=uuid4(), school_id=uuid4(), grants=(grant,))
 
@@ -527,13 +569,48 @@ def test_spaced_dot_toc_demotion_and_neighbor_cap_with_full_per_source():
         _grant("diff"),
         _artifact(
             [spaced_toc],
-            [{"type": "Text", "text": "Bài tập phương trình tuyến tính thuần nhất dạng tổng quát."}],
-            [{"type": "Text", "text": "Ví dụ 3.3.1: Giải y'' - 5y' + 6y = 0 cho nghiệm C1 e^{2x} + C2 e^{3x}."}],
-            [{"type": "Text", "text": "Phương trình tuyến tính thuần nhất với hệ số liên tục trên khoảng xác định."}],
-            [{"type": "Text", "text": "Phương trình tuyến tính thuần nhất trong vật lý dao động điều hòa cổ điển."}],
-            [{"type": "Text", "text": "Phương trình tuyến tính thuần nhất và không gian nghiệm hai chiều tuyến tính."}],
-            [{"type": "Text", "text": "Phương trình tuyến tính thuần nhất bậc hai có hai nghiệm độc lập tuyến tính."}],
-            [{"type": "Text", "text": "Phương trình tuyến tính thuần nhất với định thức Wronski khác không trên miền."}],
+            [
+                {
+                    "type": "Text",
+                    "text": "Bài tập phương trình tuyến tính thuần nhất dạng tổng quát.",
+                }
+            ],
+            [
+                {
+                    "type": "Text",
+                    "text": "Ví dụ 3.3.1: Giải y'' - 5y' + 6y = 0 cho nghiệm C1 e^{2x} + C2 e^{3x}.",
+                }
+            ],
+            [
+                {
+                    "type": "Text",
+                    "text": "Phương trình tuyến tính thuần nhất với hệ số liên tục trên khoảng xác định.",
+                }
+            ],
+            [
+                {
+                    "type": "Text",
+                    "text": "Phương trình tuyến tính thuần nhất trong vật lý dao động điều hòa cổ điển.",
+                }
+            ],
+            [
+                {
+                    "type": "Text",
+                    "text": "Phương trình tuyến tính thuần nhất và không gian nghiệm hai chiều tuyến tính.",
+                }
+            ],
+            [
+                {
+                    "type": "Text",
+                    "text": "Phương trình tuyến tính thuần nhất bậc hai có hai nghiệm độc lập tuyến tính.",
+                }
+            ],
+            [
+                {
+                    "type": "Text",
+                    "text": "Phương trình tuyến tính thuần nhất với định thức Wronski khác không trên miền.",
+                }
+            ],
         ),
         document_name="phương trình vi phân",
     )
@@ -560,7 +637,12 @@ def test_headings_and_chapter_intro_demoted_below_teaching_content():
             [{"type": "Text", "text": "Chương 1. Phương trình vi phân cấp cao"}],
             [],
             [],
-            [{"type": "Text", "text": "Chương 1 giới thiệu tổng quan về phương trình vi phân cấp cao."}],
+            [
+                {
+                    "type": "Text",
+                    "text": "Chương 1 giới thiệu tổng quan về phương trình vi phân cấp cao.",
+                }
+            ],
             *([[] for _ in range(14)]),
             [
                 {
@@ -585,7 +667,9 @@ def test_headings_and_chapter_intro_demoted_below_teaching_content():
         ),
         document_name="Phương trình vi phân",
     )
-    ranked = rank_canonical_scope(doc_sets := [doc], "giúp t học về Phương trình vi phân cấp cao", limit=4)
+    ranked = rank_canonical_scope(
+        doc_sets := [doc], "giúp t học về Phương trình vi phân cấp cao", limit=4
+    )
     assert len(doc_sets[0]) == 4
     pages = [r["page"] for r in ranked]
     assert set(pages[:2]) == {21, 90}
@@ -620,9 +704,7 @@ def test_fuse_ranked_lists_preserves_indexed_dense_hits_on_low_lexical_overlap()
 
 def test_fit_quotable_evidence_prefers_query_centered_slice_on_long_chunk():
     long_prefix = " ".join(f"Phần mở đầu không liên quan số {i}." for i in range(95))
-    target_tail = (
-        " Quy tắc xác định cấp phương trình vi phân dựa vào bậc đạo hàm cao nhất."
-    )
+    target_tail = " Quy tắc xác định cấp phương trình vi phân dựa vào bậc đạo hàm cao nhất."
     long_record = parse_canonical_records(
         _grant("ode"),
         _artifact([{"type": "Text", "text": long_prefix + target_tail}]),
@@ -636,7 +718,13 @@ def test_fit_quotable_evidence_prefers_query_centered_slice_on_long_chunk():
             "section_path": ["ode", "Trang 90"],
             "text": text,
             "source_spans": [
-                {"start": 0, "end": len(text), "source_start": 0, "source_end": len(text), "page": 90}
+                {
+                    "start": 0,
+                    "end": len(text),
+                    "source_start": 0,
+                    "source_end": len(text),
+                    "page": 90,
+                }
             ],
         }
     ]
@@ -664,3 +752,176 @@ def test_fit_quotable_evidence_incremental_matches_full_schema_validation():
     assert len(fitted) == len(records)
     enums = source_quote_enums(fitted)
     assert set(enums) == {item["id"] for item in fitted}
+
+
+def test_record_term_stats_cache_hit_matches_uncached_ranking():
+    from app.modules.tutor.canonical_fallback import _record_term_stats
+
+    doc_math = parse_canonical_records(
+        _grant("math"),
+        _artifact(
+            [
+                {
+                    "type": "Text",
+                    "text": "Phương trình vi phân tuyến tính cấp hai có dạng y'' + p(x)y' + q(x)y = 0.",
+                }
+            ],
+            [{"type": "Text", "text": "Nghiệm tổng quát phụ thuộc vào hai hằng số C1 và C2."}],
+        ),
+    )
+    doc_bio = parse_canonical_records(
+        _grant("bio"),
+        _artifact(
+            [
+                {
+                    "type": "Text",
+                    "text": "Quá trình quang hợp diễn ra trong lục lạp của tế bào thực vật.",
+                }
+            ]
+        ),
+    )
+    _record_term_stats.cache_clear()
+    first = rank_canonical_scope(
+        [doc_math, doc_bio], "phương trình vi phân tuyến tính cấp hai", limit=3
+    )
+    misses_after_first = _record_term_stats.cache_info().misses
+    assert misses_after_first >= 3
+
+    second = rank_canonical_scope(
+        [doc_math, doc_bio], "phương trình vi phân tuyến tính cấp hai", limit=3
+    )
+    info = _record_term_stats.cache_info()
+    assert info.hits >= 3
+    assert info.misses == misses_after_first
+    assert [r["text"] for r in second] == [r["text"] for r in first]
+
+
+def test_fallback_citations_match_document_locate_across_pages():
+    from rag.generation.contracts.citations import quote_enums, resolve
+    from rag.generation.contracts.evidence import evidence_items
+    from rag.indexing.canonical_text import canonical_to_markdown, locate_spans_in_canonical
+
+    target = "Hiện tượng khúc xạ ánh sáng xảy ra tại mặt phân cách."
+    artifact = _artifact(
+        [
+            {"type": "SectionHeader", "text": "Cơ học"},
+            {
+                "type": "Text",
+                "text": "Chuyển động cơ học là sự thay đổi vị trí của vật theo thời gian.",
+            },
+        ],
+        [
+            {"type": "SectionHeader", "text": "Quang học"},
+            {"type": "Text", "text": target},
+        ],
+    )
+    records = parse_canonical_records(_grant("phy"), artifact, document_name="Vật lí 11")
+    full_text, _ = canonical_to_markdown(artifact)
+    p2_rec = next(r for r in records if r["page"] == 2)
+    span0 = p2_rec["source_spans"][0]
+    assert full_text[span0["source_start"] : span0["source_end"]] == p2_rec["text"]
+
+    ev = evidence_items([p2_rec])
+    enums = quote_enums(ev)
+    quote = next(q for q in enums["S1"] if target in q)
+    resolved = resolve([{"id": "S1", "quote": quote}], ev, enums)
+    spans = [(s["start"], s["end"]) for s in resolved[0]["source_spans"]]
+    assert locate_spans_in_canonical(artifact, spans) == {
+        "page": 2,
+        "section": "Quang học",
+    }
+
+
+def test_ensure_canonical_cache_retains_all_65_grants_past_lru_eviction(sqlite_db, monkeypatch):
+    import asyncio
+    from threading import Event
+    from types import SimpleNamespace
+
+    from rag.generation.pipeline import TaskResult
+    from rag.generation.policy.config import TutorConfig
+
+    from app.config import Settings
+    from app.integrations.document_client import GrantSnapshot
+    from app.modules.tutor import generation
+    from app.modules.tutor.canonical_fallback import ensure_canonical_cache
+    from app.modules.tutor.models import TutorMode
+    from app.runtime.rag_runtime import RagRuntime
+
+    runtime = RagRuntime(
+        Settings(core_service_key="k", document_mode="disabled", learning_mode="disabled")
+    )
+    grants = tuple(_grant(f"src-{i:02d}") for i in range(RagRuntime.MAX_CACHED_CANONICAL + 1))
+    assert len(grants) == 65
+    snapshot = GrantSnapshot(class_id=uuid4(), school_id=uuid4(), grants=grants)
+    unique_answer = "Định luật bảo toàn động lượng hệ cô lập luôn được bảo toàn."
+
+    class _Port:
+        async def canonical_artifact(self, grant: ActiveGrant, _corr: str) -> dict:
+            text = (
+                unique_answer
+                if grant.source_id == "src-00"
+                else f"Tài liệu phụ trợ số {grant.source_id} về nội dung hoàn toàn khác biệt."
+            )
+            return _artifact([{"type": "Text", "text": text}])
+
+        def document_name(self, version_id):
+            return f"Doc {version_id}"
+
+    async def load():
+        try:
+            return await ensure_canonical_cache(sqlite_db, runtime, _Port(), snapshot, "corr-65")
+        finally:
+            await runtime.close()
+
+    turn_records = asyncio.run(load())
+    assert len(turn_records) == 65
+    # Grant #0 was evicted from runtime's 64-entry LRU cache, yet remains in turn_records!
+    assert not runtime.has_canonical_records(grants[0].document_version_id)
+    assert grants[0].document_version_id in turn_records
+
+    def fake_run(spec, _task_input, evidence, **_kwargs):
+        assert spec.name == "qa.quick"
+        match = next(item for item in evidence if unique_answer in item["text"])
+        return TaskResult(
+            spec.name,
+            spec.version,
+            ok=True,
+            value={
+                "status": "answered",
+                "claims": [
+                    {
+                        "text": unique_answer,
+                        "basis": "source",
+                        "evidence": [
+                            {
+                                "id": match["id"],
+                                "source_id": match["record"]["source_id"],
+                                "quote": unique_answer,
+                                "source_spans": [
+                                    {"start": 0, "end": len(unique_answer), "page": 1}
+                                ],
+                            }
+                        ],
+                    }
+                ],
+                "missing_parts": [],
+            },
+        )
+
+    monkeypatch.setattr(runtime, "pipeline", lambda: SimpleNamespace(run=fake_run))
+    monkeypatch.setattr(generation, "active_corpora", lambda *_args: iter(()))
+    turn = generation.generate_turn(
+        "Định luật bảo toàn động lượng hệ cô lập phát biểu thế nào?",
+        TutorMode.QUICK_QA,
+        None,
+        snapshot,
+        Event(),
+        runtime=runtime,
+        database=sqlite_db,
+        config=TutorConfig(),
+        grade=10,
+        operation="ASK",
+        canonical_records=turn_records,
+    )
+    assert turn.rendered["status"] == "answered"
+    assert unique_answer in turn.rendered["claims"][0]["text"]

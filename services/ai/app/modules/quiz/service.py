@@ -1,7 +1,8 @@
 import asyncio
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from rag.citations.source_quotes import SourceBoundSchemaError, source_quote_enums
 from rag.generation.contracts.errors import ContractError, GenerationUnavailable
@@ -39,6 +40,7 @@ from app.integrations.learning_client import LearningPort, QuizExportReceipt
 from app.modules.indexing.corpora import active_corpora
 from app.modules.quiz.models import DraftStatus, JobStatus, QuizItemDraft, QuizJob
 from app.modules.tutor.canonical_fallback import ensure_canonical_cache
+from app.runtime.executor import operation_heartbeat
 from app.runtime.provenance import save_provenance
 from app.runtime.rag_runtime import RagRuntime
 
@@ -172,6 +174,7 @@ def load_quiz_units(
     runtime: RagRuntime,
     scope: GrantSnapshot,
     spec: QuizSpec,
+    canonical_records: dict[UUID, list[dict]] | None = None,
 ) -> list[KnowledgeUnit]:
     scoped = _scoped_grants(scope, spec)
     count_tokens = _token_counter(runtime)
@@ -199,7 +202,11 @@ def load_quiz_units(
     for grant in scoped.grants:
         if grant.source_id in indexed_sources:
             continue
-        cached = runtime.canonical_records(grant.document_version_id)
+        cached = (
+            canonical_records.get(grant.document_version_id, [])
+            if canonical_records is not None
+            else runtime.canonical_records(grant.document_version_id)
+        )
         if cached:
             units.extend(_canonical_quiz_units(grant, cached, count_tokens))
     usable = [unit for unit in units if not unit.exercise and in_scope(unit, spec.scope)]
@@ -242,10 +249,12 @@ async def propose_quiz(
         raise AppError(422)
     scope = await _teacher_grants(core, document, user, class_id, correlation_id)
     scoped_grants = _scoped_grants(scope, spec)
-    await ensure_canonical_cache(database, runtime, document, scoped_grants, correlation_id)
+    canonical_records = await ensure_canonical_cache(
+        database, runtime, document, scoped_grants, correlation_id
+    )
 
     def generate_proposal():
-        scoped = load_quiz_units(database, runtime, scope, spec)
+        scoped = load_quiz_units(database, runtime, scope, spec, canonical_records)
         selected = _select_proposal_units(scoped, total)
         pipeline = runtime.pipeline()
         fact_cache = runtime.snapshot_quiz_facts({fact_cache_key(u) for u in selected})
@@ -254,10 +263,56 @@ async def propose_quiz(
         units_with_facts = 0
         target_facts = max(total * 3, 6)
         min_units = min(len(selected), max(4, min(total, len(selected))))
-        version_by_key = {
-            fact_cache_key(unit): UUID(unit.document_version_id) for unit in selected
-        }
-        for unit in selected:
+        version_by_key = {fact_cache_key(unit): UUID(unit.document_version_id) for unit in selected}
+        slots = getattr(getattr(pipeline, "scheduler", None), "_slots", 1)
+        workers = min(slots, 8) if type(slots) is int and slots >= 1 else 1
+        idx = 0
+        if workers > 1 and min_units > 1:
+            initial_batch = selected[:min_units]
+            uncached = [unit for unit in initial_batch if fact_cache_key(unit) not in fact_cache]
+            extracted_by_id: dict[str, dict] = {}
+            if len(uncached) > 1:
+                with ThreadPoolExecutor(
+                    max_workers=min(workers, len(uncached)),
+                    thread_name_prefix="ai-prop",
+                ) as pool:
+                    futures = {
+                        unit.id: pool.submit(
+                            extract_facts,
+                            pipeline,
+                            unit,
+                            grade=spec.grade,
+                            subject=spec.subject,
+                            cache=None,
+                            priority=P1_TEACHER,
+                        )
+                        for unit in uncached
+                    }
+                    for unit_id, fut in futures.items():
+                        extracted_by_id[unit_id] = fut.result()
+            for unit in initial_batch:
+                key = fact_cache_key(unit)
+                if unit.id in extracted_by_id:
+                    extracted = extracted_by_id[unit.id]
+                    if extracted.get("error_code") is None:
+                        fact_cache[key] = list(extracted["facts"])
+                else:
+                    extracted = extract_facts(
+                        pipeline,
+                        unit,
+                        grade=spec.grade,
+                        subject=spec.subject,
+                        cache=fact_cache,
+                        priority=P1_TEACHER,
+                    )
+                results[unit.id] = extracted
+                if extracted["facts"]:
+                    total_facts += len(extracted["facts"])
+                    units_with_facts += 1
+            idx = min_units
+        for unit in selected[idx:]:
+            if total_facts >= target_facts and units_with_facts >= min_units:
+                break
             extracted = extract_facts(
                 pipeline,
                 unit,
@@ -270,8 +325,6 @@ async def propose_quiz(
             if extracted["facts"]:
                 total_facts += len(extracted["facts"])
                 units_with_facts += 1
-            if total_facts >= target_facts and units_with_facts >= min_units:
-                break
         runtime.update_quiz_facts(fact_cache, version_by_key=version_by_key)
         with database.SessionLocal.begin() as session:
             for result in results.values():
@@ -376,12 +429,14 @@ async def run_queued_job(
         QuizJob.requested_by == user.id,
     )
 
+    run_id = uuid4()
+
     def claim():
         with database.SessionLocal.begin() as session:
             claimed = session.scalar(
                 update(QuizJob)
                 .where(*key, QuizJob.status == JobStatus.QUEUED)
-                .values(status=JobStatus.RUNNING, updated_at=datetime.now(UTC))
+                .values(status=JobStatus.RUNNING, run_id=run_id, updated_at=datetime.now(UTC))
                 .returning(QuizJob)
             )
             if claimed is None:
@@ -433,11 +488,34 @@ async def run_queued_job(
     if job is None:
         raise AppError(409)
 
+    def refresh() -> bool:
+        with database.SessionLocal.begin() as session:
+            return (
+                session.scalar(
+                    update(QuizJob)
+                    .where(*key, QuizJob.status == JobStatus.RUNNING, QuizJob.run_id == run_id)
+                    .values(updated_at=datetime.now(UTC))
+                    .returning(QuizJob.id)
+                )
+                is not None
+            )
+
     def progress(event: dict) -> None:
         with database.SessionLocal.begin() as session:
-            values = {"fact_cache": job.fact_cache, "updated_at": datetime.now(UTC)}
-            if event["kind"] == "item_done":
+            values: dict = {"updated_at": datetime.now(UTC)}
+            if event["kind"] == "facts_ready":
+                values["fact_cache"] = job.fact_cache
+            elif event["kind"] == "item_done":
                 values["completed_items"] = event["done"]
+            owned = session.scalar(
+                update(QuizJob)
+                .where(*key, QuizJob.status == JobStatus.RUNNING, QuizJob.run_id == run_id)
+                .values(**values)
+                .returning(QuizJob.id)
+            )
+            if owned is None:
+                raise AppError(409)
+            if event["kind"] == "item_done":
                 draft = event.get("draft")
                 if isinstance(draft, dict) and draft.get("slot_id"):
                     existing_id = session.scalar(
@@ -448,12 +526,9 @@ async def run_queued_job(
                     )
                     if existing_id is None:
                         _insert_draft_row(session, job_id, draft)
-            session.execute(
-                update(QuizJob).where(*key, QuizJob.status == JobStatus.RUNNING).values(**values)
-            )
 
     def generate(scope: GrantSnapshot, spec: QuizSpec) -> tuple[list[KnowledgeUnit], dict]:
-        scoped = load_quiz_units(database, runtime, scope, spec)
+        scoped = load_quiz_units(database, runtime, scope, spec, canonical_records)
         matrix_units = [
             unit
             for unit in scoped
@@ -480,9 +555,7 @@ async def run_queued_job(
         )
         runtime.update_quiz_facts(
             job.fact_cache,
-            version_by_key={
-                fact_cache_key(u): UUID(u.document_version_id) for u in matrix_units
-            },
+            version_by_key={fact_cache_key(u): UUID(u.document_version_id) for u in matrix_units},
         )
         return scoped, result
 
@@ -491,15 +564,19 @@ async def run_queued_job(
         *,
         error_code: str = "QUIZ_JOB_FAILED",
         requeue: bool = False,
+        transient: bool = False,
         clear_unreviewed_drafts: bool = False,
     ) -> None:
         with database.SessionLocal.begin() as session:
             row = session.scalar(select(QuizJob).where(*key).with_for_update())
-            if row is None or row.status != JobStatus.RUNNING:
+            if row is None or row.status != JobStatus.RUNNING or row.run_id != run_id:
                 if result is None:
                     return
                 raise AppError(409)
-            if requeue:
+            row.run_id = None
+            if requeue or (transient and row.transient_retries == 0):
+                if transient:
+                    row.transient_retries += 1
                 row.status = JobStatus.QUEUED
                 row.error_code = None
                 row.updated_at = datetime.now(UTC)
@@ -550,12 +627,15 @@ async def run_queued_job(
             row.fact_cache = job.fact_cache
 
     try:
-        scope = await _teacher_grants(core, document, user, class_id, correlation_id)
-        spec = parse_quiz_spec(job.spec_json)
-        scoped_grants = _scoped_grants(scope, spec)
-        await ensure_canonical_cache(database, runtime, document, scoped_grants, correlation_id)
-        scoped, result = await runtime.executor.run(generate, scope, spec)
-        current = await _teacher_grants(core, document, user, class_id, correlation_id)
+        async with operation_heartbeat(runtime.settings.ai_stale_operation_seconds, refresh):
+            scope = await _teacher_grants(core, document, user, class_id, correlation_id)
+            spec = parse_quiz_spec(job.spec_json)
+            scoped_grants = _scoped_grants(scope, spec)
+            canonical_records = await ensure_canonical_cache(
+                database, runtime, document, scoped_grants, correlation_id
+            )
+            scoped, result = await runtime.background_executor.run(generate, scope, spec)
+            current = await _teacher_grants(core, document, user, class_id, correlation_id)
         try:
             _verify_grants_still_current(scoped, current)
         except AppError:
@@ -573,8 +653,16 @@ async def run_queued_job(
         await run_in_threadpool(finish, None, requeue=True)
         raise
     except (GenerationUnavailable, SchedulerBusy):
-        await run_in_threadpool(finish, None)
+        await run_in_threadpool(finish, None, transient=True)
         raise AppError(503) from None
+    except AppError as exc:
+        await run_in_threadpool(
+            finish,
+            None,
+            transient=exc.status_code == 503,
+            clear_unreviewed_drafts=exc.status_code in {403, 404},
+        )
+        raise
     except Exception:
         await run_in_threadpool(finish, None)
         raise
@@ -804,7 +892,7 @@ async def export_draft(
             }:
                 raise AppError(409)
             _verify_item_sources(draft.item_json, scope)
-            payload = _export_payload_for_draft(draft, draft.quiz_job_id)
+            payload = _export_payload_for_draft(draft, scope)
             draft.status = DraftStatus.EXPORT_PENDING
             return payload
 
@@ -918,10 +1006,12 @@ async def regenerate_draft(
     )
 
     scoped_grants = _scoped_grants(scope, spec)
-    await ensure_canonical_cache(database, runtime, document, scoped_grants, correlation_id)
+    canonical_records = await ensure_canonical_cache(
+        database, runtime, document, scoped_grants, correlation_id
+    )
 
     def run_regenerate():
-        scoped = load_quiz_units(database, runtime, scope, spec)
+        scoped = load_quiz_units(database, runtime, scope, spec, canonical_records)
         unit = next((u for u in scoped if u.id == meta.get("ku_id")), None)
         if unit is None:
             slot_match = re.fullmatch(r"r(\d+)-\d+", target["slot_id"])
@@ -1004,6 +1094,11 @@ async def regenerate_draft(
                 "fact_ids": list(fresh.get("fact_ids") or []),
                 "regenerations": int(fresh.get("regenerations") or 0),
                 "flags": list(fresh.get("flags") or []),
+                **(
+                    {"provenance": fresh["provenance"]}
+                    if isinstance(fresh.get("provenance"), dict)
+                    else {}
+                ),
             }
             if job is not None:
                 job.fact_cache = fact_cache
@@ -1012,7 +1107,7 @@ async def regenerate_draft(
     return await run_in_threadpool(persist)
 
 
-def _export_payload_for_draft(draft: QuizItemDraft, job_id: UUID) -> dict:
+def _export_payload_for_draft(draft: QuizItemDraft, scope: GrantSnapshot) -> dict:
     approved_status = review.EDITED_ACCEPTED if draft.original_item_json else review.ACCEPTED
     meta = draft.slot_meta_json if isinstance(draft.slot_meta_json, dict) else {}
     provenance = meta.get("provenance") if isinstance(meta.get("provenance"), dict) else {}
@@ -1025,9 +1120,19 @@ def _export_payload_for_draft(draft: QuizItemDraft, job_id: UUID) -> dict:
             "seed": draft.seed,
             "provenance": provenance,
         },
-        job={"id": str(job_id)},
+        job={"id": str(draft.quiz_job_id)},
         approved_by=str(draft.reviewer_id),
     )
+    # Learning also accepts imports when its Document adapter is offline. Preserve
+    # the private scope so student projections can still hide the reference.
+    private = {g.source_id: g for g in scope.grants if g.access_scope == "TEACHER_LIBRARY"}
+    for source in payload["sources"]:
+        if grant := private.get(source["source_id"]):
+            source.update(
+                document_id=str(grant.document_id),
+                document_version_id=str(grant.document_version_id),
+                access_scope=grant.access_scope,
+            )
     if "statements" in payload["item"]:
         payload["item"]["statements"] = [
             {key: value for key, value in statement.items() if key != "evidence"}
@@ -1049,7 +1154,7 @@ def _prepare_export_or_block(
             draft.status = DraftStatus.BLOCKED
             draft.review_reason = "source_access_revoked"
             return "blocked", None
-        return "ready", _export_payload_for_draft(draft, draft.quiz_job_id)
+        return "ready", _export_payload_for_draft(draft, scope)
 
 
 def _mark_draft_blocked(
@@ -1078,6 +1183,7 @@ def _mark_draft_exported(
 
 async def retry_pending_exports(
     database: Database,
+    core: CoreClient,
     document: DocumentPort,
     learning: LearningPort,
     correlation_id: str,
@@ -1085,37 +1191,47 @@ async def retry_pending_exports(
     limit: int = 20,
 ) -> dict[str, int]:
     def list_pending() -> list[tuple[UUID, UUID, UUID, UUID]]:
-        with database.SessionLocal() as session:
+        with database.SessionLocal.begin() as session:
             rows = session.execute(
                 select(
                     QuizItemDraft.id,
                     QuizJob.class_id,
                     QuizJob.school_id,
                     QuizItemDraft.reviewer_id,
-                    QuizJob.requested_by,
                 )
                 .join(QuizJob, QuizJob.id == QuizItemDraft.quiz_job_id)
                 .where(QuizItemDraft.status == DraftStatus.EXPORT_PENDING)
                 .order_by(QuizItemDraft.updated_at, QuizItemDraft.id)
                 .limit(limit)
+                .with_for_update(of=QuizItemDraft, skip_locked=True)
             ).all()
-            return [(row[0], row[1], row[2], row[3] or row[4]) for row in rows]
+            if rows:
+                # Move this batch behind untouched drafts, including when a dependency stays down.
+                session.execute(
+                    update(QuizItemDraft)
+                    .where(QuizItemDraft.id.in_([row.id for row in rows]))
+                    .values(updated_at=datetime.now(UTC))
+                )
+            return [tuple(row) for row in rows]
 
     pending = await run_in_threadpool(list_pending)
-    grants_cache: dict[tuple[UUID, UUID, UUID], GrantSnapshot] = {}
     sent = blocked = failed = 0
 
     for draft_id, class_id, school_id, owner_id in pending:
+        teacher = CurrentUser(
+            id=owner_id, school_id=school_id, roles=("LECTURER",), status="ACTIVE"
+        )
         try:
-            cache_key = (school_id, class_id, owner_id)
-            scope = grants_cache.get(cache_key)
-            if scope is None:
-                scope = await document.active_grants(
-                    class_id, school_id, correlation_id, owner_user_id=owner_id
-                )
-                grants_cache[cache_key] = scope
-        except AppError:
-            failed += 1
+            scope = await _teacher_grants(core, document, teacher, class_id, correlation_id)
+        except AppError as exc:
+            if exc.status_code in (403, 404):
+                empty_scope = GrantSnapshot(class_id=class_id, school_id=school_id, grants=())
+                if await run_in_threadpool(
+                    _mark_draft_blocked, database, empty_scope, draft_id, "teacher_access_revoked"
+                ):
+                    blocked += 1
+            else:
+                failed += 1
             continue
 
         state, payload = await run_in_threadpool(

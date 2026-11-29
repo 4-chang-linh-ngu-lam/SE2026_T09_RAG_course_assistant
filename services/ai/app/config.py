@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     llm_api_base: AnyHttpUrl | None = None
     llm_api_key: SecretStr | None = None
     llm_model: str = Field(default="deepseek-chat", min_length=1, max_length=128)
+    llm_openrouter_provider: str | None = Field(
+        default=None, max_length=128, pattern=r"^[a-z0-9-]+(?:/[a-z0-9-]+)*$"
+    )
     llm_context_tokens: int | None = Field(default=None, ge=833, le=131072)
     llama_model_path: Path | None = None
     llama_server_path: Path | None = None
@@ -69,9 +72,15 @@ class Settings(BaseSettings):
     llama_timeout_seconds: float = Field(default=180, gt=0, le=600)
 
     ai_rag_workers: int = Field(default=4, ge=2, le=32)
+    ai_background_workers: int = Field(default=2, ge=1, le=16)
+    ai_inline_quiz_execution: bool = True
     ai_rag_admission_seconds: float = Field(default=3, gt=0, le=30)
     ai_llm_slots: int | None = Field(default=None, ge=1, le=32)
-    ai_qa_judge_enabled: bool = False
+    ai_qa_judge_enabled: bool = True
+    ai_sentence_id_citations: bool = True
+    ai_step_v2_enabled: bool = True
+    ai_soft_landing_enabled: bool = True
+    ai_turn_deadline_seconds: float = Field(default=25.0, gt=3, le=120)
     ai_worker_poll_seconds: float = Field(default=2.0, gt=0, le=60)
     ai_stale_operation_seconds: int = Field(default=300, ge=30, le=3600)
 

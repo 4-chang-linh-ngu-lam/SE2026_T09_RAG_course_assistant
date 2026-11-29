@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import math
 import re
 import unicodedata
 from collections import Counter
+from functools import lru_cache
 from uuid import UUID
 
 from rag.citations.source_quotes import (
@@ -17,18 +19,20 @@ from rag.citations.source_quotes import (
     source_quote_enums,
 )
 from rag.generation.contracts.evidence import evidence_items, slice_record
-from rag.retrieval.corpus import chunking_is_current
+from rag.indexing.canonical_text import canonical_to_markdown
 from rag.search.retrieval_lexical import accent_fold
 from rag.search.retrieval_plan import terms
-from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 
 from app.common.db import Database
 from app.integrations.document_client import ActiveGrant, GrantSnapshot
-from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
+from app.modules.indexing.corpora import active_corpora
 from app.runtime.rag_runtime import RagRuntime
 
 _PAGE_QUERY_RE = re.compile(r"(?<!\w)(?:trang|page|tr\.)\s*(\d+)(?!\w)", re.IGNORECASE)
-_VERSION_RE = re.compile(r"(?<!\w)(?:phiên\s+bản|phien\s+ban|version|ver\.?)\s*\d+(?!\w)", re.IGNORECASE)
+_VERSION_RE = re.compile(
+    r"(?<!\w)(?:phiên\s+bản|phien\s+ban|version|ver\.?)\s*\d+(?!\w)", re.IGNORECASE
+)
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 _TOC_DOTS_RE = re.compile(r"(?:\.\s*){5,}|(?:\.\s*){4,}\s*\d{1,4}\b")
 _TOC_LINE_RE = re.compile(
@@ -47,14 +51,9 @@ _NEIGHBOR_INTENT_RE = re.compile(
 # terms ("e-kt" -> "e", "kt") let "N0" and "kt" match. Sources are unchanged.
 _SCRIPT_GROUP_END = re.compile(r"\}(?=[^\W\d_])")
 _COMPOUND_JOINER = re.compile(r"[/·^−+\-]")
-# Running headers/footers and image-only blocks are never evidence text
-# (same set as the IDP audit's NON_TEXT_TYPES).
-_SKIPPED_BLOCK_TYPES = {
-    "PageHeader", "PageFooter", "PageNumber", "Picture", "PictureGroup", "Diagram", "Chart",
-}
 _WINDOW_CHARS = 900
 _HEADING_PREFIX_RE = re.compile(
-    r"^\s*(?:chương|phần|mục|tiết|bài)\s+(?:\d+(?:\.\d+)*|[ivxlcdm]+)\b",
+    r"^\s*(?:#{1,6}\s+)?(?:chương|phần|mục|tiết|bài)\s+(?:\d+(?:\.\d+)*|[ivxlcdm]+)\b",
     re.IGNORECASE,
 )
 _EXPLANATORY_CUE_RE = re.compile(
@@ -74,38 +73,146 @@ _SUBSTANTIVE_BODY_CUE_RE = re.compile(
 _STOP = {
     accent_fold(word)
     for word in [
-        "a", "an", "the", "is", "are", "of", "in", "on", "for", "to", "and", "or", "with",
-        "what", "how", "which", "why", "when", "where",
-        "và", "với", "của", "là", "có", "các", "những", "một", "về", "ở", "cho", "nào",
-        "gì", "hãy", "so", "sánh", "sự", "giữa", "được", "trong", "này", "đó", "khi",
-        "thì", "mà", "để", "từ", "theo", "bao", "nhiêu", "như", "thế", "sao", "vì",
-        "nêu", "cho", "biết", "em", "mình", "bạn", "trang", "page", "tr",
+        "a",
+        "an",
+        "the",
+        "is",
+        "are",
+        "of",
+        "in",
+        "on",
+        "for",
+        "to",
+        "and",
+        "or",
+        "with",
+        "what",
+        "how",
+        "which",
+        "why",
+        "when",
+        "where",
+        "và",
+        "với",
+        "của",
+        "là",
+        "có",
+        "các",
+        "những",
+        "một",
+        "về",
+        "ở",
+        "cho",
+        "nào",
+        "gì",
+        "hãy",
+        "so",
+        "sánh",
+        "sự",
+        "giữa",
+        "được",
+        "trong",
+        "này",
+        "đó",
+        "khi",
+        "thì",
+        "mà",
+        "để",
+        "từ",
+        "theo",
+        "bao",
+        "nhiêu",
+        "như",
+        "thế",
+        "sao",
+        "vì",
+        "nêu",
+        "cho",
+        "biết",
+        "em",
+        "mình",
+        "bạn",
+        "trang",
+        "page",
+        "tr",
     ]
 }
 # Multi-word Vietnamese conversational/question-framing phrases stripped from
 # the coverage denominator (so verbose or polite rephrasing does not trigger
 # false zero-evidence refusals), while still kept available for BM25 scoring.
 _FRAMING_PHRASES = (
-    "minh dang doc", "em dang doc", "toi dang doc", "to dang doc",
-    "theo sach giao khoa", "trong sach giao khoa", "sach giao khoa",
-    "theo tai lieu", "trong tai lieu", "tai lieu lop", "tai lieu nay", "tai lieu",
-    "theo sach", "trong sach",
+    "minh dang doc",
+    "em dang doc",
+    "toi dang doc",
+    "to dang doc",
+    "theo sach giao khoa",
+    "trong sach giao khoa",
+    "sach giao khoa",
+    "theo tai lieu",
+    "trong tai lieu",
+    "tai lieu lop",
+    "tai lieu nay",
+    "tai lieu",
+    "theo sach",
+    "trong sach",
     "phien ban",
-    "giai thich giup", "giai thich lai", "giai thich",
-    "cho minh hoi", "cho em hoi", "cho toi hoi", "cho hoi",
-    "cho minh biet", "cho em biet", "cho biet",
-    "noi ngan gon", "ngan gon", "de hieu", "chi tiet", "cu the",
-    "khai niem", "dinh nghia", "y nghia", "vai tro", "tac dung",
-    "nhuoc diem", "uu diem", "han che", "mat han che", "diem yeu", "diem manh",
-    "cong thuc tinh", "cong thuc", "cach tinh", "cach tim", "lam sao", "lam the nao",
-    "nhu the nao", "the nao", "la gi", "goi la",
-    "trinh bay", "tom tat", "phan tich", "nhan xet", "mo ta", "liet ke",
-    "giup minh", "giup em", "giup toi", "giup to",
-    "huong dan minh", "huong dan em", "huong dan",
-    "tro ly", "giao vien", "hoc sinh",
+    "giai thich giup",
+    "giai thich lai",
+    "giai thich",
+    "cho minh hoi",
+    "cho em hoi",
+    "cho toi hoi",
+    "cho hoi",
+    "cho minh biet",
+    "cho em biet",
+    "cho biet",
+    "noi ngan gon",
+    "ngan gon",
+    "de hieu",
+    "chi tiet",
+    "cu the",
+    "khai niem",
+    "dinh nghia",
+    "y nghia",
+    "vai tro",
+    "tac dung",
+    "nhuoc diem",
+    "uu diem",
+    "han che",
+    "mat han che",
+    "diem yeu",
+    "diem manh",
+    "cong thuc tinh",
+    "cong thuc",
+    "cach tinh",
+    "cach tim",
+    "lam sao",
+    "lam the nao",
+    "nhu the nao",
+    "the nao",
+    "la gi",
+    "goi la",
+    "trinh bay",
+    "tom tat",
+    "phan tich",
+    "nhan xet",
+    "mo ta",
+    "liet ke",
+    "giup minh",
+    "giup em",
+    "giup toi",
+    "giup to",
+    "huong dan minh",
+    "huong dan em",
+    "huong dan",
+    "tro ly",
+    "giao vien",
+    "hoc sinh",
 )
 _FRAMING_PHRASES_RE = re.compile(
-    r"(?<!\w)(?:" + "|".join(re.escape(p) for p in sorted(_FRAMING_PHRASES, key=len, reverse=True)) + r")(?!\w)"
+    r"(?<!\w)(?:"
+    + "|".join(re.escape(p) for p in sorted(_FRAMING_PHRASES, key=len, reverse=True))
+    + r")(?!\w)"
 )
 # Unambiguous single-word framing terms (carefully avoiding syllables that
 # collide under accent folding with math/science terms such as hieu, dinh,
@@ -113,11 +220,39 @@ _FRAMING_PHRASES_RE = re.compile(
 _FRAMING_WORDS = {
     accent_fold(word)
     for word in [
-        "đang", "giúp", "học", "t", "không", "nhé", "nha", "ơi", "vậy", "muốn", "nên",
-        "lumi", "tôi", "viết", "xem", "nữa", "sgk",
-        "explain", "define", "definition", "meaning", "formula", "describe", "summarize",
-        "please", "help", "understand", "reading", "document", "version", "book",
-        "chapter", "section",
+        "đang",
+        "giúp",
+        "học",
+        "t",
+        "không",
+        "nhé",
+        "nha",
+        "ơi",
+        "vậy",
+        "muốn",
+        "nên",
+        "lumi",
+        "tôi",
+        "viết",
+        "xem",
+        "nữa",
+        "sgk",
+        "explain",
+        "define",
+        "definition",
+        "meaning",
+        "formula",
+        "describe",
+        "summarize",
+        "please",
+        "help",
+        "understand",
+        "reading",
+        "document",
+        "version",
+        "book",
+        "chapter",
+        "section",
     ]
 }
 _GENERIC_DOC_NAME = accent_fold("Tài liệu lớp học")
@@ -139,50 +274,23 @@ def _page_number(page: dict, fallback: int) -> int:
     return number if isinstance(number, int) and number >= 1 else fallback
 
 
-def _block_text(block: dict) -> str:
-    """Searchable text of one canonical block, or "" when it is not evidence.
-
-    Blocks the IDP publish gate held (``held``), excluded content and
-    non-text types are skipped, so the fallback offers the same text an
-    index built from the audited canonical would.
-    """
-    if (
-        not isinstance(block, dict)
-        or block.get("excluded")
-        or block.get("held")
-        or block.get("retrieval_eligible") is False
-        or (block.get("type") or block.get("block_type")) in _SKIPPED_BLOCK_TYPES
-    ):
-        return ""
-    return (block.get("text") or block.get("markdown") or "").strip()
-
-
-def _extract_pages(artifact: dict) -> list[tuple[int, str, list[str]]]:
-    """Return list of (page_number, title, text segments) from Document canonical JSON."""
-    extracted: list[tuple[int, str, list[str]]] = []
-    reader_pages = artifact.get("reader_pages")
-    if isinstance(reader_pages, list):
-        for idx, page in enumerate(reader_pages, 1):
-            if not isinstance(page, dict):
-                continue
-            num = _page_number(page, idx)
-            title = str(page.get("title") or f"Trang {num}")
-            paragraphs = [str(p).strip() for p in (page.get("paragraphs") or []) if str(p).strip()]
-            if paragraphs:
-                extracted.append((num, title, paragraphs))
-        return extracted
-
-    pages = artifact.get("pages")
-    if isinstance(pages, list):
-        for idx, page in enumerate(pages, 1):
-            if not isinstance(page, dict):
-                continue
-            num = _page_number(page, idx)
-            title = str(page.get("title") or f"Trang {num}")
-            parts = [part for block in page.get("blocks") or [] if (part := _block_text(block))]
-            if parts:
-                extracted.append((num, title, parts))
-    return extracted
+def _page_titles(artifact: dict) -> dict[int, str]:
+    titles: dict[int, str] = {}
+    if not isinstance(artifact, dict):
+        return titles
+    pages = artifact.get("reader_pages")
+    if not isinstance(pages, list):
+        pages = artifact.get("pages")
+    if not isinstance(pages, list):
+        return titles
+    for idx, page in enumerate(pages, 1):
+        if not isinstance(page, dict):
+            continue
+        num = _page_number(page, idx)
+        title = page.get("title")
+        if isinstance(title, str) and title.strip():
+            titles[num] = title.strip()
+    return titles
 
 
 def _split_long(text: str, start: int, end: int, max_chars: int) -> list[tuple[int, int]]:
@@ -209,23 +317,39 @@ def _split_long(text: str, start: int, end: int, max_chars: int) -> list[tuple[i
     return pieces
 
 
-def _windows(segments: list[str], max_chars: int = _WINDOW_CHARS) -> tuple[str, list[tuple[int, int]]]:
-    """Page text and overlapping block windows as exact (start, end) offsets.
+def _windows_in_text(text: str, max_chars: int = _WINDOW_CHARS) -> list[tuple[int, int]]:
+    """Overlapping block windows as exact (start, end) offsets within ``text``.
 
-    Windows follow block boundaries; consecutive windows share one block so
-    an answer split across a boundary is still whole in one window.
+    Units follow the ``\\n\\n`` block boundaries produced by ``canonical_to_markdown``;
+    consecutive windows share one unit so an answer split across a boundary stays whole.
     """
-    text = "\n".join(segments)
     units: list[tuple[int, int]] = []
     position = 0
-    for segment in segments:
-        start, end = position, position + len(segment)
-        position = end + 1
-        if end - start <= max_chars:
-            units.append((start, end))
+    for sep in re.finditer(r"\n\n", text):
+        seg_start, seg_end = position, sep.start()
+        position = sep.end()
+        while seg_start < seg_end and text[seg_start].isspace():
+            seg_start += 1
+        while seg_end > seg_start and text[seg_end - 1].isspace():
+            seg_end -= 1
+        if seg_start >= seg_end:
+            continue
+        if seg_end - seg_start <= max_chars:
+            units.append((seg_start, seg_end))
         else:
-            units.extend(_split_long(text, start, end, max_chars))
-    windows = []
+            units.extend(_split_long(text, seg_start, seg_end, max_chars))
+    seg_start, seg_end = position, len(text)
+    while seg_start < seg_end and text[seg_start].isspace():
+        seg_start += 1
+    while seg_end > seg_start and text[seg_end - 1].isspace():
+        seg_end -= 1
+    if seg_start < seg_end:
+        if seg_end - seg_start <= max_chars:
+            units.append((seg_start, seg_end))
+        else:
+            units.extend(_split_long(text, seg_start, seg_end, max_chars))
+
+    windows: list[tuple[int, int]] = []
     i = 0
     while i < len(units):
         j = i
@@ -235,7 +359,17 @@ def _windows(segments: list[str], max_chars: int = _WINDOW_CHARS) -> tuple[str, 
         if j + 1 >= len(units):
             break
         i = j if j > i else j + 1
-    return text, windows
+    return windows
+
+
+def _section_at_offset(sections: list[tuple[int, str]], offset: int) -> str | None:
+    matched: str | None = None
+    for sec_start, title in sections:
+        if sec_start <= offset:
+            matched = title
+        else:
+            break
+    return matched
 
 
 def parse_canonical_records(
@@ -243,24 +377,41 @@ def parse_canonical_records(
 ) -> list[dict]:
     """Convert Document canonical JSON into evidence_items-compatible records."""
     doc_name = document_name or "Tài liệu lớp học"
+    full_text, page_ranges = canonical_to_markdown(artifact)
+    if not page_ranges:
+        return []
+    titles = _page_titles(artifact)
+    sections = sorted(
+        (sec["start"], sec["title"])
+        for entry in page_ranges
+        for sec in entry.get("sections") or ()
+        if isinstance(sec.get("start"), int) and isinstance(sec.get("title"), str)
+    )
     records: list[dict] = []
-    for page_num, page_title, segments in _extract_pages(artifact):
-        text, windows = _windows(segments)
-        for start, end in windows:
-            chunk = text[start:end]
+    for entry in page_ranges:
+        page_num = entry["page"]
+        page_start = entry["start"]
+        page_end = entry["end"]
+        page_text = full_text[page_start:page_end]
+        page_title = titles.get(page_num) or f"Trang {page_num}"
+        for rel_start, rel_end in _windows_in_text(page_text):
+            doc_start = page_start + rel_start
+            doc_end = page_start + rel_end
+            chunk = full_text[doc_start:doc_end]
+            section_label = _section_at_offset(sections, doc_start) or page_title
             records.append(
                 {
                     "source_id": grant.source_id,
                     "document_name": doc_name,
                     "page": page_num,
-                    "section_path": [doc_name, page_title],
+                    "section_path": [doc_name, section_label],
                     "text": chunk,
                     "source_spans": [
                         {
                             "start": 0,
                             "end": len(chunk),
-                            "source_start": start,
-                            "source_end": end,
+                            "source_start": doc_start,
+                            "source_end": doc_end,
                             "page": page_num,
                         }
                     ],
@@ -287,15 +438,49 @@ def _search_terms(text: str) -> tuple[list[str], list[str], list[str]]:
     return folded, bigrams, exact
 
 
+@lru_cache(maxsize=4096)
+def _record_term_stats(
+    text: str,
+) -> tuple[
+    tuple[tuple[tuple[str, int], ...], int],
+    tuple[tuple[tuple[str, int], ...], int],
+    tuple[tuple[tuple[str, int], ...], int],
+]:
+    folded_seq, bigram_seq, exact_seq = _search_terms(text)
+    return (
+        (tuple(Counter(folded_seq).items()), len(folded_seq)),
+        (tuple(Counter(bigram_seq).items()), len(bigram_seq)),
+        (tuple(Counter(exact_seq).items()), len(exact_seq)),
+    )
+
+
 class _Bm25:
-    def __init__(self, documents: list[list[str]]):
-        self.counts = [Counter(doc) for doc in documents]
-        self.lengths = [len(doc) for doc in documents]
+    def __init__(
+        self,
+        documents: list[list[str]] | None = None,
+        *,
+        counts: list[dict[str, int]] | None = None,
+        lengths: list[int] | None = None,
+    ):
+        if counts is not None and lengths is not None:
+            self.counts = counts
+            self.lengths = lengths
+        else:
+            docs = documents or []
+            self.counts = [dict(Counter(doc)) for doc in docs]
+            self.lengths = [len(doc) for doc in docs]
         self.average = sum(self.lengths) / max(1, len(self.lengths))
         self.df: Counter = Counter()
         for row in self.counts:
             self.df.update(row.keys())
-        self.n = len(documents)
+        self.n = len(self.counts)
+
+    @classmethod
+    def from_precounted(cls, docs: list[tuple[tuple[tuple[str, int], ...], int]]) -> _Bm25:
+        return cls(
+            counts=[dict(items) for items, _ in docs],
+            lengths=[length for _, length in docs],
+        )
 
     def idf(self, term: str) -> float:
         hits = self.df.get(term, 0)
@@ -308,8 +493,11 @@ class _Bm25:
         for term in query:
             tf = row.get(term)
             if tf:
-                total += self.idf(term) * tf * 2.2 / (
-                    tf + 1.2 * (0.25 + 0.75 * eff_length / max(self.average, 1.0))
+                total += (
+                    self.idf(term)
+                    * tf
+                    * 2.2
+                    / (tf + 1.2 * (0.25 + 0.75 * eff_length / max(self.average, 1.0)))
                 )
         return total
 
@@ -370,7 +558,9 @@ def _matched_doc_context(records: list[dict], question: str) -> tuple[set[str], 
         doc_joined = f" {' '.join(doc_folded)} "
         overlap = set(doc_folded) & q_set
         if doc_joined in q_joined or (
-            len(doc_folded) >= 2 and len(overlap) >= 2 and len(overlap) / len(set(doc_folded)) >= 0.5
+            len(doc_folded) >= 2
+            and len(overlap) >= 2
+            and len(overlap) / len(set(doc_folded)) >= 0.5
         ):
             matched_sources.add(source_id)
             title_tokens.update(overlap)
@@ -468,8 +658,10 @@ def rank_canonical_scope(
         if len(kept) >= limit:
             break
 
-    if kept and len(kept) < limit and (
-        _NEIGHBOR_INTENT_RE.search(question) or len(kept[0].get("text", "")) < 260
+    if (
+        kept
+        and len(kept) < limit
+        and (_NEIGHBOR_INTENT_RE.search(question) or len(kept[0].get("text", "")) < 260)
     ):
         neighbors: list[dict] = []
         neighbor_cap = per_source + 2
@@ -484,7 +676,11 @@ def rank_canonical_scope(
                 continue
             seed_page = seed.get("page")
             nxt_page = nxt.get("page")
-            if isinstance(seed_page, int) and isinstance(nxt_page, int) and nxt_page > seed_page + 1:
+            if (
+                isinstance(seed_page, int)
+                and isinstance(nxt_page, int)
+                and nxt_page > seed_page + 1
+            ):
                 continue
             if _is_toc_like(nxt.get("text", "")):
                 continue
@@ -505,10 +701,10 @@ def _score_scope(
     if not records:
         return []
     requested_pages = {int(m) for m in _PAGE_QUERY_RE.findall(question)}
-    analysed = [_search_terms(record["text"]) for record in records]
-    folded = _Bm25([a[0] for a in analysed])
-    bigram = _Bm25([a[1] for a in analysed])
-    exact = _Bm25([a[2] for a in analysed])
+    analysed = [_record_term_stats(record["text"]) for record in records]
+    folded = _Bm25.from_precounted([a[0] for a in analysed])
+    bigram = _Bm25.from_precounted([a[1] for a in analysed])
+    exact = _Bm25.from_precounted([a[2] for a in analysed])
 
     clean_q = _VERSION_RE.sub(" ", question)
     q_folded, q_bigrams, q_exact = _search_terms(clean_q)
@@ -521,9 +717,7 @@ def _score_scope(
     coverage_terms = without_doc or base_topic or q_content
     framing_terms = q_content - coverage_terms
 
-    q_bigram_set = {
-        bg for bg in q_bigrams if not all(part in _STOP for part in bg.split(" "))
-    }
+    q_bigram_set = {bg for bg in q_bigrams if not all(part in _STOP for part in bg.split(" "))}
     topic_bigrams = {
         bg
         for bg in q_bigram_set
@@ -566,9 +760,7 @@ def _score_scope(
             elif len(text) >= 140:
                 score *= 1.12
         has_topic_bigram = any(bg in bg_row for bg in topic_bigrams)
-        scored.append(
-            (record, on_page, coverage, score, has_topic_bigram)
-        )
+        scored.append((record, on_page, coverage, score, has_topic_bigram))
     return scored
 
 
@@ -791,11 +983,7 @@ def fit_quotable_evidence(records: list[dict], *, question: str = "") -> list[di
     answers located later in a passage are preserved.
     """
     q_terms = (
-        {
-            t
-            for t in _search_terms(question)[0]
-            if t not in _STOP and t not in _FRAMING_WORDS
-        }
+        {t for t in _search_terms(question)[0] if t not in _STOP and t not in _FRAMING_WORDS}
         if question
         else set()
     )
@@ -836,41 +1024,78 @@ async def ensure_canonical_cache(
     document: object,
     snapshot: GrantSnapshot,
     correlation_id: str,
-) -> None:
-    """Fetch canonical JSON from Document service for active grants lacking a local index."""
-    if not snapshot.grants or not hasattr(document, "canonical_artifact"):
-        return
-    missing_ids: list[UUID] = [
-        grant.document_version_id
-        for grant in snapshot.grants
-        if not runtime.has_canonical_records(grant.document_version_id)
-    ]
-    if not missing_ids:
-        return
-    with database.SessionLocal() as session:
-        rows = session.execute(
-            select(IndexedDocumentVersion.document_version_id, IndexedDocumentVersion.artifact_path).where(
-                IndexedDocumentVersion.document_version_id.in_(missing_ids),
-                IndexedDocumentVersion.status == IndexStatus.READY,
-            )
-        ).all()
-    # A READY index built by an older chunker cannot be served; until it is
-    # rebuilt, its grant needs canonical records like an unindexed one.
-    indexed_versions = {
-        version for version, path in rows if path is not None and chunking_is_current(path)
-    }
+) -> dict[UUID, list[dict]]:
+    """Fetch canonical JSON from Document service for active grants lacking a local index.
+
+    Returns a turn-local mapping of unindexed grant versions to parsed records so
+    LRU evictions on ``runtime`` never drop an active grant before retrieval finishes.
+    """
+    if not snapshot.grants:
+        return {}
+    turn_records: dict[UUID, list[dict]] = {}
+    missing_ids: list[UUID] = []
+    seen_all: set[UUID] = set()
     for grant in snapshot.grants:
-        if grant.document_version_id in indexed_versions:
+        vid = grant.document_version_id
+        if vid in seen_all:
             continue
-        if runtime.has_canonical_records(grant.document_version_id):
-            continue
-        artifact = await document.canonical_artifact(grant, correlation_id)
-        if isinstance(artifact, dict):
-            doc_name = (
-                document.document_name(grant.document_version_id)
-                if hasattr(document, "document_name")
-                else None
+        seen_all.add(vid)
+        cached = runtime.canonical_records(vid)
+        if cached:
+            turn_records[vid] = cached
+        else:
+            missing_ids.append(vid)
+    if not missing_ids or not hasattr(document, "canonical_artifact"):
+        return turn_records
+
+    pending_scope = snapshot.model_copy(
+        update={
+            "grants": tuple(
+                grant for grant in snapshot.grants if grant.document_version_id not in turn_records
             )
-            records = parse_canonical_records(grant, artifact, document_name=doc_name)
-            if records:
-                runtime.store_canonical_records(grant.document_version_id, records)
+        }
+    )
+
+    def find_indexed_versions() -> set[UUID]:
+        return {
+            grant.document_version_id
+            for grant, _ in active_corpora(database, runtime, pending_scope)
+        }
+
+    indexed_versions = await run_in_threadpool(find_indexed_versions)
+    pending_grants: list[ActiveGrant] = []
+    seen_versions: set[UUID] = set()
+    for grant in snapshot.grants:
+        vid = grant.document_version_id
+        if vid in indexed_versions or vid in seen_versions or vid in turn_records:
+            continue
+        seen_versions.add(vid)
+        pending_grants.append(grant)
+    if not pending_grants:
+        return turn_records
+
+    sem = asyncio.Semaphore(4)
+
+    async def fetch_and_parse(grant: ActiveGrant) -> None:
+        async with sem:
+            existing = runtime.canonical_records(grant.document_version_id)
+            if existing:
+                turn_records[grant.document_version_id] = existing
+                return
+            artifact = await document.canonical_artifact(grant, correlation_id)
+        if not isinstance(artifact, dict):
+            return
+        doc_name = (
+            document.document_name(grant.document_version_id)
+            if hasattr(document, "document_name")
+            else None
+        )
+        records = await run_in_threadpool(
+            parse_canonical_records, grant, artifact, document_name=doc_name
+        )
+        if records:
+            turn_records[grant.document_version_id] = records
+            runtime.store_canonical_records(grant.document_version_id, records)
+
+    await asyncio.gather(*(fetch_and_parse(grant) for grant in pending_grants))
+    return turn_records

@@ -160,3 +160,48 @@ def test_http_document_client_fails_closed_on_invalid_active_grants(case: str):
     with pytest.raises(AppError) as exc:
         asyncio.run(run())
     assert exc.value.status_code == 503
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_class_only_snapshot_rejects_private_library_grants(legacy):
+    school, klass, doc, version = (uuid4() for _ in range(4))
+    if legacy:
+        payload = {
+            "school_id": str(school),
+            "class_id": str(klass),
+            "grants": [
+                {
+                    "document_id": str(doc),
+                    "document_version_id": str(version),
+                    "source_id": str(version),
+                    "access_scope": "TEACHER_LIBRARY",
+                }
+            ],
+        }
+    else:
+        payload = {
+            "class_id": str(klass),
+            "items": [
+                {
+                    "school_id": str(school),
+                    "document_id": str(doc),
+                    "serving_version_id": str(version),
+                    "access_scope": "TEACHER_LIBRARY",
+                    "title": "Private fixture",
+                }
+            ],
+        }
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+        ) as http:
+            client = HttpDocumentClient(http, _settings())
+            with pytest.raises(AppError) as invalid:
+                await client.active_grants(klass, school, "class-only")
+            assert invalid.value.status_code == 503
+            assert client.document_name(version) is None
+            owned = await client.active_grants(klass, school, "teacher", owner_user_id=uuid4())
+            assert owned.grants[0].document_version_id == version
+
+    asyncio.run(check())

@@ -86,7 +86,7 @@ class HttpLearningClient:
                 "idempotency_key": str(draft_id),
             },
             expected_statuses=(200, 201),
-            preserve_statuses=(400, 401, 403, 404, 409, 422),
+            preserve_statuses=(400, 403, 404, 409, 422),
         )
         if (receipt.class_id, receipt.school_id, receipt.idempotency_key) != (
             class_id,

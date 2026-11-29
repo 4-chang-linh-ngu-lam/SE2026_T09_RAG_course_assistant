@@ -143,6 +143,10 @@ class HttpDocumentClient:
             params=params,
             headers=service_headers(self.settings.document_service_key, correlation_id),
         )
+        if owner_user_id is None and any(
+            row.access_scope != "CLASS_GRANT" for row in (payload.items or payload.grants or ())
+        ):
+            raise AppError(503)
         if payload.grants is not None:
             if (payload.class_id, payload.school_id) != (class_id, school_id):
                 raise AppError(503)
@@ -155,8 +159,10 @@ class HttpDocumentClient:
             except ValueError:
                 raise AppError(503) from None
         assert payload.items is not None
-        if payload.class_id != class_id or any(
-            item.school_id != school_id for item in payload.items
+        if (
+            payload.class_id != class_id
+            or payload.school_id not in (None, school_id)
+            or any(item.school_id != school_id for item in payload.items)
         ):
             raise AppError(503)
         try:
@@ -192,7 +198,10 @@ class HttpDocumentClient:
             if verified_snapshot is not None
             else await self.active_grants(class_id, school_id, correlation_id)
         )
-        if grant not in snapshot.grants:
+        if (snapshot.class_id, snapshot.school_id) != (
+            class_id,
+            school_id,
+        ) or grant not in snapshot.grants:
             raise AppError(404)
         result = await request_model(
             self.client,
@@ -251,7 +260,7 @@ class LocalDevDocumentClient:
 
     def __init__(
         self,
-        snapshots: Mapping[tuple[UUID, UUID], GrantSnapshot],
+        snapshots: Mapping[tuple[UUID, UUID] | tuple[UUID, UUID, UUID], GrantSnapshot],
         locations: Mapping[tuple[UUID, UUID, UUID, str, tuple[SourceSpan, ...]], SourceLocation],
     ):
         self.snapshots = dict(snapshots)
@@ -265,11 +274,23 @@ class LocalDevDocumentClient:
         *,
         owner_user_id: UUID | None = None,
     ) -> GrantSnapshot:
-        del owner_user_id
+        if owner_user_id is not None:
+            owned = self.snapshots.get((school_id, class_id, owner_user_id))
+            if owned is not None:
+                if (owned.class_id, owned.school_id) != (class_id, school_id):
+                    raise AppError(503)
+                return owned
         snapshot = self.snapshots.get((school_id, class_id))
         if snapshot is None or (snapshot.class_id, snapshot.school_id) != (class_id, school_id):
             raise AppError(503)
-        return snapshot
+        # The class-only fixture cannot establish private library ownership.
+        return snapshot.model_copy(
+            update={
+                "grants": tuple(
+                    grant for grant in snapshot.grants if grant.access_scope == "CLASS_GRANT"
+                )
+            }
+        )
 
     async def locate(
         self,

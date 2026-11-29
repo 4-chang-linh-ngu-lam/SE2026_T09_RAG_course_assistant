@@ -4,6 +4,8 @@ x-ai: &ai
     context: ..
     dockerfile: ai/Dockerfile
   env_file: ${AI_ENV_FILE:-.env}
+  volumes:
+    - ai_index:/var/lib/lumi-ai-index
   read_only: true
   tmpfs:
     - /tmp
@@ -36,3 +38,6 @@ services:
       ai-migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+
+volumes:
+  ai_index:

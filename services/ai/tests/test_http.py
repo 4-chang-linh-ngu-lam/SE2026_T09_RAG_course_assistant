@@ -20,7 +20,7 @@ from app.runtime.rag_runtime import RagRuntime
 
 
 def test_health_and_correlation(monkeypatch):
-    app = create_app(Settings())
+    app = create_app(Settings(ai_database_url=None))
     correlation_id = str(uuid4())
     with TestClient(app) as client:
         response = client.get(

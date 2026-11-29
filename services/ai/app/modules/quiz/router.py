@@ -190,7 +190,8 @@ async def submit_job(
         spec,
         api.correlation_id,
     )
-    background.add_task(_run_job, api, user, class_id, job_id)
+    if api.runtime.settings.ai_inline_quiz_execution:
+        background.add_task(_run_job, api, user, class_id, job_id)
     return JobCreated(id=job_id)
 
 

@@ -378,7 +378,8 @@ def test_recover_stale_state_and_worker_cycle(sqlite_db, monkeypatch):
                     mode=TutorMode.QUICK_QA,
                     status=MessageStatus.STREAMING,
                     content="active",
-                    created_at=fresh,
+                    created_at=old,
+                    heartbeat_at=fresh,
                 ),
                 QuizJob(
                     id=stale_job_id,
@@ -600,6 +601,20 @@ def test_recover_stale_state_and_worker_cycle(sqlite_db, monkeypatch):
                     total_items=1,
                 )
             )
+        denied_export_id = uuid4()
+        with sqlite_db.SessionLocal.begin() as session:
+            previously_pending = session.get(QuizItemDraft, valid_export_id)
+            session.add(
+                QuizItemDraft(
+                    id=denied_export_id,
+                    quiz_job_id=fresh_job_id,
+                    slot_id="r0-2",
+                    status=DraftStatus.EXPORT_PENDING,
+                    level="biet",
+                    reviewer_id=ctx.teacher_id,
+                    item_json=previously_pending.item_json,
+                )
+            )
         revoked_counts = client.portal.call(
             run_worker_cycle,
             sqlite_db,
@@ -610,7 +625,13 @@ def test_recover_stale_state_and_worker_cycle(sqlite_db, monkeypatch):
             "corr-worker-2",
         )
         assert revoked_counts["jobs_failed"] == 1
+        assert revoked_counts["exports_blocked"] == 1
+        assert revoked_counts["exports_sent"] == 0
         with sqlite_db.SessionLocal() as session:
+            assert (
+                session.get(QuizItemDraft, denied_export_id).review_reason
+                == "teacher_access_revoked"
+            )
             assert session.get(QuizJob, revoked_job_id).status == JobStatus.FAILED
             assert session.get(QuizJob, revoked_job_id).error_code == "QUIZ_JOB_FAILED"
 
@@ -696,9 +717,18 @@ def test_canonical_fallback_quiz_proposal_and_job_share_fact_cache(sqlite_db, mo
                         "stem": "Khoảng biến thiên của mẫu số liệu được định nghĩa như thế nào?",
                         "correct_answer": "Hiệu số giữa giá trị lớn nhất và giá trị nhỏ nhất",
                         "distractors": [
-                            {"text": "Tổng giá trị lớn nhất và nhỏ nhất", "misconception": "Nhầm hiệu thành tổng"},
-                            {"text": "Trung bình cộng hai đầu mút", "misconception": "Nhầm với trung bình"},
-                            {"text": "Thương của giá trị lớn nhất và nhỏ nhất", "misconception": "Nhầm phép chia"},
+                            {
+                                "text": "Tổng giá trị lớn nhất và nhỏ nhất",
+                                "misconception": "Nhầm hiệu thành tổng",
+                            },
+                            {
+                                "text": "Trung bình cộng hai đầu mút",
+                                "misconception": "Nhầm với trung bình",
+                            },
+                            {
+                                "text": "Thương của giá trị lớn nhất và nhỏ nhất",
+                                "misconception": "Nhầm phép chia",
+                            },
                         ],
                         "explanation": "Theo SGK, khoảng biến thiên là hiệu giữa giá trị lớn nhất và nhỏ nhất.",
                         "evidence": [{"id": "S1", "quote": q}],
@@ -725,6 +755,8 @@ def test_canonical_fallback_quiz_proposal_and_job_share_fact_cache(sqlite_db, mo
         ctx.app.state.learning = HttpLearningClient(ctx.http, ctx.settings)
         monkeypatch.setattr(ctx.app.state.runtime, "pipeline", lambda: pipeline)
 
+        # Force eviction on write so each caller must use its own fetched snapshot.
+        monkeypatch.setattr(ctx.app.state.runtime, "MAX_CACHED_CANONICAL", 0)
         prop_resp = client.post(
             f"/api/v1/classes/{ctx.class_id}/quiz/proposals",
             headers=ctx.teacher_headers,
@@ -903,7 +935,9 @@ def test_quiz_progress_checkpoints_drafts_and_regenerate_rejects_missing_section
                         "grade": 8,
                         "subject": "Toán",
                         "language": "vi",
-                        "scope": [{"document_version_id": str(ctx.version_id), "section_paths": []}],
+                        "scope": [
+                            {"document_version_id": str(ctx.version_id), "section_paths": []}
+                        ],
                         "matrix": [
                             {
                                 "section": "Chương 99",
@@ -925,7 +959,10 @@ def test_quiz_progress_checkpoints_drafts_and_regenerate_rejects_missing_section
                     status=DraftStatus.REGENERATE,
                     level="biet",
                     seed=1,
-                    item_json={"type": "single_choice", "evidence": [{"source_id": "textbook", "source_spans": [[0, 4]]}]},
+                    item_json={
+                        "type": "single_choice",
+                        "evidence": [{"source_id": "textbook", "source_spans": [[0, 4]]}],
+                    },
                     slot_meta_json={"type": "single_choice", "ku_id": "ku-missing", "fact_ids": []},
                 )
             )
@@ -951,7 +988,12 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
         if request.url.path == "/api/v1/users/me":
             return httpx.Response(
                 200,
-                json={"id": str(teacher_id), "school_id": str(school_id), "roles": ["LECTURER"], "status": "ACTIVE"},
+                json={
+                    "id": str(teacher_id),
+                    "school_id": str(school_id),
+                    "roles": ["LECTURER"],
+                    "status": "ACTIVE",
+                },
             )
         if request.url.path == f"/internal/v1/classes/{class_id}/access":
             return httpx.Response(
@@ -988,6 +1030,12 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
             )
             return httpx.Response(200, json={"class_id": str(class_id), "items": items})
         if request.url.path == "/internal/test/export":
+            import json
+
+            source = json.loads(request.content)["sources"][0]
+            assert source["access_scope"] == "TEACHER_LIBRARY"
+            assert source["document_version_id"] == str(version_id)
+            assert source["document_id"] == str(doc_id)
             return httpx.Response(export_status, json={"error": {"code": "VALIDATION_ERROR"}})
         return httpx.Response(404)
 
@@ -1146,7 +1194,9 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
 
         # CancelledError -> requeued
         monkeypatch.setattr(
-            quiz_service, "run_job", lambda *_a, **_kw: (_ for _ in ()).throw(asyncio.CancelledError())
+            quiz_service,
+            "run_job",
+            lambda *_a, **_kw: (_ for _ in ()).throw(asyncio.CancelledError()),
         )
         with pytest.raises(concurrent.futures.CancelledError):
             client.portal.call(
@@ -1155,13 +1205,79 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
                 sqlite_db,
                 app.state.core,
                 app.state.document,
-                SimpleNamespace(id=teacher_id, school_id=school_id, roles=("LECTURER",), status="ACTIVE"),
+                SimpleNamespace(
+                    id=teacher_id, school_id=school_id, roles=("LECTURER",), status="ACTIVE"
+                ),
                 class_id,
                 cancel_job_id,
                 "corr-cancel",
             )
         with sqlite_db.SessionLocal() as session:
             assert session.get(QuizJob, cancel_job_id).status == JobStatus.QUEUED
+
+        def temporarily_unavailable(*_args, **_kwargs):
+            raise AppError(503)
+
+        monkeypatch.setattr(quiz_service, "run_job", temporarily_unavailable)
+        teacher = SimpleNamespace(
+            id=teacher_id, school_id=school_id, roles=("LECTURER",), status="ACTIVE"
+        )
+        for expected in (JobStatus.QUEUED, JobStatus.FAILED):
+            with pytest.raises(AppError) as failure:
+                client.portal.call(
+                    quiz_service.run_queued_job,
+                    app.state.runtime,
+                    sqlite_db,
+                    app.state.core,
+                    app.state.document,
+                    teacher,
+                    class_id,
+                    cancel_job_id,
+                    "retry",
+                )
+            assert failure.value.status_code == 503
+            with sqlite_db.SessionLocal() as session:
+                row = session.get(QuizJob, cancel_job_id)
+                assert (row.status, row.transient_retries, row.run_id) == (expected, 1, None)
+
+        with sqlite_db.SessionLocal.begin() as session:
+            session.get(QuizJob, cancel_job_id).status = JobStatus.QUEUED
+        replacement = uuid4()
+
+        def lose_run(_pipeline, _spec, _units, *, progress, **_kwargs):
+            with sqlite_db.SessionLocal.begin() as session:
+                session.get(QuizJob, cancel_job_id).run_id = replacement
+            progress({"kind": "item_done", "done": 1, "draft": {"slot_id": "stale"}})
+
+        monkeypatch.setattr(quiz_service, "run_job", lose_run)
+        with pytest.raises(AppError) as superseded:
+            client.portal.call(
+                quiz_service.run_queued_job,
+                app.state.runtime,
+                sqlite_db,
+                app.state.core,
+                app.state.document,
+                SimpleNamespace(
+                    id=teacher_id, school_id=school_id, roles=("LECTURER",), status="ACTIVE"
+                ),
+                class_id,
+                cancel_job_id,
+                "corr-superseded",
+            )
+        assert superseded.value.status_code == 409
+        with sqlite_db.SessionLocal() as session:
+            latest = session.get(QuizJob, cancel_job_id)
+            assert (latest.status, latest.run_id, latest.completed_items) == (
+                JobStatus.RUNNING,
+                replacement,
+                0,
+            )
+            assert (
+                session.scalar(
+                    select(QuizItemDraft.id).where(QuizItemDraft.quiz_job_id == cancel_job_id)
+                )
+                is None
+            )
 
         # Re-run preserve_job_id -> EXPORTED draft is NOT overwritten back to PASSED
         monkeypatch.setattr(
@@ -1195,7 +1311,9 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
             sqlite_db,
             app.state.core,
             app.state.document,
-            SimpleNamespace(id=teacher_id, school_id=school_id, roles=("LECTURER",), status="ACTIVE"),
+            SimpleNamespace(
+                id=teacher_id, school_id=school_id, roles=("LECTURER",), status="ACTIVE"
+            ),
             class_id,
             preserve_job_id,
             "corr-preserve",
@@ -1213,7 +1331,17 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
                     class_id=class_id,
                     requested_by=teacher_id,
                     status=JobStatus.QUEUED,
-                    spec_json={**spec_base, "matrix": [{"section": "Missing", "type": "single_choice", "level": "biet", "count": 1}]},
+                    spec_json={
+                        **spec_base,
+                        "matrix": [
+                            {
+                                "section": "Missing",
+                                "type": "single_choice",
+                                "level": "biet",
+                                "count": 1,
+                            }
+                        ],
+                    },
                     total_items=1,
                 )
             )
@@ -1224,7 +1352,9 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
                 sqlite_db,
                 app.state.core,
                 app.state.document,
-                SimpleNamespace(id=teacher_id, school_id=school_id, roles=("LECTURER",), status="ACTIVE"),
+                SimpleNamespace(
+                    id=teacher_id, school_id=school_id, roles=("LECTURER",), status="ACTIVE"
+                ),
                 class_id,
                 empty_sec_job,
                 "corr-empty-sec",
@@ -1259,7 +1389,10 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
                         "level": "biet",
                         "seed": 1,
                         "generation_records": [],
-                        "item": {"type": "single_choice", "evidence": [{"source_id": str(version_id), "source_spans": [[0, 4]]}]},
+                        "item": {
+                            "type": "single_choice",
+                            "evidence": [{"source_id": str(version_id), "source_spans": [[0, 4]]}],
+                        },
                     },
                 }
             )
@@ -1274,7 +1407,9 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
                 sqlite_db,
                 app.state.core,
                 app.state.document,
-                SimpleNamespace(id=teacher_id, school_id=school_id, roles=("LECTURER",), status="ACTIVE"),
+                SimpleNamespace(
+                    id=teacher_id, school_id=school_id, roles=("LECTURER",), status="ACTIVE"
+                ),
                 class_id,
                 mid_revoke_job,
                 "corr-mid-revoke",
@@ -1283,7 +1418,9 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
             job_row = session.get(QuizJob, mid_revoke_job)
             assert job_row.status == JobStatus.FAILED
             assert job_row.error_code == "SOURCE_ACCESS_REVOKED"
-            assert not session.scalars(select(QuizItemDraft).where(QuizItemDraft.quiz_job_id == mid_revoke_job)).all()
+            assert not session.scalars(
+                select(QuizItemDraft).where(QuizItemDraft.quiz_job_id == mid_revoke_job)
+            ).all()
 
         # Permanent 422 on retry_pending_exports -> DraftStatus.BLOCKED ('export_rejected')
         grant_active = True
@@ -1308,9 +1445,23 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
                     },
                 )
             )
+        export_status = 401
+        temporarily_failed = client.portal.call(
+            quiz_service.retry_pending_exports,
+            sqlite_db,
+            app.state.core,
+            app.state.document,
+            app.state.learning,
+            "corr-service-auth",
+        )
+        assert temporarily_failed["exports_failed"] == 1
+        with sqlite_db.SessionLocal() as session:
+            assert session.get(QuizItemDraft, bad_export_id).status == DraftStatus.EXPORT_PENDING
+        export_status = 422
         export_res = client.portal.call(
             quiz_service.retry_pending_exports,
             sqlite_db,
+            app.state.core,
             app.state.document,
             app.state.learning,
             "corr-bad-export",
@@ -1323,3 +1474,27 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
 
         assert all(owner == str(teacher_id) for path, owner in seen_grant_params[2:])
         client.portal.call(http.aclose)
+
+
+def test_operation_heartbeat_runs_until_owner_is_gone():
+    from threading import Event
+
+    from app.runtime.executor import operation_heartbeat
+
+    stopped = Event()
+    pulses = []
+
+    def refresh():
+        pulses.append(True)
+        if len(pulses) == 2:
+            stopped.set()
+            return False
+        return True
+
+    async def exercise():
+        async with operation_heartbeat(0.03, refresh):
+            assert await asyncio.to_thread(stopped.wait, 2)
+            await asyncio.sleep(0.04)
+        assert len(pulses) == 2
+
+    asyncio.run(exercise())

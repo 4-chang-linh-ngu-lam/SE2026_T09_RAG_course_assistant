@@ -43,7 +43,14 @@ def test_openai_compatible_settings_require_base_and_key():
     assert settings.llm_model == "deepseek-chat"
 
 
-def test_openai_compatible_generator_pipeline_roundtrip():
+@pytest.mark.parametrize(
+    ("base", "model", "provider"),
+    [
+        ("https://api.deepseek.com", "deepseek-chat", None),
+        ("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash-1017", "deepinfra"),
+    ],
+)
+def test_openai_compatible_generator_pipeline_roundtrip(base, model, provider):
     captured: dict = {}
 
     class FakeResponse(io.BytesIO):
@@ -73,16 +80,17 @@ def test_openai_compatible_generator_pipeline_roundtrip():
             return FakeResponse(body)
 
     gen = OpenAICompatibleGenerator(
-        "https://api.deepseek.com/",
+        base,
         "sk-test-123",
-        model="deepseek-chat",
+        model=model,
+        openrouter_provider=provider,
         context_tokens=4096,
         max_new_tokens=512,
         output_ceiling=768,
     )
     gen.opener = FakeOpener()
     assert "sk-test-123" not in json.dumps(gen.identity)
-    assert gen.identity["model"] == "deepseek-chat"
+    assert gen.identity["model"] == model
 
     pipeline = GroundedTaskPipeline(gen)
     assert pipeline.generator is gen
@@ -98,9 +106,13 @@ def test_openai_compatible_generator_pipeline_roundtrip():
     )
     assert raw["finish_reason"] == "stop"
     assert json.loads(raw["text"]) == {"answer": "ok"}
-    assert captured["url"] == "https://api.deepseek.com/chat/completions"
+    assert captured["url"] == f"{base}/chat/completions"
     assert captured["auth"] == "Bearer sk-test-123"
     assert captured["body"]["response_format"] == {"type": "json_object"}
+    if provider is None:
+        assert "provider" not in captured["body"]
+    else:
+        assert captured["body"]["provider"] == {"only": [provider], "allow_fallbacks": False}
     assert "JSON Schema" in captured["body"]["messages"][0]["content"]
 
 
@@ -113,8 +125,26 @@ async def test_rag_runtime_openai_compatible_probe_and_pipeline():
         llm_model="deepseek-chat",
     )
     runtime = RagRuntime(settings)
-    async with httpx.AsyncClient() as client:
+
+    def model_catalog(request):
+        assert request.url.path == "/models"
+        assert request.headers["Authorization"] == "Bearer sk-test-secret"
+        return httpx.Response(200, json={"data": [{"id": "deepseek-chat"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(model_catalog)) as client:
         assert await runtime.probe_llama(client) == "connected"
+    for code in (401, 503, 404, 405):
+
+        def fail(_request, status=code):
+            return httpx.Response(status)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(fail)) as client:
+            if code in {404, 405}:
+                assert await runtime.probe_llama(client) == "configured"
+            else:
+                with pytest.raises(AppError) as unavailable:
+                    await runtime.probe_llama(client)
+                assert unavailable.value.status_code == 503
     pipe = runtime.pipeline()
     assert pipe.generator.model == "deepseek-chat"
 

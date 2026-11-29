@@ -31,8 +31,14 @@ from app.integrations.learning_client import HttpLearningClient
 from app.main import create_app
 from app.model_registry import load_metadata
 from app.modules.indexing.models import IndexedDocumentVersion
-from app.modules.indexing.service import publish_generation, record_failed_build
-from app.modules.quiz.models import DraftStatus, QuizItemDraft, QuizJob
+from app.modules.indexing.service import (
+    claim_rebuild,
+    finish_unbuildable,
+    publish_generation,
+    record_failed_build,
+    record_rebuild_needed,
+)
+from app.modules.quiz.models import DraftStatus, JobStatus, QuizItemDraft, QuizJob
 from app.modules.quiz.service import export_draft, review_draft
 from app.modules.tutor.models import Conversation, Message, MessageRole, MessageStatus, TutorMode
 from app.modules.tutor.service import set_message_terminal_status, stop_turn, store_tutor_config
@@ -114,6 +120,12 @@ def test_online_migration_and_readiness(postgres):
         result = client.get("/health/ready")
         assert result.status_code == 200
         assert result.json()["db"] == "connected"
+        command.downgrade(config, "0002_ai_quiz_slot_meta")
+        try:
+            assert client.get("/health/ready").status_code == 503
+        finally:
+            command.upgrade(config, "head")
+        assert client.get("/health/ready").status_code == 200
 
 
 def test_optimistic_tutor_config_and_terminal_status(postgres):
@@ -389,7 +401,11 @@ def test_quiz_export_requires_approval_and_retries_the_same_item(postgres):
     )
     with database.SessionLocal.begin() as session:
         job = QuizJob(
-            class_id=class_id, school_id=user.school_id, requested_by=user.id, spec_json={}
+            class_id=class_id,
+            school_id=user.school_id,
+            requested_by=user.id,
+            status=JobStatus.COMPLETED,
+            spec_json={},
         )
         session.add(job)
         session.flush()
@@ -822,3 +838,28 @@ def test_quiz_api_queues_lists_reviews_and_retries_export(http_system, monkeypat
     assert test.exported == [items[0]["id"]]
     test.flags["revoked"] = True
     assert test.client.get(f"{path}/items", headers=teacher).json()[0]["item"] is None
+
+
+def test_deferred_build_lease_expires_and_rejects_stale_completion(postgres):
+    from datetime import timedelta
+
+    database, _, _ = postgres
+    doc, version = uuid4(), uuid4()
+    with database.SessionLocal.begin() as session:
+        record_rebuild_needed(session, version, "1" * 64, document_id=doc)
+    first = claim_rebuild(database, 60)
+    assert first[:2] == (doc, version)
+    assert claim_rebuild(database, 60) is None
+    with database.SessionLocal.begin() as session:
+        session.get(IndexedDocumentVersion, version).retry_after = datetime.now(UTC) - timedelta(
+            seconds=1
+        )
+    second = claim_rebuild(database, 60)
+    assert second[:2] == (doc, version) and second[2] != first[2]
+    finish_unbuildable(database, version, first[2], "INDEX_EMPTY_SOURCE")
+    with database.SessionLocal() as session:
+        assert session.get(IndexedDocumentVersion, version).error_code == "INDEX_NEEDS_REBUILD"
+    finish_unbuildable(database, version, second[2], "INDEX_SOURCE_UNAVAILABLE")
+    assert claim_rebuild(database, 60) is None
+    with database.SessionLocal() as session:
+        assert session.get(IndexedDocumentVersion, version).error_code == "INDEX_SOURCE_UNAVAILABLE"

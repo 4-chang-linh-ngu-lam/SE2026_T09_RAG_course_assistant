@@ -16,9 +16,9 @@ python -m alembic upgrade head
 python -m app
 ```
 
-`python -m app` chạy một Uvicorn worker, tắt access log và lọc log theo danh sách sự kiện cố định. Khi khởi động với PostgreSQL, dịch vụ phục hồi các tin nhắn `STREAMING` và job `RUNNING` bị treo quá `AI_STALE_OPERATION_SECONDS`. Worker nền `python -m app.background_worker` (hoặc `--once`) chạy chu kỳ thu hồi trạng thái treo, xử lý job quiz `QUEUED` và thử xuất lại draft `EXPORT_PENDING` sang Learning. Mỗi tiến trình chỉ có một scheduler và pipeline dùng chung.
+`python -m app` chạy một Uvicorn worker, tắt access log và lọc log theo danh sách sự kiện cố định. Khi khởi động với PostgreSQL, dịch vụ phục hồi các tin nhắn `STREAMING` và job `RUNNING` bị treo quá `AI_STALE_OPERATION_SECONDS`. Worker nền `python -m app.background_worker` (hoặc `--once`) chạy chu kỳ thu hồi trạng thái treo, xử lý job quiz `QUEUED` và thử xuất lại draft `EXPORT_PENDING` sang Learning. Khi đã cấu hình embedding, worker dựng lại các index đang chờ từ bản canonical của Document. API và worker cần dùng cùng volume tại `AI_INDEX_ROOT`. Mỗi tiến trình có một scheduler và pipeline.
 
-Schema dùng hai migration `0001_ai` và `0002_ai_quiz_slot_meta`.
+Schema hiện tại dùng migration `0003_ai_worker_recovery`. Chạy `alembic upgrade head` trước khi khởi động API và worker. Migration lưu thông tin dựng lại index, lượt chạy và số lần thử lại của quiz, cùng nhịp hoạt động của Tutor. Worker nhận việc từ PostgreSQL sau khi khởi động lại. Với bản ghi index cũ thiếu mã tài liệu, lần nhận grant hoặc sự kiện build kế tiếp sẽ bổ sung mã này.
 
 ## Chạy container
 
@@ -40,9 +40,11 @@ Compose chạy migration trước tiến trình HTTP (`ai`) và worker nền (`a
 | AI nội bộ | `AI_INTERNAL_SERVICE_SECRET` xác thực header `X-Service-Key` trên các route indexing. Analytics dùng `AI_ANALYTICS_SERVICE_SECRET` riêng. |
 | Document | `DOCUMENT_MODE` nhận `disabled`, `http`, `local_dev`. `DOCUMENT_API_URL`, `DOCUMENT_SERVICE_KEY`, `DOCUMENT_LOCATE_PATH`. Chỉ `AI_ENVIRONMENT=local_dev` mới nhận fixture Document có scope trường/lớp cụ thể. |
 | Learning | `LEARNING_MODE` nhận `disabled` hoặc `http`. `LEARNING_API_URL`, `LEARNING_SERVICE_KEY`, `LEARNING_ACTIVE_ASSESSMENT_PATH`, `LEARNING_QUIZ_EXPORT_PATH`. |
-| llama.cpp | `LLAMA_MODE` nhận `disabled` hoặc `local`. `LLAMA_URL` là loopback HTTP có cổng. `LLAMA_MODEL_PATH`, `LLAMA_SERVER_PATH`, `LLAMA_MODEL_REPO`, `LLAMA_MODEL_REVISION`, `LLAMA_MODEL_VARIANT`, `LLAMA_MODEL_SHA256`, `LLAMA_CONTEXT_TOKENS`, `LLAMA_OUTPUT_CEILING`, `LLAMA_TIMEOUT_SECONDS`. |
-| Corpus và embedding | `AI_INDEX_ROOT` trỏ đến thư mục có các generation hoàn chỉnh. `AI_EMBEDDING_MODEL_PATH`, `AI_EMBEDDING_TOKENIZER_PATH`, `AI_EMBEDDING_REPO`, `AI_EMBEDDING_REVISION`, `AI_EMBEDDING_VARIANT`, `AI_EMBEDDING_THREADS`, `AI_EMBEDDING_MAX_TOKENS` phải khớp profile encoder của corpus. |
-| Tác vụ nền | `AI_RAG_WORKERS` giới hạn thread thực thi. `AI_RAG_ADMISSION_SECONDS` là thời gian đợi thread. `AI_WORKER_POLL_SECONDS` đặt chu kỳ nghỉ worker. `AI_STALE_OPERATION_SECONDS` đặt ngưỡng phục hồi `STREAMING`/`RUNNING`. llama.cpp dùng một slot P0/P1/P2 chung. |
+| llama.cpp & LLM | `LLAMA_MODE` nhận `disabled`, `local` hoặc `openai_compatible`. Mode `local` dùng `LLAMA_URL` loopback có cổng cùng `LLAMA_MODEL_PATH`, `LLAMA_SERVER_PATH`, `LLAMA_MODEL_REPO`, `LLAMA_MODEL_REVISION`, `LLAMA_MODEL_VARIANT`, `LLAMA_MODEL_SHA256`, `LLAMA_CONTEXT_TOKENS`, `LLAMA_OUTPUT_CEILING`, `LLAMA_TIMEOUT_SECONDS`. Mode `openai_compatible` dùng `LLM_API_BASE`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_CONTEXT_TOKENS`. `AI_LLM_SLOTS` giới hạn slot LLM (mặc định `1` cho `local`, tự mở rộng tới `min(AI_RAG_WORKERS, 8)` cho `openai_compatible`). `AI_QA_JUDGE_ENABLED` bật/tắt entailment judge cho `QUICK_QA`; `AI_QUIZ_EXTERNAL_VERIFY` (`basic`/`solver`/`full`) cấu hình xác minh quiz trên external API. |
+| Corpus, embedding & reranker | `AI_INDEX_ROOT` trỏ đến thư mục có các generation hoàn chỉnh. `AI_EMBEDDING_MODEL_PATH`, `AI_EMBEDDING_TOKENIZER_PATH`, `AI_EMBEDDING_REPO`, `AI_EMBEDDING_REVISION`, `AI_EMBEDDING_VARIANT`, `AI_EMBEDDING_THREADS`, `AI_EMBEDDING_MAX_TOKENS` phải khớp profile encoder của corpus. Reranker dùng `AI_RERANKER_MODEL_PATH`, `AI_RERANKER_TOKENIZER_PATH`, `AI_RERANKER_REPO`, `AI_RERANKER_REVISION`, `AI_RERANKER_VARIANT`, `AI_RERANKER_THREADS`, `AI_RERANKER_MAX_TOKENS`. |
+| Tác vụ nền & luồng | `AI_RAG_WORKERS` giới hạn luồng interactive P0/P1; `AI_BACKGROUND_WORKERS` giới hạn luồng nền riêng cho quiz job & index build; `AI_INLINE_QUIZ_EXECUTION` bật/tắt chạy quiz ngay trong API `BackgroundTasks` (đặt `false` khi đã chạy `ai-worker` riêng); `AI_RAG_ADMISSION_SECONDS` là thời gian đợi thread; `AI_WORKER_POLL_SECONDS` đặt chu kỳ nghỉ worker; `AI_STALE_OPERATION_SECONDS` đặt ngưỡng phục hồi `STREAMING`/`RUNNING`. |
+
+Với OpenRouter, đặt `LLM_OPENROUTER_PROVIDER` thành slug của nhà cung cấp để chỉ gửi yêu cầu đến nhà cung cấp đó. Ví dụ `deepinfra`.
 
 ## Kiểm thử và CI
 

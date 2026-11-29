@@ -1,14 +1,17 @@
 import asyncio
+import inspect
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from uuid import UUID
 
 from rag.generation.contracts.errors import GenerationUnavailable
 from rag.generation.pipeline import GenerationCancelled
 from rag.generation.runtime.scheduler import SchedulerBusy
 from rag.generation.tasks.qa.step import StepSession
-from sqlalchemy import select
+from sqlalchemy import select, update
 from starlette.concurrency import run_in_threadpool
 
 from app.common.db import Database
@@ -28,9 +31,13 @@ from app.modules.tutor.service import (
     save_step_session,
     set_message_terminal_status,
     sse_message,
+    step_session_sources_allowed,
 )
+from app.runtime.executor import operation_heartbeat
 from app.runtime.provenance import save_provenance
 from app.runtime.rag_runtime import RagRuntime
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -57,6 +64,7 @@ async def stream_turn(
     enrich: Callable[[TurnResult, GrantSnapshot], Awaitable[None]] | None = None,
     retry_of_message_id: UUID | None = None,
     use_history: bool = False,
+    require_step_session: bool = False,
 ) -> AsyncIterator[bytes]:
     """SSE body for a turn. The producer receives scope only from the backend gate."""
     if (
@@ -115,6 +123,15 @@ async def stream_turn(
                 if retry_of_message_id is not None
                 else (read_step_session(row) if mode == TutorMode.STEP_BY_STEP else None)
             )
+            if (
+                step is not None
+                and step.state not in ("SOLVED", "REVEALED")
+                and not step_session_sources_allowed(step, initial.source_ids)
+            ):
+                if require_step_session:
+                    raise AppError(403)
+                step = None
+                save_step_session(row, None)
             submitted_at = datetime.now(UTC)
             row.updated_at = submitted_at
             if record_question and retry_of_message_id is None:
@@ -167,6 +184,18 @@ async def stream_turn(
                 save_provenance(session, result.provenance)
             return session.get(Message, message_id)
 
+    def refresh() -> bool:
+        with database.SessionLocal.begin() as session:
+            return (
+                session.scalar(
+                    update(Message)
+                    .where(Message.id == message_id, Message.status == MessageStatus.STREAMING)
+                    .values(heartbeat_at=datetime.now(UTC))
+                    .returning(Message.id)
+                )
+                is not None
+            )
+
     with runtime.cancellations.track(message_id) as cancelled:
         terminal = False
         try:
@@ -177,16 +206,31 @@ async def stream_turn(
                 terminal = True
                 yield sse_message(project_history_message(message, frozenset()))
                 return
-            await ensure_canonical_cache(database, runtime, document, initial, correlation_id)
-            args = (effective_question, mode, step, initial, cancelled)
-            if use_history:
-                args = (*args, history)
-            result = await runtime.executor.run(generate, *args)
-            if not cancelled.is_set() and enrich is not None:
-                await enrich(result, initial)
-            current = await authorize_new_turn(
-                core, document, learning, user, conversation.class_id, correlation_id
-            )
+            async with operation_heartbeat(runtime.settings.ai_stale_operation_seconds, refresh):
+                turn_canonical = await ensure_canonical_cache(
+                    database, runtime, document, initial, correlation_id
+                )
+                args = (effective_question, mode, step, initial, cancelled)
+                if use_history:
+                    args = (*args, history)
+                gen_fn = generate
+                gen_params = inspect.signature(generate).parameters
+                if "canonical_records" in gen_params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_params.values()
+                ):
+                    gen_fn = partial(generate, canonical_records=turn_canonical)
+                result = await runtime.executor.run(gen_fn, *args)
+                if not cancelled.is_set() and enrich is not None:
+                    enrich_params = inspect.signature(enrich).parameters
+                    if "canonical_records" in enrich_params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in enrich_params.values()
+                    ):
+                        await enrich(result, initial, canonical_records=turn_canonical)
+                    else:
+                        await enrich(result, initial)
+                current = await authorize_new_turn(
+                    core, document, learning, user, conversation.class_id, correlation_id
+                )
             if not set(initial.grants) <= set(current.grants):
                 raise AppError(403)
             if cancelled.is_set():
@@ -195,8 +239,17 @@ async def stream_turn(
                 message = await run_in_threadpool(finish, MessageStatus.COMPLETED, result)
             terminal = True
             yield sse_message(project_history_message(message, current.source_ids))
-        except (AppError, GenerationUnavailable, SchedulerBusy, GenerationCancelled):
+        except (AppError, GenerationUnavailable, SchedulerBusy, GenerationCancelled) as exc:
             terminal_status = MessageStatus.STOPPED if cancelled.is_set() else MessageStatus.FAILED
+            logger.warning(
+                "tutor_turn_failed conversation_id=%s message_id=%s mode=%s status=%s error=%s detail=%s",
+                conversation_id,
+                message_id,
+                mode.value,
+                terminal_status.value,
+                type(exc).__name__,
+                exc.status_code if isinstance(exc, AppError) else type(exc.__cause__).__name__,
+            )
             message = await run_in_threadpool(finish, terminal_status)
             terminal = True
             yield sse_message(project_history_message(message, frozenset()))

@@ -543,10 +543,9 @@ def test_retry_of_message_id_reuses_user_message_and_validates_target(
             assert retry_assistant.retry_of_message_id == u1_id
 
 
-def test_step_side_questions_hints_config_and_terminal_summaries(
-    sqlite_db, monkeypatch, tmp_path
-):
+def test_step_side_questions_hints_config_and_terminal_summaries(sqlite_db, monkeypatch, tmp_path):
     with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+
         def run(spec, task, evidence, **_kwargs):
             h.pipeline_calls.append((spec.name, task))
             if spec.name == "qa.condense":
@@ -661,7 +660,11 @@ def test_step_side_questions_hints_config_and_terminal_summaries(
             h.client.post(
                 msg_url,
                 headers=h.headers,
-                json={"operation": "ASK", "mode": "STEP_BY_STEP", "text": "Tại sao lại dùng đạo hàm ở đây?"},
+                json={
+                    "operation": "ASK",
+                    "mode": "STEP_BY_STEP",
+                    "text": "Tại sao lại dùng đạo hàm ở đây?",
+                },
             )
         )
         assert side_evt[-1][1]["rendered"]["status"] == "insufficient_evidence"
@@ -675,10 +678,18 @@ def test_step_side_questions_hints_config_and_terminal_summaries(
             h.client.post(
                 msg_url,
                 headers=h.headers,
-                json={"operation": "CHECK", "mode": "STEP_BY_STEP", "text": "Tại sao lại dùng đạo hàm ở đây?"},
+                json={
+                    "operation": "CHECK",
+                    "mode": "STEP_BY_STEP",
+                    "text": "Tại sao lại dùng đạo hàm ở đây?",
+                },
             )
         )
-        assert side_check[-1][1]["rendered"]["step"] == {"state": "HINT", "step": 1, "total_steps": 1}
+        assert side_check[-1][1]["rendered"]["step"] == {
+            "state": "HINT",
+            "step": 1,
+            "total_steps": 1,
+        }
         with h.db.SessionLocal() as session:
             conv = session.get(Conversation, conv_uuid)
             assert conv is not None and conv.step_session_json is not None
@@ -704,8 +715,597 @@ def test_step_side_questions_hints_config_and_terminal_summaries(
                 json={"title": "Reveal Flow", "default_mode": "STEP_BY_STEP"},
             ).json()["id"]
             u2 = f"/api/v1/tutor/conversations/{c2}/messages"
-            _sse_events(h2.client.post(u2, headers=h2.headers, json={"text": "Tính A", "mode": "STEP_BY_STEP"}))
-            rev = _sse_events(h2.client.post(u2, headers=h2.headers, json={"operation": "REVEAL", "mode": "STEP_BY_STEP"}))
+            _sse_events(
+                h2.client.post(
+                    u2, headers=h2.headers, json={"text": "Tính A", "mode": "STEP_BY_STEP"}
+                )
+            )
+            rev = _sse_events(
+                h2.client.post(
+                    u2, headers=h2.headers, json={"operation": "REVEAL", "mode": "STEP_BY_STEP"}
+                )
+            )
             rev_text = rev[-1][1]["rendered"]["claims"][0]["text"]
             assert "Bước 1 (Tính hệ số): 42" in rev_text
             assert "Kết quả cuối cùng: 42" in rev_text
+
+
+def test_revoked_step_session_never_leaks_to_ask_clarify_or_step_operations(
+    sqlite_db, monkeypatch, tmp_path
+):
+    from threading import Event
+
+    from rag.generation.policy.config import TutorConfig
+    from rag.generation.tasks.qa.step import StepSession
+
+    from app.integrations.document_client import ActiveGrant, GrantSnapshot
+    from app.modules.tutor.models import TutorMode
+
+    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+        secret_problem = "SECRET_REVOKED_PROBLEM_991 Giải phương trình f(x) = 0"
+        secret_goal = "SECRET_REVOKED_GOAL_992 Tách nhân tử"
+
+        def run(spec, task, evidence, **_kwargs):
+            h.pipeline_calls.append((spec.name, task))
+            if spec.name == "qa.condense":
+                return TaskResult(
+                    spec.name,
+                    spec.version,
+                    ok=True,
+                    value={
+                        "standalone_question": task["question"],
+                        "intent": "DOC_QUESTION",
+                        "needs_retrieval": True,
+                    },
+                )
+            if spec.name == "qa.step_plan":
+                quote = evidence[0]["text"]
+                return TaskResult(
+                    spec.name,
+                    spec.version,
+                    ok=True,
+                    value={
+                        "status": "planned",
+                        "problem": secret_problem,
+                        "final_answer": "x = 2",
+                        "steps": [
+                            {
+                                "goal": secret_goal,
+                                "expected": "x = 2",
+                                "hint": "Thử đặt nhân tử chung.",
+                                "hint_more": "Đặt x - 2 làm nhân tử.",
+                                "evidence": [
+                                    {
+                                        "source_id": evidence[0]["record"]["source_id"],
+                                        "quote": quote,
+                                        "source_spans": [{"start": 0, "end": len(quote)}],
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                )
+            assert spec.name == "qa.quick"
+            quote = evidence[0]["text"]
+            return TaskResult(
+                spec.name,
+                spec.version,
+                ok=True,
+                value={
+                    "status": "answered",
+                    "claims": [
+                        {
+                            "text": "Hô hấp tế bào tạo năng lượng ATP.",
+                            "basis": "source",
+                            "evidence": [
+                                {
+                                    "source_id": evidence[0]["record"]["source_id"],
+                                    "quote": quote,
+                                    "source_spans": [{"start": 0, "end": len(quote)}],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+
+        monkeypatch.setattr(h.app.state.runtime, "pipeline", lambda: SimpleNamespace(run=run))
+        conv_id = h.client.post(
+            f"/api/v1/classes/{h.class_id}/tutor/conversations",
+            headers=h.headers,
+            json={"title": "Step Revoke", "default_mode": "STEP_BY_STEP"},
+        ).json()["id"]
+        conv_uuid = UUID(conv_id)
+        msg_url = f"/api/v1/tutor/conversations/{conv_id}/messages"
+
+        started = _sse_events(
+            h.client.post(
+                msg_url,
+                headers=h.headers,
+                json={"text": "Hướng dẫn em bài tập trong tài liệu", "mode": "STEP_BY_STEP"},
+            )
+        )
+        assert started[-1][1]["rendered"]["step"]["state"] == "HINT"
+
+        # Revoke textbook and switch active grant to notes.
+        h.state["active_sources"] = ["notes"]
+        h.pipeline_calls.clear()
+
+        # Non-ASK operations on a revoked step session must fail closed with 403 before model calls.
+        for op, text in (("HINT", ""), ("CHECK", "x = 2"), ("REVEAL", "")):
+            resp = h.client.post(
+                msg_url,
+                headers=h.headers,
+                json={"operation": op, "mode": "STEP_BY_STEP", "text": text},
+            )
+            assert resp.status_code == 403
+            assert h.pipeline_calls == []
+
+        # ASK clarify question in STEP_BY_STEP must NOT inject revoked plan problem/goal into prompt or retrieval!
+        ask_resp = h.client.post(
+            msg_url,
+            headers=h.headers,
+            json={
+                "operation": "ASK",
+                "mode": "STEP_BY_STEP",
+                "text": "Giải thích khái niệm hô hấp tế bào là gì?",
+            },
+        )
+        assert ask_resp.status_code == 200
+        ask_events = _sse_events(ask_resp)
+        assert ask_events[-1][1]["status"] == "COMPLETED"
+        serialized_calls = json.dumps(h.pipeline_calls, ensure_ascii=False)
+        assert secret_problem not in serialized_calls
+        assert secret_goal not in serialized_calls
+        with h.db.SessionLocal() as session:
+            conv = session.get(Conversation, conv_uuid)
+            assert conv is not None and conv.step_session_json is None
+
+        # Direct generate_turn defense-in-depth with an in-memory revoked StepSession:
+        revoked_session = StepSession(
+            plan={
+                "problem": secret_problem,
+                "final_answer": "x = 2",
+                "_ai_sources": ["textbook"],
+                "steps": [{"goal": secret_goal, "expected": "x = 2", "evidence": []}],
+            },
+            config=TutorConfig().to_dict(),
+        )
+        h.pipeline_calls.clear()
+        notes_scope = GrantSnapshot(
+            class_id=h.class_id,
+            school_id=h.school_id,
+            grants=(
+                ActiveGrant(document_id=uuid4(), document_version_id=uuid4(), source_id="notes"),
+            ),
+        )
+        generation.generate_turn(
+            "Tại sao lại như vậy?",
+            TutorMode.STEP_BY_STEP,
+            revoked_session,
+            notes_scope,
+            Event(),
+            runtime=h.app.state.runtime,
+            database=h.db,
+            config=TutorConfig(),
+            grade=8,
+            operation="ASK",
+        )
+        assert secret_problem not in json.dumps(h.pipeline_calls, ensure_ascii=False)
+        assert secret_goal not in json.dumps(h.pipeline_calls, ensure_ascii=False)
+
+
+def test_exercise_and_conceptual_routing_and_recent_history_context(
+    sqlite_db, monkeypatch, tmp_path
+):
+    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+
+        def run(spec, task, evidence, **_kwargs):
+            h.pipeline_calls.append((spec.name, task))
+            if spec.name == "qa.condense":
+                return TaskResult(
+                    spec.name,
+                    spec.version,
+                    ok=True,
+                    value={
+                        "standalone_question": task["question"],
+                        "intent": "EXERCISE_HELP",
+                        "needs_retrieval": True,
+                    },
+                )
+            if spec.name == "qa.step_plan":
+                quote = evidence[0]["text"]
+                return TaskResult(
+                    spec.name,
+                    spec.version,
+                    ok=True,
+                    value={
+                        "status": "planned",
+                        "problem": task["problem"],
+                        "final_answer": "y = C1 e^{2x} + C2 e^{3x}",
+                        "steps": [
+                            {
+                                "goal": "Lập phương trình đặc trưng",
+                                "expected": "r^2 - 5r + 6 = 0",
+                                "hint": "Thử nghiệm y = e^{rx}.",
+                                "hint_more": "Thay vào phương trình rồi rút gọn theo e^{rx}.",
+                                "evidence": [
+                                    {
+                                        "source_id": evidence[0]["record"]["source_id"],
+                                        "quote": quote,
+                                        "source_spans": [{"start": 0, "end": len(quote)}],
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                )
+            assert spec.name == "qa.quick"
+            quote = evidence[0]["text"]
+            return TaskResult(
+                spec.name,
+                spec.version,
+                ok=True,
+                value={
+                    "status": "answered",
+                    "claims": [
+                        {
+                            "text": "C1 và C2 được xác định từ hai điều kiện ban đầu.",
+                            "basis": "source",
+                            "evidence": [
+                                {
+                                    "source_id": evidence[0]["record"]["source_id"],
+                                    "quote": quote,
+                                    "source_spans": [{"start": 0, "end": len(quote)}],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+
+        monkeypatch.setattr(h.app.state.runtime, "pipeline", lambda: SimpleNamespace(run=run))
+        conv_id = h.client.post(
+            f"/api/v1/classes/{h.class_id}/tutor/conversations",
+            headers=h.headers,
+            json={"title": "Vi phân", "default_mode": "QUICK_QA"},
+        ).json()["id"]
+        msg_url = f"/api/v1/tutor/conversations/{conv_id}/messages"
+
+        # 1) "Giải giúp mình phương trình ..." matches _EXERCISE_RE -> routes to STEP_BY_STEP
+        h.pipeline_calls.clear()
+        r1 = _sse_events(
+            h.client.post(
+                msg_url,
+                headers=h.headers,
+                json={
+                    "text": "Giải giúp mình phương trình y'' - 5y' + 6y = 0.",
+                    "mode": "QUICK_QA",
+                },
+            )
+        )
+        assert [name for name, _ in h.pipeline_calls] == ["qa.step_plan"]
+        assert r1[-1][1]["rendered"]["step"]["state"] == "HINT"
+
+        # Reveal so the session finishes
+        _sse_events(
+            h.client.post(
+                msg_url,
+                headers=h.headers,
+                json={"operation": "REVEAL", "mode": "STEP_BY_STEP"},
+            )
+        )
+
+        # 2) Follow-up "C_1 C_2 tính như nào" -> routes to QUICK_QA even if condense returns EXERCISE_HELP,
+        #    and passes recent conversation context into qa.quick context_hint.
+        h.pipeline_calls.clear()
+        r2 = _sse_events(
+            h.client.post(
+                msg_url,
+                headers=h.headers,
+                json={"text": "C_1 C_2 tính như nào", "mode": "STEP_BY_STEP"},
+            )
+        )
+        assert [name for name, _ in h.pipeline_calls] == ["qa.condense", "qa.quick"]
+        assert r2[-1][1]["status"] == "COMPLETED"
+        quick_hint = h.pipeline_calls[1][1]["context_hint"]
+        assert "Hội thoại gần đây:" in quick_hint
+        assert "y'' - 5y' + 6y = 0" in quick_hint
+
+        # 3) General method question "cách giải phương trình đẳng cấp" (no concrete equation "=")
+        #    must route to QUICK_QA rather than starting a STEP_BY_STEP quiz.
+        h.pipeline_calls.clear()
+        r3 = _sse_events(
+            h.client.post(
+                msg_url,
+                headers=h.headers,
+                json={"text": "cách giải phương trình đẳng cấp", "mode": "STEP_BY_STEP"},
+            )
+        )
+        assert [name for name, _ in h.pipeline_calls] == ["qa.quick"]
+        assert r3[-1][1]["status"] == "COMPLETED"
+
+
+def test_p2_exercise_without_keyword_fallbacks_and_five_gate_soft_landing(
+    sqlite_db, monkeypatch, tmp_path
+):
+    from threading import Event
+
+    from rag.generation.policy.config import TutorConfig
+
+    from app.integrations.document_client import ActiveGrant, GrantSnapshot
+    from app.modules.tutor.models import TutorMode
+    from app.modules.tutor.streaming import TurnResult
+
+    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+        scenarios = {
+            "step_plan_fail": False,
+            "quick_mode": "ok",  # "ok" | "incomplete" | "schema_fail" | "insufficient"
+            "use_guidance_check": False,
+        }
+
+        def run(spec, task, evidence, **_kwargs):
+            h.pipeline_calls.append((spec.name, task))
+            if spec.name == "qa.condense":
+                return TaskResult(
+                    spec.name,
+                    spec.version,
+                    ok=True,
+                    value={
+                        "standalone_question": task["question"],
+                        "intent": "EXERCISE_HELP" if "y''" in task["question"] else "DOC_QUESTION",
+                        "needs_retrieval": True,
+                    },
+                )
+            if spec.name == "qa.expand_query":
+                return TaskResult(spec.name, spec.version, ok=True, value={"queries": []})
+            if spec.name == "qa.step_plan":
+                if scenarios["step_plan_fail"]:
+                    return TaskResult(
+                        spec.name,
+                        spec.version,
+                        ok=False,
+                        error_code="generation_not_complete",
+                    )
+                quote = evidence[0]["text"]
+                return TaskResult(
+                    spec.name,
+                    spec.version,
+                    ok=True,
+                    value={
+                        "status": "planned",
+                        "problem": task["problem"],
+                        "final_answer": "y = C1 e^{2x} + C2 e^{3x}",
+                        "steps": [
+                            {
+                                "goal": "Lập phương trình đặc trưng",
+                                "expected": "r^2 - 5r + 6 = 0",
+                                "hint": "Thử y = e^{rx}.",
+                                "hint_more": "Thay vào rồi rút gọn.",
+                                "evidence": [
+                                    {
+                                        "source_id": evidence[0]["record"]["source_id"],
+                                        "quote": quote,
+                                        "source_spans": [{"start": 0, "end": len(quote)}],
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                )
+            assert spec.name == "qa.quick"
+            if scenarios["quick_mode"] == "incomplete" and task.get("max_claims") is None:
+                return TaskResult(
+                    spec.name,
+                    spec.version,
+                    ok=False,
+                    error_code="generation_not_complete",
+                )
+            if scenarios["quick_mode"] == "schema_fail" and len(evidence) > 5:
+                return TaskResult(
+                    spec.name,
+                    spec.version,
+                    ok=False,
+                    error_code="schema_violation",
+                )
+            if scenarios["quick_mode"] == "insufficient":
+                return TaskResult(
+                    spec.name,
+                    spec.version,
+                    ok=True,
+                    value={"status": "insufficient_evidence", "claims": [], "missing_parts": []},
+                )
+            quote = evidence[0]["text"]
+            return TaskResult(
+                spec.name,
+                spec.version,
+                ok=True,
+                value={
+                    "status": "answered",
+                    "claims": [
+                        {
+                            "text": "Đặt y = e^{rx} rồi rút ra phương trình đặc trưng.",
+                            "basis": "source",
+                            "evidence": [
+                                {
+                                    "source_id": evidence[0]["record"]["source_id"],
+                                    "quote": quote,
+                                    "source_spans": [{"start": 0, "end": len(quote)}],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+
+        monkeypatch.setattr(h.app.state.runtime, "pipeline", lambda: SimpleNamespace(run=run))
+        conv_id = h.client.post(
+            f"/api/v1/classes/{h.class_id}/tutor/conversations",
+            headers=h.headers,
+            json={"title": "Vi phân P2", "default_mode": "QUICK_QA"},
+        ).json()["id"]
+        msg_url = f"/api/v1/tutor/conversations/{conv_id}/messages"
+
+        # 1) "Giải giúp mình y'' - 5y' + 6y = 0" (without word "phương trình") -> STEP_BY_STEP
+        h.pipeline_calls.clear()
+        r1 = _sse_events(
+            h.client.post(
+                msg_url,
+                headers=h.headers,
+                json={"text": "Giải giúp mình y'' - 5y' + 6y = 0.", "mode": "QUICK_QA"},
+            )
+        )
+        assert [name for name, _ in h.pipeline_calls] == ["qa.step_plan"]
+        assert r1[-1][1]["rendered"]["step"]["state"] == "HINT"
+
+        # Finish step session so next test starts cleanly
+        _sse_events(
+            h.client.post(
+                msg_url, headers=h.headers, json={"operation": "REVEAL", "mode": "STEP_BY_STEP"}
+            )
+        )
+
+        # 2) When step_plan fails with generation_not_complete, fall back to qa.quick(guidance_only=True)
+        scenarios["step_plan_fail"] = True
+        h.pipeline_calls.clear()
+        r2 = _sse_events(
+            h.client.post(
+                msg_url,
+                headers=h.headers,
+                json={"text": "Giải giúp mình y'' - 4y = 0", "mode": "STEP_BY_STEP"},
+            )
+        )
+        assert r2[-1][1]["status"] == "COMPLETED"
+        quick_calls = [task for name, task in h.pipeline_calls if name == "qa.quick"]
+        assert len(quick_calls) == 1
+        assert quick_calls[0]["guidance_only"] is True
+        scenarios["step_plan_fail"] = False
+
+        # 3) generation_not_complete triggers retry with max_claims=2
+        scenarios["quick_mode"] = "incomplete"
+        h.pipeline_calls.clear()
+        r3 = _sse_events(
+            h.client.post(
+                msg_url,
+                headers=h.headers,
+                json={"text": "Quang hợp chuyển hóa gì?", "mode": "QUICK_QA"},
+            )
+        )
+        quick_calls = [task for name, task in h.pipeline_calls if name == "qa.quick"]
+        assert len(quick_calls) == 2 and quick_calls[1]["max_claims"] == 2
+        assert r3[-1][1]["rendered"]["status"] == "answered"
+        scenarios["quick_mode"] = "ok"
+
+        # 4) 5-gate soft landing pointer: G1 consensus + G2 content terms + G3 non-TOC + G4 valid page
+        def make_ev(text, arms, *, page=56, source_id="notes"):
+            return [
+                {
+                    "id": "S1",
+                    "title": "Chương 3 > Phương trình đẳng cấp",
+                    "text": text,
+                    "record": {
+                        "source_id": source_id,
+                        "section_path": ["Chương 3", "Phương trình đẳng cấp"],
+                        "text": text,
+                        "page": page,
+                        "_retrieval_arms": arms,
+                        "source_spans": [
+                            {
+                                "start": 0,
+                                "end": len(text),
+                                "source_start": 0,
+                                "source_end": len(text),
+                                "page": page,
+                            }
+                        ],
+                    },
+                }
+            ]
+
+        good_ev = make_ev(
+            "Phương trình đẳng cấp bậc p có dạng thuần nhất và giải bằng phép đặt ẩn phụ u = y/x.",
+            ["dense", "lexical"],
+        )
+        ptr_ok = generation._build_soft_landing_pointer(
+            "cách giải phương trình đẳng cấp", good_ev, intent="DOC_QUESTION"
+        )
+        assert ptr_ok is not None
+        assert ptr_ok["status"] == "insufficient_evidence"
+        assert "Tài liệu lớp chưa đủ căn cứ" in ptr_ok["claims"][0]["text"]
+
+        # G1 failure: only lexical arm -> blocked
+        assert (
+            generation._build_soft_landing_pointer(
+                "cách giải phương trình đẳng cấp",
+                make_ev(good_ev[0]["text"], ["lexical"]),
+                intent="DOC_QUESTION",
+            )
+            is None
+        )
+        # G3 failure: TOC dotted line -> blocked
+        assert (
+            generation._build_soft_landing_pointer(
+                "cách giải phương trình đẳng cấp",
+                make_ev("Mục lục ........ phương trình đẳng cấp ........ 56", ["dense", "lexical"]),
+                intent="DOC_QUESTION",
+            )
+            is None
+        )
+        # G4 failure inside locate_citations: if locate returns None, soft landing reverts to plain refusal
+        snap = GrantSnapshot(
+            class_id=h.class_id,
+            school_id=h.school_id,
+            grants=(ActiveGrant(document_id=uuid4(), document_version_id=uuid4(), source_id="notes"),),
+        )
+        soft_turn = TurnResult(generation._render(ptr_ok), [], None)
+        soft_turn.rendered["_soft_landing"] = True
+
+        async def _locate_none(*_a, **_kw):
+            return None
+
+        async def _locate_page(*_a, **_kw):
+            return SimpleNamespace(
+                model_dump=lambda exclude_none=True: {"document_name": "Giáo trình Vi phân", "page": 56}
+            )
+
+        bad_services = SimpleNamespace(
+            document=SimpleNamespace(locate=_locate_none),
+            runtime=h.app.state.runtime,
+            correlation_id="cid-1",
+        )
+        import asyncio
+
+        asyncio.run(generation.locate_citations(bad_services, soft_turn, snap))
+        assert soft_turn.rendered["claims"] == []
+        assert "_soft_landing" not in soft_turn.rendered
+
+        soft_turn_ok = TurnResult(generation._render(ptr_ok), [], None)
+        soft_turn_ok.rendered["_soft_landing"] = True
+        ok_services = SimpleNamespace(
+            document=SimpleNamespace(locate=_locate_page),
+            runtime=h.app.state.runtime,
+            correlation_id="cid-2",
+        )
+        asyncio.run(generation.locate_citations(ok_services, soft_turn_ok, snap))
+        assert len(soft_turn_ok.rendered["claims"]) == 1
+        assert soft_turn_ok.rendered["claims"][0]["citations"][0]["location"]["page"] == 56
+
+        # 5) C4/C6 safety guard: even if qa.condense misclassifies an exercise as DOC_QUESTION in QUICK_QA
+        #    with allow_solution_reveal=False, generation forces guidance_only=True.
+        h.pipeline_calls.clear()
+        monkeypatch.setattr(generation, "_retrieve", lambda *_a, **_kw: good_ev)
+        generation.generate_turn(
+            "Giải giúp phần y' + 2y = 0 ở trên?",
+            TutorMode.QUICK_QA,
+            None,
+            snap,
+            Event(),
+            history=[{"role": "user", "content": "Cho phương trình ví dụ"}],
+            runtime=h.app.state.runtime,
+            database=h.db,
+            config=TutorConfig(allow_solution_reveal=False),
+            grade=11,
+            operation="ASK",
+        )
+        last_quick = [t for n, t in h.pipeline_calls if n == "qa.quick"][-1]
+        assert last_quick["guidance_only"] is True
