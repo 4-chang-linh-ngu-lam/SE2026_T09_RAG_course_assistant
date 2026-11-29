@@ -1,8 +1,0 @@
-{
-  "paddle-vl": {
-    "status": "FAILED",
-    "error": "BackendUnavailable",
-    "detail": "paddle-vl inference failed (exit 137; memory limit exceeded); no output accepted",
-    "seconds": 40.375
-  }
-}
