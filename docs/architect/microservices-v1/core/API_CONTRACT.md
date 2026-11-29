@@ -69,7 +69,7 @@ Chỉ Admin cùng trường tạo môn/lớp hành chính/lớp môn học, phâ
 
 Các mutation quản trị quan trọng yêu cầu `X-Admin-Reason` là một trong `ADMIN_INTERVENTION`, `POLICY_VIOLATION`, `USER_REQUEST`; audit chỉ lưu reason_code hợp lệ, không lưu nguyên văn tự do. Roster và membership dùng constraint, version và transaction để chống trùng/mất lịch sử; HTTP Idempotency-Key vẫn dùng RAM một process theo phần Auth, không bảo đảm replay response qua restart. Chuyển lớp hiện có mốc hiệu lực khi transaction ghi dữ liệu; Learning xử lý attempt/bài nộp dở theo hợp đồng riêng chưa triển khai. School row được tạo từ school_id đã gán cho Admin; hệ thống không tự mapping trường cho user legacy.
 
-Access action hiện gồm `read_class_content`, `participate_current_class`, `moderate_class_content`, `manage_class_calendar`, `read_own_history`, `read_document_source`, `use_ai_tutor`, `grade_submitted_work`. Đọc lịch sử cá nhân không cấp quyền xem nội dung lớp mới hoặc mở nguồn bị thu hồi; consumer vẫn phải xác minh chủ tài nguyên/Document grant/Learning assignment. Action sai trả validation error; DB/service không xác minh được trả lỗi hạ tầng và consumer fail closed. Khi từ chối, access-check trả thêm `class_status` nếu lớp tồn tại và cùng trường với user (consumer phân biệt lớp archived → 409 với lớp không thấy/khác trường → 404-che); trường hợp không tìm thấy hoặc khác trường vẫn bỏ `class_status`. Consumer ghi dữ liệu có thể yêu cầu khóa chia sẻ hàng lớp (`FOR SHARE`) trong transaction ghi của mình qua tùy chọn lock của check, để mutation Classroom đang giữ `FOR UPDATE` kịp commit trước khi quyết định quyền — không tự sửa bảng Classroom.
+Access action hiện gồm `read_class_content`, `participate_current_class`, `moderate_class_content`, `manage_class_calendar`, `read_own_history`, `read_document_source`, `use_ai_tutor`, `grade_submitted_work` và `manage_class_documents`. Action `manage_class_documents` có trạng thái `IMPLEMENTED — VERIFIED` (TASK-017A) theo [ADR-002](../ADR-002-document-service.md) và áp dụng cho G3 Document (lớp `ACTIVE`, cùng `school_id`, actor là `LECTURER` đang có phân công `PRIMARY` hoặc `ASSISTING`; không mượn `manage_class_calendar`). Đọc lịch sử cá nhân không cấp quyền xem nội dung lớp mới hoặc mở nguồn bị thu hồi; consumer vẫn phải xác minh chủ tài nguyên/Document grant/Learning assignment. Action sai trả validation error; DB/service không xác minh được trả lỗi hạ tầng và consumer fail closed. Khi từ chối, access-check trả thêm `class_status` nếu lớp tồn tại và cùng trường với user (consumer phân biệt lớp archived → 409 với lớp không thấy/khác trường → 404-che); trường hợp không tìm thấy hoặc khác trường vẫn bỏ `class_status`. Consumer ghi dữ liệu có thể yêu cầu khóa chia sẻ hàng lớp (`FOR SHARE`) trong transaction ghi của mình qua tùy chọn lock của check, để mutation Classroom đang giữ `FOR UPDATE` kịp commit trước khi quyết định quyền — không tự sửa bảng Classroom.
 
 **Còn chờ tích hợp:** xử lý pending attempt theo Learning, policy retention/fulfillment, mapping School cho tài khoản cũ và HTTP idempotency bền vững cho các Classroom mutations ngoài import. Import Student CSV/XLSX đã có preview/confirm bền vững, tùy chọn append roster; Notification worker/recipient đã triển khai tại TASK-012. Những phần còn lại chưa được tính là Core G2 hoàn tất.
 
@@ -95,13 +95,27 @@ Core HTTP `/api/*` và `/internal/*` có admission queue trước dependency đ�
 
 Social kiểm tra quyền đọc trước khi tra tài nguyên: ngoài quyền/trường/lớp, parent sai scope hoặc đã soft-delete trả 404; thiếu action ghi trả 403; lớp ARCHIVED vẫn đọc nhưng mọi ghi trả 409. Mọi thao tác ghi Social khóa chia sẻ hàng lớp qua access-check trong cùng transaction với mutation. Cursor không hợp lệ hoặc thuộc parent khác trả 400. Body post/comment 1..10.000 và không toàn khoảng trắng; title 1..200; datetime phải có timezone và `starts_at < ends_at`; validation trả 422. LEARNING-origin PATCH/DELETE trả 400. Mọi response Social có `Cache-Control: no-store`; author chỉ gồm `id,display_name`, không lộ email/username. Admin không được đọc Social; Admin cùng trường chỉ đi nhánh moderation DELETE và ghi audit, khác trường trả 404.
 
-Tạo post/comment ghi outbox và snapshot người nhận trong cùng transaction; lỗi ghi outbox làm rollback mutation. Payload không chứa body. Projection deadline Learning chỉ có helper nội bộ chờ contract TASK-019, dedup bằng `external_ref` và bỏ qua version trùng/cũ; không có HTTP sync endpoint. Calendar CORE dùng hard-delete vì DESIGN chưa yêu cầu giữ lịch sử xóa.
+Tạo post/comment ghi outbox và snapshot người nhận trong cùng transaction; lỗi ghi outbox làm rollback mutation. Payload không chứa body. Calendar CORE dùng hard-delete vì DESIGN chưa yêu cầu giữ lịch sử xóa.
+
+### Đồng bộ deadline từ Learning (TASK-019)
+
+`PUT /internal/v1/calendar/learning-deadlines` dùng `X-Service-Key` khớp với `INTERNAL_SERVICE_SECRET`.
+Body gồm `{school_id, class_id, external_ref, title, starts_at, ends_at, version}`. Hai ID là UUID,
+`external_ref` dài 1–255 ký tự, `title` dài 1–200 ký tự và có nội dung.
+`starts_at` và `ends_at` phải có múi giờ, với `starts_at < ends_at`. `version` là số nguyên dương
+trong phạm vi PostgreSQL `integer`. Dữ liệu không hợp lệ trả `422`.
+
+Core trả `404` nếu lớp không tồn tại, khác trường hoặc `external_ref` đã được gắn với lớp khác.
+Phản hồi `200` gồm `{event_id: UUID, version: int}` của bản chiếu `LEARNING` đang lưu. Gửi lại
+cùng phiên bản hoặc gửi phiên bản cũ trả cùng receipt hiện hành. Khi tạo mới hoặc nhận phiên bản
+cao hơn, Core ghi `CALENDAR_DEADLINE_CHANGED` và snapshot người nhận trong cùng transaction
+với bản chiếu. Key thiếu hoặc sai trả `401` và Core chưa cấu hình key trả `503`.
 
 ### Notification inbox và event snapshot v2 (TASK-012)
 
-- `NotificationResponse`: `{id:UUID,type,payload_json,read:bool,created_at:UTC datetime}`. `unread_count` tính toàn inbox, không chỉ trang hiện tại. Khi bỏ qua query `limit`, dùng `NOTIFICATION_PAGE_SIZE_DEFAULT` (số nguyên 1–100, mặc định 20), được Settings validate lúc khởi động process; thay đổi environment cần restart, cấu hình sai chặn startup. Query `limit=1..100` hợp lệ luôn ghi đè cấu hình; endpoint khác không bị ảnh hưởng. Cursor UUID mã hóa theo Common, tra sequence trong đúng inbox; cursor ngoài inbox trả 400. Sắp theo sequence giao nhận DESC. Bearer/Identity hiện hành bắt buộc; ID không tồn tại hoặc không thuộc recipient trả 404. Tất cả response thành công có `Cache-Control: no-store`; read-all trả 204 không body.
+- `NotificationResponse`: `{id:UUID,type,payload_json,read:bool,created_at:UTC datetime}`. `unread_count` luôn tính toàn inbox, không chỉ trang hoặc bộ lọc hiện tại. `GET /notifications` hỗ trợ thêm query lọc tùy chọn `unread_only` (bool, mặc định `false`), `type` (mã sự kiện nằm trong allowlist; giá trị lạ trả `422`) và `class_id` (`UUID`). Khi bỏ qua query `limit`, dùng `NOTIFICATION_PAGE_SIZE_DEFAULT` (số nguyên 1–100, mặc định 20), được Settings validate lúc khởi động process; thay đổi environment cần restart, cấu hình sai chặn startup. Query `limit=1..100` hợp lệ luôn ghi đè cấu hình; endpoint khác không bị ảnh hưởng. Cursor UUID mã hóa theo Common, tra sequence trong đúng inbox; cursor ngoài inbox trả 400. Sắp theo sequence giao nhận DESC. Bearer/Identity hiện hành bắt buộc; ID không tồn tại hoặc không thuộc recipient trả 404. Tất cả response thành công có `Cache-Control: no-store`; read-all trả 204 không body.
 - Read-all khóa transaction theo recipient và lấy watermark sequence, đánh dấu đúng các hàng đến trước ranh giới khóa. Insert mới sau ranh giới vẫn unread. Mark-read lặp giữ timestamp đầu tiên. Không có endpoint tạo notification cho browser hoặc chọn recipient qua request.
-- Public enqueue thuộc `common.outbox.record_outbox_event`; caller sở hữu transaction, event UUID có ngay khi enqueue. Producer hiện hành ghi envelope `schema_version=2` với snapshot người nhận. V1 được dành cho event cũ trước khi có audience snapshot; worker chỉ xử lý V2. DB giữ server default V1 để instance ứng dụng cũ trong rolling deployment không phát event thiếu snapshot vào hàng đợi mới. Envelope còn lưu `id,event_type,aggregate_id,aggregate_version?,created_at`; worker bổ sung `attempts,available_at,published_at,last_error_code`. `aggregate_version` lấy từ `payload.version` nếu caller không truyền. Không dùng outbox làm nơi lưu credential delivery.
+- Public enqueue thuộc `common.outbox.record_outbox_event`; caller sở hữu transaction, event UUID có ngay khi enqueue. Mọi event mới dùng envelope `schema_version=2`. Producer Classroom và Social ghi snapshot người nhận. V1 được dành cho event cũ trước khi có audience snapshot; worker chỉ xử lý V2. DB giữ server default V1 để instance ứng dụng cũ trong rolling deployment không phát event thiếu snapshot vào hàng đợi mới. Envelope còn lưu `id,event_type,aggregate_id,aggregate_version?,created_at`; worker bổ sung `attempts,available_at,published_at,last_error_code`. `aggregate_version` lấy từ `payload.version` nếu caller không truyền. Không dùng outbox làm nơi lưu credential delivery.
 - Snapshot mới gồm `class_id,school_id,recipient_ids` cùng các ID/phiên bản của event bên dưới. Classroom thêm người vừa mất membership/assignment khi phát thông báo thay đổi. `notification.public.snapshot_audience(session,class_id)` và `classroom.public.get_notification_audience(class_id,*,session=None,homeroom=False)` chỉ trả DTO ID, không cấp quyền tài nguyên; caller không được commit trước snapshot/enqueue. Payload không có body, tên, mã, token hoặc chat/tài liệu. V2 payload được validate theo allowlist, trường lạ làm event retry với `INVALID_EVENT`. Pending V1 từ trước khi worker được triển khai vẫn giữ để kiểm toán nhưng không được gửi lại bằng audience hiện tại.
 
 | Event type | Aggregate / payload đặc thù | Người nhận |
@@ -114,12 +128,41 @@ Tạo post/comment ghi outbox và snapshot người nhận trong cùng transacti
 | SOCIAL_POST_CREATED | post_id; class_id, author_id | Snapshot thành viên/giáo viên, trừ tác giả, còn quyền đọc lớp khi giao |
 | SOCIAL_COMMENT_CREATED | comment_id; class_id, post_id, author_id, post_author_id | Tác giả post, khác tác giả comment, trong snapshot và còn quyền đọc |
 | CALENDAR_DEADLINE_CHANGED | calendar event_id; class_id, external_ref, version | Snapshot thành viên/giáo viên còn quyền đọc |
+| CALENDAR_EVENT_CHANGED | calendar_event_id; class_id, author_id, action CREATED/UPDATED/DELETED (không lưu title/description) | Snapshot thành viên/giáo viên, trừ tác giả, còn quyền đọc lớp khi giao |
 
-Worker xác minh school hiện hành qua public Identity/Classroom; post đã xóa không tạo thông báo Social mới. Event 0009/0010 thiếu snapshot dùng audience hiện hành làm fallback, không thể tái tạo audience lịch sử. Event thiếu scope nguồn hoặc khác trường được giữ để retry; event type ngoài bảng không bị worker này đánh dấu published.
+Worker xác minh school hiện hành qua public Identity/Classroom; post đã xóa không tạo thông báo Social mới. Event 0009/0010 thiếu snapshot dùng audience hiện hành làm fallback, không thể tái tạo audience lịch sử. Event thiếu scope nguồn hoặc khác trường được giữ để retry. Worker chỉ đánh dấu published cho các type Classroom, Social và Learning được liệt kê trong hợp đồng này.
 
 Inbox payload chỉ chứa ID/phiên bản/trạng thái/thời điểm trong allowlist, thêm `event_id,schema_version`; không trả school_id, recipient_ids, post_author_id hoặc external_ref. Homeroom dùng `homeroom_id` trong inbox. Link từ ID không cấp quyền; mọi API tài nguyên vẫn kiểm tra quyền hiện hành.
 
 Consumer dedup theo SHA-256 của recipient + schema version + type + aggregate/version; event không có aggregate version dùng UUID event. Notification bất biến theo từng sự kiện; xử lý out-of-order không ghi đè phiên bản mới và không mất các event khác phiên bản. Worker giữ khóa outbox `SKIP LOCKED`, insert inbox và đánh dấu published cùng transaction. Lỗi delivery sau commit không rollback nghiệp vụ; retry dùng đồng hồ DB và backoff giới hạn 300 giây. Import Administration đi qua Classroom public để sinh các event enrollment hiện có; không phát event mới hoặc đưa SMTP credential delivery vào allowlist.
+
+### Tiếp nhận thông báo từ Learning (TASK-019)
+
+`POST /internal/v1/notifications/learning-events` dùng `X-Service-Key` khớp với `INTERNAL_SERVICE_SECRET`.
+Body gồm `{source_event_id, event_type, school_id, class_id, resource_type, resource_id, student_id?}`.
+Mọi ID có kiểu UUID. `source_event_id` là ID của hàng outbox Learning. Các trường ngoài danh sách bị từ chối.
+
+| `event_type` | `resource_type` | `student_id` và người nhận |
+|---|---|---|
+| `ASSESSMENT_RESULT_RELEASED` | `assessment_attempt` | Bắt buộc. Học sinh cùng trường có quyền `read_own_history` đối với lớp, kể cả sau khi chuyển lớp. |
+| `ASSIGNMENT_GRADED` | `assignment_submission` | Bắt buộc. Học sinh cùng trường có quyền `read_own_history` đối với lớp, kể cả sau khi chuyển lớp. |
+| `GRADE_REVISION_APPROVED` | `grade_revision` | Bắt buộc. Học sinh cùng trường có quyền `read_own_history` đối với lớp, kể cả sau khi chuyển lớp. |
+| `APPEAL_RESOLVED` | `appeal` | Bắt buộc. Học sinh cùng trường có quyền `read_own_history` đối với lớp, kể cả sau khi chuyển lớp. |
+| `ASSIGNMENT_DEADLINE_EXTENDED` | `activity` | Bắt buộc. Học sinh cùng trường có quyền `read_own_history` đối với lớp, kể cả sau khi chuyển lớp. |
+| `GRADE_PROPOSAL_PENDING` | `grade_revision` | Bỏ qua hoặc `null`. Giáo viên có tài khoản ACTIVE, role LECTURER và phân công hiện hành của lớp cùng trường. |
+| `APPEAL_CREATED` | `appeal` | Bỏ qua hoặc `null`. Giáo viên có tài khoản ACTIVE, role LECTURER và phân công hiện hành của lớp cùng trường. |
+| `ASSESSMENT_APPROVAL_PENDING` | `assessment` | Bỏ qua hoặc `null`. Giáo viên có tài khoản ACTIVE, role LECTURER và phân công hiện hành của lớp cùng trường. |
+| `ASSESSMENT_APPROVAL_REJECTED` | `assessment` | Bỏ qua hoặc `null`. Giáo viên có tài khoản ACTIVE, role LECTURER và phân công hiện hành của lớp cùng trường. |
+| `PRACTICE_PUBLISHED` | `activity` | Bỏ qua hoặc `null`. Thành viên và giáo viên hiện hành của lớp cùng trường có quyền `read_class_content`. |
+
+Phản hồi `{outbox_event_id: UUID, deduped: bool}` trả `202` với `deduped:false` khi ghi event mới
+và `200` với `deduped:true` khi gửi lại cùng UUID và cùng nội dung. UUID trùng với event có nội dung
+khác trả `409`. Lớp không tồn tại hoặc khác trường trả `404`. Key thiếu hoặc sai trả `401`, Core chưa
+cấu hình key trả `503` và body không hợp lệ trả `422`.
+
+Core dùng `source_event_id` làm ID của outbox, `resource_type` làm `aggregate_type` và `resource_id` làm `aggregate_id`. Worker xác định người
+nhận khi giao. Inbox chỉ chứa `class_id`, `resource_type`, `resource_id`, `event_id`, `schema_version`.
+Điểm, đáp án, nội dung phúc khảo và chat thuộc service sở hữu.
 
 ## Administration — IMPLEMENTED (TASK-013)
 | Method | Endpoint | Quyền / Body |
@@ -155,7 +198,23 @@ Mọi route trên dùng Bearer với role/status hiện hành. Ngoài role ADMIN
 
 **Public boundaries:** Identity `admin_actor`, `admin_update_user_roles`, `admin_check_student_import`, `admin_list_data_requests`, `admin_get_data_request`, `admin_resolve_data_request` trả DTO; hỗ trợ `session=` caller sở hữu. Classroom `admin_preview_roster(...,session,lock=False) -> RosterImportSnapshot` và `admin_append_roster(...,expected_roster_version,actor_id,correlation_id,reason_code,session)` không commit. Administration không import model/repository Identity/Classroom hoặc SQL sang service khác.
 
-Credential nội bộ hiện dùng header `X-Service-Key` so với `INTERNAL_SERVICE_SECRET`, cấp scope `core:check_access`. Không dùng Bearer JWT của người dùng thay service credential; `user_id` chỉ được tin sau khi xác thực service, và endpoint vẫn phải kiểm tra quyền hiện hành/action.
+Credential nội bộ hiện dùng header `X-Service-Key` so với `INTERNAL_SERVICE_SECRET`, cấp scope `core:check_access` và `core:introspect_auth`. Không dùng Bearer JWT của người dùng thay service credential; `user_id` chỉ được tin sau khi xác thực service, và endpoint vẫn phải kiểm tra quyền hiện hành/action.
+
+<a name="internal-auth-introspection-proposed--ready-for-implementation-task-017a"></a>
+
+### Internal Auth Introspection — IMPLEMENTED — VERIFIED (TASK-017A)
+
+Ngày 2026-11-21, các ca Core cho quyền tài liệu theo phân công/trạng thái lớp và luồng login → introspect → logout-all đạt **`25 passed in 6.69s` (0 skipped)** trên PostgreSQL 16 với Docker Desktop 29.7.2 (linux). Lần chạy unit/contract trước đó đạt `132 passed, 1 skipped` và `100.00%` statement/branch coverage cho `app.modules.identity.public`. Xem [TASK-017A](../../../../tasks/TASK-017A-core-document-prereqs.md).
+
+- **Endpoint:** `POST /internal/v1/auth/introspect` (chỉ nội bộ, không mở qua Web proxy; yêu cầu `X-Service-Key` với scope `core:introspect_auth`, `Cache-Control: no-store`).
+- **Mục đích:** Theo [ADR-002](../ADR-002-document-service.md), Core **không chia sẻ `SECRET_KEY` HS256** cho Document hoặc service khác; service ngoài Core xác thực Bearer JWT qua endpoint này.
+- **Request JSON:** `{"token": "<bearer_jwt>"}` (tuyệt đối không truyền qua query/URL hoặc ghi log).
+- **Behavior & Response:**
+  - Core kiểm tra chữ ký + `exp`/`iat` + DB `users.status == "ACTIVE"` + `users.session_version == claims.session_version`.
+  - Hợp lệ → `200 {"active": true, "user": {"id": "UUID", "status": "ACTIVE", "roles": ["..."], "school_id": "UUID|null", "display_name": "str|null"}, "exp": 1700000000}`.
+  - Không hợp lệ / hết hạn / sai chữ ký / `LOCKED` / `PENDING_VERIFICATION` / `session_version` cũ (sau `logout-all`, đổi mật khẩu, đổi vai trò) → `200 {"active": false}`.
+  - Thiếu/sai `X-Service-Key` → `401`; thiếu `INTERNAL_SERVICE_SECRET` hoặc `SECRET_KEY` hoặc lỗi DB → `503` (consumer bắt buộc **fail closed**).
+  - **Không cache ở MVP/P1** để bảo đảm thu hồi phiên có hiệu lực tức thì.
 
 Python public interface Identity cho consumer Core được đặc tả tại [Core README](../../../../services/core/README.md#identity-public-interface-và-data-requests-task-004). Admin mutation bắt buộc actor/correlation ID, trả DTO thay ORM và ghi audit cùng transaction; consumer không import model/repository Identity hoặc ghi audit trùng.
 
@@ -202,3 +261,23 @@ Python public interface Identity cho consumer Core được đặc tả tại [C
 - Admin nhận code trực tiếp một lần, chịu trách nhiệm phân phối an toàn; không có API đọc lại code và không cache code response. Request mất phản hồi: dùng route issue-code để cấp mã mới; tạo lại cùng username trả 409. Ba thao tác create/issue-code/activate từ chối `Idempotency-Key` bằng 400.
 - Admin phải xác minh danh tính trước khi gửi `identity_verified:true` cho recovery; Backend kiểm tra role/trạng thái/trường, ghi audit cấp mã và reset; flag là xác nhận thao tác của Admin, không phải xác minh tự động. Cấp mã reset thu hồi các phiên đang mở; hoàn tất reset tiếp tục thu hồi phiên.
 - `identity.public.admin_assign_student_username` chuyển Student legacy trong cùng trường: username chưa có mới được gán; giữ UUID/email/hash/status. ACTIVE/LOCKED legacy phải đã verify email, ghi activated_at; LOCKED không tự mở. Pending vẫn phải nhận mã và activate. Thu hồi phiên/token cũ, audit cùng transaction. HTTP import hỗ trợ cột user_id để gọi helper này; không tự chuyển dữ liệu khi migration schema.
+
+
+## Classroom display enrichment (2026-11-15)
+
+The existing GET `/api/v1/classes` and GET `/api/v1/classes/{class_id}`
+responses additionally expose nullable `primary_teacher_name`, `student_count`
+and `membership_status`. `student_count` counts current ACTIVE memberships;
+`primary_teacher_name` is the current PRIMARY teacher display name from Identity
+public summaries, or null when missing. `membership_status` is ACTIVE only for
+an actual current membership of the requesting Student, otherwise null. These
+fields do not grant access or replace mutation authorization.
+
+GET `/api/v1/classes/{class_id}/members` keeps its existing class-read permission
+checks and additionally exposes nullable `student_display_name` for each active
+membership. It never returns student email or credentials. Missing/cross-school
+Identity summaries produce a null name. Results sort by display name with stable
+student/membership UUID tie breakers; homeroom rosters sort by student UUID.
+Current membership/assignment/school checks still precede reads. No new endpoint,
+database column, migration, permission or cross-service table access is added.
+Classroom and Web owners must review these additive response fields together.

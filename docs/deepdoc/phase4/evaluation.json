@@ -1,0 +1,437 @@
+{
+  "schema": "deepdoc-phase4-eval:1",
+  "questions": 10,
+  "documents": 8,
+  "ground_truth": "explicit synthetic FACTS and source page assignments in tests/evaluate_phase4.py",
+  "recall_at_1": 1.0,
+  "recall_at_5": 1.0,
+  "mrr": 1.0,
+  "citation_correctness": 1.0,
+  "source_attribution_coverage": 1.0,
+  "unauthorized_hits": 0,
+  "publication": {
+    "table": {
+      "chunks": 7,
+      "published_blocks": 7,
+      "run": {
+        "schema": "deepdoc-run:1",
+        "engine": "unified",
+        "config_sha256": "d674ac6285d6d2376e04b1c008c7b78c08b08dc7bd0b3f54b2bb70a7c6d01d6d",
+        "source_sha256": "877bdfd6166045366747e62c9860a08066bdb2ccb2a8a45b4c27a61b3aac0410",
+        "pages": 1,
+        "ocr_invocations": 0,
+        "ocr_backends": {},
+        "ocr_pages": [],
+        "ocr_regions": 0,
+        "native_text_chars": 82,
+        "render_pixels": 0,
+        "stage_seconds": {
+          "native": 0.07057770999927016,
+          "ocr": 2.5249992177123204e-06,
+          "merge_finalize": 0.1558006569994177,
+          "projection": 0.10599139099940658
+        },
+        "seconds": 0.4253650509999716,
+        "review_pages": [],
+        "provenance_coverage": 1.0,
+        "structures": 1,
+        "diagnostics": [],
+        "native_tables": 1,
+        "native_formulas": 0,
+        "publication_review_blocks": 0,
+        "publication_reasons": [],
+        "published_blocks": 7
+      }
+    },
+    "figure": {
+      "chunks": 2,
+      "published_blocks": 2,
+      "run": {
+        "schema": "deepdoc-run:1",
+        "engine": "unified",
+        "config_sha256": "c4be076fb63becaec4b177853c8e5445643dec4fa8f3ea29984ce8fd654f2f06",
+        "source_sha256": "9349ac92ee7836ef7740cf89c98794626fc07babcec5fc456ce7f8e367ccad06",
+        "pages": 1,
+        "ocr_invocations": 0,
+        "ocr_backends": {},
+        "ocr_pages": [],
+        "ocr_regions": 0,
+        "native_text_chars": 71,
+        "render_pixels": 0,
+        "stage_seconds": {
+          "native": 0.04096498299986706,
+          "ocr": 2.5360004656249657e-06,
+          "merge_finalize": 0.06311361100051727,
+          "projection": 0.03804045499964559
+        },
+        "seconds": 0.18730940500063298,
+        "review_pages": [],
+        "provenance_coverage": 1.0,
+        "structures": 0,
+        "diagnostics": [],
+        "native_tables": 0,
+        "native_formulas": 0,
+        "publication_review_blocks": 1,
+        "publication_reasons": [
+          "NON_TEXT_CONTEXT"
+        ],
+        "published_blocks": 2
+      }
+    },
+    "native": {
+      "chunks": 1,
+      "published_blocks": 1,
+      "run": {
+        "schema": "deepdoc-run:1",
+        "engine": "unified",
+        "config_sha256": "06077bee9473d37e71a6d80442771f9e78d7e56fd59dfa21f6d3761257f23cce",
+        "source_sha256": "64808978a12537d9df26705cebaf92ec371aa09998bde0c66f5a6fbeee12da2e",
+        "pages": 1,
+        "ocr_invocations": 0,
+        "ocr_backends": {},
+        "ocr_pages": [],
+        "ocr_regions": 0,
+        "native_text_chars": 35,
+        "render_pixels": 0,
+        "stage_seconds": {
+          "native": 0.03055780899921956,
+          "ocr": 1.297999915550463e-06,
+          "merge_finalize": 0.03801650799869094,
+          "projection": 0.01770926900098857
+        },
+        "seconds": 0.10570675999952073,
+        "review_pages": [],
+        "provenance_coverage": 1.0,
+        "structures": 0,
+        "diagnostics": [],
+        "native_tables": 0,
+        "native_formulas": 0,
+        "publication_review_blocks": 0,
+        "publication_reasons": [],
+        "published_blocks": 1
+      }
+    },
+    "scan": {
+      "chunks": 1,
+      "published_blocks": 1,
+      "run": {
+        "schema": "deepdoc-run:1",
+        "engine": "unified",
+        "config_sha256": "5be066c3f451379f37dcb515b936f4fea9a225855a6eef124f232235cad76501",
+        "source_sha256": "7229ddf3a36e9d2ac71efeb66d1bf9dd0a202bd9b2a1f4d19a004e9562cfac0b",
+        "pages": 1,
+        "ocr_invocations": 1,
+        "ocr_backends": {
+          "1": "tesseract"
+        },
+        "ocr_pages": [
+          1
+        ],
+        "ocr_regions": 0,
+        "native_text_chars": 0,
+        "render_pixels": 2448000,
+        "stage_seconds": {
+          "native": 0.05738609800027916,
+          "ocr": 0.5225261640007375,
+          "merge_finalize": 0.016432782000265433,
+          "projection": 0.0460817519997363
+        },
+        "seconds": 0.7254934290012898,
+        "review_pages": [],
+        "provenance_coverage": 1.0,
+        "structures": 0,
+        "diagnostics": [
+          "PDF_PAGE_WITHOUT_NATIVE_TEXT"
+        ],
+        "native_tables": 0,
+        "native_formulas": 0,
+        "publication_review_blocks": 1,
+        "publication_reasons": [
+          "NON_TEXT_CONTEXT"
+        ],
+        "published_blocks": 1
+      }
+    },
+    "mixed": {
+      "chunks": 2,
+      "published_blocks": 2,
+      "run": {
+        "schema": "deepdoc-run:1",
+        "engine": "unified",
+        "config_sha256": "7293ca1f786978389edf4fb6121555fd57d6559d6149fcd6e0c8f1169a71d2af",
+        "source_sha256": "8c0c7deba1c92024a9851abafb551ee68a4a54de0bb4c0a422296cb0f2514515",
+        "pages": 2,
+        "ocr_invocations": 1,
+        "ocr_backends": {
+          "2": "tesseract"
+        },
+        "ocr_pages": [
+          2
+        ],
+        "ocr_regions": 0,
+        "native_text_chars": 42,
+        "render_pixels": 2448000,
+        "stage_seconds": {
+          "native": 0.10406456100099604,
+          "ocr": 0.6577863689999504,
+          "merge_finalize": 0.07488896699942416,
+          "projection": 0.056400826999379206
+        },
+        "seconds": 1.0047649509997427,
+        "review_pages": [],
+        "provenance_coverage": 1.0,
+        "structures": 0,
+        "diagnostics": [
+          "PDF_PAGE_WITHOUT_NATIVE_TEXT"
+        ],
+        "native_tables": 0,
+        "native_formulas": 0,
+        "publication_review_blocks": 1,
+        "publication_reasons": [
+          "NON_TEXT_CONTEXT"
+        ],
+        "published_blocks": 2
+      }
+    },
+    "columns": {
+      "chunks": 2,
+      "published_blocks": 2,
+      "run": {
+        "schema": "deepdoc-run:1",
+        "engine": "unified",
+        "config_sha256": "e3898af9c13a173d54653ab425d62ff188825ba63c3939d87a0daec97c08850d",
+        "source_sha256": "08ec6558888aaac383a0419c341083153786b04a452157a3d8605a79eeed0b5b",
+        "pages": 1,
+        "ocr_invocations": 0,
+        "ocr_backends": {},
+        "ocr_pages": [],
+        "ocr_regions": 0,
+        "native_text_chars": 68,
+        "render_pixels": 0,
+        "stage_seconds": {
+          "native": 0.0382975840002473,
+          "ocr": 2.3150005290517583e-06,
+          "merge_finalize": 0.05536967599982745,
+          "projection": 0.02393037399997411
+        },
+        "seconds": 0.14346036999995704,
+        "review_pages": [],
+        "provenance_coverage": 1.0,
+        "structures": 0,
+        "diagnostics": [],
+        "native_tables": 0,
+        "native_formulas": 0,
+        "publication_review_blocks": 0,
+        "publication_reasons": [],
+        "published_blocks": 2
+      }
+    },
+    "formula": {
+      "chunks": 2,
+      "published_blocks": 2,
+      "run": {
+        "schema": "deepdoc-run:1",
+        "engine": "unified",
+        "config_sha256": "ec02f0d96a2ec57a1f74d256e1359dc3d62b0cab0150e7dec5ef65cb37d4cb04",
+        "source_sha256": "726a70373375d769e3bec766605bfad0c8c42df2e0e88bf7b5890301d9857fbf",
+        "pages": 1,
+        "ocr_invocations": 0,
+        "ocr_backends": {},
+        "ocr_pages": [],
+        "ocr_regions": 0,
+        "native_text_chars": 67,
+        "render_pixels": 0,
+        "stage_seconds": {
+          "native": 0.03715186699992046,
+          "ocr": 1.4499983080895618e-06,
+          "merge_finalize": 0.04715738400045666,
+          "projection": 0.042984712999896146
+        },
+        "seconds": 0.1616584259991214,
+        "review_pages": [],
+        "provenance_coverage": 1.0,
+        "structures": 1,
+        "diagnostics": [],
+        "native_tables": 0,
+        "native_formulas": 1,
+        "publication_review_blocks": 0,
+        "publication_reasons": [],
+        "published_blocks": 2
+      }
+    },
+    "vietnamese": {
+      "chunks": 1,
+      "published_blocks": 1,
+      "run": {
+        "schema": "deepdoc-run:1",
+        "engine": "unified",
+        "config_sha256": "4299a79cab5a141dd834b84909031c5acd8172b5136999461822677e67b00aed",
+        "source_sha256": "422e7411859abf2f3cb55212c8f7e9a6b081c53a2cb2f37339b7d1b39888b4b4",
+        "pages": 1,
+        "ocr_invocations": 0,
+        "ocr_backends": {},
+        "ocr_pages": [],
+        "ocr_regions": 0,
+        "native_text_chars": 35,
+        "render_pixels": 0,
+        "stage_seconds": {
+          "native": 0.0758550729988201,
+          "ocr": 9.55399991653394e-06,
+          "merge_finalize": 0.0920482980000088,
+          "projection": 0.026310208000722923
+        },
+        "seconds": 0.23541098100031377,
+        "review_pages": [],
+        "provenance_coverage": 1.0,
+        "structures": 0,
+        "diagnostics": [],
+        "native_tables": 0,
+        "native_formulas": 0,
+        "publication_review_blocks": 0,
+        "publication_reasons": [],
+        "published_blocks": 1
+      }
+    }
+  },
+  "extraction_metrics": {
+    "table": {
+      "cer": 0.0,
+      "wer": 0.0,
+      "ground_truth": "synthetic source draw commands",
+      "source_units_found_in_order": true
+    },
+    "figure": {
+      "cer": 0.0,
+      "wer": 0.0,
+      "ground_truth": "synthetic source draw commands",
+      "source_units_found_in_order": true
+    },
+    "native": {
+      "cer": 0.0,
+      "wer": 0.0,
+      "ground_truth": "synthetic source draw commands",
+      "source_units_found_in_order": true
+    },
+    "scan": {
+      "cer": 0.0,
+      "wer": 0.0,
+      "ground_truth": "synthetic source draw commands",
+      "source_units_found_in_order": true
+    },
+    "mixed": {
+      "cer": 0.0,
+      "wer": 0.0,
+      "ground_truth": "synthetic source draw commands",
+      "source_units_found_in_order": true
+    },
+    "columns": {
+      "cer": 0.0,
+      "wer": 0.0,
+      "ground_truth": "synthetic source draw commands",
+      "source_units_found_in_order": true
+    },
+    "formula": {
+      "cer": 0.0,
+      "wer": 0.0,
+      "ground_truth": "synthetic source draw commands",
+      "source_units_found_in_order": true
+    },
+    "vietnamese": {
+      "cer": 0.0,
+      "wer": 0.0,
+      "ground_truth": "synthetic source draw commands",
+      "source_units_found_in_order": true
+    }
+  },
+  "table_metrics": {
+    "cell_precision": 1.0,
+    "cell_recall": 1.0,
+    "cell_f1": 1.0,
+    "cells_expected": 6,
+    "cells_predicted": 6
+  },
+  "figure_caption_metrics": {
+    "expected_associations": 1,
+    "correct_associations": 1,
+    "predicted_associations": 1
+  },
+  "native_ascii_formula_text_exact": true,
+  "advanced_formula_accuracy": "measured separately by model execution report; not inferred from native ASCII text",
+  "publication_metrics": {
+    "token_precision": 1.0,
+    "token_recall": 1.0,
+    "missing_source_tokens": 0,
+    "unsupported_or_repeated_tokens": 0,
+    "exact_segmentation_match_precision": 1.0,
+    "exact_segmentation_match_recall": 1.0,
+    "source_units_with_missing_tokens": 0,
+    "duplicate_exact_unit_rate": 0.0
+  },
+  "results": [
+    {
+      "fixture": "table",
+      "query": "Which catalyst is listed for cerium?",
+      "expected_page": 1,
+      "rank": 1
+    },
+    {
+      "fixture": "figure",
+      "query": "What shape is shown in the cobalt diagram?",
+      "expected_page": 1,
+      "rank": 1
+    },
+    {
+      "fixture": "native",
+      "query": "What color do cobalt crystals reflect?",
+      "expected_page": 1,
+      "rank": 1
+    },
+    {
+      "fixture": "scan",
+      "query": "What does zeolite absorb?",
+      "expected_page": 1,
+      "rank": 1
+    },
+    {
+      "fixture": "mixed",
+      "query": "Which lines occur in a quasar spectrum?",
+      "expected_page": 1,
+      "rank": 1
+    },
+    {
+      "fixture": "mixed",
+      "query": "What is the orbital period of Kepler?",
+      "expected_page": 2,
+      "rank": 1
+    },
+    {
+      "fixture": "columns",
+      "query": "What appearance does iodine solution have?",
+      "expected_page": 1,
+      "rank": 1
+    },
+    {
+      "fixture": "columns",
+      "query": "What light does neon gas emit?",
+      "expected_page": 1,
+      "rank": 1
+    },
+    {
+      "fixture": "formula",
+      "query": "Which relation describes a right triangle?",
+      "expected_page": 1,
+      "rank": 1
+    },
+    {
+      "fixture": "vietnamese",
+      "query": "Tam giác cân có mấy cạnh bằng nhau?",
+      "expected_page": 1,
+      "rank": 1
+    }
+  ],
+  "seconds": 3.2903873329996713,
+  "qas_06": "NOT CLAIMED: small synthetic evaluation set",
+  "real_book_corpus": "NOT AVAILABLE",
+  "table_teds": "NOT MEASURED",
+  "peak_memory": "NOT MEASURED"
+}

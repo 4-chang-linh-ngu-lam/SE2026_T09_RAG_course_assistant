@@ -1,0 +1,1276 @@
+[
+  {
+    "module": "PIL",
+    "category": "external",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "idp/documents/extract.py",
+      "idp/documents/layout.py",
+      "idp/documents/paddle.py",
+      "idp/documents/page_orientation.py",
+      "idp/ingest.py",
+      "idp/input/filetypes.py",
+      "idp/ocr/completion.py",
+      "idp/ocr/fallback.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/label_ocr.py",
+      "idp/ocr/local_region.py",
+      "idp/ocr/ocr_retry.py",
+      "idp/ocr/quality.py",
+      "idp/ocr/recognition.py",
+      "idp/ocr/recovery.py",
+      "idp/orchestration/cli.py",
+      "idp/structured/enrichment.py",
+      "idp/structured/inline_formula.py",
+      "idp/structured/line_geometry.py",
+      "idp/structured/math_context.py",
+      "idp/structured/question_context.py",
+      "idp/structured/region_windows.py",
+      "idp/structured/source_windows.py",
+      "idp/structured/structure.py",
+      "idp/validation/repair.py",
+      "parser/docling_parser.py",
+      "parser/figure_parser.py",
+      "parser/mineru_parser.py",
+      "parser/opendataloader_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf/extractors/figure.py",
+      "parser/pdf/position_tags.py",
+      "parser/pdf_parser.py"
+    ]
+  },
+  {
+    "module": "__future__",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/canonical.py",
+      "idp/documents/digital.py",
+      "idp/documents/paddle.py",
+      "idp/documents/page_orientation.py",
+      "idp/documents/text_quality.py",
+      "idp/ingest.py",
+      "idp/input/filetypes.py",
+      "idp/input/parsers.py",
+      "idp/input/preflight.py",
+      "idp/input/profiles.py",
+      "idp/ocr/completion.py",
+      "idp/ocr/fallback.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/hybrid_runtime.py",
+      "idp/ocr/label_ocr.py",
+      "idp/ocr/local_region.py",
+      "idp/ocr/ocr_retry.py",
+      "idp/ocr/quality.py",
+      "idp/ocr/quality_runtime.py",
+      "idp/ocr/recognition.py",
+      "idp/ocr/recovery.py",
+      "idp/orchestration/registry.py",
+      "idp/orchestration/worker.py",
+      "idp/structured/dense_sampling.py",
+      "idp/structured/enrichment.py",
+      "idp/structured/inline_formula.py",
+      "idp/structured/line_geometry.py",
+      "idp/structured/math_context.py",
+      "idp/structured/otsl.py",
+      "idp/structured/question_context.py",
+      "idp/structured/question_regions.py",
+      "idp/structured/questions.py",
+      "idp/structured/region_windows.py",
+      "idp/structured/source_windows.py",
+      "idp/structured/structure.py",
+      "idp/structured/table_alignment.py",
+      "idp/validation/ingestion_checks.py",
+      "idp/validation/verifier.py",
+      "parser/__init__.py",
+      "parser/docling_parser.py",
+      "parser/opendataloader_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf/contracts.py",
+      "parser/pdf/engine.py",
+      "parser/pdf/extractors/figure.py",
+      "parser/pdf/extractors/text.py",
+      "parser/pdf/geometry.py",
+      "parser/pdf/layout.py",
+      "parser/pdf/preflight.py",
+      "parser/pdf_glyph_backend.py",
+      "parser/pdf_glyph_inspector.py",
+      "parser/pdf_glyph_repair.py",
+      "parser/source_observation.py"
+    ]
+  },
+  {
+    "module": "api",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "parser/figure_parser.py"
+    ]
+  },
+  {
+    "module": "argparse",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "idp/ingest.py",
+      "idp/input/preflight.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/hybrid_runtime.py",
+      "idp/ocr/local_region.py",
+      "idp/ocr/quality.py",
+      "idp/ocr/quality_runtime.py",
+      "idp/orchestration/batch.py",
+      "idp/orchestration/cli.py",
+      "idp/orchestration/worker.py",
+      "idp/validation/repair.py"
+    ]
+  },
+  {
+    "module": "asyncio",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "parser/pdf_parser.py"
+    ]
+  },
+  {
+    "module": "base64",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/layout.py",
+      "idp/ocr/completion.py",
+      "idp/ocr/local_region.py",
+      "idp/structured/inline_formula.py",
+      "idp/structured/math_context.py",
+      "parser/docling_parser.py",
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "bs4",
+    "category": "external",
+    "available": true,
+    "importers": [
+      "parser/html_parser.py"
+    ]
+  },
+  {
+    "module": "chardet",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "parser/html_parser.py"
+    ]
+  },
+  {
+    "module": "collections",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/canonical.py",
+      "idp/documents/text_quality.py",
+      "idp/ocr/recovery.py",
+      "idp/orchestration/pipeline.py",
+      "idp/structured/enrichment.py",
+      "parser/docx_parser.py",
+      "parser/pdf/analysis.py",
+      "parser/pdf/budget.py",
+      "parser/pdf/engine.py",
+      "parser/pdf/extractors/figure.py",
+      "parser/pdf/extractors/math.py",
+      "parser/pdf/extractors/math_geometry.py",
+      "parser/pdf/extractors/table.py",
+      "parser/pdf/extractors/text.py",
+      "parser/pdf/layout.py",
+      "parser/pdf/reconcile.py",
+      "parser/pdf/regions.py",
+      "parser/pdf/routing.py",
+      "parser/pdf_glyph_inspector.py",
+      "parser/pdf_glyph_repair.py",
+      "parser/pdf_parser.py",
+      "parser/source_observation.py"
+    ]
+  },
+  {
+    "module": "common",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "parser/docling_parser.py",
+      "parser/docx_parser.py",
+      "parser/figure_parser.py",
+      "parser/mineru_parser.py",
+      "parser/opendataloader_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf_parser.py",
+      "parser/somark_parser.py",
+      "parser/tcadp_parser.py",
+      "parser/txt_parser.py"
+    ]
+  },
+  {
+    "module": "concurrent",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/ocr/completion.py",
+      "idp/orchestration/pipeline.py",
+      "parser/figure_parser.py",
+      "parser/mineru_parser.py"
+    ]
+  },
+  {
+    "module": "contextlib",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "idp/ingest.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/hybrid_runtime.py",
+      "idp/structured/enrichment.py",
+      "parser/pdf/preflight.py",
+      "parser/resume/step_two.py"
+    ]
+  },
+  {
+    "module": "copy",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/ocr/recovery.py",
+      "idp/structured/inline_formula.py",
+      "idp/structured/question_context.py",
+      "idp/structured/question_regions.py",
+      "parser/pdf_parser.py",
+      "parser/resume/entities/schools.py",
+      "parser/resume/step_two.py"
+    ]
+  },
+  {
+    "module": "csv",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py"
+    ]
+  },
+  {
+    "module": "ctypes",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "parser/pdf/extractors/figure.py"
+    ]
+  },
+  {
+    "module": "cv2",
+    "category": "external",
+    "available": true,
+    "importers": [
+      "idp/documents/preprocess.py",
+      "idp/ocr/ocr_retry.py",
+      "idp/ocr/recovery.py",
+      "idp/structured/line_geometry.py",
+      "idp/structured/structure.py",
+      "idp/structured/table_alignment.py"
+    ]
+  },
+  {
+    "module": "dataclasses",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/page_orientation.py",
+      "idp/input/filetypes.py",
+      "idp/input/parsers.py",
+      "idp/input/profiles.py",
+      "idp/ocr/label_ocr.py",
+      "idp/ocr/recognition.py",
+      "idp/ocr/recovery.py",
+      "idp/orchestration/worker.py",
+      "idp/structured/enrichment.py",
+      "idp/structured/math_context.py",
+      "idp/structured/question_context.py",
+      "idp/structured/region_windows.py",
+      "idp/structured/structure.py",
+      "idp/validation/validate.py",
+      "parser/docling_parser.py",
+      "parser/mineru_parser.py",
+      "parser/opendataloader_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf/analysis.py",
+      "parser/pdf/contracts.py",
+      "parser/pdf/engine.py",
+      "parser/pdf/extractors/figure.py",
+      "parser/pdf/extractors/math_geometry.py",
+      "parser/pdf/extractors/table.py",
+      "parser/pdf/extractors/text.py",
+      "parser/pdf/fusion.py",
+      "parser/pdf/geometry.py",
+      "parser/pdf/layout.py",
+      "parser/pdf/preflight.py",
+      "parser/pdf/quality.py",
+      "parser/pdf/reconcile.py",
+      "parser/pdf/structures.py",
+      "parser/pdf_glyph_backend.py",
+      "parser/pdf_glyph_inspector.py",
+      "parser/pdf_glyph_repair.py",
+      "parser/source_observation.py"
+    ]
+  },
+  {
+    "module": "datetime",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/canonical.py",
+      "idp/orchestration/pipeline.py",
+      "idp/orchestration/registry.py",
+      "idp/orchestration/worker.py",
+      "parser/resume/__init__.py",
+      "parser/resume/step_two.py",
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "deepdoc",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "parser/docling_parser.py",
+      "parser/mineru_parser.py",
+      "parser/opendataloader_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf_parser.py",
+      "parser/resume/step_one.py",
+      "parser/resume/step_two.py",
+      "parser/somark_parser.py",
+      "parser/tcadp_parser.py",
+      "parser/txt_parser.py"
+    ]
+  },
+  {
+    "module": "demjson3",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "parser/resume/step_two.py"
+    ]
+  },
+  {
+    "module": "docling",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "parser/docling_parser.py"
+    ]
+  },
+  {
+    "module": "docx",
+    "category": "external",
+    "available": true,
+    "importers": [
+      "parser/docx_parser.py"
+    ]
+  },
+  {
+    "module": "easyocr",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "idp/ocr/recognition.py"
+    ]
+  },
+  {
+    "module": "email",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py"
+    ]
+  },
+  {
+    "module": "enum",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "parser/docling_parser.py",
+      "parser/mineru_parser.py",
+      "parser/opendataloader_parser.py",
+      "parser/somark_parser.py",
+      "parser/source_observation.py"
+    ]
+  },
+  {
+    "module": "fitz",
+    "category": "external",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "idp/input/filetypes.py",
+      "idp/input/preflight.py",
+      "idp/ocr/hybrid_runtime.py",
+      "idp/ocr/quality_runtime.py",
+      "idp/orchestration/pipeline.py"
+    ]
+  },
+  {
+    "module": "hashlib",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "idp/documents/page_orientation.py",
+      "idp/ingest.py",
+      "idp/ocr/completion.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/label_ocr.py",
+      "idp/ocr/ocr_retry.py",
+      "idp/ocr/quality.py",
+      "idp/ocr/recognition.py",
+      "idp/ocr/recovery.py",
+      "idp/orchestration/batch.py",
+      "idp/orchestration/cli.py",
+      "idp/orchestration/pipeline.py",
+      "idp/orchestration/registry.py",
+      "idp/orchestration/worker.py",
+      "idp/structured/enrichment.py",
+      "idp/structured/math_context.py",
+      "parser/pdf/contracts.py",
+      "parser/pdf/extractors/figure.py",
+      "parser/pdf/layout.py",
+      "parser/pdf/preflight.py",
+      "parser/pdf_glyph_inspector.py",
+      "parser/pdf_glyph_repair.py",
+      "parser/source_observation.py"
+    ]
+  },
+  {
+    "module": "html",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "idp/documents/extract.py",
+      "idp/documents/layout.py",
+      "idp/documents/normalize.py",
+      "idp/documents/paddle.py",
+      "idp/ocr/fallback.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/quality.py",
+      "idp/orchestration/pipeline.py",
+      "idp/structured/otsl.py",
+      "idp/structured/structure.py",
+      "parser/excel_parser.py",
+      "parser/html_parser.py",
+      "parser/mineru_parser.py",
+      "parser/pdf/extractors/text.py"
+    ]
+  },
+  {
+    "module": "idp",
+    "category": "local",
+    "available": true,
+    "importers": [
+      "idp/canonical.py",
+      "idp/documents/digital.py",
+      "idp/documents/extract.py",
+      "idp/documents/layout.py",
+      "idp/documents/normalize.py",
+      "idp/ingest.py",
+      "idp/input/preflight.py",
+      "idp/ocr/fallback.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/hybrid_runtime.py",
+      "idp/ocr/label_ocr.py",
+      "idp/ocr/local_region.py",
+      "idp/ocr/ocr_io.py",
+      "idp/ocr/ocr_retry.py",
+      "idp/ocr/quality.py",
+      "idp/ocr/quality_runtime.py",
+      "idp/ocr/recognition.py",
+      "idp/ocr/recovery.py",
+      "idp/orchestration/batch.py",
+      "idp/orchestration/cli.py",
+      "idp/orchestration/pipeline.py",
+      "idp/orchestration/worker.py",
+      "idp/structured/enrichment.py",
+      "idp/structured/inline_formula.py",
+      "idp/structured/math_context.py",
+      "idp/structured/question_context.py",
+      "idp/structured/question_regions.py",
+      "idp/structured/questions.py",
+      "idp/structured/region_windows.py",
+      "idp/structured/structure.py",
+      "idp/validation/corrections.py",
+      "idp/validation/repair.py"
+    ]
+  },
+  {
+    "module": "importlib",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/page_orientation.py",
+      "idp/ocr/hybrid_runtime.py",
+      "idp/ocr/label_ocr.py",
+      "idp/ocr/quality_runtime.py",
+      "idp/ocr/recognition.py",
+      "parser/__init__.py",
+      "parser/pdf/extractors/math_geometry.py",
+      "parser/pdf/extractors/table.py",
+      "parser/pdf/extractors/text.py"
+    ]
+  },
+  {
+    "module": "io",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "idp/documents/layout.py",
+      "idp/ocr/completion.py",
+      "idp/structured/inline_formula.py",
+      "parser/docling_parser.py",
+      "parser/docx_parser.py",
+      "parser/epub_parser.py",
+      "parser/excel_parser.py",
+      "parser/mineru_parser.py",
+      "parser/opendataloader_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf/extractors/figure.py",
+      "parser/pdf/extractors/table.py",
+      "parser/pdf/preflight.py",
+      "parser/pdf_parser.py",
+      "parser/ppt_parser.py",
+      "parser/somark_parser.py",
+      "parser/tcadp_parser.py",
+      "parser/utils.py"
+    ]
+  },
+  {
+    "module": "itertools",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "parser/pdf/layout.py"
+    ]
+  },
+  {
+    "module": "json",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "idp/documents/layout.py",
+      "idp/documents/preprocess.py",
+      "idp/ingest.py",
+      "idp/input/parsers.py",
+      "idp/input/preflight.py",
+      "idp/ocr/completion.py",
+      "idp/ocr/fallback.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/hybrid_runtime.py",
+      "idp/ocr/local_region.py",
+      "idp/ocr/quality.py",
+      "idp/ocr/quality_runtime.py",
+      "idp/ocr/recovery.py",
+      "idp/orchestration/batch.py",
+      "idp/orchestration/cli.py",
+      "idp/orchestration/pipeline.py",
+      "idp/orchestration/registry.py",
+      "idp/orchestration/worker.py",
+      "idp/structured/enrichment.py",
+      "idp/validation/corrections.py",
+      "idp/validation/ingestion_checks.py",
+      "idp/validation/repair.py",
+      "idp/validation/verifier.py",
+      "parser/json_parser.py",
+      "parser/mineru_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf/contracts.py",
+      "parser/pdf/extractors/figure.py",
+      "parser/pdf/layout.py",
+      "parser/pdf/preflight.py",
+      "parser/pdf_glyph_inspector.py",
+      "parser/resume/entities/corporations.py",
+      "parser/resume/entities/schools.py",
+      "parser/resume/step_one.py",
+      "parser/somark_parser.py",
+      "parser/source_observation.py",
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "latex2mathml",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "idp/validation/validate.py"
+    ]
+  },
+  {
+    "module": "logging",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "parser/docling_parser.py",
+      "parser/docx_parser.py",
+      "parser/epub_parser.py",
+      "parser/excel_parser.py",
+      "parser/figure_parser.py",
+      "parser/html_parser.py",
+      "parser/markdown_parser.py",
+      "parser/mineru_parser.py",
+      "parser/opendataloader_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf_parser.py",
+      "parser/ppt_parser.py",
+      "parser/resume/entities/corporations.py",
+      "parser/resume/step_two.py",
+      "parser/somark_parser.py",
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "markdown",
+    "category": "external",
+    "available": true,
+    "importers": [
+      "parser/markdown_parser.py"
+    ]
+  },
+  {
+    "module": "math",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/canonical.py",
+      "idp/documents/digital.py",
+      "idp/documents/page_orientation.py",
+      "idp/ocr/completion.py",
+      "idp/ocr/hybrid_runtime.py",
+      "idp/ocr/label_ocr.py",
+      "idp/ocr/local_region.py",
+      "idp/ocr/ocr_retry.py",
+      "idp/ocr/quality.py",
+      "idp/ocr/quality_runtime.py",
+      "idp/ocr/recognition.py",
+      "idp/ocr/recovery.py",
+      "idp/orchestration/worker.py",
+      "idp/structured/enrichment.py",
+      "idp/structured/inline_formula.py",
+      "idp/structured/line_geometry.py",
+      "idp/structured/math_context.py",
+      "idp/structured/question_context.py",
+      "idp/structured/question_regions.py",
+      "idp/structured/region_windows.py",
+      "idp/structured/source_windows.py",
+      "idp/structured/table_alignment.py",
+      "parser/pdf/extractors/figure.py",
+      "parser/pdf/geometry.py",
+      "parser/pdf/layout.py",
+      "parser/pdf/preflight.py",
+      "parser/pdf_glyph_backend.py",
+      "parser/pdf_parser.py",
+      "parser/source_observation.py"
+    ]
+  },
+  {
+    "module": "numpy",
+    "category": "external",
+    "available": true,
+    "importers": [
+      "idp/documents/preprocess.py",
+      "idp/ocr/ocr_retry.py",
+      "idp/ocr/recognition.py",
+      "idp/ocr/recovery.py",
+      "idp/structured/dense_sampling.py",
+      "idp/structured/line_geometry.py",
+      "idp/structured/source_windows.py",
+      "idp/structured/structure.py",
+      "idp/structured/table_alignment.py",
+      "parser/pdf_parser.py",
+      "parser/resume/step_two.py"
+    ]
+  },
+  {
+    "module": "openpyxl",
+    "category": "external",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "parser/excel_parser.py"
+    ]
+  },
+  {
+    "module": "os",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/page_orientation.py",
+      "idp/ocr/fallback.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/hybrid_runtime.py",
+      "idp/ocr/label_ocr.py",
+      "idp/ocr/local_region.py",
+      "idp/ocr/ocr_io.py",
+      "idp/ocr/quality_runtime.py",
+      "idp/orchestration/batch.py",
+      "idp/orchestration/cli.py",
+      "idp/orchestration/pipeline.py",
+      "idp/orchestration/worker.py",
+      "idp/structured/enrichment.py",
+      "idp/validation/repair.py",
+      "idp/validation/verifier.py",
+      "parser/docling_parser.py",
+      "parser/mineru_parser.py",
+      "parser/opendataloader_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf/extractors/text.py",
+      "parser/pdf_parser.py",
+      "parser/resume/entities/corporations.py",
+      "parser/resume/entities/schools.py",
+      "parser/somark_parser.py",
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "paddleocr",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "idp/documents/page_orientation.py",
+      "idp/ocr/label_ocr.py",
+      "idp/ocr/quality_runtime.py",
+      "idp/ocr/recovery.py",
+      "idp/structured/enrichment.py"
+    ]
+  },
+  {
+    "module": "pandas",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "parser/docx_parser.py",
+      "parser/excel_parser.py",
+      "parser/resume/entities/corporations.py",
+      "parser/resume/entities/schools.py"
+    ]
+  },
+  {
+    "module": "pathlib",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/canonical.py",
+      "idp/documents/digital.py",
+      "idp/documents/extract.py",
+      "idp/documents/layout.py",
+      "idp/documents/paddle.py",
+      "idp/documents/page_orientation.py",
+      "idp/documents/preprocess.py",
+      "idp/ingest.py",
+      "idp/input/filetypes.py",
+      "idp/input/parsers.py",
+      "idp/input/preflight.py",
+      "idp/ocr/completion.py",
+      "idp/ocr/fallback.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/hybrid_runtime.py",
+      "idp/ocr/label_ocr.py",
+      "idp/ocr/local_region.py",
+      "idp/ocr/ocr_io.py",
+      "idp/ocr/ocr_retry.py",
+      "idp/ocr/quality.py",
+      "idp/ocr/quality_runtime.py",
+      "idp/ocr/recognition.py",
+      "idp/ocr/recovery.py",
+      "idp/orchestration/batch.py",
+      "idp/orchestration/cli.py",
+      "idp/orchestration/pipeline.py",
+      "idp/orchestration/registry.py",
+      "idp/orchestration/worker.py",
+      "idp/structured/enrichment.py",
+      "idp/structured/inline_formula.py",
+      "idp/structured/math_context.py",
+      "idp/structured/question_context.py",
+      "idp/structured/region_windows.py",
+      "idp/structured/structure.py",
+      "idp/validation/corrections.py",
+      "idp/validation/ingestion_checks.py",
+      "idp/validation/repair.py",
+      "idp/validation/validate_output.py",
+      "idp/validation/verifier.py",
+      "parser/docling_parser.py",
+      "parser/mineru_parser.py",
+      "parser/opendataloader_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/somark_parser.py",
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "pdfplumber",
+    "category": "external",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "parser/docling_parser.py",
+      "parser/mineru_parser.py",
+      "parser/opendataloader_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf/extractors/table.py",
+      "parser/pdf_parser.py",
+      "parser/somark_parser.py"
+    ]
+  },
+  {
+    "module": "pptx",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "idp/documents/digital.py",
+      "parser/ppt_parser.py"
+    ]
+  },
+  {
+    "module": "pydantic",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "parser/pdf/extractors/figure.py"
+    ]
+  },
+  {
+    "module": "pymupdf",
+    "category": "external",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "idp/input/preflight.py",
+      "idp/orchestration/pipeline.py"
+    ]
+  },
+  {
+    "module": "pypandoc",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "idp/documents/digital.py"
+    ]
+  },
+  {
+    "module": "pypdf",
+    "category": "external",
+    "available": true,
+    "importers": [
+      "parser/pdf/preflight.py",
+      "parser/pdf_glyph_inspector.py",
+      "parser/pdf_parser.py",
+      "parser/utils.py"
+    ]
+  },
+  {
+    "module": "pypdfium2",
+    "category": "external",
+    "available": true,
+    "importers": [
+      "parser/pdf/extractors/figure.py",
+      "parser/pdf/preflight.py"
+    ]
+  },
+  {
+    "module": "rag",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "parser/docx_parser.py",
+      "parser/excel_parser.py",
+      "parser/figure_parser.py",
+      "parser/html_parser.py",
+      "parser/json_parser.py",
+      "parser/mineru_parser.py",
+      "parser/pdf_parser.py",
+      "parser/resume/entities/corporations.py",
+      "parser/resume/step_two.py",
+      "parser/utils.py"
+    ]
+  },
+  {
+    "module": "random",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "parser/somark_parser.py"
+    ]
+  },
+  {
+    "module": "re",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/canonical.py",
+      "idp/documents/digital.py",
+      "idp/documents/extract.py",
+      "idp/documents/layout.py",
+      "idp/documents/normalize.py",
+      "idp/documents/paddle.py",
+      "idp/documents/page_orientation.py",
+      "idp/documents/text_quality.py",
+      "idp/input/preflight.py",
+      "idp/input/profiles.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/label_ocr.py",
+      "idp/ocr/quality.py",
+      "idp/ocr/recovery.py",
+      "idp/orchestration/pipeline.py",
+      "idp/orchestration/worker.py",
+      "idp/structured/math_context.py",
+      "idp/structured/otsl.py",
+      "idp/structured/question_context.py",
+      "idp/structured/question_regions.py",
+      "idp/structured/questions.py",
+      "idp/validation/repair.py",
+      "idp/validation/validate.py",
+      "parser/docx_parser.py",
+      "parser/excel_parser.py",
+      "parser/html_parser.py",
+      "parser/markdown_parser.py",
+      "parser/mineru_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf/contracts.py",
+      "parser/pdf/engine.py",
+      "parser/pdf/extractors/figure.py",
+      "parser/pdf/extractors/math.py",
+      "parser/pdf/extractors/math_geometry.py",
+      "parser/pdf/extractors/table.py",
+      "parser/pdf/extractors/text.py",
+      "parser/pdf/position_tags.py",
+      "parser/pdf_glyph_inspector.py",
+      "parser/pdf_glyph_repair.py",
+      "parser/pdf_parser.py",
+      "parser/resume/entities/corporations.py",
+      "parser/resume/entities/regions.py",
+      "parser/resume/entities/schools.py",
+      "parser/resume/step_two.py",
+      "parser/source_observation.py",
+      "parser/tcadp_parser.py",
+      "parser/txt_parser.py"
+    ]
+  },
+  {
+    "module": "requests",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "parser/docling_parser.py",
+      "parser/mineru_parser.py",
+      "parser/opendataloader_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/somark_parser.py",
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "shlex",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/ocr/fallback.py",
+      "idp/orchestration/pipeline.py",
+      "idp/structured/enrichment.py",
+      "idp/validation/verifier.py"
+    ]
+  },
+  {
+    "module": "shutil",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/input/filetypes.py",
+      "idp/ocr/fallback.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/hybrid_runtime.py",
+      "idp/ocr/label_ocr.py",
+      "idp/ocr/ocr_io.py",
+      "idp/orchestration/batch.py",
+      "idp/orchestration/cli.py",
+      "parser/mineru_parser.py",
+      "parser/pdf/extractors/text.py",
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "signal",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/orchestration/worker.py",
+      "parser/resume/step_two.py"
+    ]
+  },
+  {
+    "module": "socket",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/orchestration/worker.py"
+    ]
+  },
+  {
+    "module": "sqlite3",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/orchestration/registry.py"
+    ]
+  },
+  {
+    "module": "statistics",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/ocr/fast.py",
+      "parser/pdf/extractors/math.py",
+      "parser/pdf/extractors/math_geometry.py",
+      "parser/pdf/extractors/table.py"
+    ]
+  },
+  {
+    "module": "subprocess",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "idp/documents/extract.py",
+      "idp/input/filetypes.py",
+      "idp/ocr/fallback.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/hybrid_runtime.py",
+      "idp/ocr/ocr_io.py",
+      "idp/orchestration/batch.py",
+      "idp/orchestration/cli.py",
+      "idp/orchestration/pipeline.py",
+      "idp/orchestration/worker.py",
+      "idp/structured/enrichment.py",
+      "idp/validation/repair.py",
+      "idp/validation/verifier.py",
+      "parser/pdf/extractors/text.py",
+      "parser/pdf/preflight.py"
+    ]
+  },
+  {
+    "module": "sys",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/ocr/local_region.py",
+      "idp/orchestration/batch.py",
+      "idp/orchestration/cli.py",
+      "idp/orchestration/worker.py",
+      "idp/validation/repair.py",
+      "parser/excel_parser.py",
+      "parser/mineru_parser.py",
+      "parser/pdf_parser.py",
+      "parser/somark_parser.py"
+    ]
+  },
+  {
+    "module": "tempfile",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/ocr/ocr_io.py",
+      "parser/mineru_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf/preflight.py",
+      "parser/somark_parser.py",
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "tencentcloud",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "threading",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/ocr/recovery.py",
+      "idp/orchestration/worker.py",
+      "idp/structured/enrichment.py",
+      "parser/mineru_parser.py",
+      "parser/pdf/budget.py",
+      "parser/pdf/preflight.py",
+      "parser/pdf_parser.py",
+      "parser/somark_parser.py"
+    ]
+  },
+  {
+    "module": "time",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "idp/documents/extract.py",
+      "idp/documents/page_orientation.py",
+      "idp/ocr/completion.py",
+      "idp/ocr/fast.py",
+      "idp/ocr/label_ocr.py",
+      "idp/ocr/ocr_retry.py",
+      "idp/ocr/quality_runtime.py",
+      "idp/ocr/recognition.py",
+      "idp/ocr/recovery.py",
+      "idp/orchestration/batch.py",
+      "idp/orchestration/worker.py",
+      "idp/structured/enrichment.py",
+      "idp/structured/math_context.py",
+      "idp/structured/question_context.py",
+      "idp/structured/region_windows.py",
+      "idp/structured/structure.py",
+      "idp/validation/repair.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf/engine.py",
+      "parser/pdf/preflight.py",
+      "parser/resume/step_two.py",
+      "parser/somark_parser.py",
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "timeit",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "parser/pdf_parser.py"
+    ]
+  },
+  {
+    "module": "torch",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "idp/ocr/recognition.py"
+    ]
+  },
+  {
+    "module": "traceback",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "parser/resume/step_two.py",
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "types",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/ocr/completion.py",
+      "parser/source_observation.py",
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "typing",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/ocr/recovery.py",
+      "idp/orchestration/worker.py",
+      "parser/__init__.py",
+      "parser/docling_parser.py",
+      "parser/json_parser.py",
+      "parser/mineru_parser.py",
+      "parser/opendataloader_parser.py",
+      "parser/paddleocr_parser.py",
+      "parser/pdf/engine.py",
+      "parser/pdf/preflight.py",
+      "parser/pdf_glyph_repair.py",
+      "parser/somark_parser.py",
+      "parser/source_observation.py",
+      "parser/tcadp_parser.py"
+    ]
+  },
+  {
+    "module": "unicodedata",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/normalize.py",
+      "idp/ocr/recognition.py",
+      "parser/pdf/extractors/math.py",
+      "parser/pdf_glyph_inspector.py",
+      "parser/pdf_parser.py"
+    ]
+  },
+  {
+    "module": "urllib",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/ocr/completion.py",
+      "idp/ocr/local_region.py"
+    ]
+  },
+  {
+    "module": "uuid",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/ocr/hybrid_runtime.py",
+      "idp/ocr/quality_runtime.py",
+      "idp/orchestration/pipeline.py",
+      "idp/orchestration/worker.py",
+      "parser/html_parser.py"
+    ]
+  },
+  {
+    "module": "warnings",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "parser/epub_parser.py"
+    ]
+  },
+  {
+    "module": "xml",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "parser/epub_parser.py",
+      "parser/pdf/extractors/text.py"
+    ]
+  },
+  {
+    "module": "xpinyin",
+    "category": "external",
+    "available": false,
+    "importers": [
+      "parser/resume/step_two.py"
+    ]
+  },
+  {
+    "module": "zipfile",
+    "category": "stdlib",
+    "available": true,
+    "importers": [
+      "idp/documents/digital.py",
+      "idp/input/filetypes.py",
+      "parser/epub_parser.py",
+      "parser/mineru_parser.py",
+      "parser/tcadp_parser.py"
+    ]
+  }
+]

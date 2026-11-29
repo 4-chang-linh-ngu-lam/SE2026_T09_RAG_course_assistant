@@ -1,0 +1,7 @@
+{
+  "image_id": "sha256:7168fe79e5eff09ed47d191871800311816201ef0530ca5445bf66ef3eb42f7e",
+  "source_inventory_sha256": "e67e9fcef5ebcce0250852d33281186946a2efa4412afcf535f218e51accb830",
+  "source_archive_sha256": "a3d2a3746026088c64feba84682d3c111ed5564d0d08848fd6e98d75d13e1c41",
+  "scope": "immutable Docker verification snapshot; live worktree has independent concurrent RAG edits",
+  "benchmark_image_id": "sha256:060c9e3275c07c56bffa1007ed6e4fa8622587f4590244e7ff2e8155b9772a34"
+}

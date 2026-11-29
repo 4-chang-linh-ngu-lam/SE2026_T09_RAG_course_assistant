@@ -1,0 +1,6992 @@
+[
+  {
+    "module": "idp.canonical",
+    "name": "_utc_now",
+    "kind": "FunctionDef",
+    "line": 48
+  },
+  {
+    "module": "idp.canonical",
+    "name": "_block_payload",
+    "kind": "FunctionDef",
+    "line": 52
+  },
+  {
+    "module": "idp.canonical",
+    "name": "build_canonical",
+    "kind": "FunctionDef",
+    "line": 106
+  },
+  {
+    "module": "idp.canonical",
+    "name": "_block_has_payload",
+    "kind": "FunctionDef",
+    "line": 190
+  },
+  {
+    "module": "idp.canonical",
+    "name": "_flag_codes",
+    "kind": "FunctionDef",
+    "line": 199
+  },
+  {
+    "module": "idp.canonical",
+    "name": "_all_flag_codes",
+    "kind": "FunctionDef",
+    "line": 206
+  },
+  {
+    "module": "idp.canonical",
+    "name": "_page_publish_authorized",
+    "kind": "FunctionDef",
+    "line": 212
+  },
+  {
+    "module": "idp.canonical",
+    "name": "audit_canonical",
+    "kind": "FunctionDef",
+    "line": 237
+  },
+  {
+    "module": "idp.ingest",
+    "name": "_image_frames",
+    "kind": "FunctionDef",
+    "line": 31
+  },
+  {
+    "module": "idp.ingest",
+    "name": "_ingest_image",
+    "kind": "FunctionDef",
+    "line": 55
+  },
+  {
+    "module": "idp.ingest",
+    "name": "ingest_file",
+    "kind": "FunctionDef",
+    "line": 151
+  },
+  {
+    "module": "idp.ingest",
+    "name": "main",
+    "kind": "FunctionDef",
+    "line": 334
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_sha256",
+    "kind": "FunctionDef",
+    "line": 41
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_write_json",
+    "kind": "FunctionDef",
+    "line": 49
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_strip_html",
+    "kind": "FunctionDef",
+    "line": 54
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_encoding_issues",
+    "kind": "FunctionDef",
+    "line": 60
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_column_reading_order",
+    "kind": "FunctionDef",
+    "line": 78
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_drop_watermark_entries",
+    "kind": "FunctionDef",
+    "line": 116
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_clean_table_rows",
+    "kind": "FunctionDef",
+    "line": 129
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_md_table",
+    "kind": "FunctionDef",
+    "line": 144
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_rows_to_html",
+    "kind": "FunctionDef",
+    "line": 157
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_table_metrics",
+    "kind": "FunctionDef",
+    "line": 172
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_score_tables",
+    "kind": "FunctionDef",
+    "line": 232
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_usable_tables",
+    "kind": "FunctionDef",
+    "line": 246
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_engine_order",
+    "kind": "FunctionDef",
+    "line": 284
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_open_pdfplumber",
+    "kind": "FunctionDef",
+    "line": 290
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_pymupdf_tables",
+    "kind": "FunctionDef",
+    "line": 304
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_pdfplumber_tables",
+    "kind": "FunctionDef",
+    "line": 313
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_block",
+    "kind": "FunctionDef",
+    "line": 327
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_page",
+    "kind": "FunctionDef",
+    "line": 345
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_markdown_for_page",
+    "kind": "FunctionDef",
+    "line": 359
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_has_table_grid",
+    "kind": "FunctionDef",
+    "line": 370
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_render_pdf_page",
+    "kind": "FunctionDef",
+    "line": 388
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_recover_bad_blocks",
+    "kind": "FunctionDef",
+    "line": 407
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_marker_confidence",
+    "kind": "FunctionDef",
+    "line": 539
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_marker_line_count",
+    "kind": "FunctionDef",
+    "line": 553
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_ocr_pdf_page",
+    "kind": "FunctionDef",
+    "line": 561
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_pdf_blocks",
+    "kind": "FunctionDef",
+    "line": 750
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_pdf_blocks_open",
+    "kind": "FunctionDef",
+    "line": 759
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_pandoc_json_file",
+    "kind": "FunctionDef",
+    "line": 1021
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_pandoc_json_text",
+    "kind": "FunctionDef",
+    "line": 1037
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_asset_path",
+    "kind": "FunctionDef",
+    "line": 1051
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_inlines_text",
+    "kind": "FunctionDef",
+    "line": 1070
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_inlines_md",
+    "kind": "FunctionDef",
+    "line": 1096
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_blocks_text",
+    "kind": "FunctionDef",
+    "line": 1140
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_blocks_md",
+    "kind": "FunctionDef",
+    "line": 1163
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_table_text",
+    "kind": "FunctionDef",
+    "line": 1190
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_blocks_html",
+    "kind": "FunctionDef",
+    "line": 1210
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_table_html",
+    "kind": "FunctionDef",
+    "line": 1237
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_is_strong_para",
+    "kind": "FunctionDef",
+    "line": 1288
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_ast_blocks",
+    "kind": "FunctionDef",
+    "line": 1296
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_docx_pages",
+    "kind": "FunctionDef",
+    "line": 1407
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_txt_pages",
+    "kind": "FunctionDef",
+    "line": 1413
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_copy_asset",
+    "kind": "FunctionDef",
+    "line": 1443
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_md_plain",
+    "kind": "FunctionDef",
+    "line": 1464
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_md_pages",
+    "kind": "FunctionDef",
+    "line": 1471
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_HtmlCollector",
+    "kind": "ClassDef",
+    "line": 1571
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_html_pages",
+    "kind": "FunctionDef",
+    "line": 1721
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_csv_pages",
+    "kind": "FunctionDef",
+    "line": 1730
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_xlsx_pages",
+    "kind": "FunctionDef",
+    "line": 1762
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_pptx_pages",
+    "kind": "FunctionDef",
+    "line": 1815
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_email_pages",
+    "kind": "FunctionDef",
+    "line": 1905
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_docx_source_audit",
+    "kind": "FunctionDef",
+    "line": 1973
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_decode_txt",
+    "kind": "FunctionDef",
+    "line": 2020
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_text_output_audit",
+    "kind": "FunctionDef",
+    "line": 2032
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_digital_audit",
+    "kind": "FunctionDef",
+    "line": 2044
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "process",
+    "kind": "FunctionDef",
+    "line": 2103
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "main",
+    "kind": "FunctionDef",
+    "line": 2537
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "order",
+    "kind": "FunctionDef",
+    "line": 107
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "run_marker",
+    "kind": "FunctionDef",
+    "line": 585
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "add",
+    "kind": "FunctionDef",
+    "line": 1301
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "walk",
+    "kind": "FunctionDef",
+    "line": 1313
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "add",
+    "kind": "FunctionDef",
+    "line": 1477
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 1574
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_flush_loose",
+    "kind": "FunctionDef",
+    "line": 1588
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "_add",
+    "kind": "FunctionDef",
+    "line": 1604
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "handle_starttag",
+    "kind": "FunctionDef",
+    "line": 1618
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "handle_data",
+    "kind": "FunctionDef",
+    "line": 1660
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "handle_endtag",
+    "kind": "FunctionDef",
+    "line": 1671
+  },
+  {
+    "module": "idp.documents.digital",
+    "name": "collect",
+    "kind": "FunctionDef",
+    "line": 1830
+  },
+  {
+    "module": "idp.documents.extract",
+    "name": "_lev",
+    "kind": "FunctionDef",
+    "line": 36
+  },
+  {
+    "module": "idp.documents.extract",
+    "name": "_alnum",
+    "kind": "FunctionDef",
+    "line": 48
+  },
+  {
+    "module": "idp.documents.extract",
+    "name": "_cer",
+    "kind": "FunctionDef",
+    "line": 52
+  },
+  {
+    "module": "idp.documents.extract",
+    "name": "_candidate_low_quality",
+    "kind": "FunctionDef",
+    "line": 62
+  },
+  {
+    "module": "idp.documents.extract",
+    "name": "_candidate_better_than_marker",
+    "kind": "FunctionDef",
+    "line": 83
+  },
+  {
+    "module": "idp.documents.extract",
+    "name": "_is_label_like",
+    "kind": "FunctionDef",
+    "line": 110
+  },
+  {
+    "module": "idp.documents.extract",
+    "name": "_tesseract",
+    "kind": "FunctionDef",
+    "line": 117
+  },
+  {
+    "module": "idp.documents.extract",
+    "name": "_read_tesseract_tsv",
+    "kind": "FunctionDef",
+    "line": 144
+  },
+  {
+    "module": "idp.documents.extract",
+    "name": "_tesseract_confidence",
+    "kind": "FunctionDef",
+    "line": 176
+  },
+  {
+    "module": "idp.documents.extract",
+    "name": "extract_page",
+    "kind": "FunctionDef",
+    "line": 215
+  },
+  {
+    "module": "idp.documents.extract",
+    "name": "_simple_comparison",
+    "kind": "FunctionDef",
+    "line": 724
+  },
+  {
+    "module": "idp.documents.extract",
+    "name": "_correct_comparison_signs",
+    "kind": "FunctionDef",
+    "line": 732
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "is_reading_alternative",
+    "kind": "FunctionDef",
+    "line": 13
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "load_blocks",
+    "kind": "FunctionDef",
+    "line": 18
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "decode_images",
+    "kind": "FunctionDef",
+    "line": 71
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "crop_bbox",
+    "kind": "FunctionDef",
+    "line": 87
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "classify_page",
+    "kind": "FunctionDef",
+    "line": 102
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "section_level",
+    "kind": "FunctionDef",
+    "line": 132
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "build_sections",
+    "kind": "FunctionDef",
+    "line": 143
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "assign_section_paths",
+    "kind": "FunctionDef",
+    "line": 169
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "attach_captions",
+    "kind": "FunctionDef",
+    "line": 185
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "figure_kind",
+    "kind": "FunctionDef",
+    "line": 219
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "parse_toc_entries",
+    "kind": "FunctionDef",
+    "line": 233
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "sort_page_headers",
+    "kind": "FunctionDef",
+    "line": 252
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "add",
+    "kind": "FunctionDef",
+    "line": 23
+  },
+  {
+    "module": "idp.documents.layout",
+    "name": "walk",
+    "kind": "FunctionDef",
+    "line": 51
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "_fix_number_reading",
+    "kind": "FunctionDef",
+    "line": 110
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "_apply_case",
+    "kind": "FunctionDef",
+    "line": 132
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "normalize_text",
+    "kind": "FunctionDef",
+    "line": 140
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "raw_html_text",
+    "kind": "FunctionDef",
+    "line": 173
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "html_text",
+    "kind": "FunctionDef",
+    "line": 180
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "normalize_latex",
+    "kind": "FunctionDef",
+    "line": 192
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "normalize_text_lines",
+    "kind": "FunctionDef",
+    "line": 210
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "html_to_markdown",
+    "kind": "FunctionDef",
+    "line": 228
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "latex_exact_key",
+    "kind": "FunctionDef",
+    "line": 269
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "math_to_inline",
+    "kind": "FunctionDef",
+    "line": 279
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "fix_sequence",
+    "kind": "FunctionDef",
+    "line": 111
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "fix_text_group",
+    "kind": "FunctionDef",
+    "line": 201
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "fix_word",
+    "kind": "FunctionDef",
+    "line": 116
+  },
+  {
+    "module": "idp.documents.normalize",
+    "name": "repl",
+    "kind": "FunctionDef",
+    "line": 162
+  },
+  {
+    "module": "idp.documents.paddle",
+    "name": "prepare_page_image",
+    "kind": "FunctionDef",
+    "line": 17
+  },
+  {
+    "module": "idp.documents.paddle",
+    "name": "_bbox_of",
+    "kind": "FunctionDef",
+    "line": 40
+  },
+  {
+    "module": "idp.documents.paddle",
+    "name": "_iou",
+    "kind": "FunctionDef",
+    "line": 56
+  },
+  {
+    "module": "idp.documents.paddle",
+    "name": "layout_boxes",
+    "kind": "FunctionDef",
+    "line": 70
+  },
+  {
+    "module": "idp.documents.paddle",
+    "name": "_layout_score",
+    "kind": "FunctionDef",
+    "line": 79
+  },
+  {
+    "module": "idp.documents.paddle",
+    "name": "_table_html",
+    "kind": "FunctionDef",
+    "line": 89
+  },
+  {
+    "module": "idp.documents.paddle",
+    "name": "_md_table_to_html",
+    "kind": "FunctionDef",
+    "line": 98
+  },
+  {
+    "module": "idp.documents.paddle",
+    "name": "_inline_html",
+    "kind": "FunctionDef",
+    "line": 119
+  },
+  {
+    "module": "idp.documents.paddle",
+    "name": "_block_type",
+    "kind": "FunctionDef",
+    "line": 130
+  },
+  {
+    "module": "idp.documents.paddle",
+    "name": "paddle_result_to_marker",
+    "kind": "FunctionDef",
+    "line": 149
+  },
+  {
+    "module": "idp.documents.page_orientation",
+    "name": "_sha",
+    "kind": "FunctionDef",
+    "line": 22
+  },
+  {
+    "module": "idp.documents.page_orientation",
+    "name": "quarter_turn_geometry",
+    "kind": "FunctionDef",
+    "line": 25
+  },
+  {
+    "module": "idp.documents.page_orientation",
+    "name": "_transpose",
+    "kind": "FunctionDef",
+    "line": 41
+  },
+  {
+    "module": "idp.documents.page_orientation",
+    "name": "OrientationOptions",
+    "kind": "ClassDef",
+    "line": 47
+  },
+  {
+    "module": "idp.documents.page_orientation",
+    "name": "PaddlePageOrientation",
+    "kind": "ClassDef",
+    "line": 56
+  },
+  {
+    "module": "idp.documents.page_orientation",
+    "name": "_prediction",
+    "kind": "FunctionDef",
+    "line": 90
+  },
+  {
+    "module": "idp.documents.page_orientation",
+    "name": "prepare_page_orientation",
+    "kind": "FunctionDef",
+    "line": 96
+  },
+  {
+    "module": "idp.documents.page_orientation",
+    "name": "verify_page_orientation",
+    "kind": "FunctionDef",
+    "line": 128
+  },
+  {
+    "module": "idp.documents.page_orientation",
+    "name": "matrix",
+    "kind": "FunctionDef",
+    "line": 30
+  },
+  {
+    "module": "idp.documents.page_orientation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 50
+  },
+  {
+    "module": "idp.documents.page_orientation",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 57
+  },
+  {
+    "module": "idp.documents.page_orientation",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 75
+  },
+  {
+    "module": "idp.documents.page_orientation",
+    "name": "close",
+    "kind": "FunctionDef",
+    "line": 84
+  },
+  {
+    "module": "idp.documents.preprocess",
+    "name": "_skew_angle",
+    "kind": "FunctionDef",
+    "line": 11
+  },
+  {
+    "module": "idp.documents.preprocess",
+    "name": "analyze_page",
+    "kind": "FunctionDef",
+    "line": 38
+  },
+  {
+    "module": "idp.documents.preprocess",
+    "name": "write_preprocess_metadata",
+    "kind": "FunctionDef",
+    "line": 88
+  },
+  {
+    "module": "idp.documents.preprocess",
+    "name": "preprocess_image",
+    "kind": "FunctionDef",
+    "line": 95
+  },
+  {
+    "module": "idp.documents.text_quality",
+    "name": "has_model_artifact_tokens",
+    "kind": "FunctionDef",
+    "line": 20
+  },
+  {
+    "module": "idp.documents.text_quality",
+    "name": "repeated_watermark_tokens",
+    "kind": "FunctionDef",
+    "line": 29
+  },
+  {
+    "module": "idp.documents.text_quality",
+    "name": "_is_private_use",
+    "kind": "FunctionDef",
+    "line": 48
+  },
+  {
+    "module": "idp.documents.text_quality",
+    "name": "is_garbled_text",
+    "kind": "FunctionDef",
+    "line": 57
+  },
+  {
+    "module": "idp.documents.text_quality",
+    "name": "is_scan_noise",
+    "kind": "FunctionDef",
+    "line": 68
+  },
+  {
+    "module": "idp.documents.text_quality",
+    "name": "needs_ocr",
+    "kind": "FunctionDef",
+    "line": 83
+  },
+  {
+    "module": "idp.input.filetypes",
+    "name": "InputError",
+    "kind": "ClassDef",
+    "line": 53
+  },
+  {
+    "module": "idp.input.filetypes",
+    "name": "InputLimits",
+    "kind": "ClassDef",
+    "line": 69
+  },
+  {
+    "module": "idp.input.filetypes",
+    "name": "_zip_kind",
+    "kind": "FunctionDef",
+    "line": 77
+  },
+  {
+    "module": "idp.input.filetypes",
+    "name": "detect_file_type",
+    "kind": "FunctionDef",
+    "line": 92
+  },
+  {
+    "module": "idp.input.filetypes",
+    "name": "_validate_text",
+    "kind": "FunctionDef",
+    "line": 121
+  },
+  {
+    "module": "idp.input.filetypes",
+    "name": "tesseract_languages",
+    "kind": "FunctionDef",
+    "line": 141
+  },
+  {
+    "module": "idp.input.filetypes",
+    "name": "choose_ocr_language",
+    "kind": "FunctionDef",
+    "line": 159
+  },
+  {
+    "module": "idp.input.filetypes",
+    "name": "assert_tesseract_languages_loaded",
+    "kind": "FunctionDef",
+    "line": 181
+  },
+  {
+    "module": "idp.input.filetypes",
+    "name": "validate_input",
+    "kind": "FunctionDef",
+    "line": 190
+  },
+  {
+    "module": "idp.input.filetypes",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 54
+  },
+  {
+    "module": "idp.input.filetypes",
+    "name": "as_dict",
+    "kind": "FunctionDef",
+    "line": 60
+  },
+  {
+    "module": "idp.input.parsers",
+    "name": "ParserSpec",
+    "kind": "ClassDef",
+    "line": 15
+  },
+  {
+    "module": "idp.input.parsers",
+    "name": "detect_parser",
+    "kind": "FunctionDef",
+    "line": 27
+  },
+  {
+    "module": "idp.input.parsers",
+    "name": "merge_parser_specs",
+    "kind": "FunctionDef",
+    "line": 53
+  },
+  {
+    "module": "idp.input.parsers",
+    "name": "as_dict",
+    "kind": "FunctionDef",
+    "line": 23
+  },
+  {
+    "module": "idp.input.preflight",
+    "name": "_pdf_pages",
+    "kind": "FunctionDef",
+    "line": 13
+  },
+  {
+    "module": "idp.input.preflight",
+    "name": "preflight",
+    "kind": "FunctionDef",
+    "line": 101
+  },
+  {
+    "module": "idp.input.preflight",
+    "name": "main",
+    "kind": "FunctionDef",
+    "line": 157
+  },
+  {
+    "module": "idp.input.profiles",
+    "name": "IngestionProfile",
+    "kind": "ClassDef",
+    "line": 20
+  },
+  {
+    "module": "idp.input.profiles",
+    "name": "detect_math_profile",
+    "kind": "FunctionDef",
+    "line": 51
+  },
+  {
+    "module": "idp.input.profiles",
+    "name": "resolve_profile",
+    "kind": "FunctionDef",
+    "line": 71
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "digest",
+    "kind": "FunctionDef",
+    "line": 27
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "json_bytes",
+    "kind": "FunctionDef",
+    "line": 31
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "local_origin",
+    "kind": "FunctionDef",
+    "line": 35
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "_NoRedirect",
+    "kind": "ClassDef",
+    "line": 46
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "validate_response",
+    "kind": "FunctionDef",
+    "line": 51
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "request_images",
+    "kind": "FunctionDef",
+    "line": 69
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "_write",
+    "kind": "FunctionDef",
+    "line": 105
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "AuditedLocalClient",
+    "kind": "ClassDef",
+    "line": 112
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "verify_completion",
+    "kind": "FunctionDef",
+    "line": 226
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "redirect_request",
+    "kind": "FunctionDef",
+    "line": 47
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 122
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "begin_page",
+    "kind": "FunctionDef",
+    "line": 132
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "create_chat_completion",
+    "kind": "FunctionDef",
+    "line": 140
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "_request",
+    "kind": "FunctionDef",
+    "line": 151
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "finish_page",
+    "kind": "FunctionDef",
+    "line": 205
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "abort_page",
+    "kind": "FunctionDef",
+    "line": 219
+  },
+  {
+    "module": "idp.ocr.completion",
+    "name": "close",
+    "kind": "FunctionDef",
+    "line": 222
+  },
+  {
+    "module": "idp.ocr.fallback",
+    "name": "marker_engine",
+    "kind": "FunctionDef",
+    "line": 38
+  },
+  {
+    "module": "idp.ocr.fallback",
+    "name": "lines_to_marker",
+    "kind": "FunctionDef",
+    "line": 49
+  },
+  {
+    "module": "idp.ocr.fallback",
+    "name": "_validate_marker",
+    "kind": "FunctionDef",
+    "line": 80
+  },
+  {
+    "module": "idp.ocr.fallback",
+    "name": "tesseract_marker",
+    "kind": "FunctionDef",
+    "line": 94
+  },
+  {
+    "module": "idp.ocr.fallback",
+    "name": "_prepare_crop",
+    "kind": "FunctionDef",
+    "line": 133
+  },
+  {
+    "module": "idp.ocr.fallback",
+    "name": "_read_crop",
+    "kind": "FunctionDef",
+    "line": 150
+  },
+  {
+    "module": "idp.ocr.fallback",
+    "name": "choose_crop_reading",
+    "kind": "FunctionDef",
+    "line": 177
+  },
+  {
+    "module": "idp.ocr.fallback",
+    "name": "crop_text_with_orientation",
+    "kind": "FunctionDef",
+    "line": 190
+  },
+  {
+    "module": "idp.ocr.fallback",
+    "name": "_command_argv",
+    "kind": "FunctionDef",
+    "line": 224
+  },
+  {
+    "module": "idp.ocr.fallback",
+    "name": "command_marker",
+    "kind": "FunctionDef",
+    "line": 228
+  },
+  {
+    "module": "idp.ocr.fallback",
+    "name": "resolve_engine",
+    "kind": "FunctionDef",
+    "line": 268
+  },
+  {
+    "module": "idp.ocr.fallback",
+    "name": "run_fallback",
+    "kind": "FunctionDef",
+    "line": 278
+  },
+  {
+    "module": "idp.ocr.fast",
+    "name": "_run_tesseract",
+    "kind": "FunctionDef",
+    "line": 35
+  },
+  {
+    "module": "idp.ocr.fast",
+    "name": "parse_hocr_lines",
+    "kind": "FunctionDef",
+    "line": 46
+  },
+  {
+    "module": "idp.ocr.fast",
+    "name": "_page",
+    "kind": "FunctionDef",
+    "line": 88
+  },
+  {
+    "module": "idp.ocr.fast",
+    "name": "run_fast",
+    "kind": "FunctionDef",
+    "line": 184
+  },
+  {
+    "module": "idp.ocr.fast",
+    "name": "main",
+    "kind": "FunctionDef",
+    "line": 353
+  },
+  {
+    "module": "idp.ocr.hybrid_runtime",
+    "name": "validate_render_options",
+    "kind": "FunctionDef",
+    "line": 30
+  },
+  {
+    "module": "idp.ocr.hybrid_runtime",
+    "name": "render_hybrid_page",
+    "kind": "FunctionDef",
+    "line": 36
+  },
+  {
+    "module": "idp.ocr.hybrid_runtime",
+    "name": "orient_hybrid_render",
+    "kind": "FunctionDef",
+    "line": 54
+  },
+  {
+    "module": "idp.ocr.hybrid_runtime",
+    "name": "recognition_payload",
+    "kind": "FunctionDef",
+    "line": 64
+  },
+  {
+    "module": "idp.ocr.hybrid_runtime",
+    "name": "verify_hybrid_page",
+    "kind": "FunctionDef",
+    "line": 88
+  },
+  {
+    "module": "idp.ocr.hybrid_runtime",
+    "name": "AuditedHybridEnricher",
+    "kind": "ClassDef",
+    "line": 133
+  },
+  {
+    "module": "idp.ocr.hybrid_runtime",
+    "name": "pinned_tesseract",
+    "kind": "FunctionDef",
+    "line": 189
+  },
+  {
+    "module": "idp.ocr.hybrid_runtime",
+    "name": "run_hybrid",
+    "kind": "FunctionDef",
+    "line": 215
+  },
+  {
+    "module": "idp.ocr.hybrid_runtime",
+    "name": "main",
+    "kind": "FunctionDef",
+    "line": 342
+  },
+  {
+    "module": "idp.ocr.hybrid_runtime",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 137
+  },
+  {
+    "module": "idp.ocr.hybrid_runtime",
+    "name": "enrich_page",
+    "kind": "FunctionDef",
+    "line": 149
+  },
+  {
+    "module": "idp.ocr.label_ocr",
+    "name": "_hash",
+    "kind": "FunctionDef",
+    "line": 25
+  },
+  {
+    "module": "idp.ocr.label_ocr",
+    "name": "PaddleTextDetector",
+    "kind": "ClassDef",
+    "line": 29
+  },
+  {
+    "module": "idp.ocr.label_ocr",
+    "name": "LabelOptions",
+    "kind": "ClassDef",
+    "line": 69
+  },
+  {
+    "module": "idp.ocr.label_ocr",
+    "name": "DetectedLabelReader",
+    "kind": "ClassDef",
+    "line": 90
+  },
+  {
+    "module": "idp.ocr.label_ocr",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 30
+  },
+  {
+    "module": "idp.ocr.label_ocr",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 56
+  },
+  {
+    "module": "idp.ocr.label_ocr",
+    "name": "close",
+    "kind": "FunctionDef",
+    "line": 64
+  },
+  {
+    "module": "idp.ocr.label_ocr",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 79
+  },
+  {
+    "module": "idp.ocr.label_ocr",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 91
+  },
+  {
+    "module": "idp.ocr.label_ocr",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 110
+  },
+  {
+    "module": "idp.ocr.local_region",
+    "name": "LocalRegionError",
+    "kind": "ClassDef",
+    "line": 24
+  },
+  {
+    "module": "idp.ocr.local_region",
+    "name": "_visual_facts",
+    "kind": "FunctionDef",
+    "line": 69
+  },
+  {
+    "module": "idp.ocr.local_region",
+    "name": "_prompt",
+    "kind": "FunctionDef",
+    "line": 105
+  },
+  {
+    "module": "idp.ocr.local_region",
+    "name": "_unwrap_latex",
+    "kind": "FunctionDef",
+    "line": 117
+  },
+  {
+    "module": "idp.ocr.local_region",
+    "name": "_NoRedirect",
+    "kind": "ClassDef",
+    "line": 132
+  },
+  {
+    "module": "idp.ocr.local_region",
+    "name": "read_region",
+    "kind": "FunctionDef",
+    "line": 137
+  },
+  {
+    "module": "idp.ocr.local_region",
+    "name": "main",
+    "kind": "FunctionDef",
+    "line": 209
+  },
+  {
+    "module": "idp.ocr.local_region",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 25
+  },
+  {
+    "module": "idp.ocr.local_region",
+    "name": "redirect_request",
+    "kind": "FunctionDef",
+    "line": 133
+  },
+  {
+    "module": "idp.ocr.ocr_io",
+    "name": "read_tesseract",
+    "kind": "FunctionDef",
+    "line": 11
+  },
+  {
+    "module": "idp.ocr.ocr_retry",
+    "name": "complete_ink_bounds",
+    "kind": "FunctionDef",
+    "line": 16
+  },
+  {
+    "module": "idp.ocr.ocr_retry",
+    "name": "ink_geometry",
+    "kind": "FunctionDef",
+    "line": 49
+  },
+  {
+    "module": "idp.ocr.ocr_retry",
+    "name": "retry_ocr",
+    "kind": "FunctionDef",
+    "line": 71
+  },
+  {
+    "module": "idp.ocr.ocr_retry",
+    "name": "bands",
+    "kind": "FunctionDef",
+    "line": 58
+  },
+  {
+    "module": "idp.ocr.quality",
+    "name": "_prose_html",
+    "kind": "FunctionDef",
+    "line": 37
+  },
+  {
+    "module": "idp.ocr.quality",
+    "name": "paddle_to_marker",
+    "kind": "FunctionDef",
+    "line": 48
+  },
+  {
+    "module": "idp.ocr.quality",
+    "name": "ingest_quality",
+    "kind": "FunctionDef",
+    "line": 142
+  },
+  {
+    "module": "idp.ocr.quality",
+    "name": "main",
+    "kind": "FunctionDef",
+    "line": 205
+  },
+  {
+    "module": "idp.ocr.quality_runtime",
+    "name": "PaddleQualityRuntime",
+    "kind": "ClassDef",
+    "line": 27
+  },
+  {
+    "module": "idp.ocr.quality_runtime",
+    "name": "run_quality",
+    "kind": "FunctionDef",
+    "line": 153
+  },
+  {
+    "module": "idp.ocr.quality_runtime",
+    "name": "main",
+    "kind": "FunctionDef",
+    "line": 206
+  },
+  {
+    "module": "idp.ocr.quality_runtime",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 28
+  },
+  {
+    "module": "idp.ocr.quality_runtime",
+    "name": "recognize_page",
+    "kind": "FunctionDef",
+    "line": 90
+  },
+  {
+    "module": "idp.ocr.quality_runtime",
+    "name": "close",
+    "kind": "FunctionDef",
+    "line": 149
+  },
+  {
+    "module": "idp.ocr.recognition",
+    "name": "normalized",
+    "kind": "FunctionDef",
+    "line": 26
+  },
+  {
+    "module": "idp.ocr.recognition",
+    "name": "_sha",
+    "kind": "FunctionDef",
+    "line": 30
+  },
+  {
+    "module": "idp.ocr.recognition",
+    "name": "RecognitionOptions",
+    "kind": "ClassDef",
+    "line": 39
+  },
+  {
+    "module": "idp.ocr.recognition",
+    "name": "EasyOCRRecognizer",
+    "kind": "ClassDef",
+    "line": 61
+  },
+  {
+    "module": "idp.ocr.recognition",
+    "name": "read_candidate",
+    "kind": "FunctionDef",
+    "line": 101
+  },
+  {
+    "module": "idp.ocr.recognition",
+    "name": "verify_page_text",
+    "kind": "FunctionDef",
+    "line": 182
+  },
+  {
+    "module": "idp.ocr.recognition",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 49
+  },
+  {
+    "module": "idp.ocr.recognition",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 64
+  },
+  {
+    "module": "idp.ocr.recognition",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 91
+  },
+  {
+    "module": "idp.ocr.recognition",
+    "name": "flag",
+    "kind": "FunctionDef",
+    "line": 192
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "RecoveryOptions",
+    "kind": "ClassDef",
+    "line": 32
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "cli_recovery_options",
+    "kind": "FunctionDef",
+    "line": 52
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "_bbox",
+    "kind": "FunctionDef",
+    "line": 63
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "_inside",
+    "kind": "FunctionDef",
+    "line": 78
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "vertical_coverage",
+    "kind": "FunctionDef",
+    "line": 83
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "detect_panels",
+    "kind": "FunctionDef",
+    "line": 95
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "PaddleLayoutDetector",
+    "kind": "ClassDef",
+    "line": 124
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "_overlapping_line",
+    "kind": "FunctionDef",
+    "line": 196
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "_insert_line",
+    "kind": "FunctionDef",
+    "line": 205
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "recover_text_regions",
+    "kind": "FunctionDef",
+    "line": 217
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "recover_marker",
+    "kind": "FunctionDef",
+    "line": 351
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 41
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 127
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 174
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "__enter__",
+    "kind": "FunctionDef",
+    "line": 189
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "__exit__",
+    "kind": "FunctionDef",
+    "line": 192
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "flag",
+    "kind": "FunctionDef",
+    "line": 239
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "digest",
+    "kind": "FunctionDef",
+    "line": 159
+  },
+  {
+    "module": "idp.ocr.recovery",
+    "name": "translated",
+    "kind": "FunctionDef",
+    "line": 311
+  },
+  {
+    "module": "idp.orchestration.batch",
+    "name": "_copy_existing_markers",
+    "kind": "FunctionDef",
+    "line": 19
+  },
+  {
+    "module": "idp.orchestration.batch",
+    "name": "_child_env",
+    "kind": "FunctionDef",
+    "line": 56
+  },
+  {
+    "module": "idp.orchestration.batch",
+    "name": "_cli_command",
+    "kind": "FunctionDef",
+    "line": 62
+  },
+  {
+    "module": "idp.orchestration.batch",
+    "name": "main",
+    "kind": "FunctionDef",
+    "line": 121
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "parse_pages",
+    "kind": "FunctionDef",
+    "line": 22
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "run_marker",
+    "kind": "FunctionDef",
+    "line": 36
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "write_layout_failure_stub",
+    "kind": "FunctionDef",
+    "line": 70
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "_configure_stdio",
+    "kind": "FunctionDef",
+    "line": 86
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "_find_page_image",
+    "kind": "FunctionDef",
+    "line": 94
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "_find_marker",
+    "kind": "FunctionDef",
+    "line": 107
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "_fast_sidecar",
+    "kind": "FunctionDef",
+    "line": 117
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "_mark_fast",
+    "kind": "FunctionDef",
+    "line": 121
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "_unmark_fast",
+    "kind": "FunctionDef",
+    "line": 126
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "_fallback_sidecar",
+    "kind": "FunctionDef",
+    "line": 133
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "_fallback_meta",
+    "kind": "FunctionDef",
+    "line": 137
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "_mark_fallback",
+    "kind": "FunctionDef",
+    "line": 147
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "_unmark_fallback",
+    "kind": "FunctionDef",
+    "line": 157
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "_try_fallback",
+    "kind": "FunctionDef",
+    "line": 164
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "marker_has_content",
+    "kind": "FunctionDef",
+    "line": 196
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "_retry_empty_marker",
+    "kind": "FunctionDef",
+    "line": 210
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "main",
+    "kind": "FunctionDef",
+    "line": 254
+  },
+  {
+    "module": "idp.orchestration.cli",
+    "name": "walk",
+    "kind": "FunctionDef",
+    "line": 202
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "_utc_now",
+    "kind": "FunctionDef",
+    "line": 28
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "_atomic_write",
+    "kind": "FunctionDef",
+    "line": 32
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "sha256_file",
+    "kind": "FunctionDef",
+    "line": 39
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "_marker_source",
+    "kind": "FunctionDef",
+    "line": 47
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "_fallback_meta",
+    "kind": "FunctionDef",
+    "line": 56
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "_extract_charts",
+    "kind": "FunctionDef",
+    "line": 67
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "_describe_figures",
+    "kind": "FunctionDef",
+    "line": 120
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "collect_review",
+    "kind": "FunctionDef",
+    "line": 188
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "pdf_page_count",
+    "kind": "FunctionDef",
+    "line": 215
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "ensure_page_image",
+    "kind": "FunctionDef",
+    "line": 238
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "_block_markdown",
+    "kind": "FunctionDef",
+    "line": 268
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "page_markdown",
+    "kind": "FunctionDef",
+    "line": 283
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "run_pipeline",
+    "kind": "FunctionDef",
+    "line": 296
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "run_ingestion",
+    "kind": "FunctionDef",
+    "line": 844
+  },
+  {
+    "module": "idp.orchestration.pipeline",
+    "name": "_process_one",
+    "kind": "FunctionDef",
+    "line": 346
+  },
+  {
+    "module": "idp.orchestration.registry",
+    "name": "_utc_now",
+    "kind": "FunctionDef",
+    "line": 19
+  },
+  {
+    "module": "idp.orchestration.registry",
+    "name": "_sha256_file",
+    "kind": "FunctionDef",
+    "line": 23
+  },
+  {
+    "module": "idp.orchestration.registry",
+    "name": "_fingerprint",
+    "kind": "FunctionDef",
+    "line": 31
+  },
+  {
+    "module": "idp.orchestration.registry",
+    "name": "DocumentRegistry",
+    "kind": "ClassDef",
+    "line": 36
+  },
+  {
+    "module": "idp.orchestration.registry",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 37
+  },
+  {
+    "module": "idp.orchestration.registry",
+    "name": "_connect",
+    "kind": "FunctionDef",
+    "line": 42
+  },
+  {
+    "module": "idp.orchestration.registry",
+    "name": "_init",
+    "kind": "FunctionDef",
+    "line": 48
+  },
+  {
+    "module": "idp.orchestration.registry",
+    "name": "lookup",
+    "kind": "FunctionDef",
+    "line": 78
+  },
+  {
+    "module": "idp.orchestration.registry",
+    "name": "should_skip",
+    "kind": "FunctionDef",
+    "line": 99
+  },
+  {
+    "module": "idp.orchestration.registry",
+    "name": "record",
+    "kind": "FunctionDef",
+    "line": 139
+  },
+  {
+    "module": "idp.orchestration.registry",
+    "name": "versions",
+    "kind": "FunctionDef",
+    "line": 192
+  },
+  {
+    "module": "idp.orchestration.registry",
+    "name": "mark_failed",
+    "kind": "FunctionDef",
+    "line": 200
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "utc_now",
+    "kind": "FunctionDef",
+    "line": 31
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "sha256_file",
+    "kind": "FunctionDef",
+    "line": 35
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_atomic_write_json",
+    "kind": "FunctionDef",
+    "line": 43
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_read_json",
+    "kind": "FunctionDef",
+    "line": 52
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_tail",
+    "kind": "FunctionDef",
+    "line": 56
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_inside",
+    "kind": "FunctionDef",
+    "line": 64
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "JobRequest",
+    "kind": "ClassDef",
+    "line": 73
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_resolve_input",
+    "kind": "FunctionDef",
+    "line": 144
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_optional_input",
+    "kind": "FunctionDef",
+    "line": 151
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "IngestionWorker",
+    "kind": "ClassDef",
+    "line": 158
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "default_worker_id",
+    "kind": "FunctionDef",
+    "line": 704
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "main",
+    "kind": "FunctionDef",
+    "line": 708
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "from_dict",
+    "kind": "FunctionDef",
+    "line": 85
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 159
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_status_path",
+    "kind": "FunctionDef",
+    "line": 308
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_job_dir",
+    "kind": "FunctionDef",
+    "line": 311
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_write_worker_status",
+    "kind": "FunctionDef",
+    "line": 314
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_status",
+    "kind": "FunctionDef",
+    "line": 323
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_update_status",
+    "kind": "FunctionDef",
+    "line": 329
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "enqueue",
+    "kind": "FunctionDef",
+    "line": 337
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "claim_next",
+    "kind": "FunctionDef",
+    "line": 345
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "recover_stale",
+    "kind": "FunctionDef",
+    "line": 371
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_command",
+    "kind": "FunctionDef",
+    "line": 404
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_execute_batch",
+    "kind": "FunctionDef",
+    "line": 493
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_terminate_current",
+    "kind": "FunctionDef",
+    "line": 519
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_heartbeat",
+    "kind": "FunctionDef",
+    "line": 535
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "run_once",
+    "kind": "FunctionDef",
+    "line": 540
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "_on_signal",
+    "kind": "FunctionDef",
+    "line": 674
+  },
+  {
+    "module": "idp.orchestration.worker",
+    "name": "run_forever",
+    "kind": "FunctionDef",
+    "line": 678
+  },
+  {
+    "module": "idp.structured.dense_sampling",
+    "name": "_numeric_array",
+    "kind": "FunctionDef",
+    "line": 14
+  },
+  {
+    "module": "idp.structured.dense_sampling",
+    "name": "_image_size",
+    "kind": "FunctionDef",
+    "line": 29
+  },
+  {
+    "module": "idp.structured.dense_sampling",
+    "name": "SamplingGrid",
+    "kind": "ClassDef",
+    "line": 37
+  },
+  {
+    "module": "idp.structured.dense_sampling",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 45
+  },
+  {
+    "module": "idp.structured.dense_sampling",
+    "name": "map_centres",
+    "kind": "FunctionDef",
+    "line": 57
+  },
+  {
+    "module": "idp.structured.dense_sampling",
+    "name": "source_support_bbox",
+    "kind": "FunctionDef",
+    "line": 81
+  },
+  {
+    "module": "idp.structured.dense_sampling",
+    "name": "diagnostics",
+    "kind": "FunctionDef",
+    "line": 117
+  },
+  {
+    "module": "idp.structured.dense_sampling",
+    "name": "cross",
+    "kind": "FunctionDef",
+    "line": 120
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "file_hash",
+    "kind": "FunctionDef",
+    "line": 35
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "enrichment_summary",
+    "kind": "FunctionDef",
+    "line": 43
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "EnrichmentOptions",
+    "kind": "ClassDef",
+    "line": 50
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "PaddleFormulaReader",
+    "kind": "ClassDef",
+    "line": 65
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "CommandRegionReader",
+    "kind": "ClassDef",
+    "line": 93
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "RegionEnricher",
+    "kind": "ClassDef",
+    "line": 127
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "_intersection",
+    "kind": "FunctionDef",
+    "line": 351
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "_related",
+    "kind": "FunctionDef",
+    "line": 356
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "_apply_value",
+    "kind": "FunctionDef",
+    "line": 370
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "add_structured_arguments",
+    "kind": "FunctionDef",
+    "line": 453
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "structured_context",
+    "kind": "FunctionDef",
+    "line": 466
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 58
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 66
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 80
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "__enter__",
+    "kind": "FunctionDef",
+    "line": 86
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "__exit__",
+    "kind": "FunctionDef",
+    "line": 89
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 94
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 99
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 128
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "enrich_page",
+    "kind": "FunctionDef",
+    "line": 144
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "_hard_supports",
+    "kind": "FunctionDef",
+    "line": 157
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "_enrich_page",
+    "kind": "FunctionDef",
+    "line": 161
+  },
+  {
+    "module": "idp.structured.enrichment",
+    "name": "warning",
+    "kind": "FunctionDef",
+    "line": 169
+  },
+  {
+    "module": "idp.structured.inline_formula",
+    "name": "_box",
+    "kind": "FunctionDef",
+    "line": 21
+  },
+  {
+    "module": "idp.structured.inline_formula",
+    "name": "_coverage",
+    "kind": "FunctionDef",
+    "line": 30
+  },
+  {
+    "module": "idp.structured.inline_formula",
+    "name": "augment_inline_formulas",
+    "kind": "FunctionDef",
+    "line": 35
+  },
+  {
+    "module": "idp.structured.line_geometry",
+    "name": "prepare_line",
+    "kind": "FunctionDef",
+    "line": 17
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "ContextOptions",
+    "kind": "ClassDef",
+    "line": 26
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "plan_context",
+    "kind": "FunctionDef",
+    "line": 43
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "notation_risk",
+    "kind": "FunctionDef",
+    "line": 91
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "plan_risk_context",
+    "kind": "FunctionDef",
+    "line": 110
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "AuditedContextReader",
+    "kind": "ClassDef",
+    "line": 159
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "TableFallbackReader",
+    "kind": "ClassDef",
+    "line": 205
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "MathContextEnricher",
+    "kind": "ClassDef",
+    "line": 218
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 34
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 161
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 178
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "_request",
+    "kind": "FunctionDef",
+    "line": 182
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "read_table",
+    "kind": "FunctionDef",
+    "line": 195
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 208
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 212
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 219
+  },
+  {
+    "module": "idp.structured.math_context",
+    "name": "enrich_page",
+    "kind": "FunctionDef",
+    "line": 226
+  },
+  {
+    "module": "idp.structured.otsl",
+    "name": "otsl_to_html",
+    "kind": "FunctionDef",
+    "line": 15
+  },
+  {
+    "module": "idp.structured.questions",
+    "name": "question_markers",
+    "kind": "FunctionDef",
+    "line": 27
+  },
+  {
+    "module": "idp.structured.questions",
+    "name": "question_section_boundary",
+    "kind": "FunctionDef",
+    "line": 35
+  },
+  {
+    "module": "idp.structured.questions",
+    "name": "shared_question_numbers",
+    "kind": "FunctionDef",
+    "line": 39
+  },
+  {
+    "module": "idp.structured.questions",
+    "name": "shared_context_cues",
+    "kind": "FunctionDef",
+    "line": 48
+  },
+  {
+    "module": "idp.structured.questions",
+    "name": "_ordered_question_blocks",
+    "kind": "FunctionDef",
+    "line": 91
+  },
+  {
+    "module": "idp.structured.questions",
+    "name": "_question_source",
+    "kind": "FunctionDef",
+    "line": 129
+  },
+  {
+    "module": "idp.structured.questions",
+    "name": "analyze_questions",
+    "kind": "FunctionDef",
+    "line": 136
+  },
+  {
+    "module": "idp.structured.questions",
+    "name": "close",
+    "kind": "FunctionDef",
+    "line": 157
+  },
+  {
+    "module": "idp.structured.questions",
+    "name": "member",
+    "kind": "FunctionDef",
+    "line": 209
+  },
+  {
+    "module": "idp.structured.question_context",
+    "name": "QuestionContextOptions",
+    "kind": "ClassDef",
+    "line": 30
+  },
+  {
+    "module": "idp.structured.question_context",
+    "name": "_intersects",
+    "kind": "FunctionDef",
+    "line": 48
+  },
+  {
+    "module": "idp.structured.question_context",
+    "name": "plan_single_question_context",
+    "kind": "FunctionDef",
+    "line": 52
+  },
+  {
+    "module": "idp.structured.question_context",
+    "name": "plan_question_context",
+    "kind": "FunctionDef",
+    "line": 148
+  },
+  {
+    "module": "idp.structured.question_context",
+    "name": "parse_question_reading",
+    "kind": "FunctionDef",
+    "line": 155
+  },
+  {
+    "module": "idp.structured.question_context",
+    "name": "QuestionContextEnricher",
+    "kind": "ClassDef",
+    "line": 192
+  },
+  {
+    "module": "idp.structured.question_context",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 38
+  },
+  {
+    "module": "idp.structured.question_context",
+    "name": "leading_top",
+    "kind": "FunctionDef",
+    "line": 84
+  },
+  {
+    "module": "idp.structured.question_context",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 193
+  },
+  {
+    "module": "idp.structured.question_context",
+    "name": "enrich_page",
+    "kind": "FunctionDef",
+    "line": 206
+  },
+  {
+    "module": "idp.structured.question_regions",
+    "name": "_hit",
+    "kind": "FunctionDef",
+    "line": 21
+  },
+  {
+    "module": "idp.structured.question_regions",
+    "name": "_union",
+    "kind": "FunctionDef",
+    "line": 25
+  },
+  {
+    "module": "idp.structured.question_regions",
+    "name": "plan_question_regions",
+    "kind": "FunctionDef",
+    "line": 29
+  },
+  {
+    "module": "idp.structured.question_regions",
+    "name": "column_limits",
+    "kind": "FunctionDef",
+    "line": 55
+  },
+  {
+    "module": "idp.structured.question_regions",
+    "name": "ink_top",
+    "kind": "FunctionDef",
+    "line": 62
+  },
+  {
+    "module": "idp.structured.question_regions",
+    "name": "root",
+    "kind": "FunctionDef",
+    "line": 128
+  },
+  {
+    "module": "idp.structured.question_regions",
+    "name": "join",
+    "kind": "FunctionDef",
+    "line": 131
+  },
+  {
+    "module": "idp.structured.region_windows",
+    "name": "WindowReadOptions",
+    "kind": "ClassDef",
+    "line": 28
+  },
+  {
+    "module": "idp.structured.region_windows",
+    "name": "_hit",
+    "kind": "FunctionDef",
+    "line": 40
+  },
+  {
+    "module": "idp.structured.region_windows",
+    "name": "plan_region_windows",
+    "kind": "FunctionDef",
+    "line": 43
+  },
+  {
+    "module": "idp.structured.region_windows",
+    "name": "RegionWindowEnricher",
+    "kind": "ClassDef",
+    "line": 81
+  },
+  {
+    "module": "idp.structured.region_windows",
+    "name": "verify_region_windows",
+    "kind": "FunctionDef",
+    "line": 150
+  },
+  {
+    "module": "idp.structured.region_windows",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 33
+  },
+  {
+    "module": "idp.structured.region_windows",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 82
+  },
+  {
+    "module": "idp.structured.region_windows",
+    "name": "enrich_page",
+    "kind": "FunctionDef",
+    "line": 92
+  },
+  {
+    "module": "idp.structured.source_windows",
+    "name": "plan_source_windows",
+    "kind": "FunctionDef",
+    "line": 16
+  },
+  {
+    "module": "idp.structured.source_windows",
+    "name": "verify_window_plan",
+    "kind": "FunctionDef",
+    "line": 71
+  },
+  {
+    "module": "idp.structured.source_windows",
+    "name": "add",
+    "kind": "FunctionDef",
+    "line": 30
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "_TableParser",
+    "kind": "ClassDef",
+    "line": 13
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "parse_table_html",
+    "kind": "FunctionDef",
+    "line": 71
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "table_html",
+    "kind": "FunctionDef",
+    "line": 93
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "table_parts",
+    "kind": "FunctionDef",
+    "line": 105
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "visual_evidence",
+    "kind": "FunctionDef",
+    "line": 130
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "GridTableReader",
+    "kind": "ClassDef",
+    "line": 152
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 14
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "handle_starttag",
+    "kind": "FunctionDef",
+    "line": 20
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "handle_data",
+    "kind": "FunctionDef",
+    "line": 56
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "handle_endtag",
+    "kind": "FunctionDef",
+    "line": 60
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 161
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 171
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "positions",
+    "kind": "FunctionDef",
+    "line": 186
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "root",
+    "kind": "FunctionDef",
+    "line": 201
+  },
+  {
+    "module": "idp.structured.structure",
+    "name": "join",
+    "kind": "FunctionDef",
+    "line": 207
+  },
+  {
+    "module": "idp.structured.table_alignment",
+    "name": "_box",
+    "kind": "FunctionDef",
+    "line": 16
+  },
+  {
+    "module": "idp.structured.table_alignment",
+    "name": "_polygon",
+    "kind": "FunctionDef",
+    "line": 24
+  },
+  {
+    "module": "idp.structured.table_alignment",
+    "name": "match_table_words",
+    "kind": "FunctionDef",
+    "line": 43
+  },
+  {
+    "module": "idp.validation.corrections",
+    "name": "apply_corrections",
+    "kind": "FunctionDef",
+    "line": 8
+  },
+  {
+    "module": "idp.validation.ingestion_checks",
+    "name": "check_ingestion_artifacts",
+    "kind": "FunctionDef",
+    "line": 7
+  },
+  {
+    "module": "idp.validation.repair",
+    "name": "_run_marker_on_crop",
+    "kind": "FunctionDef",
+    "line": 23
+  },
+  {
+    "module": "idp.validation.repair",
+    "name": "_split_formula",
+    "kind": "FunctionDef",
+    "line": 80
+  },
+  {
+    "module": "idp.validation.repair",
+    "name": "repair_page",
+    "kind": "FunctionDef",
+    "line": 89
+  },
+  {
+    "module": "idp.validation.repair",
+    "name": "main",
+    "kind": "FunctionDef",
+    "line": 174
+  },
+  {
+    "module": "idp.validation.validate",
+    "name": "ValidationResult",
+    "kind": "ClassDef",
+    "line": 11
+  },
+  {
+    "module": "idp.validation.validate",
+    "name": "_balanced",
+    "kind": "FunctionDef",
+    "line": 20
+  },
+  {
+    "module": "idp.validation.validate",
+    "name": "_strip_intervals",
+    "kind": "FunctionDef",
+    "line": 32
+  },
+  {
+    "module": "idp.validation.validate",
+    "name": "_outside_text_groups",
+    "kind": "FunctionDef",
+    "line": 41
+  },
+  {
+    "module": "idp.validation.validate",
+    "name": "validate_latex",
+    "kind": "FunctionDef",
+    "line": 50
+  },
+  {
+    "module": "idp.validation.validate",
+    "name": "bbox_valid",
+    "kind": "FunctionDef",
+    "line": 79
+  },
+  {
+    "module": "idp.validation.validate",
+    "name": "looks_like_caption",
+    "kind": "FunctionDef",
+    "line": 86
+  },
+  {
+    "module": "idp.validation.validate",
+    "name": "incomplete_formula_reasons",
+    "kind": "FunctionDef",
+    "line": 90
+  },
+  {
+    "module": "idp.validation.validate",
+    "name": "as_dict",
+    "kind": "FunctionDef",
+    "line": 16
+  },
+  {
+    "module": "idp.validation.validate_output",
+    "name": "validate_outputs",
+    "kind": "FunctionDef",
+    "line": 4
+  },
+  {
+    "module": "idp.validation.verifier",
+    "name": "_command_argv",
+    "kind": "FunctionDef",
+    "line": 66
+  },
+  {
+    "module": "idp.validation.verifier",
+    "name": "needs_verification",
+    "kind": "FunctionDef",
+    "line": 70
+  },
+  {
+    "module": "idp.validation.verifier",
+    "name": "_validate_marker",
+    "kind": "FunctionDef",
+    "line": 87
+  },
+  {
+    "module": "idp.validation.verifier",
+    "name": "verify_page",
+    "kind": "FunctionDef",
+    "line": 100
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "DoclingContentType",
+    "kind": "ClassDef",
+    "line": 56
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "_BBox",
+    "kind": "ClassDef",
+    "line": 64
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "_extract_bbox_from_prov",
+    "kind": "FunctionDef",
+    "line": 72
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "DoclingParser",
+    "kind": "ClassDef",
+    "line": 90
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 91
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "_effective_server_url",
+    "kind": "FunctionDef",
+    "line": 100
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "_is_http_endpoint_valid",
+    "kind": "FunctionDef",
+    "line": 104
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "check_installation",
+    "kind": "FunctionDef",
+    "line": 115
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "__images__",
+    "kind": "FunctionDef",
+    "line": 134
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "_make_line_tag",
+    "kind": "FunctionDef",
+    "line": 153
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "crop",
+    "kind": "FunctionDef",
+    "line": 164
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "_iter_doc_items",
+    "kind": "FunctionDef",
+    "line": 216
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "_transfer_to_sections",
+    "kind": "FunctionDef",
+    "line": 232
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "cropout_docling_table",
+    "kind": "FunctionDef",
+    "line": 255
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "_transfer_to_tables",
+    "kind": "FunctionDef",
+    "line": 283
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "_sections_from_remote_text",
+    "kind": "FunctionDef",
+    "line": 312
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "_extract_remote_document_entries",
+    "kind": "FunctionDef",
+    "line": 323
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "_parse_pdf_remote",
+    "kind": "FunctionDef",
+    "line": 343
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "parse_pdf",
+    "kind": "FunctionDef",
+    "line": 505
+  },
+  {
+    "module": "parser.docling_parser",
+    "name": "RAGFlowPdfParser",
+    "kind": "ClassDef",
+    "line": 49
+  },
+  {
+    "module": "parser.docx_parser",
+    "name": "RAGFlowDocxParser",
+    "kind": "ClassDef",
+    "line": 33
+  },
+  {
+    "module": "parser.docx_parser",
+    "name": "get_picture",
+    "kind": "FunctionDef",
+    "line": 34
+  },
+  {
+    "module": "parser.docx_parser",
+    "name": "__extract_table_content",
+    "kind": "FunctionDef",
+    "line": 73
+  },
+  {
+    "module": "parser.docx_parser",
+    "name": "__compose_table_content",
+    "kind": "FunctionDef",
+    "line": 79
+  },
+  {
+    "module": "parser.docx_parser",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 160
+  },
+  {
+    "module": "parser.docx_parser",
+    "name": "blockType",
+    "kind": "FunctionDef",
+    "line": 81
+  },
+  {
+    "module": "parser.epub_parser",
+    "name": "RAGFlowEpubParser",
+    "kind": "ClassDef",
+    "line": 35
+  },
+  {
+    "module": "parser.epub_parser",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 39
+  },
+  {
+    "module": "parser.epub_parser",
+    "name": "_get_spine_items",
+    "kind": "FunctionDef",
+    "line": 74
+  },
+  {
+    "module": "parser.epub_parser",
+    "name": "_fallback_xhtml_order",
+    "kind": "FunctionDef",
+    "line": 134
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "RAGFlowExcelParser",
+    "kind": "ClassDef",
+    "line": 29
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "_load_excel_to_workbook",
+    "kind": "FunctionDef",
+    "line": 31
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "_clean_dataframe",
+    "kind": "FunctionDef",
+    "line": 69
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "_fill_worksheet_from_dataframe",
+    "kind": "FunctionDef",
+    "line": 78
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "_dataframe_to_workbook",
+    "kind": "FunctionDef",
+    "line": 86
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "_dataframes_to_workbook",
+    "kind": "FunctionDef",
+    "line": 98
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "_extract_images_from_worksheet",
+    "kind": "FunctionDef",
+    "line": 110
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "_get_actual_row_count",
+    "kind": "FunctionDef",
+    "line": 156
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "_get_rows_limited",
+    "kind": "FunctionDef",
+    "line": 198
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "html",
+    "kind": "FunctionDef",
+    "line": 204
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "markdown",
+    "kind": "FunctionDef",
+    "line": 254
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 268
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "row_number",
+    "kind": "FunctionDef",
+    "line": 300
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "clean_string",
+    "kind": "FunctionDef",
+    "line": 70
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "row_has_data",
+    "kind": "FunctionDef",
+    "line": 165
+  },
+  {
+    "module": "parser.excel_parser",
+    "name": "_fmt",
+    "kind": "FunctionDef",
+    "line": 211
+  },
+  {
+    "module": "parser.figure_parser",
+    "name": "vision_figure_parser_figure_data_wrapper",
+    "kind": "FunctionDef",
+    "line": 32
+  },
+  {
+    "module": "parser.figure_parser",
+    "name": "vision_figure_parser_docx_wrapper",
+    "kind": "FunctionDef",
+    "line": 49
+  },
+  {
+    "module": "parser.figure_parser",
+    "name": "vision_figure_parser_figure_xlsx_wrapper",
+    "kind": "FunctionDef",
+    "line": 69
+  },
+  {
+    "module": "parser.figure_parser",
+    "name": "vision_figure_parser_pdf_wrapper",
+    "kind": "FunctionDef",
+    "line": 102
+  },
+  {
+    "module": "parser.figure_parser",
+    "name": "vision_figure_parser_docx_wrapper_naive",
+    "kind": "FunctionDef",
+    "line": 144
+  },
+  {
+    "module": "parser.figure_parser",
+    "name": "VisionFigureParser",
+    "kind": "ClassDef",
+    "line": 201
+  },
+  {
+    "module": "parser.figure_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 202
+  },
+  {
+    "module": "parser.figure_parser",
+    "name": "_extract_figures_info",
+    "kind": "FunctionDef",
+    "line": 210
+  },
+  {
+    "module": "parser.figure_parser",
+    "name": "_assemble",
+    "kind": "FunctionDef",
+    "line": 234
+  },
+  {
+    "module": "parser.figure_parser",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 251
+  },
+  {
+    "module": "parser.figure_parser",
+    "name": "is_figure_item",
+    "kind": "FunctionDef",
+    "line": 116
+  },
+  {
+    "module": "parser.figure_parser",
+    "name": "worker",
+    "kind": "FunctionDef",
+    "line": 156
+  },
+  {
+    "module": "parser.figure_parser",
+    "name": "process",
+    "kind": "FunctionDef",
+    "line": 255
+  },
+  {
+    "module": "parser.html_parser",
+    "name": "get_encoding",
+    "kind": "FunctionDef",
+    "line": 27
+  },
+  {
+    "module": "parser.html_parser",
+    "name": "RAGFlowHtmlParser",
+    "kind": "ClassDef",
+    "line": 37
+  },
+  {
+    "module": "parser.html_parser",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 38
+  },
+  {
+    "module": "parser.html_parser",
+    "name": "parser_txt",
+    "kind": "FunctionDef",
+    "line": 48
+  },
+  {
+    "module": "parser.html_parser",
+    "name": "split_table",
+    "kind": "FunctionDef",
+    "line": 80
+  },
+  {
+    "module": "parser.html_parser",
+    "name": "read_text_recursively",
+    "kind": "FunctionDef",
+    "line": 108
+  },
+  {
+    "module": "parser.html_parser",
+    "name": "merge_block_text",
+    "kind": "FunctionDef",
+    "line": 148
+  },
+  {
+    "module": "parser.html_parser",
+    "name": "_token_count",
+    "kind": "FunctionDef",
+    "line": 190
+  },
+  {
+    "module": "parser.html_parser",
+    "name": "_split_oversized_block",
+    "kind": "FunctionDef",
+    "line": 197
+  },
+  {
+    "module": "parser.html_parser",
+    "name": "chunk_block",
+    "kind": "FunctionDef",
+    "line": 245
+  },
+  {
+    "module": "parser.html_parser",
+    "name": "atom_token_count",
+    "kind": "FunctionDef",
+    "line": 209
+  },
+  {
+    "module": "parser.html_parser",
+    "name": "is_valid_html",
+    "kind": "FunctionDef",
+    "line": 112
+  },
+  {
+    "module": "parser.json_parser",
+    "name": "RAGFlowJsonParser",
+    "kind": "ClassDef",
+    "line": 27
+  },
+  {
+    "module": "parser.json_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 28
+  },
+  {
+    "module": "parser.json_parser",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 33
+  },
+  {
+    "module": "parser.json_parser",
+    "name": "_json_size",
+    "kind": "FunctionDef",
+    "line": 44
+  },
+  {
+    "module": "parser.json_parser",
+    "name": "_set_nested_dict",
+    "kind": "FunctionDef",
+    "line": 49
+  },
+  {
+    "module": "parser.json_parser",
+    "name": "_list_to_dict_preprocessing",
+    "kind": "FunctionDef",
+    "line": 55
+  },
+  {
+    "module": "parser.json_parser",
+    "name": "_json_split",
+    "kind": "FunctionDef",
+    "line": 66
+  },
+  {
+    "module": "parser.json_parser",
+    "name": "split_json",
+    "kind": "FunctionDef",
+    "line": 99
+  },
+  {
+    "module": "parser.json_parser",
+    "name": "split_text",
+    "kind": "FunctionDef",
+    "line": 117
+  },
+  {
+    "module": "parser.json_parser",
+    "name": "_parse_json",
+    "kind": "FunctionDef",
+    "line": 130
+  },
+  {
+    "module": "parser.json_parser",
+    "name": "_parse_jsonl",
+    "kind": "FunctionDef",
+    "line": 140
+  },
+  {
+    "module": "parser.json_parser",
+    "name": "is_jsonl_format",
+    "kind": "FunctionDef",
+    "line": 154
+  },
+  {
+    "module": "parser.json_parser",
+    "name": "_is_valid_json",
+    "kind": "FunctionDef",
+    "line": 174
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "RAGFlowMarkdownParser",
+    "kind": "ClassDef",
+    "line": 24
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "MarkdownElementExtractor",
+    "kind": "ClassDef",
+    "line": 126
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 25
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "extract_tables_and_remainder",
+    "kind": "FunctionDef",
+    "line": 28
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 127
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "get_delimiters",
+    "kind": "FunctionDef",
+    "line": 131
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_get_fence_marker",
+    "kind": "FunctionDef",
+    "line": 136
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_is_closing_fence",
+    "kind": "FunctionDef",
+    "line": 143
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_line_start_offsets",
+    "kind": "FunctionDef",
+    "line": 147
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_fenced_code_ranges",
+    "kind": "FunctionDef",
+    "line": 155
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_table_cells",
+    "kind": "FunctionDef",
+    "line": 180
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_is_table_row",
+    "kind": "FunctionDef",
+    "line": 190
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_is_table_separator_row",
+    "kind": "FunctionDef",
+    "line": 194
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_markdown_table_ranges",
+    "kind": "FunctionDef",
+    "line": 198
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_html_table_ranges",
+    "kind": "FunctionDef",
+    "line": 220
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_merge_ranges",
+    "kind": "FunctionDef",
+    "line": 235
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_protected_ranges",
+    "kind": "FunctionDef",
+    "line": 247
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_append_delimited_section",
+    "kind": "FunctionDef",
+    "line": 250
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_extract_delimited_elements",
+    "kind": "FunctionDef",
+    "line": 265
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "extract_elements",
+    "kind": "FunctionDef",
+    "line": 295
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_extract_header",
+    "kind": "FunctionDef",
+    "line": 415
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_extract_code_block",
+    "kind": "FunctionDef",
+    "line": 423
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_extract_list_block",
+    "kind": "FunctionDef",
+    "line": 442
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_extract_blockquote",
+    "kind": "FunctionDef",
+    "line": 471
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_extract_text_block",
+    "kind": "FunctionDef",
+    "line": 492
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "replace_tables_with_rendered_html",
+    "kind": "FunctionDef",
+    "line": 32
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "replace_tag",
+    "kind": "FunctionDef",
+    "line": 78
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "replace_html_tables",
+    "kind": "FunctionDef",
+    "line": 106
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_is_lone_header",
+    "kind": "FunctionDef",
+    "line": 311
+  },
+  {
+    "module": "parser.markdown_parser",
+    "name": "_is_attachable_body",
+    "kind": "FunctionDef",
+    "line": 315
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "MinerUContentType",
+    "kind": "ClassDef",
+    "line": 48
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "MinerUBackend",
+    "kind": "ClassDef",
+    "line": 88
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "MinerULanguage",
+    "kind": "ClassDef",
+    "line": 100
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "MinerUParseMethod",
+    "kind": "ClassDef",
+    "line": 122
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "MinerUParseOptions",
+    "kind": "ClassDef",
+    "line": 131
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "MinerUParser",
+    "kind": "ClassDef",
+    "line": 144
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 145
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "_is_zipinfo_symlink",
+    "kind": "FunctionDef",
+    "line": 152
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "_extract_zip_no_root",
+    "kind": "FunctionDef",
+    "line": 155
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "_is_http_endpoint_valid",
+    "kind": "FunctionDef",
+    "line": 205
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "_sanitize_section_text",
+    "kind": "FunctionDef",
+    "line": 213
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "check_installation",
+    "kind": "FunctionDef",
+    "line": 232
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "_run_mineru",
+    "kind": "FunctionDef",
+    "line": 272
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "_run_mineru_api",
+    "kind": "FunctionDef",
+    "line": 275
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "__images__",
+    "kind": "FunctionDef",
+    "line": 345
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "_line_tag",
+    "kind": "FunctionDef",
+    "line": 357
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "crop",
+    "kind": "FunctionDef",
+    "line": 376
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "_read_output",
+    "kind": "FunctionDef",
+    "line": 381
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "_transfer_to_sections",
+    "kind": "FunctionDef",
+    "line": 511
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "_enhance_images_with_vlm",
+    "kind": "FunctionDef",
+    "line": 555
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "parse_pdf",
+    "kind": "FunctionDef",
+    "line": 592
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "_sanitize_filename",
+    "kind": "FunctionDef",
+    "line": 387
+  },
+  {
+    "module": "parser.mineru_parser",
+    "name": "worker",
+    "kind": "FunctionDef",
+    "line": 575
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "OpenDataLoaderContentType",
+    "kind": "ClassDef",
+    "line": 30
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "_BBox",
+    "kind": "ClassDef",
+    "line": 38
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "_as_float",
+    "kind": "FunctionDef",
+    "line": 52
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "_bbox_from_element",
+    "kind": "FunctionDef",
+    "line": 59
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "_iter_elements",
+    "kind": "FunctionDef",
+    "line": 84
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "_element_text",
+    "kind": "FunctionDef",
+    "line": 95
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "_element_html",
+    "kind": "FunctionDef",
+    "line": 115
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "OpenDataLoaderParser",
+    "kind": "ClassDef",
+    "line": 123
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 124
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "check_installation",
+    "kind": "FunctionDef",
+    "line": 138
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "__images__",
+    "kind": "FunctionDef",
+    "line": 154
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "_make_line_tag",
+    "kind": "FunctionDef",
+    "line": 172
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "crop",
+    "kind": "FunctionDef",
+    "line": 188
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "_cropout_region",
+    "kind": "FunctionDef",
+    "line": 242
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "_classify",
+    "kind": "FunctionDef",
+    "line": 261
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "_transfer_from_json",
+    "kind": "FunctionDef",
+    "line": 273
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "_sections_from_markdown",
+    "kind": "FunctionDef",
+    "line": 311
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "parse_pdf",
+    "kind": "FunctionDef",
+    "line": 321
+  },
+  {
+    "module": "parser.opendataloader_parser",
+    "name": "RAGFlowPdfParser",
+    "kind": "ClassDef",
+    "line": 23
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "_remove_images_from_markdown",
+    "kind": "FunctionDef",
+    "line": 73
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "_normalize_bbox",
+    "kind": "FunctionDef",
+    "line": 77
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "PaddleOCRVLConfig",
+    "kind": "ClassDef",
+    "line": 90
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "PaddleOCRConfig",
+    "kind": "ClassDef",
+    "line": 121
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "PaddleOCRParser",
+    "kind": "ClassDef",
+    "line": 179
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "from_dict",
+    "kind": "FunctionDef",
+    "line": 135
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "from_kwargs",
+    "kind": "FunctionDef",
+    "line": 171
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 225
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "check_installation",
+    "kind": "FunctionDef",
+    "line": 249
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "parse_pdf",
+    "kind": "FunctionDef",
+    "line": 256
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "parse_image",
+    "kind": "FunctionDef",
+    "line": 327
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "_prepare_file_data",
+    "kind": "FunctionDef",
+    "line": 398
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "_build_payload",
+    "kind": "FunctionDef",
+    "line": 412
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "_send_request",
+    "kind": "FunctionDef",
+    "line": 439
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "_transfer_to_sections",
+    "kind": "FunctionDef",
+    "line": 578
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "__images__",
+    "kind": "FunctionDef",
+    "line": 632
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "crop",
+    "kind": "FunctionDef",
+    "line": 646
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "RAGFlowPdfParser",
+    "kind": "ClassDef",
+    "line": 40
+  },
+  {
+    "module": "parser.paddleocr_parser",
+    "name": "_remaining",
+    "kind": "FunctionDef",
+    "line": 451
+  },
+  {
+    "module": "parser.pdf_glyph_backend",
+    "name": "PdfiumCharacter",
+    "kind": "ClassDef",
+    "line": 18
+  },
+  {
+    "module": "parser.pdf_glyph_backend",
+    "name": "PdfiumUnavailableError",
+    "kind": "ClassDef",
+    "line": 27
+  },
+  {
+    "module": "parser.pdf_glyph_backend",
+    "name": "PdfiumTextBackend",
+    "kind": "ClassDef",
+    "line": 31
+  },
+  {
+    "module": "parser.pdf_glyph_backend",
+    "name": "_font_name",
+    "kind": "FunctionDef",
+    "line": 87
+  },
+  {
+    "module": "parser.pdf_glyph_backend",
+    "name": "_char_box",
+    "kind": "FunctionDef",
+    "line": 97
+  },
+  {
+    "module": "parser.pdf_glyph_backend",
+    "name": "extract_pages",
+    "kind": "FunctionDef",
+    "line": 36
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "PdfFontMetadata",
+    "kind": "ClassDef",
+    "line": 41
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "PdfGlyphCodeUse",
+    "kind": "ClassDef",
+    "line": 70
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "PdfGlyphInspection",
+    "kind": "ClassDef",
+    "line": 92
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "GlyphTextBlock",
+    "kind": "ClassDef",
+    "line": 114
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "PdfGlyphAnalysis",
+    "kind": "ClassDef",
+    "line": 127
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_CMap",
+    "kind": "ClassDef",
+    "line": 133
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_FontState",
+    "kind": "ClassDef",
+    "line": 141
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "PdfGlyphInspector",
+    "kind": "ClassDef",
+    "line": 149
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "detect_text_anomalies",
+    "kind": "FunctionDef",
+    "line": 475
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_code_use_key",
+    "kind": "FunctionDef",
+    "line": 529
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_backend_character_matches",
+    "kind": "FunctionDef",
+    "line": 533
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_alignment_text",
+    "kind": "FunctionDef",
+    "line": 540
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_font_mapping_for_backend_char",
+    "kind": "FunctionDef",
+    "line": 544
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_finding",
+    "kind": "FunctionDef",
+    "line": 561
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_bbox_overlap_ratio",
+    "kind": "FunctionDef",
+    "line": 589
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_centers_coincide",
+    "kind": "FunctionDef",
+    "line": 600
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_box_contains",
+    "kind": "FunctionDef",
+    "line": 608
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_absolute_to_normalized",
+    "kind": "FunctionDef",
+    "line": 615
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "glyph_name_to_unicode",
+    "kind": "FunctionDef",
+    "line": 622
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "normalized_font_name",
+    "kind": "FunctionDef",
+    "line": 651
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_page_font_states",
+    "kind": "FunctionDef",
+    "line": 658
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_font_state",
+    "kind": "FunctionDef",
+    "line": 692
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_read_page_code_uses",
+    "kind": "FunctionDef",
+    "line": 816
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_split_codes",
+    "kind": "FunctionDef",
+    "line": 886
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_cid_for_code",
+    "kind": "FunctionDef",
+    "line": 915
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_gid_for_cid",
+    "kind": "FunctionDef",
+    "line": 924
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_encoding_differences",
+    "kind": "FunctionDef",
+    "line": 937
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_parse_tounicode",
+    "kind": "FunctionDef",
+    "line": 956
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_parse_cid_encoding_cmap",
+    "kind": "FunctionDef",
+    "line": 1034
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_in_codespace",
+    "kind": "FunctionDef",
+    "line": 1057
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_descriptor_fields",
+    "kind": "FunctionDef",
+    "line": 1067
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "_pdf_name",
+    "kind": "FunctionDef",
+    "line": 1092
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "difference_map",
+    "kind": "FunctionDef",
+    "line": 65
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "summary",
+    "kind": "FunctionDef",
+    "line": 100
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "inspect",
+    "kind": "FunctionDef",
+    "line": 152
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "verify",
+    "kind": "FunctionDef",
+    "line": 273
+  },
+  {
+    "module": "parser.pdf_glyph_inspector",
+    "name": "add",
+    "kind": "FunctionDef",
+    "line": 965
+  },
+  {
+    "module": "parser.pdf_glyph_repair",
+    "name": "ReviewedNativeCorrection",
+    "kind": "ClassDef",
+    "line": 20
+  },
+  {
+    "module": "parser.pdf_glyph_repair",
+    "name": "prepare_verified_glyph_corrections",
+    "kind": "FunctionDef",
+    "line": 29
+  },
+  {
+    "module": "parser.pdf_glyph_repair",
+    "name": "apply_verified_glyph_correction",
+    "kind": "FunctionDef",
+    "line": 65
+  },
+  {
+    "module": "parser.pdf_glyph_repair",
+    "name": "VerifiedFontGlyphCorrection",
+    "kind": "ClassDef",
+    "line": 84
+  },
+  {
+    "module": "parser.pdf_glyph_repair",
+    "name": "apply_verified_font_glyph_correction",
+    "kind": "FunctionDef",
+    "line": 98
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "RAGFlowPdfParser",
+    "kind": "ClassDef",
+    "line": 50
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "PlainParser",
+    "kind": "ClassDef",
+    "line": 1691
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "VisionParser",
+    "kind": "ClassDef",
+    "line": 1712
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 51
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_x_dis",
+    "kind": "FunctionDef",
+    "line": 88
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_y_dis",
+    "kind": "FunctionDef",
+    "line": 91
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "sort_X_by_page",
+    "kind": "FunctionDef",
+    "line": 95
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_has_color",
+    "kind": "FunctionDef",
+    "line": 107
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_is_garbled_char",
+    "kind": "FunctionDef",
+    "line": 118
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_is_garbled_text",
+    "kind": "FunctionDef",
+    "line": 146
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_has_subset_font_prefix",
+    "kind": "FunctionDef",
+    "line": 170
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_is_garbled_by_font_encoding",
+    "kind": "FunctionDef",
+    "line": 181
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_evaluate_table_orientation",
+    "kind": "FunctionDef",
+    "line": 231
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_table_transformer_job",
+    "kind": "FunctionDef",
+    "line": 322
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_ocr_rotated_tables",
+    "kind": "FunctionDef",
+    "line": 469
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "__ocr",
+    "kind": "FunctionDef",
+    "line": 616
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_layouts_rec",
+    "kind": "FunctionDef",
+    "line": 708
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_text_merge",
+    "kind": "FunctionDef",
+    "line": 716
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_naive_vertical_merge",
+    "kind": "FunctionDef",
+    "line": 746
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_filter_forpages",
+    "kind": "FunctionDef",
+    "line": 828
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_merge_with_same_bullet",
+    "kind": "FunctionDef",
+    "line": 874
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_extract_table_figure",
+    "kind": "FunctionDef",
+    "line": 900
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "proj_match",
+    "kind": "FunctionDef",
+    "line": 1115
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_line_tag",
+    "kind": "FunctionDef",
+    "line": 1139
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "__filterout_scraps",
+    "kind": "FunctionDef",
+    "line": 1154
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "total_page_number",
+    "kind": "FunctionDef",
+    "line": 1214
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "__images__",
+    "kind": "FunctionDef",
+    "line": 1224
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 1369
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_page_windows",
+    "kind": "FunctionDef",
+    "line": 1399
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_release_page_images",
+    "kind": "FunctionDef",
+    "line": 1407
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "parse_into_bboxes",
+    "kind": "FunctionDef",
+    "line": 1412
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_parse_loaded_window_into_bboxes",
+    "kind": "FunctionDef",
+    "line": 1427
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_offset_position_tag",
+    "kind": "FunctionDef",
+    "line": 1535
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_to_source_boxes",
+    "kind": "FunctionDef",
+    "line": 1545
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "remove_tag",
+    "kind": "FunctionDef",
+    "line": 1561
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "crop",
+    "kind": "FunctionDef",
+    "line": 1566
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "get_position",
+    "kind": "FunctionDef",
+    "line": 1677
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 1692
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "crop",
+    "kind": "FunctionDef",
+    "line": 1704
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "remove_tag",
+    "kind": "FunctionDef",
+    "line": 1708
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 1713
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "__images__",
+    "kind": "FunctionDef",
+    "line": 1718
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 1729
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "gather",
+    "kind": "FunctionDef",
+    "line": 426
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_table_region",
+    "kind": "FunctionDef",
+    "line": 481
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_collect_table_boxes",
+    "kind": "FunctionDef",
+    "line": 490
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_restore_boxes",
+    "kind": "FunctionDef",
+    "line": 509
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_map_rotated_point",
+    "kind": "FunctionDef",
+    "line": 515
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_insert_ocr_boxes",
+    "kind": "FunctionDef",
+    "line": 531
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "x_overlapped",
+    "kind": "FunctionDef",
+    "line": 957
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "cropout",
+    "kind": "FunctionDef",
+    "line": 1000
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "width",
+    "kind": "FunctionDef",
+    "line": 1155
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "height",
+    "kind": "FunctionDef",
+    "line": 1158
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "usefull",
+    "kind": "FunctionDef",
+    "line": 1161
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "insert_table_figures",
+    "kind": "FunctionDef",
+    "line": 1452
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "_replace",
+    "kind": "FunctionDef",
+    "line": 1539
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "nearest",
+    "kind": "FunctionDef",
+    "line": 969
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "local_page_index",
+    "kind": "FunctionDef",
+    "line": 1004
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "dfs",
+    "kind": "FunctionDef",
+    "line": 1178
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "__ocr_preprocess",
+    "kind": "FunctionDef",
+    "line": 1311
+  },
+  {
+    "module": "parser.pdf_parser",
+    "name": "min_rectangle_distance",
+    "kind": "FunctionDef",
+    "line": 1453
+  },
+  {
+    "module": "parser.ppt_parser",
+    "name": "RAGFlowPptParser",
+    "kind": "ClassDef",
+    "line": 22
+  },
+  {
+    "module": "parser.ppt_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 23
+  },
+  {
+    "module": "parser.ppt_parser",
+    "name": "__sort_shapes",
+    "kind": "FunctionDef",
+    "line": 27
+  },
+  {
+    "module": "parser.ppt_parser",
+    "name": "__get_bulleted_text",
+    "kind": "FunctionDef",
+    "line": 33
+  },
+  {
+    "module": "parser.ppt_parser",
+    "name": "__extract",
+    "kind": "FunctionDef",
+    "line": 40
+  },
+  {
+    "module": "parser.ppt_parser",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 83
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "SoMarkBlockType",
+    "kind": "ClassDef",
+    "line": 52
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "SoMarkAPIError",
+    "kind": "ClassDef",
+    "line": 109
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "SoMarkParser",
+    "kind": "ClassDef",
+    "line": 113
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 143
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "_is_http_endpoint_valid",
+    "kind": "FunctionDef",
+    "line": 186
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "check_installation",
+    "kind": "FunctionDef",
+    "line": 193
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "_check_saas_usage",
+    "kind": "FunctionDef",
+    "line": 208
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "_auth_field",
+    "kind": "FunctionDef",
+    "line": 251
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "_submit_task",
+    "kind": "FunctionDef",
+    "line": 259
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "_poll_task",
+    "kind": "FunctionDef",
+    "line": 340
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "_parse_json_body",
+    "kind": "FunctionDef",
+    "line": 387
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "__images__",
+    "kind": "FunctionDef",
+    "line": 403
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "_line_tag",
+    "kind": "FunctionDef",
+    "line": 426
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "crop",
+    "kind": "FunctionDef",
+    "line": 458
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "_resolve_internal_type",
+    "kind": "FunctionDef",
+    "line": 464
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "_block_text",
+    "kind": "FunctionDef",
+    "line": 477
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "_transfer_to_sections",
+    "kind": "FunctionDef",
+    "line": 493
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "_transfer_to_tables",
+    "kind": "FunctionDef",
+    "line": 553
+  },
+  {
+    "module": "parser.somark_parser",
+    "name": "parse_pdf",
+    "kind": "FunctionDef",
+    "line": 560
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocObservationKind",
+    "kind": "ClassDef",
+    "line": 25
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocContentOrigin",
+    "kind": "ClassDef",
+    "line": 36
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocRegionLabel",
+    "kind": "ClassDef",
+    "line": 42
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocRegionRelation",
+    "kind": "ClassDef",
+    "line": 49
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocCapability",
+    "kind": "ClassDef",
+    "line": 57
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocDecisionAction",
+    "kind": "ClassDef",
+    "line": 64
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocParseStatus",
+    "kind": "ClassDef",
+    "line": 71
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocPageReason",
+    "kind": "ClassDef",
+    "line": 79
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_ExtractionContract",
+    "kind": "ClassDef",
+    "line": 87
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocExtractionSource",
+    "kind": "ClassDef",
+    "line": 94
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocDiagnosticLevel",
+    "kind": "ClassDef",
+    "line": 106
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocBoundingBox",
+    "kind": "ClassDef",
+    "line": 112
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocSourceLocation",
+    "kind": "ClassDef",
+    "line": 132
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocProducer",
+    "kind": "ClassDef",
+    "line": 150
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocRegion",
+    "kind": "ClassDef",
+    "line": 166
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocGeometryCharacter",
+    "kind": "ClassDef",
+    "line": 188
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocSpanGeometry",
+    "kind": "ClassDef",
+    "line": 201
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocSourceSpan",
+    "kind": "ClassDef",
+    "line": 223
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocTableCell",
+    "kind": "ClassDef",
+    "line": 256
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocTable",
+    "kind": "ClassDef",
+    "line": 274
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocFormula",
+    "kind": "ClassDef",
+    "line": 311
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocTextEdit",
+    "kind": "ClassDef",
+    "line": 332
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocReviewProof",
+    "kind": "ClassDef",
+    "line": 344
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocGlyphProof",
+    "kind": "ClassDef",
+    "line": 360
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocSecondaryTextEvidence",
+    "kind": "ClassDef",
+    "line": 413
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocEvidence",
+    "kind": "ClassDef",
+    "line": 433
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocFigureReference",
+    "kind": "ClassDef",
+    "line": 467
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocFigureType",
+    "kind": "ClassDef",
+    "line": 481
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocFigureClaim",
+    "kind": "ClassDef",
+    "line": 491
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocFigureInterpretation",
+    "kind": "ClassDef",
+    "line": 517
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocFigureInventory",
+    "kind": "ClassDef",
+    "line": 534
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocCandidate",
+    "kind": "ClassDef",
+    "line": 562
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocDecision",
+    "kind": "ClassDef",
+    "line": 596
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocExtractionTrace",
+    "kind": "ClassDef",
+    "line": 614
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocGateAssessment",
+    "kind": "ClassDef",
+    "line": 722
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocWorkLimits",
+    "kind": "ClassDef",
+    "line": 745
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocWorkRequest",
+    "kind": "ClassDef",
+    "line": 764
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocWorkRecord",
+    "kind": "ClassDef",
+    "line": 806
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocGateReport",
+    "kind": "ClassDef",
+    "line": 818
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocReconciliationPolicy",
+    "kind": "ClassDef",
+    "line": 896
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocSpanRef",
+    "kind": "ClassDef",
+    "line": 912
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocRegionAlias",
+    "kind": "ClassDef",
+    "line": 927
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocReconcilePage",
+    "kind": "ClassDef",
+    "line": 939
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocPageLink",
+    "kind": "ClassDef",
+    "line": 952
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocReconcileWindow",
+    "kind": "ClassDef",
+    "line": 975
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocFusionPart",
+    "kind": "ClassDef",
+    "line": 993
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocFusionGroup",
+    "kind": "ClassDef",
+    "line": 1007
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocFusionConflict",
+    "kind": "ClassDef",
+    "line": 1022
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocReconciliationReport",
+    "kind": "ClassDef",
+    "line": 1034
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocExtractionManifest",
+    "kind": "ClassDef",
+    "line": 1066
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocStructuredRegion",
+    "kind": "ClassDef",
+    "line": 1171
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocStructuredExtractionReport",
+    "kind": "ClassDef",
+    "line": 1191
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_validate_structure_candidate",
+    "kind": "FunctionDef",
+    "line": 1248
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_validate_figure_traces",
+    "kind": "FunctionDef",
+    "line": 1279
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_region_contains",
+    "kind": "FunctionDef",
+    "line": 1324
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocFontEvidence",
+    "kind": "ClassDef",
+    "line": 1343
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocGlyphFinding",
+    "kind": "ClassDef",
+    "line": 1367
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocTextExtractionReport",
+    "kind": "ClassDef",
+    "line": 1425
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocPdfAdmission",
+    "kind": "ClassDef",
+    "line": 1458
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocPageFacts",
+    "kind": "ClassDef",
+    "line": 1475
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocLayoutNode",
+    "kind": "ClassDef",
+    "line": 1512
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocRegionEdge",
+    "kind": "ClassDef",
+    "line": 1528
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocCapabilityRequest",
+    "kind": "ClassDef",
+    "line": 1543
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocRegionRoute",
+    "kind": "ClassDef",
+    "line": 1559
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocPageLayout",
+    "kind": "ClassDef",
+    "line": 1577
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocRegionGraph",
+    "kind": "ClassDef",
+    "line": 1592
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_validate_region_dag",
+    "kind": "FunctionDef",
+    "line": 1649
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocStyle",
+    "kind": "ClassDef",
+    "line": 1670
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocObservation",
+    "kind": "ClassDef",
+    "line": 1692
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocOutlineItem",
+    "kind": "ClassDef",
+    "line": 1732
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocDiagnostic",
+    "kind": "ClassDef",
+    "line": 1747
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "DeepDocParseResult",
+    "kind": "ClassDef",
+    "line": 1767
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_reconciliation_inputs",
+    "kind": "FunctionDef",
+    "line": 1823
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_reconcile_page_fingerprint",
+    "kind": "FunctionDef",
+    "line": 1840
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_reconcile_window_fingerprint",
+    "kind": "FunctionDef",
+    "line": 1848
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_source_candidate",
+    "kind": "FunctionDef",
+    "line": 1852
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_table_columns",
+    "kind": "FunctionDef",
+    "line": 1856
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_table_caption",
+    "kind": "FunctionDef",
+    "line": 1866
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_chapter_start",
+    "kind": "FunctionDef",
+    "line": 1873
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_paragraph_cue",
+    "kind": "FunctionDef",
+    "line": 1887
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_paragraph_region",
+    "kind": "FunctionDef",
+    "line": 1897
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_fusion_source_refs",
+    "kind": "FunctionDef",
+    "line": 1908
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_fusion_refs_overlap",
+    "kind": "FunctionDef",
+    "line": 1912
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_alias_signature",
+    "kind": "FunctionDef",
+    "line": 1921
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_fusion_part",
+    "kind": "FunctionDef",
+    "line": 1934
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_validate_reconciliation",
+    "kind": "FunctionDef",
+    "line": 1949
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_pdf_record_fingerprint",
+    "kind": "FunctionDef",
+    "line": 2065
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_work_input_fingerprint",
+    "kind": "FunctionDef",
+    "line": 2069
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_identifier",
+    "kind": "FunctionDef",
+    "line": 2073
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_sha256",
+    "kind": "FunctionDef",
+    "line": 2078
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_references",
+    "kind": "FunctionDef",
+    "line": 2083
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_freeze_json_object",
+    "kind": "FunctionDef",
+    "line": 2092
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_finite_number",
+    "kind": "FunctionDef",
+    "line": 2105
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "_freeze_json_value",
+    "kind": "FunctionDef",
+    "line": 2114
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 120
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 138
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 156
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 173
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 193
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 207
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 231
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 265
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 281
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "text_coverage",
+    "kind": "FunctionDef",
+    "line": 304
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 321
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 338
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 352
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 381
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 419
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 447
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 474
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 498
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 522
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 544
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 575
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 604
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 625
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 732
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 755
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 781
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 811
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 826
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "validate_traces",
+    "kind": "FunctionDef",
+    "line": 850
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 904
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 918
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 931
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 944
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 963
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 982
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 998
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1013
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1026
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1044
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1083
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "validate_text_traces",
+    "kind": "FunctionDef",
+    "line": 1123
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1175
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1199
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "work_requests",
+    "kind": "FunctionDef",
+    "line": 1214
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "validate_source_traces",
+    "kind": "FunctionDef",
+    "line": 1222
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1356
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1396
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1437
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1466
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1489
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1518
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1534
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1549
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1564
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1583
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1602
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "work_requests",
+    "kind": "FunctionDef",
+    "line": 1644
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1680
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1706
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1737
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1754
+  },
+  {
+    "module": "parser.source_observation",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 1777
+  },
+  {
+    "module": "parser.tcadp_parser",
+    "name": "TencentCloudAPIClient",
+    "kind": "ClassDef",
+    "line": 45
+  },
+  {
+    "module": "parser.tcadp_parser",
+    "name": "TCADPParser",
+    "kind": "ClassDef",
+    "line": 200
+  },
+  {
+    "module": "parser.tcadp_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 48
+  },
+  {
+    "module": "parser.tcadp_parser",
+    "name": "reconstruct_document_sse",
+    "kind": "FunctionDef",
+    "line": 68
+  },
+  {
+    "module": "parser.tcadp_parser",
+    "name": "download_result_file",
+    "kind": "FunctionDef",
+    "line": 166
+  },
+  {
+    "module": "parser.tcadp_parser",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 201
+  },
+  {
+    "module": "parser.tcadp_parser",
+    "name": "_is_zipinfo_symlink",
+    "kind": "FunctionDef",
+    "line": 246
+  },
+  {
+    "module": "parser.tcadp_parser",
+    "name": "check_installation",
+    "kind": "FunctionDef",
+    "line": 249
+  },
+  {
+    "module": "parser.tcadp_parser",
+    "name": "_file_to_base64",
+    "kind": "FunctionDef",
+    "line": 265
+  },
+  {
+    "module": "parser.tcadp_parser",
+    "name": "_extract_content_from_zip",
+    "kind": "FunctionDef",
+    "line": 277
+  },
+  {
+    "module": "parser.tcadp_parser",
+    "name": "_parse_content_to_sections",
+    "kind": "FunctionDef",
+    "line": 317
+  },
+  {
+    "module": "parser.tcadp_parser",
+    "name": "_parse_content_to_tables",
+    "kind": "FunctionDef",
+    "line": 357
+  },
+  {
+    "module": "parser.tcadp_parser",
+    "name": "parse_pdf",
+    "kind": "FunctionDef",
+    "line": 380
+  },
+  {
+    "module": "parser.txt_parser",
+    "name": "RAGFlowTxtParser",
+    "kind": "ClassDef",
+    "line": 23
+  },
+  {
+    "module": "parser.txt_parser",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 24
+  },
+  {
+    "module": "parser.txt_parser",
+    "name": "parser_txt",
+    "kind": "FunctionDef",
+    "line": 29
+  },
+  {
+    "module": "parser.txt_parser",
+    "name": "add_chunk",
+    "kind": "FunctionDef",
+    "line": 36
+  },
+  {
+    "module": "parser.utils",
+    "name": "get_text",
+    "kind": "FunctionDef",
+    "line": 24
+  },
+  {
+    "module": "parser.utils",
+    "name": "extract_pdf_outlines",
+    "kind": "FunctionDef",
+    "line": 39
+  },
+  {
+    "module": "parser.utils",
+    "name": "dfs",
+    "kind": "FunctionDef",
+    "line": 44
+  },
+  {
+    "module": "parser.__init__",
+    "name": "__getattr__",
+    "kind": "FunctionDef",
+    "line": 41
+  },
+  {
+    "module": "parser.__init__",
+    "name": "__dir__",
+    "kind": "FunctionDef",
+    "line": 51
+  },
+  {
+    "module": "parser.pdf.analysis",
+    "name": "attach_page_analysis",
+    "kind": "FunctionDef",
+    "line": 10
+  },
+  {
+    "module": "parser.pdf.analysis",
+    "name": "_column_candidate",
+    "kind": "FunctionDef",
+    "line": 48
+  },
+  {
+    "module": "parser.pdf.budget",
+    "name": "PdfWorkBudget",
+    "kind": "ClassDef",
+    "line": 9
+  },
+  {
+    "module": "parser.pdf.budget",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 10
+  },
+  {
+    "module": "parser.pdf.budget",
+    "name": "reserve",
+    "kind": "FunctionDef",
+    "line": 17
+  },
+  {
+    "module": "parser.pdf.contracts",
+    "name": "_fingerprint",
+    "kind": "FunctionDef",
+    "line": 44
+  },
+  {
+    "module": "parser.pdf.contracts",
+    "name": "_source_trace",
+    "kind": "FunctionDef",
+    "line": 48
+  },
+  {
+    "module": "parser.pdf.contracts",
+    "name": "_physical_role",
+    "kind": "FunctionDef",
+    "line": 82
+  },
+  {
+    "module": "parser.pdf.contracts",
+    "name": "_figure_inventory",
+    "kind": "FunctionDef",
+    "line": 86
+  },
+  {
+    "module": "parser.pdf.contracts",
+    "name": "figure_description_trace",
+    "kind": "FunctionDef",
+    "line": 128
+  },
+  {
+    "module": "parser.pdf.contracts",
+    "name": "bind_pdf_result",
+    "kind": "FunctionDef",
+    "line": 151
+  },
+  {
+    "module": "parser.pdf.contracts",
+    "name": "add",
+    "kind": "FunctionDef",
+    "line": 91
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "PdfVerifier",
+    "kind": "ClassDef",
+    "line": 41
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "PdfWorkResponse",
+    "kind": "ClassDef",
+    "line": 53
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "PdfWorkDeferred",
+    "kind": "ClassDef",
+    "line": 64
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "PdfWorkTerminalError",
+    "kind": "ClassDef",
+    "line": 73
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "PdfWorkRuntime",
+    "kind": "ClassDef",
+    "line": 80
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "PdfParsingEngine",
+    "kind": "ClassDef",
+    "line": 93
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "_default_limits",
+    "kind": "FunctionDef",
+    "line": 361
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "_request",
+    "kind": "FunctionDef",
+    "line": 365
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "_replace_traces",
+    "kind": "FunctionDef",
+    "line": 401
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "_scoped_findings",
+    "kind": "FunctionDef",
+    "line": 408
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "_decorate_text",
+    "kind": "FunctionDef",
+    "line": 420
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 47
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 59
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 67
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 74
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "execute",
+    "kind": "FunctionDef",
+    "line": 81
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "extract_source",
+    "kind": "FunctionDef",
+    "line": 96
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "evaluate",
+    "kind": "FunctionDef",
+    "line": 209
+  },
+  {
+    "module": "parser.pdf.engine",
+    "name": "_evaluate",
+    "kind": "FunctionDef",
+    "line": 217
+  },
+  {
+    "module": "parser.pdf.evidence",
+    "name": "_EvidenceAdmissionError",
+    "kind": "ClassDef",
+    "line": 6
+  },
+  {
+    "module": "parser.pdf.evidence",
+    "name": "evidence_family",
+    "kind": "FunctionDef",
+    "line": 12
+  },
+  {
+    "module": "parser.pdf.evidence",
+    "name": "input_fingerprint",
+    "kind": "FunctionDef",
+    "line": 29
+  },
+  {
+    "module": "parser.pdf.evidence",
+    "name": "admit_verification",
+    "kind": "FunctionDef",
+    "line": 33
+  },
+  {
+    "module": "parser.pdf.evidence",
+    "name": "admit_description",
+    "kind": "FunctionDef",
+    "line": 58
+  },
+  {
+    "module": "parser.pdf.evidence",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 7
+  },
+  {
+    "module": "parser.pdf.fusion",
+    "name": "fuse_windows",
+    "kind": "FunctionDef",
+    "line": 9
+  },
+  {
+    "module": "parser.pdf.fusion",
+    "name": "render_fusion_text",
+    "kind": "FunctionDef",
+    "line": 39
+  },
+  {
+    "module": "parser.pdf.geometry",
+    "name": "PdfPageGeometry",
+    "kind": "ClassDef",
+    "line": 10
+  },
+  {
+    "module": "parser.pdf.geometry",
+    "name": "page_geometry",
+    "kind": "FunctionDef",
+    "line": 18
+  },
+  {
+    "module": "parser.pdf.geometry",
+    "name": "to_display_bbox",
+    "kind": "FunctionDef",
+    "line": 35
+  },
+  {
+    "module": "parser.pdf.geometry",
+    "name": "poppler_display_size",
+    "kind": "FunctionDef",
+    "line": 56
+  },
+  {
+    "module": "parser.pdf.geometry",
+    "name": "object_display_bbox",
+    "kind": "FunctionDef",
+    "line": 66
+  },
+  {
+    "module": "parser.pdf.layout",
+    "name": "PdfLayoutPolicy",
+    "kind": "ClassDef",
+    "line": 16
+  },
+  {
+    "module": "parser.pdf.layout",
+    "name": "_Box",
+    "kind": "ClassDef",
+    "line": 35
+  },
+  {
+    "module": "parser.pdf.layout",
+    "name": "_columns",
+    "kind": "FunctionDef",
+    "line": 52
+  },
+  {
+    "module": "parser.pdf.layout",
+    "name": "_vertical_overlap",
+    "kind": "FunctionDef",
+    "line": 84
+  },
+  {
+    "module": "parser.pdf.layout",
+    "name": "_page_flow",
+    "kind": "FunctionDef",
+    "line": 98
+  },
+  {
+    "module": "parser.pdf.layout",
+    "name": "order_observations",
+    "kind": "FunctionDef",
+    "line": 133
+  },
+  {
+    "module": "parser.pdf.layout",
+    "name": "annotate_box_flow",
+    "kind": "FunctionDef",
+    "line": 185
+  },
+  {
+    "module": "parser.pdf.layout",
+    "name": "apply_pdf_layout",
+    "kind": "FunctionDef",
+    "line": 213
+  },
+  {
+    "module": "parser.pdf.layout",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 22
+  },
+  {
+    "module": "parser.pdf.layout",
+    "name": "fingerprint",
+    "kind": "FunctionDef",
+    "line": 30
+  },
+  {
+    "module": "parser.pdf.layout",
+    "name": "column",
+    "kind": "FunctionDef",
+    "line": 102
+  },
+  {
+    "module": "parser.pdf.layout",
+    "name": "sort_key",
+    "kind": "FunctionDef",
+    "line": 105
+  },
+  {
+    "module": "parser.pdf.position_tags",
+    "name": "extract_positions",
+    "kind": "FunctionDef",
+    "line": 8
+  },
+  {
+    "module": "parser.pdf.position_tags",
+    "name": "crop_tagged_pages",
+    "kind": "FunctionDef",
+    "line": 16
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "PdfAdmissionPolicy",
+    "kind": "ClassDef",
+    "line": 24
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "PdfAdmissionError",
+    "kind": "ClassDef",
+    "line": 64
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "PdfSource",
+    "kind": "ClassDef",
+    "line": 70
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "source_scope",
+    "kind": "FunctionDef",
+    "line": 205
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "run_bounded_process",
+    "kind": "FunctionDef",
+    "line": 216
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 40
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "fingerprint",
+    "kind": "FunctionDef",
+    "line": 60
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 65
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 77
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "_resources",
+    "kind": "FunctionDef",
+    "line": 124
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "check_deadline",
+    "kind": "FunctionDef",
+    "line": 154
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "check_render_window",
+    "kind": "FunctionDef",
+    "line": 160
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "pdfium",
+    "kind": "FunctionDef",
+    "line": 175
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "close",
+    "kind": "FunctionDef",
+    "line": 189
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "__enter__",
+    "kind": "FunctionDef",
+    "line": 197
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "__exit__",
+    "kind": "FunctionDef",
+    "line": 200
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "stop",
+    "kind": "FunctionDef",
+    "line": 228
+  },
+  {
+    "module": "parser.pdf.preflight",
+    "name": "drain",
+    "kind": "FunctionDef",
+    "line": 234
+  },
+  {
+    "module": "parser.pdf.quality",
+    "name": "PdfQualityPolicy",
+    "kind": "ClassDef",
+    "line": 11
+  },
+  {
+    "module": "parser.pdf.quality",
+    "name": "assess_candidate",
+    "kind": "FunctionDef",
+    "line": 23
+  },
+  {
+    "module": "parser.pdf.quality",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 14
+  },
+  {
+    "module": "parser.pdf.quality",
+    "name": "fingerprint",
+    "kind": "FunctionDef",
+    "line": 19
+  },
+  {
+    "module": "parser.pdf.reconcile",
+    "name": "_box",
+    "kind": "FunctionDef",
+    "line": 30
+  },
+  {
+    "module": "parser.pdf.reconcile",
+    "name": "_aliases",
+    "kind": "FunctionDef",
+    "line": 38
+  },
+  {
+    "module": "parser.pdf.reconcile",
+    "name": "_caption",
+    "kind": "FunctionDef",
+    "line": 51
+  },
+  {
+    "module": "parser.pdf.reconcile",
+    "name": "_table_reason",
+    "kind": "FunctionDef",
+    "line": 66
+  },
+  {
+    "module": "parser.pdf.reconcile",
+    "name": "_reconcile_window",
+    "kind": "FunctionDef",
+    "line": 85
+  },
+  {
+    "module": "parser.pdf.reconcile",
+    "name": "reconcile_pages",
+    "kind": "FunctionDef",
+    "line": 138
+  },
+  {
+    "module": "parser.pdf.reconcile",
+    "name": "boundary",
+    "kind": "FunctionDef",
+    "line": 95
+  },
+  {
+    "module": "parser.pdf.regions",
+    "name": "_locations",
+    "kind": "FunctionDef",
+    "line": 8
+  },
+  {
+    "module": "parser.pdf.regions",
+    "name": "_area",
+    "kind": "FunctionDef",
+    "line": 16
+  },
+  {
+    "module": "parser.pdf.regions",
+    "name": "_intersection",
+    "kind": "FunctionDef",
+    "line": 20
+  },
+  {
+    "module": "parser.pdf.regions",
+    "name": "_contains",
+    "kind": "FunctionDef",
+    "line": 24
+  },
+  {
+    "module": "parser.pdf.regions",
+    "name": "geometry_relations",
+    "kind": "FunctionDef",
+    "line": 28
+  },
+  {
+    "module": "parser.pdf.regions",
+    "name": "_caption_reference",
+    "kind": "FunctionDef",
+    "line": 147
+  },
+  {
+    "module": "parser.pdf.regions",
+    "name": "check",
+    "kind": "FunctionDef",
+    "line": 46
+  },
+  {
+    "module": "parser.pdf.regions",
+    "name": "add",
+    "kind": "FunctionDef",
+    "line": 64
+  },
+  {
+    "module": "parser.pdf.routing",
+    "name": "route_regions",
+    "kind": "FunctionDef",
+    "line": 8
+  },
+  {
+    "module": "parser.pdf.structures",
+    "name": "PdfStructurePolicy",
+    "kind": "ClassDef",
+    "line": 21
+  },
+  {
+    "module": "parser.pdf.structures",
+    "name": "_structure_region",
+    "kind": "FunctionDef",
+    "line": 40
+  },
+  {
+    "module": "parser.pdf.structures",
+    "name": "attach_native_structures",
+    "kind": "FunctionDef",
+    "line": 65
+  },
+  {
+    "module": "parser.pdf.structures",
+    "name": "__post_init__",
+    "kind": "FunctionDef",
+    "line": 29
+  },
+  {
+    "module": "parser.pdf.structures",
+    "name": "fingerprint",
+    "kind": "FunctionDef",
+    "line": 36
+  },
+  {
+    "module": "parser.resume.step_one",
+    "name": "refactor",
+    "kind": "FunctionDef",
+    "line": 75
+  },
+  {
+    "module": "parser.resume.step_one",
+    "name": "deal_obj",
+    "kind": "FunctionDef",
+    "line": 76
+  },
+  {
+    "module": "parser.resume.step_one",
+    "name": "loadjson",
+    "kind": "FunctionDef",
+    "line": 84
+  },
+  {
+    "module": "parser.resume.step_one",
+    "name": "extract",
+    "kind": "FunctionDef",
+    "line": 96
+  },
+  {
+    "module": "parser.resume.step_one",
+    "name": "arr2str",
+    "kind": "FunctionDef",
+    "line": 159
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "TimeoutException",
+    "kind": "ClassDef",
+    "line": 32
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "time_limit",
+    "kind": "FunctionDef",
+    "line": 37
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "rmHtmlTag",
+    "kind": "FunctionDef",
+    "line": 53
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "highest_degree",
+    "kind": "FunctionDef",
+    "line": 57
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "forEdu",
+    "kind": "FunctionDef",
+    "line": 66
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "forProj",
+    "kind": "FunctionDef",
+    "line": 227
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "json_loads",
+    "kind": "FunctionDef",
+    "line": 252
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "forWork",
+    "kind": "FunctionDef",
+    "line": 256
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "turnTm2Dt",
+    "kind": "FunctionDef",
+    "line": 395
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "getYMD",
+    "kind": "FunctionDef",
+    "line": 404
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "birth",
+    "kind": "FunctionDef",
+    "line": 424
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "parse",
+    "kind": "FunctionDef",
+    "line": 439
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "dealWithInt64",
+    "kind": "FunctionDef",
+    "line": 698
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "signal_handler",
+    "kind": "FunctionDef",
+    "line": 38
+  },
+  {
+    "module": "parser.resume.step_two",
+    "name": "hasValues",
+    "kind": "FunctionDef",
+    "line": 504
+  },
+  {
+    "module": "parser.resume.__init__",
+    "name": "refactor",
+    "kind": "FunctionDef",
+    "line": 20
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "PdfFigureContext",
+    "kind": "ClassDef",
+    "line": 41
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "PdfFigureDescription",
+    "kind": "ClassDef",
+    "line": 48
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "PdfFigureVisionDescriber",
+    "kind": "ClassDef",
+    "line": 58
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "extract_pdf_figures",
+    "kind": "FunctionDef",
+    "line": 102
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "_image_hash",
+    "kind": "FunctionDef",
+    "line": 236
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "_mark_repeated_marginal",
+    "kind": "FunctionDef",
+    "line": 249
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "render_pdf_figure",
+    "kind": "FunctionDef",
+    "line": 286
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "describe_pdf_figure",
+    "kind": "FunctionDef",
+    "line": 306
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "_described_observation",
+    "kind": "FunctionDef",
+    "line": 319
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "pdf_figure_asset",
+    "kind": "FunctionDef",
+    "line": 337
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "pdf_figure_passages",
+    "kind": "FunctionDef",
+    "line": 355
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "_observation",
+    "kind": "FunctionDef",
+    "line": 374
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "_render",
+    "kind": "FunctionDef",
+    "line": 422
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "_caption_match",
+    "kind": "FunctionDef",
+    "line": 452
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "_non_axis_path",
+    "kind": "FunctionDef",
+    "line": 461
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "_box",
+    "kind": "FunctionDef",
+    "line": 479
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "_area",
+    "kind": "FunctionDef",
+    "line": 484
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "_intersection",
+    "kind": "FunctionDef",
+    "line": 488
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "_distance",
+    "kind": "FunctionDef",
+    "line": 492
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "_components",
+    "kind": "FunctionDef",
+    "line": 496
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 61
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "__call__",
+    "kind": "FunctionDef",
+    "line": 67
+  },
+  {
+    "module": "parser.pdf.extractors.figure",
+    "name": "root",
+    "kind": "FunctionDef",
+    "line": 501
+  },
+  {
+    "module": "parser.pdf.extractors.math",
+    "name": "_delimiter",
+    "kind": "FunctionDef",
+    "line": 19
+  },
+  {
+    "module": "parser.pdf.extractors.math",
+    "name": "_compact",
+    "kind": "FunctionDef",
+    "line": 23
+  },
+  {
+    "module": "parser.pdf.extractors.math",
+    "name": "_groups",
+    "kind": "FunctionDef",
+    "line": 29
+  },
+  {
+    "module": "parser.pdf.extractors.math",
+    "name": "extract_native_math",
+    "kind": "FunctionDef",
+    "line": 89
+  },
+  {
+    "module": "parser.pdf.extractors.math",
+    "name": "find",
+    "kind": "FunctionDef",
+    "line": 43
+  },
+  {
+    "module": "parser.pdf.extractors.math",
+    "name": "join",
+    "kind": "FunctionDef",
+    "line": 49
+  },
+  {
+    "module": "parser.pdf.extractors.math_geometry",
+    "name": "_verified_span",
+    "kind": "FunctionDef",
+    "line": 14
+  },
+  {
+    "module": "parser.pdf.extractors.math_geometry",
+    "name": "verify_exceptional_geometry",
+    "kind": "FunctionDef",
+    "line": 63
+  },
+  {
+    "module": "parser.pdf.extractors.math_geometry",
+    "name": "key",
+    "kind": "FunctionDef",
+    "line": 122
+  },
+  {
+    "module": "parser.pdf.extractors.table",
+    "name": "_Grid",
+    "kind": "ClassDef",
+    "line": 16
+  },
+  {
+    "module": "parser.pdf.extractors.table",
+    "name": "_snap",
+    "kind": "FunctionDef",
+    "line": 21
+  },
+  {
+    "module": "parser.pdf.extractors.table",
+    "name": "_filled_grids",
+    "kind": "FunctionDef",
+    "line": 31
+  },
+  {
+    "module": "parser.pdf.extractors.table",
+    "name": "_text_grids",
+    "kind": "FunctionDef",
+    "line": 73
+  },
+  {
+    "module": "parser.pdf.extractors.table",
+    "name": "_location",
+    "kind": "FunctionDef",
+    "line": 140
+  },
+  {
+    "module": "parser.pdf.extractors.table",
+    "name": "_candidate",
+    "kind": "FunctionDef",
+    "line": 157
+  },
+  {
+    "module": "parser.pdf.extractors.table",
+    "name": "extract_native_tables",
+    "kind": "FunctionDef",
+    "line": 187
+  },
+  {
+    "module": "parser.pdf.extractors.table",
+    "name": "find",
+    "kind": "FunctionDef",
+    "line": 47
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "NativeTextResult",
+    "kind": "ClassDef",
+    "line": 47
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "extract_native_text",
+    "kind": "FunctionDef",
+    "line": 58
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "_recovery_candidate",
+    "kind": "FunctionDef",
+    "line": 234
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "_secondary_candidate",
+    "kind": "FunctionDef",
+    "line": 269
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "_decision",
+    "kind": "FunctionDef",
+    "line": 298
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "_assign_characters",
+    "kind": "FunctionDef",
+    "line": 309
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "_font_evidence",
+    "kind": "FunctionDef",
+    "line": 357
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "_typed_findings",
+    "kind": "FunctionDef",
+    "line": 374
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "_package_version",
+    "kind": "FunctionDef",
+    "line": 442
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "_read_blocks",
+    "kind": "FunctionDef",
+    "line": 449
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "_PdfLayoutParser",
+    "kind": "ClassDef",
+    "line": 512
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "__init__",
+    "kind": "FunctionDef",
+    "line": 517
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "handle_starttag",
+    "kind": "FunctionDef",
+    "line": 522
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "handle_endtag",
+    "kind": "FunctionDef",
+    "line": 527
+  },
+  {
+    "module": "parser.pdf.extractors.text",
+    "name": "handle_data",
+    "kind": "FunctionDef",
+    "line": 533
+  },
+  {
+    "module": "parser.resume.entities.corporations",
+    "name": "baike",
+    "kind": "FunctionDef",
+    "line": 38
+  },
+  {
+    "module": "parser.resume.entities.corporations",
+    "name": "corpNorm",
+    "kind": "FunctionDef",
+    "line": 47
+  },
+  {
+    "module": "parser.resume.entities.corporations",
+    "name": "rmNoise",
+    "kind": "FunctionDef",
+    "line": 84
+  },
+  {
+    "module": "parser.resume.entities.corporations",
+    "name": "is_good",
+    "kind": "FunctionDef",
+    "line": 98
+  },
+  {
+    "module": "parser.resume.entities.corporations",
+    "name": "corp_tag",
+    "kind": "FunctionDef",
+    "line": 113
+  },
+  {
+    "module": "parser.resume.entities.degrees",
+    "name": "get_name",
+    "kind": "FunctionDef",
+    "line": 37
+  },
+  {
+    "module": "parser.resume.entities.degrees",
+    "name": "get_id",
+    "kind": "FunctionDef",
+    "line": 41
+  },
+  {
+    "module": "parser.resume.entities.industries",
+    "name": "get_names",
+    "kind": "FunctionDef",
+    "line": 698
+  },
+  {
+    "module": "parser.resume.entities.regions",
+    "name": "get_names",
+    "kind": "FunctionDef",
+    "line": 764
+  },
+  {
+    "module": "parser.resume.entities.regions",
+    "name": "isName",
+    "kind": "FunctionDef",
+    "line": 781
+  },
+  {
+    "module": "parser.resume.entities.schools",
+    "name": "loadRank",
+    "kind": "FunctionDef",
+    "line": 31
+  },
+  {
+    "module": "parser.resume.entities.schools",
+    "name": "split",
+    "kind": "FunctionDef",
+    "line": 51
+  },
+  {
+    "module": "parser.resume.entities.schools",
+    "name": "select",
+    "kind": "FunctionDef",
+    "line": 61
+  },
+  {
+    "module": "parser.resume.entities.schools",
+    "name": "is_good",
+    "kind": "FunctionDef",
+    "line": 81
+  }
+]

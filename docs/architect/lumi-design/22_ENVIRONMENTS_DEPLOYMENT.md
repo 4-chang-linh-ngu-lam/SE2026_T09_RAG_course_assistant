@@ -1,7 +1,7 @@
 # PHẦN B — KIẾN TRÚC TRIỂN KHAI, HẠ TẦNG VÀ CẤU HÌNH MÔI TRƯỜNG
 
 **Mã:** LUMI-DEP-002 · **Trạng thái:** `CODE-GROUNDED + PROPOSED` phải đọc theo từng mục.  
-**Mốc đối chiếu:** `55324dc` ngày 31/10/2026; không sử dụng tài liệu này làm bằng chứng trạng thái runtime tại thời điểm đọc khác.
+**Mốc đối chiếu:** Đồng bộ codebase ngày `2026-11-22` (`compose.yaml` + `compose.full.yaml` cho 4 backend services + 4 workers + Web + PG16; `core-ci.yml`, `ai-ci.yml`, `learning-ci.yml`). Không tự suy diễn trạng thái runtime production từ tài liệu thiết kế.
 
 ## B1. Định nghĩa ba kiến trúc cần tách biệt
 
@@ -27,17 +27,22 @@ flowchart LR
 
 [Nguồn sơ đồ](diagrams_arch/A06_Deployment_Local.mmd)
 
-### B2.1. Bảng triển khai `compose.yaml` đã đối chiếu
+### B2.1. Bảng triển khai `compose.yaml` + `compose.full.yaml` đã đối chiếu
 
-| Đơn vị | Image / command | Cổng | Phụ thuộc trước startup | Dữ liệu bền vững | Ghi chú an toàn |
-|---|---|---|---|---|---|
-| `db` | `postgres:16-alpine` | Host `127.0.0.1:5432` (cấu hình được) | Không | Docker volume `pgdata` | Health `pg_isready`; password local mẫu không dùng production |
-| `migrate` | Core image, `python -m alembic upgrade head` | Không public | `db` healthy | DB | `read_only`, `tmpfs`, drop capabilities; restart no |
-| `core` | Core FastAPI image | Host `127.0.0.1:8000` | `db` healthy, `migrate` success | DB | Health `/health/ready`; `read_only`, non-root image theo docs |
-| `notification-worker` | Core image, `python -m app.background_worker` | Không public | `db` healthy, `migrate` success | DB + SMTP | Worker chung notification và staff-credential delivery |
-| `web` | Next.js build `apps/web` | Host `127.0.0.1:3000` | `core` healthy | Không phải DB nghiệp vụ | Live adapter, `CORE_API_URL=http://core:8000` |
+| Đơn vị | File Compose | Cổng host / container | Phụ thuộc trước startup | Dữ liệu bền vững / Ghi chú an toàn |
+|---|---|---|---|---|
+| `db` | `compose.yaml` | `127.0.0.1:${POSTGRES_PORT:-5432}:5432` | Không | PostgreSQL 16 + volume `pgdata`; `init-document-db.sh` tạo role/schema `document_svc` tách biệt |
+| `migrate`, `core`, `notification-worker` | `compose.yaml` | Core `127.0.0.1:${CORE_PORT:-8000}:8000` | `db` healthy | Schema `core`; `read_only`, `tmpfs /tmp`, drop caps; Core cấp `/internal/v1/auth/introspect`, `/classes/{id}/access`, `/calendar/learning-deadlines`, `/notifications/learning-events` |
+| `document-db-init`, `document-migrate`, `document`, `document-worker` | `compose.yaml` | Document `127.0.0.1:${DOCUMENT_PORT:-8001}:8001` | `db` healthy, `core` healthy (API) | Schema `document` + volume `document_data`; IDP worker xử lý 5 định dạng (`20 MB` / `300 trang`) bằng `SKIP LOCKED` |
+| `learning-migrate`, `learning`, `learning-worker` | `compose.full.yaml` | Learning `127.0.0.1:${LEARNING_PORT:-8003}:8003` | `db` healthy, `learning-migrate` | Schema `learning` + volume `learning_blobs`; `CORE_API_URL=http://core:8000`, `AI_MODE=http` (`http://ai:8001`), **`DOCUMENT_MODE=${LEARNING_DOCUMENT_MODE:-http}` (`http://document:8001`)**; worker sweeper D6/timer + outbox deadlines & thông báo |
+| `ai-migrate`, `ai`, `ai-worker` | `compose.full.yaml` | AI host **`127.0.0.1:${AI_PORT:-8002}:8001`** | `db` healthy, `ai-migrate` | Schema `ai`; `CORE_API_URL=http://core:8000`, `LEARNING_MODE=http` (`http://learning:8003`), `DOCUMENT_MODE=${DOCUMENT_MODE:-disabled}` (`http://document:8001`), `LLAMA_MODE=${LLAMA_MODE:-disabled}`; ánh xạ cổng host `8002` tránh xung đột cổng `8001` với Document |
+| `web` | `compose.yaml` + `compose.full.yaml` | Web `127.0.0.1:${WEB_PORT:-3000}:3000` | `core` & `document` healthy | Next.js live adapter + 3 route proxy cô lập (`/api/v1/*` Core+Document, `/api/ai/v1/*`, `/api/learning/v1/*`) |
 
-**Quan trọng:** bảng chỉ phản ánh file Compose, không chứng minh Docker đang chạy trên máy của người đọc. Cổng `127.0.0.1` chỉ giới hạn truy cập từ host; khi triển khai qua reverse proxy public cần thiết kế TLS, ingress, network rules và domain riêng. `db` và `migrate` không phải microservices nghiệp vụ.
+> **Quan trọng:** Bảng trên phản ánh cấu hình `docker compose -f compose.yaml -f compose.full.yaml` đã kiểm tra hợp lệ bằng `docker compose config --quiet`. Các dịch vụ vẫn giữ khả năng cô lập lỗi (`QAS-01`/`QAS-02`): có thể khởi chạy chỉ Core+Document+Web bằng `compose.yaml`, hoặc đầy đủ 4 service bằng `compose.yaml` + `compose.full.yaml`.
+
+**Trạng thái triển khai liên service (`2026-11-22`):**
+- Document (`compose.yaml`, `TASK-017E/G/H`): đã tích hợp và có bằng chứng E2E Docker Compose lịch sử (`13/13 PASS`).
+- AI + Learning (`compose.full.yaml`, `TASK-018` / `TASK-019`): đã cấu hình migration, API, workers và kết nối mạng nội bộ (`core`, `document`, `ai`, `learning`, `web`). Khi chạy `LLAMA_MODE=local` cần gắn model GGUF + executable llama.cpp cục bộ; khi chạy full PostgreSQL runtime test suite cần truyền `TEST_DATABASE_URL` / `AI_TEST_DATABASE_URL` / `LEARNING_TEST_DATABASE_URL`.
 
 ### B2.2. Chuỗi khởi động và điều kiện thành công
 
@@ -86,14 +91,13 @@ flowchart TB
 
 [Nguồn sơ đồ](diagrams_arch/A07_Deployment_CI.mmd)
 
-### B3.1. Những job thực sự có trong `.github/workflows/core-ci.yml`
+### B3.1. Các workflow CI hiện có trong `.github/workflows/`
 
-| Job | Hạ tầng | Chạy gì | Evidence/giới hạn |
+| Workflow & Job chính | Hạ tầng | Chạy gì | Phạm vi & giới hạn |
 |---|---|---|---|
-| `core-tests` | Ubuntu runner; PostgreSQL 16 service; Python 3.12 | Ruff, Alembic upgrade/check/heads, OpenAPI snapshot, pytest, coverage, public interface 100% gate, rule traceability | Artifacts JUnit/coverage/rule-evidence; xanh chỉ đúng commit được chạy |
-| `web-build` | Ubuntu runner; Node 22 | `npm install`, `npm run build` | Chứng minh production build, không chứng minh mọi hành trình trình duyệt |
-| `compose-smoke` | Ubuntu runner, project Compose cô lập, cổng 15432/18000/13000 | Build/start/health, migration, worker once, Web proxy 401 không session, DB outage/recovery | Smoke và recovery subset; không phải HA/capacity production |
-| `core-load` | `workflow_dispatch` với flag `run_core_load`; PG16 riêng | 10 phút class-list load 100 virtual users | Chỉ Core-06 class-list; không phải full mixed-service TP-01 hoặc 358 CCU |
+| `core-ci.yml` → `core-tests`, `document-tests`, `web-build`, `compose-smoke`, `core-load` | Ubuntu runner; PostgreSQL 16; Python 3.12; Node 22 | Ruff, Alembic upgrade/check/heads, pytest Core + Document (`document_svc`), `npm run check` + `npm run build`, Compose smoke (`compose.yaml`) | Phủ Core + Document + Web + Compose base; chưa tự chạy full-stack `compose.full.yaml` E2E |
+| `ai-ci.yml` → `ai-tests`, `cross-service-wire-tests`, `ai-docker-build`, `web-check-and-build` | Ubuntu runner; PostgreSQL 16; Python 3.12; Node 22 | Ruff check/format, Alembic upgrade/check/heads, AI pytest (PG16), wire tests Core ↔ Learning ↔ AI + Document payload contracts, Docker build AI, Web check/build | Phủ AI + RAG + wire Core↔Learning↔AI + Web; chưa có GGUF model thật trên CI để đo `QAS-06` |
+| `learning-ci.yml` → `learning-tests`, `learning-docker-build`, `web-check-and-build` | Ubuntu runner; PostgreSQL 16; Python 3.12; Node 22 | Ruff check, Alembic upgrade/check/heads, Learning pytest (gồm `QAS-03` 1.000 concurrent/retry & PG16 migrations), Docker build Learning, Web check/build | Phủ Learning L0–L4 + PG16 + Web; chưa tự benchmark `QAS-05` TP-01 |
 
 **Thiết kế kiểm chứng đúng:** lưu source commit, quy trình xử lý run ID, runner type, Postgres version, config pool, migration head, JUnit, `scope mismatch`, phía máy chủ p95, client p95. Không gộp client-loopback latency với phía máy chủ service time; không coi output build là bài kiểm thử E2E.
 
@@ -134,6 +138,8 @@ flowchart LR
 4. Core xác thực access JWT/cookie session, tìm role và trường hiện hành; sau đó truy vấn Neon PostgreSQL 16.
 5. Core trả lỗi ổn định có correlation ID; Web trình bày lỗi đúng nghĩa, không chuyển sang mock.
 6. Worker cập nhật inbox/SMTP theo nghiệp vụ; browser kiểm tra kết quả sau khi sự kiện thực sự được xử lý.
+
+> **Giới hạn Cloud Proxy cho Document Service (ADR-002):** Giới hạn kích thước request body của Vercel Functions (khoảng `4,5 MB`; cần kiểm chứng lại tài liệu Vercel hiện hành khi cấu hình cloud) sẽ chặn tệp mẫu `10 MB` của `TP-01` và hạn mức `20 MB` nếu upload đi qua Next.js proxy trên Vercel. Vì vậy, **P1 demo bảo vệ chạy hoàn toàn bằng Docker Compose** (mục B2); upload trực tiếp từ trình duyệt lên **GCS qua signed URL** được hoãn sang **P2** (`TASK-017E`).
 
 **Không mặc định** có private VPC, WAF, API gateway chuyên dụng, autoscaling nhiều replica, CDN cache nghiệp vụ, đọc DB replica hay DR region. Nếu các thành phần đó được chọn sau, phải có ADR, bản vẽ mới, test và quyết định chi phí/vận hành.
 

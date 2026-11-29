@@ -1,34 +1,36 @@
 # Kiến trúc Microservices v1
 
-**Trạng thái:** BASELINE THIẾT KẾ · **Ngày:** 2026-10-11
+**Trạng thái:** CẬP NHẬT ĐỒNG BỘ 4/5 SERVICES (`Core`, `Document`, `AI`, `Learning` ĐÃ TRIỂN KHAI; `Learner Intelligence` PROPOSED) · **Ngày:** 2026-11-22
 
 ## 1. Cấu trúc và stack
-**Một Monorepo**, năm Microservices. Next.js Web gọi các API có phiên bản. Core chạy FastAPI, PostgreSQL (SQLAlchemy/Alembic), Docker Compose. Mỗi service có image, API, dữ liệu và quy trình triển khai riêng; không có yêu cầu máy chủ vật lý riêng.
+**Một Monorepo**, năm Microservices. Next.js Web (`apps/web`) gọi các API có phiên bản qua BFF proxy tách miền (`/api/v1/*` định tuyến theo operation cho Core/Document, `/api/ai/v1/*` cho AI, `/api/learning/v1/*` cho Learning). Bốn backend service đang chạy đều dùng Python 3.12, FastAPI, PostgreSQL 16 (SQLAlchemy 2 / Alembic cô lập schema `core`, `document`, `ai`, `learning`), Docker Compose (`compose.yaml` + `compose.full.yaml`).
 
 ```mermaid
 flowchart LR
-  U[Student Lecturer Admin] --> W[Next.js Web]
-  W --> G[API Entry]
-  G --> C[Core]
-  G --> D[Document]
-  G --> A[AI]
-  G --> L[Learning]
-  G --> I[Learner Intelligence]
-  C --> P[(PostgreSQL Core schema)]
-  D -. membership check .-> C
-  A -. class access .-> C
-  A -. document grant .-> D
-  L -. class access .-> C
+  U[Student / Lecturer / Admin] --> W[Next.js Web :3000]
+  W -->|/api/v1 Core ops| C[Core :8000]
+  W -->|/api/v1 Doc ops| D[Document :8001]
+  W -->|/api/ai/v1 SSE & JSON| A[AI host :8002 / :8001]
+  W -->|/api/learning/v1 JSON & upload| L[Learning :8003]
+  W -. deferred G5 .-> I[Learner Intelligence PROPOSED]
+  C --> DB[(PostgreSQL 16: core / document / ai / learning)]
+  D -. auth introspect & access check .-> C
+  A -. users/me & class access .-> C
+  A -. active-grants & locate .-> D
+  A -. D6 lock & quiz export .-> L
+  L -. users/me, access, deadlines, notifications .-> C
+  L -. active-grants .-> D
+  L -. explain-mistake & grade-hint .-> A
 ```
 
 ## 2. Ownership
-| Service | Sở hữu dữ liệu |
-|---|---|
-| Core | User, Role, Session, School, AcademicYear, HomeroomClass/Roster, SubjectClass, TeachingAssignment, Membership, Feed, Comment, Calendar, Notification, Core audit/admin |
-| Document | Library, File, DocumentVersion, ClassDocumentGrant, notes/bookmarks gắn nguồn |
-| Learning | Practice, Assessment, Assignment, Attempt, Submission, Grade, deadline chính thức |
-| AI | Conversation, Message, RAG index/retrieval metadata dẫn xuất |
-| Learner Intelligence | Evidence, MasterySnapshot, Recommendation |
+| Service | Schema / Lưu trữ | Sở hữu dữ liệu | Tài liệu |
+|---|---|---|---|
+| Core | Schema `core` + worker | User, Role, Session, School, AcademicYear, HomeroomClass/Roster, SubjectClass, TeachingAssignment, Membership, Feed, Comment, Calendar, Notification, Core audit/admin | [DESIGN](core/DESIGN.md) · [API](core/API_CONTRACT.md) |
+| Document | Schema `document` + `document_data` + worker | Library, File, DocumentVersion (IDP 5 định dạng), ClassDocumentGrant, notes/bookmarks gắn nguồn, canonical artifacts, outbox | [DESIGN](document/DESIGN.md) · [API](document/API_CONTRACT.md) |
+| AI | Schema `ai` + index root + worker | TutorConfig, Conversation, Message, StepSession, GenerationProvenance, QuizJob, QuizItemDraft, IndexedDocumentVersion | [DESIGN](ai/DESIGN.md) · [API](ai/API_CONTRACT.md) |
+| Learning | Schema `learning` + `learning_blobs` + worker | QuestionBank (`question_items`), Activity/Version (Practice, Assessment, Assignment), Attempt, Submission, Grade/Revision, Appeal, ScoringAdjustment, deadline chính thức | [DESIGN](learning/DESIGN.md) · [API](learning/API_CONTRACT.md) |
+| Learner Intelligence | *Chưa triển khai (G5)* | Evidence, MasterySnapshot, Recommendation, báo cáo tổng hợp PDF/Excel | [TASK-020](../../../tasks/TASK-020-learner-intelligence-service.md) |
 
 **Deadline:** Learning là nguồn chính thức, Core Calendar chỉ hiển thị bản chiếu; thay đổi deadline phải thông báo (L3). **Notes/bookmarks:** Document sở hữu, giữ ghi chú tự viết và che nguồn bị thu hồi (H6/L6/O2).
 
@@ -47,10 +49,14 @@ flowchart LR
 4. Learning lưu đề/attempt/grade/deadline, AI không quyết định điểm chính thức; phát event sửa điểm cho Learner Intelligence.
 5. Learner Intelligence chỉ kết luận có bằng chứng; ẩn thống kê AI Tutor nhóm nhỏ theo O6.
 
-## 5. Phạm vi thiết kế
-**Core** có đặc tả chi tiết tại [DESIGN](core/DESIGN.md), [API](core/API_CONTRACT.md) và [FOLDER STRUCTURE](core/FOLDER_STRUCTURE.md). Bốn service còn lại được cố định **ranh giới nghiệp vụ và hợp đồng nguyên tắc**; tên bảng, endpoint, model, message broker và hạ tầng riêng sẽ nằm trong thiết kế của từng service khi triển khai. Không xem chúng là quyết định đã được chốt ở đây.
+## 5. Phạm vi thiết kế & Hiện trạng từng service
+- **Core (`services/core`):** [DESIGN](core/DESIGN.md), [API](core/API_CONTRACT.md), [FOLDER_STRUCTURE](core/FOLDER_STRUCTURE.md) — đã triển khai đầy đủ G1–G2 và bổ sung `manage_class_documents`, `POST /internal/v1/auth/introspect`, `PUT /internal/v1/calendar/learning-deadlines`, `POST /internal/v1/notifications/learning-events`.
+- **Document (`services/document`):** [ADR-002](ADR-002-document-service.md), [DESIGN](document/DESIGN.md), [API](document/API_CONTRACT.md), [FOLDER_STRUCTURE](document/FOLDER_STRUCTURE.md) — đã triển khai P0/P1 (uploads, IDP worker 5 định dạng, `/accept`, grants, reader/notes/bookmarks, `active-grants`, `/canonical`, outbox).
+- **AI (`services/ai` + `services/rag`):** [DESIGN](ai/DESIGN.md), [API](ai/API_CONTRACT.md), [FOLDER_STRUCTURE](ai/FOLDER_STRUCTURE.md) — đã triển khai Tutor 2 chế độ, TutorConfig, Quiz proposals/jobs/export, D6/explain/grade-hint, worker phục hồi treo/retry export, `HttpDocumentClient` tương thích `ActiveGrantsResponse`; còn mở consumer tự động hóa outbox `document.version.published` → `/canonical` và benchmark `QAS-06` trên GGUF thật.
+- **Learning (`services/learning`):** [DESIGN](learning/DESIGN.md), [API](learning/API_CONTRACT.md), [FOLDER_STRUCTURE](learning/FOLDER_STRUCTURE.md) — đã triển khai L0–L4 (Practice, Assessment, Assignment, Grading/Appeals/`M4`), đồng bộ deadline/notification sang Core, `HttpDocumentClient` đọc `ActiveGrantsResponse` từ Document, và `HttpAiClient` cho giải thích/gợi ý chấm; còn mở chạy PG16 đầy đủ trên DB live và benchmark `QAS-05`.
+- **Learner Intelligence:** [TASK-020](../../../tasks/TASK-020-learner-intelligence-service.md) — vẫn ở giai đoạn `G5` (`PENDING / DEFERRED`).
 
-[Business Rules](../BUSINESS_RULES.md) · [ADR](ADR-001.md) · [Roadmap](IMPLEMENTATION_ROADMAP.md).
+[Business Rules](../BUSINESS_RULES.md) · [ADR-001](ADR-001.md) · [ADR-002](ADR-002-document-service.md) · [Roadmap](IMPLEMENTATION_ROADMAP.md).
 
 ## Điều chỉnh miền sản phẩm Lumi
 Phạm vi MVP: lớp chính khóa THCS/THPT (khối 6–12). `Student`/`Lecturer` trong sơ đồ là tên role kỹ thuật; UI dùng “Học sinh”/“Giáo viên”. Nhà trường nhận báo cáo thông qua Admin, không có tài khoản riêng. Kiến trúc năm service và ownership không thay đổi.

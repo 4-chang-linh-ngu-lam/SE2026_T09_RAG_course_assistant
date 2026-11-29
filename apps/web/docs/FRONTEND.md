@@ -66,7 +66,7 @@ Historical mock acceptance (29 October 2026): Chrome mock preview smoke checked 
 
 Historical evidence from 20 October 2026: production browser smoke checked 71 mapped URLs and 18 transport/access/failure/UI assertions against an isolated Core contract stub; this is not a real Core deployment.
 
-The external implementation ledger and current evidence live under `D:/app/cnpm/frontend/artifacts/frontend-implementation`. See `COMPLETION.md`, `status.json` and `antigravity/qa/release-final/gates.json`. Journey evidence distinguishes actual browser interactions, unit tests, static route availability and unavailable live integrations. Selected screens were inspected at390/1024/1440; no blanket all104-canvas visual certification is claimed.
+The external implementation ledger and current evidence live under `<external-artifacts>/frontend-implementation`. See `COMPLETION.md`, `status.json` and `antigravity/qa/release-final/gates.json`. Journey evidence distinguishes actual browser interactions, unit tests, static route availability and unavailable live integrations. Selected screens were inspected at390/1024/1440; no blanket all104-canvas visual certification is claimed.
 
 ## Agent workflow
 

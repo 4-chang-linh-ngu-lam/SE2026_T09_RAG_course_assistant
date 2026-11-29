@@ -1,0 +1,86 @@
+{
+  "runs": 34,
+  "failures": 0,
+  "groups": {
+    "native-cold": {
+      "n": 3,
+      "p50_seconds": 0.2059828759993252,
+      "p95_seconds": 0.3217759750004916,
+      "max_sampled_tree_rss_bytes": 90935296,
+      "ocr_calls": 0,
+      "cache_hit_rate": null
+    },
+    "native-warm": {
+      "n": 3,
+      "p50_seconds": 0.2357268359992304,
+      "p95_seconds": 0.3080239470000379,
+      "max_sampled_tree_rss_bytes": 88014848,
+      "ocr_calls": 0,
+      "cache_hit_rate": null
+    },
+    "scan-cold": {
+      "n": 3,
+      "p50_seconds": 1.0613193699973635,
+      "p95_seconds": 1.1675483719991462,
+      "max_sampled_tree_rss_bytes": 142557184,
+      "ocr_calls": 3,
+      "cache_hit_rate": 0.0
+    },
+    "scan-warm": {
+      "n": 3,
+      "p50_seconds": 0.33848323300117045,
+      "p95_seconds": 0.38989984699946945,
+      "max_sampled_tree_rss_bytes": 100839424,
+      "ocr_calls": 0,
+      "cache_hit_rate": 1.0
+    },
+    "scan4-cold": {
+      "n": 3,
+      "p50_seconds": 3.26186871200116,
+      "p95_seconds": 3.468406326999684,
+      "max_sampled_tree_rss_bytes": 145252352,
+      "ocr_calls": 12,
+      "cache_hit_rate": 0.0
+    },
+    "scan4-warm": {
+      "n": 3,
+      "p50_seconds": 0.5404708380010561,
+      "p95_seconds": 0.608569013998931,
+      "max_sampled_tree_rss_bytes": 95850496,
+      "ocr_calls": 0,
+      "cache_hit_rate": 1.0
+    },
+    "scan4-before": {
+      "n": 3,
+      "p50_seconds": 2.0226313099992694,
+      "p95_seconds": 2.3752452320004522,
+      "max_sampled_tree_rss_bytes": 142393344,
+      "ocr_calls": 12,
+      "cache_hit_rate": null
+    },
+    "scan4-after": {
+      "n": 3,
+      "p50_seconds": 2.1498359850011184,
+      "p95_seconds": 2.209829510000418,
+      "max_sampled_tree_rss_bytes": 142557184,
+      "ocr_calls": 12,
+      "cache_hit_rate": null
+    },
+    "mixed-cold": {
+      "n": 3,
+      "p50_seconds": 1.0068396290007513,
+      "p95_seconds": 1.1881903100002091,
+      "max_sampled_tree_rss_bytes": 143048704,
+      "ocr_calls": 3,
+      "cache_hit_rate": 0.0
+    },
+    "mixed-warm": {
+      "n": 3,
+      "p50_seconds": 0.43373212200094713,
+      "p95_seconds": 0.4840270539971243,
+      "max_sampled_tree_rss_bytes": 100040704,
+      "ocr_calls": 0,
+      "cache_hit_rate": 1.0
+    }
+  }
+}

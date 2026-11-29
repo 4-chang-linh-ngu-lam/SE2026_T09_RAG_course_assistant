@@ -1,0 +1,369 @@
+{
+  "native": {
+    "run": {
+      "schema": "deepdoc-run:1",
+      "engine": "unified",
+      "config_sha256": "975be8ca9f07db19201a793a940cc4e68c60746232e67da69d63e0350258ee44",
+      "source_sha256": "07bb1fcb3af28a1044a4f3f3e737e84078ed4730f5f6f2f4ca70987216989938",
+      "pages": 1,
+      "ocr_invocations": 0,
+      "ocr_pages": [],
+      "ocr_regions": 0,
+      "native_text_chars": 100,
+      "render_pixels": 0,
+      "stage_seconds": {
+        "native": 0.08510115199987922,
+        "ocr": 6.234000466065481e-06,
+        "merge_finalize": 0.15046944999994594,
+        "projection": 0.0009644880001360434
+      },
+      "seconds": 0.2951730980003049,
+      "review_pages": [],
+      "provenance_coverage": 1.0,
+      "structures": 0,
+      "diagnostics": [],
+      "native_tables": 0,
+      "native_formulas": 0,
+      "publication_review_blocks": 0,
+      "publication_reasons": [],
+      "published_blocks": 2
+    },
+    "routes": {
+      "source_sha256": "07bb1fcb3af28a1044a4f3f3e737e84078ed4730f5f6f2f4ca70987216989938",
+      "policy_sha256": "1c7dc1b4954c2ec65eb5b282f27a3ad67913830894510b6541cf70c0390124a2",
+      "pages": [
+        {
+          "page": 1,
+          "route": "native_only",
+          "reasons": [
+            "GOOD_NATIVE_TEXT"
+          ],
+          "signals": {
+            "page": 1,
+            "width": 400.0,
+            "height": 600.0,
+            "char_count": 100,
+            "block_count": 2,
+            "text_coverage": 0.014610999375000006,
+            "image_count": 0,
+            "image_coverage": null,
+            "letter_ratio": 0.9431818181818182,
+            "garbled_ratio": 0.0,
+            "repeated_noise": false,
+            "encoding_suspect": false,
+            "glyph_suspect": false,
+            "regions": [],
+            "blank_confirmed": null,
+            "hidden_layer_suspect": false,
+            "math_signal": false,
+            "structure_signal": null
+          },
+          "regions": []
+        }
+      ],
+      "force_ocr": false
+    },
+    "publication": {
+      "policy": {
+        "version": "pdf-publication:2",
+        "min_ocr_confidence": 0.8,
+        "low_ocr_confidence": 0.6
+      },
+      "fingerprint": "ce59b42475d53550cc811ce7fd85db8820e89741bc85b58001213b07e7ca623c",
+      "decisions": [
+        {
+          "source_id": "pdf:text:1:0",
+          "eligible": true,
+          "status": "NATIVE_SOURCE_PRESERVED",
+          "reasons": [],
+          "confidence": null
+        },
+        {
+          "source_id": "pdf:text:1:1",
+          "eligible": true,
+          "status": "NATIVE_SOURCE_PRESERVED",
+          "reasons": [],
+          "confidence": null
+        }
+      ]
+    }
+  },
+  "scan": {
+    "run": {
+      "schema": "deepdoc-run:1",
+      "engine": "unified",
+      "config_sha256": "975be8ca9f07db19201a793a940cc4e68c60746232e67da69d63e0350258ee44",
+      "source_sha256": "7b49c05b63d566781a5740c9b4992390c6b3ed4e5fc33dfa2bce871f608d0206",
+      "pages": 1,
+      "ocr_invocations": 1,
+      "ocr_pages": [
+        1
+      ],
+      "ocr_regions": 0,
+      "native_text_chars": 0,
+      "render_pixels": 2160000,
+      "stage_seconds": {
+        "native": 0.03878443099983997,
+        "ocr": 0.6670882530006566,
+        "merge_finalize": 0.04043264600022667,
+        "projection": 0.0002062110006590956
+      },
+      "seconds": 0.8870019059995684,
+      "review_pages": [],
+      "provenance_coverage": 1.0,
+      "structures": 0,
+      "diagnostics": [
+        "PDF_PAGE_WITHOUT_NATIVE_TEXT"
+      ],
+      "native_tables": 0,
+      "native_formulas": 0,
+      "publication_review_blocks": 2,
+      "publication_reasons": [
+        "NON_TEXT_CONTEXT",
+        "OCR_CONFIDENCE_REVIEW"
+      ],
+      "published_blocks": 1
+    },
+    "routes": {
+      "source_sha256": "7b49c05b63d566781a5740c9b4992390c6b3ed4e5fc33dfa2bce871f608d0206",
+      "policy_sha256": "1c7dc1b4954c2ec65eb5b282f27a3ad67913830894510b6541cf70c0390124a2",
+      "pages": [
+        {
+          "page": 1,
+          "route": "ocr_page",
+          "reasons": [
+            "NO_NATIVE_TEXT_NOT_PROOF_OF_BLANK"
+          ],
+          "signals": {
+            "page": 1,
+            "width": 400.0,
+            "height": 600.0,
+            "char_count": 0,
+            "block_count": 0,
+            "text_coverage": 0.0,
+            "image_count": 1,
+            "image_coverage": 1,
+            "letter_ratio": 0.0,
+            "garbled_ratio": 0.0,
+            "repeated_noise": false,
+            "encoding_suspect": false,
+            "glyph_suspect": false,
+            "regions": [
+              {
+                "bbox": [
+                  0.0,
+                  0.0,
+                  400.0,
+                  600.0
+                ],
+                "reason": "IMAGE_CONTENT_UNREAD",
+                "target_region_id": null
+              }
+            ],
+            "blank_confirmed": null,
+            "hidden_layer_suspect": null,
+            "math_signal": false,
+            "structure_signal": null
+          },
+          "regions": []
+        }
+      ],
+      "force_ocr": false
+    },
+    "publication": {
+      "policy": {
+        "version": "pdf-publication:2",
+        "min_ocr_confidence": 0.8,
+        "low_ocr_confidence": 0.6
+      },
+      "fingerprint": "ce59b42475d53550cc811ce7fd85db8820e89741bc85b58001213b07e7ca623c",
+      "decisions": [
+        {
+          "source_id": "pdf:figure:1:0",
+          "eligible": false,
+          "status": "NATIVE_SOURCE_PRESERVED",
+          "reasons": [
+            "NON_TEXT_CONTEXT"
+          ],
+          "confidence": null
+        },
+        {
+          "source_id": "ocr:28e152ea99851ce57d25ecf93e0e69e65534d4842f234dd102355c7d5675667c",
+          "eligible": true,
+          "status": "OCR_TRANSCRIPTION_UNVERIFIED",
+          "reasons": [],
+          "confidence": 0.8688234771153845
+        },
+        {
+          "source_id": "ocr:39f5e61609d377ef04bc009092d0ffe3fd2f1f1581cc01a143b2e0bbc23ded09",
+          "eligible": false,
+          "status": "OCR_TRANSCRIPTION_UNVERIFIED",
+          "reasons": [
+            "OCR_CONFIDENCE_REVIEW"
+          ],
+          "confidence": 0.6289107637837839
+        }
+      ]
+    }
+  },
+  "mixed": {
+    "run": {
+      "schema": "deepdoc-run:1",
+      "engine": "unified",
+      "config_sha256": "975be8ca9f07db19201a793a940cc4e68c60746232e67da69d63e0350258ee44",
+      "source_sha256": "c1c56fd9fd491bf0a1afd109ea41f2013568054e03f1283f56da7ee5076a734d",
+      "pages": 2,
+      "ocr_invocations": 1,
+      "ocr_pages": [
+        2
+      ],
+      "ocr_regions": 0,
+      "native_text_chars": 100,
+      "render_pixels": 2160000,
+      "stage_seconds": {
+        "native": 0.03121819699936168,
+        "ocr": 0.6546437189999779,
+        "merge_finalize": 0.06893113899968739,
+        "projection": 0.00021983599981467705
+      },
+      "seconds": 0.9243576939998093,
+      "review_pages": [],
+      "provenance_coverage": 1.0,
+      "structures": 0,
+      "diagnostics": [
+        "PDF_PAGE_WITHOUT_NATIVE_TEXT"
+      ],
+      "native_tables": 0,
+      "native_formulas": 0,
+      "publication_review_blocks": 2,
+      "publication_reasons": [
+        "NON_TEXT_CONTEXT",
+        "OCR_CONFIDENCE_REVIEW"
+      ],
+      "published_blocks": 3
+    },
+    "routes": {
+      "source_sha256": "c1c56fd9fd491bf0a1afd109ea41f2013568054e03f1283f56da7ee5076a734d",
+      "policy_sha256": "1c7dc1b4954c2ec65eb5b282f27a3ad67913830894510b6541cf70c0390124a2",
+      "pages": [
+        {
+          "page": 1,
+          "route": "native_only",
+          "reasons": [
+            "GOOD_NATIVE_TEXT"
+          ],
+          "signals": {
+            "page": 1,
+            "width": 400.0,
+            "height": 600.0,
+            "char_count": 100,
+            "block_count": 2,
+            "text_coverage": 0.014610999375000006,
+            "image_count": 0,
+            "image_coverage": null,
+            "letter_ratio": 0.9431818181818182,
+            "garbled_ratio": 0.0,
+            "repeated_noise": false,
+            "encoding_suspect": false,
+            "glyph_suspect": false,
+            "regions": [],
+            "blank_confirmed": null,
+            "hidden_layer_suspect": false,
+            "math_signal": false,
+            "structure_signal": null
+          },
+          "regions": []
+        },
+        {
+          "page": 2,
+          "route": "ocr_page",
+          "reasons": [
+            "NO_NATIVE_TEXT_NOT_PROOF_OF_BLANK"
+          ],
+          "signals": {
+            "page": 2,
+            "width": 400.0,
+            "height": 600.0,
+            "char_count": 0,
+            "block_count": 0,
+            "text_coverage": 0.0,
+            "image_count": 1,
+            "image_coverage": 1,
+            "letter_ratio": 0.0,
+            "garbled_ratio": 0.0,
+            "repeated_noise": false,
+            "encoding_suspect": false,
+            "glyph_suspect": false,
+            "regions": [
+              {
+                "bbox": [
+                  0.0,
+                  0.0,
+                  400.0,
+                  600.0
+                ],
+                "reason": "IMAGE_CONTENT_UNREAD",
+                "target_region_id": null
+              }
+            ],
+            "blank_confirmed": null,
+            "hidden_layer_suspect": null,
+            "math_signal": false,
+            "structure_signal": null
+          },
+          "regions": []
+        }
+      ],
+      "force_ocr": false
+    },
+    "publication": {
+      "policy": {
+        "version": "pdf-publication:2",
+        "min_ocr_confidence": 0.8,
+        "low_ocr_confidence": 0.6
+      },
+      "fingerprint": "ce59b42475d53550cc811ce7fd85db8820e89741bc85b58001213b07e7ca623c",
+      "decisions": [
+        {
+          "source_id": "pdf:text:1:0",
+          "eligible": true,
+          "status": "NATIVE_SOURCE_PRESERVED",
+          "reasons": [],
+          "confidence": null
+        },
+        {
+          "source_id": "pdf:text:1:1",
+          "eligible": true,
+          "status": "NATIVE_SOURCE_PRESERVED",
+          "reasons": [],
+          "confidence": null
+        },
+        {
+          "source_id": "pdf:figure:2:0",
+          "eligible": false,
+          "status": "NATIVE_SOURCE_PRESERVED",
+          "reasons": [
+            "NON_TEXT_CONTEXT"
+          ],
+          "confidence": null
+        },
+        {
+          "source_id": "ocr:6feafae77432aa535f32ba6a267cb17b82150502c022a86bc2e1fa98bc6fa376",
+          "eligible": true,
+          "status": "OCR_TRANSCRIPTION_UNVERIFIED",
+          "reasons": [],
+          "confidence": 0.8688234771153845
+        },
+        {
+          "source_id": "ocr:0ec41838aaea5ee3ce5cba8e0a5e1b8bedb6dad85418e51f5623f3209efafab9",
+          "eligible": false,
+          "status": "OCR_TRANSCRIPTION_UNVERIFIED",
+          "reasons": [
+            "OCR_CONFIDENCE_REVIEW"
+          ],
+          "confidence": 0.6196325894444444
+        }
+      ]
+    }
+  }
+}

@@ -19,13 +19,13 @@ Lumi phục vụ các lớp môn học chính khóa THCS/THPT (khối 6–12); k
 - **A8** Chỉ Admin tạo lớp môn học chính khóa và phân công giáo viên; giáo viên quản lý hoạt động giảng dạy trong lớp được giao.
 
 ## B. Tài liệu
-- **B1** Giáo viên có thư viện tài liệu cá nhân, có thể chia sẻ một tài liệu cho nhiều lớp.
+- **B1** Giáo viên có thư viện tài liệu cá nhân, có thể chia sẻ một tài liệu cho nhiều lớp; chủ sở hữu có thể dùng tài liệu cá nhân đã xử lý thành công (`SUCCESS`) để sinh câu hỏi AI theo ngoại lệ ở B7 mà không bắt buộc chia sẻ cho lớp.
 - **B2** Giáo viên chính và đồng phụ trách được thêm tài liệu vào lớp; chủ sở hữu kiểm soát tài liệu nguồn.
 - **B3** Hỗ trợ PDF, PPTX, DOCX, TXT và Markdown.
 - **B4** Lưu lịch sử phiên bản; lớp sử dụng phiên bản mới nhất đã xử lý thành công.
 - **B5** Có trạng thái xử lý, thông báo lỗi và chức năng thử lại.
 - **B6** Thu hồi chia sẻ có hiệu lực ngay; cảnh báo trước khi xóa tài liệu dùng ở nhiều lớp.
-- **B7** Truy hồi chỉ được dùng tài liệu hiện đang được cấp quyền cho lớp đang chọn.
+- **B7** Truy hồi cho AI Tutor và tài liệu tham khảo Bài tập (`Assignment`) chỉ được dùng tài liệu hiện đang được cấp quyền cho lớp đang chọn (`CLASS_GRANT`). Ngoại lệ cho tạo/chỉnh sửa câu hỏi AI ở Luyện tập (`Practice`) và Kiểm tra (`Assessment`): giáo viên đang được phân công phụ trách lớp có thể chọn thêm tài liệu cá nhân ở trạng thái `SUCCESS` do chính mình sở hữu (`TEACHER_LIBRARY`) mà không cần chia sẻ cho học sinh; mọi thông tin nguồn thuộc `TEACHER_LIBRARY` (tiêu đề, mã tài liệu, trích đoạn nguồn, liên kết mở tài liệu) phải được ẩn hoàn toàn khỏi giao diện và API phía học sinh.
 
 ## C. AI Tutor
 - **C1** RAG ưu tiên căn cứ từ tài liệu lớp; kiến thức chung bổ sung phải được phân biệt rõ.

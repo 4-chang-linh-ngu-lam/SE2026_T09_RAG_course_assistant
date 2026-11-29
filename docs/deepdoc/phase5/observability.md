@@ -1,0 +1,17 @@
+# Observability and resources
+
+`events.jsonl` records source hash, job ID, stage/page, cache hit/miss, stage/job duration, outcome, classified error/retryability, self RSS and CPU time. `worker-events.jsonl` records attempt outcomes. An allowlist rejects unknown event fields; default structured events contain no extracted text, passwords, tokens or complete source paths. Existing legacy batch logs retain their previous behavior and need the normal artifact access controls.
+
+`runtime_result.json` includes canonical version, profile, engine, attempt token, cache counts and actual backend calls. QUALITY additionally reports inference model loads/load seconds. Failure results use a safe public message and an error taxonomy rather than arbitrary exception text. The supervisor emits explicit RESOURCE_EXHAUSTED, DEADLINE_EXCEEDED or CANCELLED results when it stops a child.
+
+`idp.runtime.events.aggregate(paths)` computes observed job/stage P50/P95 (nearest-rank), cache-hit rate, error counts and peak reported self RSS. No GPU metric is inferred from host RSS. GPU peak is explicitly NOT MEASURED. Stage measurements are full-run reports, not a production monitoring deployment.
+
+The benchmark driver samples process-tree RSS/CPU every 50ms; short-lived subprocess peaks can be missed. Child ru_maxrss excludes Docker-daemon model-container memory. Marker has its separate Docker memory/CPU cap and one-heavy-job file lease per shared cache root; Docker containers are not descendants in psutil's worker tree. Deployment-wide GPU admission is NOT implemented/tested; these profiles use CPU backends.
+
+`recommended_concurrency(available_ram, measured_p95_ram, cpu_cores)` reserves 25% headroom and may return zero. It is a sizing helper, not an automatically configured cluster scheduler. Native concurrency=2 is exercised in tests. Heavy concurrency defaults to one per shared cache root; different roots need external capacity planning.
+
+The opt-in supervisor uses a process group on POSIX and captured owned descendants via psutil on Windows, plus attempt-token Docker labels for cleanup. Original legacy taskkill source remains untouched. A real timed regression exposed that taskkill could fail and leave the child running; new controlled-process tests require completion within10s rather than waiting for their30s child. Cleanup ignores unrelated containers. Parent cancellation gives the model pool a grace period before hard kill. Docker-daemon failure can prevent cleanup; inspect `docker ps -a --filter label=deepdoc.job=<attempt-token>` before removing only that attempt's containers. Parent-death cancellation is tested without a heavy model; a daemon/crash-heavy-model matrix is not claimed.
+
+On Windows, parent-death handling cannot use `os.kill(SIGTERM)` as a cooperative Python signal. The watchdog instead stops owned child processes, removes attempt-labeled containers, atomically writes CANCELLED, then exits130. On POSIX it signals the main thread so normal finally cleanup runs. A hard process exit can leave uncommitted temporary files, which are not valid stage checkpoints.
+
+The supervisor checks both per-attempt wall timeout and the persisted absolute request deadline. This bounds stages such as model-identity probes even if a native call does not poll ResourceLedger. Cleanup has its own bounded grace period. A declared0.5s request deadline is tested against a30s controlled child independently of the worker's30s wall limit.
