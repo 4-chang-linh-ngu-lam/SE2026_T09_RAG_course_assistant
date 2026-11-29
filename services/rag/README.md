@@ -1,5 +1,7 @@
 # Local text RAG & Adaptive Hybrid IDP
 
+Kiến trúc chi tiết toàn bộ engine (IDP → chunking → embedding → retrieval → packing → generation → citations): [docs/architect/microservices-v1/rag/DESIGN.md](../../docs/architect/microservices-v1/rag/DESIGN.md).
+
 `build_corpus` creates a versioned bundle of source text, validated chunks and embeddings. `load_retriever` loads that bundle. `TextRetriever.retrieve` builds its candidate set from a required callback supplying current authorized child IDs, checks the set again before returning and packs source-bound context under a token budget. The caller owns permission checks for the actor and documents.
 
 Run the test suite from `services/rag` on Windows:
@@ -38,9 +40,9 @@ idp/
 ├── pipeline/              # orchestrator.py, page_router.py, region_router.py, scheduler.py, cache.py
 ├── backends/              # native/{pdf,docx,office}.py, text_ocr.py, layout.py, vision_ocr.py
 ├── processing/            # render.py, preprocess.py, reading_order.py, formula.py, table.py, figure.py
-├── evidence/              # cross_read.py, recovery.py, fusion.py
+├── evidence/              # cross_read.py, recovery.py, vl_fusion.py
 ├── canonical/             # schema.py, builder.py, questions.py
-└── validation/            # quality_gate.py, review.py
+└── validation/            # quality_gate.py (publish gate), content_checks.py, calibration.py, review.py
 ```
 
 ### CLI & Benchmark
@@ -76,3 +78,14 @@ Run the local benchmark across `tests/fixtures/generated/`:
 - A dotted label such as `1.2.` starts a unit in a recognized practice section; `RetrievalConfig(accent_fallback=True)` supports accent-folded queries while preserving accented quotes and offsets.
 - Chunking `idp-text-chunking-10` keeps display formulas and code inside their logical parent (one atom per formula), makes `Định nghĩa`/`Định lý`/`Chú ý`/`Bảng N.`… units (numbered ones are query anchors), isolates unclosed formulas and unclosed code fences, avoids tiny paragraph-snap fragmentation, and packs oversized formulas/tables beside their seed (`context_eligible`). Older corpora must be rebuilt; see [chunking](chunking/README.md).
 - `TextRagPipeline(retriever, GroundedTaskPipeline(generator))` composes retrieval, prompt budgeting, source quote validation, and provenance.
+
+## Tutor generation (P1–P4)
+
+`generation/` exposes grounded tasks used by `services/ai`. The current defaults are:
+
+- **P1 sentence-ID citations (`qa-quick-2`).** Evidence is numbered as `[S1.2] <sentence>` with `citations.source_quotes.non_overlapping_sentence_units`. The grammar offers only those IDs (`cite_id_array`), and `resolve_cite_ids` maps them back to exact quotes and `source_spans`.
+- **P2 step-by-step v2 (`qa-step-plan-2` + `qa-step-turn-1`).** A hidden plan plus one natural tutor turn per step, with anti-repeat and anti-leak checks and a deterministic fallback hint.
+- **P3 soft landing.** When the answer is `insufficient_evidence`, a zero-LLM pointer is built through 5 gates (dense+lexical consensus, term overlap, no TOC or heading, Document-verified page, at most 2 pages).
+- **P4 turn deadline.** One time budget per tutor turn bounds every model call.
+
+These map to `AI_SENTENCE_ID_CITATIONS`, `AI_STEP_V2_ENABLED`, `AI_SOFT_LANDING_ENABLED` and `AI_TURN_DEADLINE_SECONDS` in `services/ai`. See [generation/README.md](generation/README.md) and the design doc above.

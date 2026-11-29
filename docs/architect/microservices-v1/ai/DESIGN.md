@@ -17,7 +17,7 @@
 
 ---
 
-## 2. Dữ liệu thuộc schema `ai` (`0001_initialize_ai_schema` .. `0002_quiz_draft_slot_meta`)
+## 2. Dữ liệu thuộc schema `ai` (`0001_initialize_ai_schema` .. `0003_worker_recovery`)
 
 | Bảng | Mục đích & bất biến nghiệp vụ |
 |---|---|
@@ -50,6 +50,7 @@
 ## 4. Runtime, Concurrency & Background Worker
 
 - `RagRuntime` (`app/runtime/rag_runtime.py`) quản lý slot scheduler dùng chung (`P0` Tutor SSE, `P1` Quiz proposals/teacher hints, `P2` background quiz jobs), thread executor `AI_RAG_WORKERS` và admission timeout `AI_RAG_ADMISSION_SECONDS`. Số slot cấu hình qua `AI_LLM_SLOTS` (mặc định `1` cho `LLAMA_MODE=local`, tự mở rộng tới `min(AI_RAG_WORKERS, 8)` cho `LLAMA_MODE=openai_compatible`); `AI_QA_JUDGE_ENABLED` điều khiển bật/tắt `judge_verifier` cho `QUICK_QA`.
+- Cờ Tutor P1–P4 (mặc định đều bật): `AI_SENTENCE_ID_CITATIONS` (trích dẫn sentence-ID `qa-quick-2`), `AI_STEP_V2_ENABLED` (`qa-step-plan-2` + `qa-step-turn-1`), `AI_SOFT_LANDING_ENABLED` (soft landing 5 cổng khi thiếu căn cứ), `AI_TURN_DEADLINE_SECONDS` (mặc định `25`, khoảng `3–120`, ngân sách thời gian một lượt Tutor). Chi tiết engine: [rag/DESIGN.md](../rag/DESIGN.md).
 - Chế độ LLM `LLAMA_MODE`: `disabled` (khởi động service/chạy fallback có kiểm soát hoặc test), `local` (loopback HTTP `LLAMA_URL` với GGUF model/sha256 đã ghim), hoặc `openai_compatible` (`LLM_API_BASE`, `LLM_API_KEY`, `LLM_MODEL` với prompt schema rút gọn không lặp `quote` enum).
 - `python -m app.background_worker` thực hiện theo chu kỳ (`AI_WORKER_POLL_SECONDS`):
   1. Thu hồi trạng thái treo quá `AI_STALE_OPERATION_SECONDS`: chuyển tin nhắn `STREAMING` mồ côi → `FAILED` (xóa payload dở) và job quiz `RUNNING` treo → `QUEUED`.

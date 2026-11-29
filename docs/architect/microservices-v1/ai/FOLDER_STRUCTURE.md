@@ -22,7 +22,8 @@ services/ai/
 │   ├── script.py.mako
 │   └── versions/
 │       ├── 0001_initialize_ai_schema.py # tutor_configs, conversations, messages, indexed_document_versions, quiz_jobs, quiz_item_drafts, generation_provenance
-│       └── 0002_quiz_draft_slot_meta.py # slot_id, level, seed & metadata phục vụ regenerate theo slot
+│       ├── 0002_quiz_draft_slot_meta.py # slot_id, level, seed & metadata phục vụ regenerate theo slot
+│       └── 0003_worker_recovery.py      # trạng thái dựng lại index, lượt chạy/số lần retry quiz, nhịp hoạt động Tutor cho worker
 ├── app/
 │   ├── __init__.py
 │   ├── __main__.py                      # Entry point `python -m app` (Uvicorn single worker, redaction logging)
