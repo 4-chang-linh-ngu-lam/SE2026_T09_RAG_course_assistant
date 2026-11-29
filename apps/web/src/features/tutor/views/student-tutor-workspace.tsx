@@ -1,15 +1,43 @@
 'use client';
-import { useState, useTransition, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, type FormEvent } from 'react';
 import Link from 'next/link';
 import type { RouteDefinition } from '@/config/routes';
-import type { CitationItem, PersonalNoteItem, RouteParams, StudentTutorWorkspaceData, TutorConversation, TutorMessage, TutorMode, WorkspaceData } from '@/lib/domain';
+import { routeHref } from '@/config/routes';
+import type {
+  DocumentItem,
+  RouteParams,
+  StudentTutorWorkspaceData,
+  TutorConversation,
+  TutorMessage,
+  TutorMode,
+  WorkspaceData,
+} from '@/lib/domain';
+import type { ClassSourcePreview } from '@/lib/document-preview';
 import { adapter } from '@/lib/data';
 import { draftStore, getTutorDraft, setTutorDraft } from '@/lib/draft-store';
 import { useSession } from '@/components/session-provider';
 import { StatePanel, Icon, Dialog, useUnsavedChanges } from '@/components/ui';
-import '../tutor.css';
+import { formatDateTimeVi } from '@/lib/format';
+import { ApiError, errorMessage } from '@/lib/api/errors';
 import { stopTutorStream } from '../stop-stream';
-import { errorMessage } from '@/lib/api/errors';
+import {
+  applyCompletedTurn,
+  buildCitationReaderHref,
+  collapseWhitespace,
+  formatConversationPreview,
+  groupMessageCitations,
+  isPreviewableCitation,
+  makeConversationTitle,
+  mergeServerConversations,
+  replaceConversationMessages,
+  type GroupedCitation,
+} from '../tutor-state';
+import { TutorMessageContent } from '../components/tutor-message-content';
+import {
+  TutorDocumentPreviewPane,
+  type TutorPreviewTarget,
+} from '../components/tutor-document-preview-pane';
+import '../tutor.css';
 
 type Props = {
   route: RouteDefinition;
@@ -18,41 +46,158 @@ type Props = {
   reload(): void;
 };
 
+const STARTER_PROMPTS = [
+  'Tóm tắt kiến thức trọng tâm trong tài liệu lớp',
+  'Hướng dẫn mình hiểu khái niệm chính từng bước',
+  'Cho ví dụ minh họa và cách làm bài tập mẫu',
+];
+
 export function StudentTutorWorkspace({ data, params, reload }: Props) {
   const { user } = useSession();
   const userId = user?.id ?? 'anon';
+  const tutorData: StudentTutorWorkspaceData | undefined = data?.kind === 'ready' ? data.tutorWorkspace : undefined;
+  const activeClassId = params.classId ?? tutorData?.classSummary.id ?? '';
+  const scopeId = `${userId}:${activeClassId}`;
+
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
   const [mode, setMode] = useState<TutorMode>(() => {
     return params.mode === 'QUICK_QA' ? 'QUICK_QA' : 'STEP_BY_STEP';
   });
   const [inputContent, setInputContent] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
+  const [stoppingGeneration, setStoppingGeneration] = useState<number | null>(null);
   const [streamingContent, setStreamingContent] = useState<string | null>(null);
+  const [pendingUserMessage, setPendingUserMessage] = useState<TutorMessage | null>(null);
+  const [loadingConvId, setLoadingConvId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isDrawerHistoryOpen, setIsDrawerHistoryOpen] = useState(false);
   const [isDrawerCitationsOpen, setIsDrawerCitationsOpen] = useState(false);
-  const [isPending, startTransition] = useTransition();
+  const [showHistoryDesktop, setShowHistoryDesktop] = useState(true);
+  const [showCitationsDesktop, setShowCitationsDesktop] = useState(true);
+  const [previewTarget, setPreviewTarget] = useState<TutorPreviewTarget | null>(null);
+  const [isPreviewWide, setIsPreviewWide] = useState(false);
+  const [rightPanelTab, setRightPanelTab] = useState<'citations' | 'documents' | 'notes'>('citations');
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [isCompactViewport, setIsCompactViewport] = useState(false);
+  const [convStore, setConvStore] = useState<{
+    scopeId: string;
+    seeded: boolean;
+    items: TutorConversation[];
+  }>({
+    scopeId: '',
+    seeded: false,
+    items: [],
+  });
 
   const activeStreamRef = useRef<{
     classId: string;
     convId: string;
     generation: number;
     controller: AbortController;
+    stopRequested?: boolean;
   } | null>(null);
-  useUnsavedChanges(Boolean(inputContent.trim()) || isStreaming, {queryKeys:['conversationId','compose','mode']});
+  const isStopping = stoppingGeneration !== null && activeStreamRef.current?.generation === stoppingGeneration;
+  useUnsavedChanges(Boolean(inputContent.trim()) || isStreaming, { queryKeys: ['conversationId', 'compose', 'mode'] });
   const generationRef = useRef(0);
   const synchronizedUrlRef = useRef<string | null>(null);
-
-  const tutorData: StudentTutorWorkspaceData | undefined = data?.kind === 'ready' ? data.tutorWorkspace : undefined;
-  const activeClassId = params.classId ?? tutorData?.classSummary.id ?? '';
+  const scopeIdRef = useRef(scopeId);
+  scopeIdRef.current = scopeId;
   const identityRef = useRef('');
   identityRef.current = JSON.stringify([userId, activeClassId, selectedConvId]);
+
+  const loadedConvIdsRef = useRef<Set<string>>(new Set());
+  const loadMessagesAbortRef = useRef<{ convId: string; controller: AbortController } | null>(null);
+  const lastTutorDataRef = useRef<StudentTutorWorkspaceData | undefined>(undefined);
+  const streamContainerRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const workspaceRootRef = useRef<HTMLDivElement | null>(null);
+  const previewCacheRef = useRef<Map<string, ClassSourcePreview>>(new Map());
+  const pdfUrlCacheRef = useRef<Map<string, string>>(new Map());
+  const copyTimerRef = useRef<number | null>(null);
+  const instantScrollRef = useRef(true);
+  const prevLoadingConvIdRef = useRef<string | null>(null);
+  const prevSelectedConvIdRef = useRef<string | null>(null);
+
+  // Sync local conversation store with initial/reloaded server workspace data while preserving loaded threads.
+  useEffect(() => {
+    if (convStore.scopeId !== scopeId) {
+      loadMessagesAbortRef.current?.controller.abort();
+      loadMessagesAbortRef.current = null;
+      loadedConvIdsRef.current = new Set();
+      setLoadingConvId(null);
+      setPendingUserMessage(null);
+      setActionError(null);
+      setPreviewTarget(null);
+      setShowScrollToBottom(false);
+      instantScrollRef.current = true;
+      if (tutorData) {
+        for (const conv of tutorData.conversations) {
+          if (conv.id === tutorData.activeConversationId || conv.messages.length > 0) {
+            loadedConvIdsRef.current.add(conv.id);
+          }
+        }
+        lastTutorDataRef.current = tutorData;
+        setConvStore({
+          scopeId,
+          seeded: true,
+          items: tutorData.conversations.map(c => ({
+            ...c,
+            preview: formatConversationPreview(c.preview || c.messages.at(-1)?.content || ''),
+          })),
+        });
+      } else {
+        lastTutorDataRef.current = undefined;
+        setConvStore({ scopeId, seeded: false, items: [] });
+      }
+      return;
+    }
+
+    if (!tutorData || tutorData === lastTutorDataRef.current) return;
+    lastTutorDataRef.current = tutorData;
+
+    for (const conv of tutorData.conversations) {
+      if (conv.id === tutorData.activeConversationId || conv.messages.length > 0) {
+        loadedConvIdsRef.current.add(conv.id);
+      }
+    }
+
+    setConvStore(prev => {
+      if (prev.scopeId !== scopeId) return prev;
+      if (!prev.seeded) {
+        return {
+          scopeId,
+          seeded: true,
+          items: tutorData.conversations.map(c => ({
+            ...c,
+            preview: formatConversationPreview(c.preview || c.messages.at(-1)?.content || ''),
+          })),
+        };
+      }
+      return {
+        scopeId,
+        seeded: true,
+        items: mergeServerConversations(
+          prev.items,
+          tutorData.conversations,
+          loadedConvIdsRef.current,
+          activeStreamRef.current?.convId ?? null,
+        ),
+      };
+    });
+  }, [scopeId, tutorData, convStore.scopeId]);
+
+  const conversations: TutorConversation[] =
+    tutorData && (convStore.scopeId !== scopeId || !convStore.seeded)
+      ? tutorData.conversations
+      : convStore.items;
 
   // Synchronize initial active conversation with safe URL conversationId
   const explicitUnknownId = Boolean(
     params.conversationId &&
-    tutorData?.conversations &&
-    !tutorData.conversations.some(c => c.id === params.conversationId)
+      tutorData &&
+      activeStreamRef.current?.convId !== params.conversationId &&
+      !conversations.some(c => c.id === params.conversationId),
   );
 
   useEffect(() => {
@@ -65,8 +210,12 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       // mistaken for the user's Back/Forward or another conversation selection.
       const ownCreation = params.compose !== 'new' && !!params.conversationId && stream?.convId === params.conversationId;
       if (previous !== null && stream && !ownCreation) {
-        generationRef.current++; stream.controller.abort(); activeStreamRef.current = null;
-        setIsStreaming(false); setStreamingContent(null);
+        generationRef.current++;
+        stream.controller.abort();
+        activeStreamRef.current = null;
+        setIsStreaming(false);
+        setStreamingContent(null);
+        setPendingUserMessage(null);
       }
       if (params.compose === 'new') setSelectedConvId(null);
       else if (params.conversationId) setSelectedConvId(params.conversationId);
@@ -75,6 +224,55 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       setSelectedConvId(current => current ?? tutorData.activeConversationId ?? tutorData.conversations[0].id);
     }
   }, [userId, activeClassId, params.compose, params.conversationId, tutorData]);
+
+  // Lazily fetch messages in place when selecting another conversation from the sidebar or Back/Forward.
+  useEffect(() => {
+    if (!activeClassId || !selectedConvId || !tutorData) return;
+    const targetConv = conversations.find(c => c.id === selectedConvId);
+    if (!targetConv) return;
+    if (loadedConvIdsRef.current.has(selectedConvId)) return;
+    if (activeStreamRef.current?.convId === selectedConvId) return;
+
+    const listMessages = adapter.tutor.listMessages;
+    if (!listMessages) {
+      loadedConvIdsRef.current.add(selectedConvId);
+      return;
+    }
+
+    if (loadMessagesAbortRef.current?.convId === selectedConvId) return;
+
+    loadMessagesAbortRef.current?.controller.abort();
+    const controller = new AbortController();
+    loadMessagesAbortRef.current = { convId: selectedConvId, controller };
+    setLoadingConvId(selectedConvId);
+
+    const capturedScopeId = scopeId;
+    const capturedClassId = activeClassId;
+    const capturedConvId = selectedConvId;
+
+    void listMessages(capturedClassId, capturedConvId, controller.signal)
+      .then(messages => {
+        if (controller.signal.aborted || scopeIdRef.current !== capturedScopeId) return;
+        loadedConvIdsRef.current.add(capturedConvId);
+        setConvStore(prev => {
+          if (prev.scopeId !== capturedScopeId) return prev;
+          return {
+            ...prev,
+            items: replaceConversationMessages(prev.items, capturedConvId, messages),
+          };
+        });
+      })
+      .catch(err => {
+        if (controller.signal.aborted || scopeIdRef.current !== capturedScopeId) return;
+        setActionError(errorMessage(err));
+      })
+      .finally(() => {
+        if (loadMessagesAbortRef.current?.controller === controller) {
+          loadMessagesAbortRef.current = null;
+          setLoadingConvId(current => (current === capturedConvId ? null : current));
+        }
+      });
+  }, [activeClassId, selectedConvId, tutorData, scopeId, conversations]);
 
   // Handle switching conversations with its own draft or empty, no carry-over
   const handleSelectConv = (convId: string) => {
@@ -85,7 +283,10 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       activeStreamRef.current = null;
       setIsStreaming(false);
       setStreamingContent(null);
+      setPendingUserMessage(null);
     }
+    setActionError(null);
+    instantScrollRef.current = true;
     setSelectedConvId(convId);
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
@@ -110,6 +311,15 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
     }
   }, [activeClassId, selectedConvId, userId]);
 
+  // Auto-grow composer textarea between 1 row and 132px
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 38), 132);
+    el.style.height = `${nextHeight}px`;
+  }, [inputContent]);
+
   // Persist input to draftStore on change
   const handleInputChange = (val: string) => {
     setInputContent(val);
@@ -125,6 +335,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       activeStreamRef.current = null;
       setIsStreaming(false);
       setStreamingContent(null);
+      setPendingUserMessage(null);
     }
   }, [tutorData?.isOfficialAssessmentActive]);
 
@@ -132,21 +343,81 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
   useEffect(() => {
     const stream = activeStreamRef.current;
     if (stream && (stream.classId !== activeClassId || (stream.convId && stream.convId !== selectedConvId))) {
-      generationRef.current++; stream.controller.abort(); activeStreamRef.current = null;
-      setIsStreaming(false); setStreamingContent(null);
+      generationRef.current++;
+      stream.controller.abort();
+      activeStreamRef.current = null;
+      setIsStreaming(false);
+      setStreamingContent(null);
+      setPendingUserMessage(null);
     }
   }, [userId, activeClassId, selectedConvId]);
 
-  // Cancel in-flight stream on unmount only
+  // Track container width so document preview switches cleanly between desktop split pane and compact dialog.
   useEffect(() => {
+    const el = workspaceRootRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      setIsCompactViewport(el.clientWidth > 0 && el.clientWidth <= 860);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [data?.kind]);
+
+  // Cancel in-flight streams, fetches, and cached PDF object URLs on unmount only
+  useEffect(() => {
+    const urlCache = pdfUrlCacheRef.current;
+    const docCache = previewCacheRef.current;
     return () => {
       generationRef.current++;
       if (activeStreamRef.current) {
         activeStreamRef.current.controller.abort();
         activeStreamRef.current = null;
       }
+      if (loadMessagesAbortRef.current) {
+        loadMessagesAbortRef.current.controller.abort();
+        loadMessagesAbortRef.current = null;
+      }
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      for (const url of urlCache.values()) {
+        URL.revokeObjectURL(url);
+      }
+      urlCache.clear();
+      docCache.clear();
     };
   }, []);
+
+  const activeConv: TutorConversation | undefined = conversations.find(c => c.id === selectedConvId);
+  const streamMsgCount = activeConv?.messages.length ?? 0;
+
+  // Auto-scroll transcript to the newest message cleanly without overriding manual scroll-up during streaming chunks.
+  useEffect(() => {
+    const el = streamContainerRef.current;
+    if (!el) return;
+
+    const convChanged = prevSelectedConvIdRef.current !== selectedConvId;
+    const finishedLoadingConv =
+      prevLoadingConvIdRef.current !== null &&
+      prevLoadingConvIdRef.current === selectedConvId &&
+      loadingConvId === null;
+
+    prevSelectedConvIdRef.current = selectedConvId;
+    prevLoadingConvIdRef.current = loadingConvId;
+
+    if (convChanged || finishedLoadingConv || instantScrollRef.current) {
+      instantScrollRef.current = false;
+      el.scrollTo({ top: el.scrollHeight, behavior: 'auto' });
+      return;
+    }
+
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom <= 160 || pendingUserMessage !== null) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    }
+  }, [selectedConvId, loadingConvId, streamMsgCount, pendingUserMessage, isStreaming, streamingContent]);
 
   if (!data) {
     return <StatePanel busy title="Đang tải không gian Trợ lý AI Lumi…" />;
@@ -163,17 +434,140 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
   }
 
   if (data.kind === 'empty' || !tutorData) {
-    return <StatePanel title="Không có dữ liệu trợ lý" message={data.kind === 'empty' ? data.message : 'Dữ liệu trợ lý không khả dụng.'} />;
+    return (
+      <StatePanel
+        title="Không có dữ liệu trợ lý"
+        message={data.kind === 'empty' ? data.message : 'Dữ liệu trợ lý không khả dụng.'}
+      />
+    );
   }
 
-  const conversations: TutorConversation[] = tutorData.conversations ?? [];
-  const activeConv: TutorConversation | undefined = conversations.find(c => c.id === selectedConvId);
   const isAssessmentLocked = tutorData.isOfficialAssessmentActive;
   const hasSources = tutorData.classHasSources;
+  const classDocuments: DocumentItem[] = tutorData.classDocuments ?? [];
 
   // Derive citations from current assistant message or default
   const lastAssistantMsg = activeConv?.messages.filter(m => m.role === 'assistant').slice(-1)[0];
-  const activeCitations: CitationItem[] = lastAssistantMsg?.citations ?? [];
+  const activeGroupedCitations = groupMessageCitations(lastAssistantMsg?.citations);
+  const previewableSiblings = activeGroupedCitations.filter(g => isPreviewableCitation(g.primary));
+  const activeStepSession = Boolean(
+    lastAssistantMsg &&
+      !lastAssistantMsg.isFailed &&
+      !lastAssistantMsg.isStreaming &&
+      lastAssistantMsg.stepState &&
+      ['PLANNED', 'HINT', 'IN_PROGRESS'].includes(lastAssistantMsg.stepState),
+  );
+
+  const openCitationPreview = (group: GroupedCitation, allMessageGroups: GroupedCitation[]) => {
+    if (!isPreviewableCitation(group.primary) || !activeClassId) return;
+    const docMeta = classDocuments.find(
+      d => d.id.toLowerCase() === group.primary.documentId.toLowerCase(),
+    );
+    const siblings = allMessageGroups.filter(g => isPreviewableCitation(g.primary));
+    setPreviewTarget({
+      classId: activeClassId,
+      documentId: group.primary.documentId,
+      documentTitle: group.primary.documentTitle,
+      version: group.primary.version ?? docMeta?.currentVersion,
+      pageNumber: group.primary.pageNumber,
+      quote: group.quotes[0] ?? group.primary.excerpt,
+      quotes: group.quotes,
+      readerHref: group.primary.readerHref,
+      format: docMeta?.format,
+      siblings,
+    });
+    if (!isCompactViewport) {
+      setShowHistoryDesktop(false);
+      setShowCitationsDesktop(true);
+    }
+    setIsDrawerCitationsOpen(false);
+  };
+
+  const openDocumentPreview = (doc: DocumentItem) => {
+    if (!activeClassId) return;
+    const href =
+      routeHref('s.reader', { classId: activeClassId, documentId: doc.id }) ??
+      `/student/classes/${activeClassId}/documents/${doc.id}`;
+    setPreviewTarget({
+      classId: activeClassId,
+      documentId: doc.id,
+      documentTitle: doc.title,
+      version: doc.currentVersion,
+      pageNumber: 1,
+      readerHref: href,
+      format: doc.format,
+      siblings: previewableSiblings,
+    });
+    if (!isCompactViewport) {
+      setShowHistoryDesktop(false);
+      setShowCitationsDesktop(true);
+    }
+    setIsDrawerCitationsOpen(false);
+  };
+
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    if (!content.trim() || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedMsgId(msgId);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedMsgId(current => (current === msgId ? null : current));
+      }, 1800);
+    } catch {
+      // Ignore clipboard permission denials in constrained browsers
+    }
+  };
+
+  const handleAskFromPreview = (prompt: string) => {
+    handleInputChange(prompt);
+    if (isCompactViewport) setPreviewTarget(null);
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const showPendingUserBubble = Boolean(
+    isStreaming &&
+      pendingUserMessage &&
+      (!activeConv ||
+        activeConv.id === pendingUserMessage.conversationId ||
+        pendingUserMessage.conversationId === 'pending') &&
+      !activeConv?.messages.some(m => m.id === pendingUserMessage.id),
+  );
+
+  const isLoadingSelectedConv = Boolean(
+    selectedConvId && loadingConvId === selectedConvId && (!activeConv || activeConv.messages.length === 0),
+  );
+
+  const showEmptySplash = Boolean(
+    !explicitUnknownId &&
+      !isLoadingSelectedConv &&
+      (!activeConv || activeConv.messages.length === 0) &&
+      !showPendingUserBubble &&
+      !isStreaming,
+  );
+
+  const refreshConvInPlace = async (targetConvId: string | null | undefined) => {
+    const listMessages = adapter.tutor.listMessages;
+    if (!targetConvId || !activeClassId || !listMessages) {
+      reload();
+      return;
+    }
+    const capturedScope = scopeId;
+    try {
+      const serverMessages = await listMessages(activeClassId, targetConvId);
+      if (scopeIdRef.current !== capturedScope) return;
+      loadedConvIdsRef.current.add(targetConvId);
+      setConvStore(prev => {
+        if (prev.scopeId !== capturedScope) return prev;
+        return {
+          ...prev,
+          items: replaceConversationMessages(prev.items, targetConvId, serverMessages),
+        };
+      });
+    } catch {
+      reload();
+    }
+  };
 
   const handleOpenNewCompose = () => {
     if (isAssessmentLocked || !activeClassId) return;
@@ -183,7 +577,9 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       activeStreamRef.current = null;
       setIsStreaming(false);
       setStreamingContent(null);
+      setPendingUserMessage(null);
     }
+    setActionError(null);
     setSelectedConvId(null);
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
@@ -193,34 +589,84 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
     }
     const saved = getTutorDraft(userId, activeClassId, 'new');
     setInputContent(saved ?? '');
+    textareaRef.current?.focus();
   };
 
-  const handleSendMessage = async (e?: React.FormEvent, retryText?: string, isRetryMode?: boolean, retryUserMessageId?: string) => {
+  const handleSendMessage = async (
+    e?: FormEvent,
+    retryText?: string,
+    isRetryMode?: boolean,
+    retryUserMessageId?: string,
+    operationOverride?: 'ASK' | 'CHECK' | 'HINT' | 'REVEAL',
+  ) => {
     if (e) e.preventDefault();
+    const operation = operationOverride ?? (activeStepSession && mode === 'STEP_BY_STEP' && !isRetryMode ? 'CHECK' : 'ASK');
+    const effectiveMode = operation === 'ASK' ? mode : ('STEP_BY_STEP' as const);
+    const requiresText = operation === 'ASK' || operation === 'CHECK';
     const contentToSend = (retryText ?? inputContent).trim();
-    if (!contentToSend || isAssessmentLocked || !activeClassId) return;
+    if ((requiresText && !contentToSend) || isAssessmentLocked || !activeClassId) return;
     if (isStreaming || activeStreamRef.current) return;
+    const maxLength = effectiveMode === 'STEP_BY_STEP' ? (operation === 'CHECK' ? 500 : 600) : 2000;
+    if (requiresText && adapter.source === 'live' && [...contentToSend].length > maxLength) {
+      setActionError(`Câu hỏi ở chế độ này có tối đa ${maxLength} ký tự.`);
+      return;
+    }
     if (explicitUnknownId) {
       setActionError('Không thể gửi câu hỏi vào cuộc trò chuyện không tồn tại hoặc không có quyền truy cập.');
       return;
     }
 
+    const generation = ++generationRef.current;
+    const optimisticUserMsg: TutorMessage | null =
+      requiresText && !isRetryMode
+        ? {
+            id: `pending-user-${generation}`,
+            conversationId: selectedConvId ?? 'pending',
+            role: 'user',
+            content: contentToSend,
+            timestamp: new Date().toISOString(),
+          }
+        : null;
+
     setActionError(null);
     setIsStreaming(true);
     setStreamingContent('');
+    setPendingUserMessage(optimisticUserMsg);
+    if (requiresText && !isRetryMode) {
+      setInputContent('');
+    }
 
-    const generation = ++generationRef.current;
     const controller = new AbortController();
-    activeStreamRef.current = {classId: activeClassId, convId: selectedConvId ?? '', generation, controller};
+    activeStreamRef.current = { classId: activeClassId, convId: selectedConvId ?? '', generation, controller };
 
     try {
       let targetConvId = selectedConvId;
-      // Tutor start with no conversation must create one then send
       if (!targetConvId || !activeConv) {
-        const created = await adapter.tutor.createConversation(activeClassId, contentToSend.slice(0, 30));
+        const created = await adapter.tutor.createConversation(
+          activeClassId,
+          makeConversationTitle(contentToSend),
+        );
         if (controller.signal.aborted || generationRef.current !== generation) return;
         targetConvId = created.id;
+        loadedConvIdsRef.current.add(created.id);
+        setConvStore(prev => ({
+          scopeId,
+          seeded: true,
+          items: [
+            {
+              ...created,
+              preview: formatConversationPreview(contentToSend || created.preview),
+              messages: created.messages ?? [],
+            },
+            ...prev.items.filter(c => c.id !== created.id),
+          ],
+        }));
         setSelectedConvId(created.id);
+        if (optimisticUserMsg) {
+          setPendingUserMessage(current =>
+            current ? { ...current, conversationId: created.id } : current,
+          );
+        }
         if (typeof window !== 'undefined') {
           const url = new URL(window.location.href);
           url.searchParams.delete('compose');
@@ -236,11 +682,12 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
         controller,
       };
 
-      await adapter.tutor.sendMessage({
+      const finalMessage = await adapter.tutor.sendMessage({
         conversationId: targetConvId,
         classId: activeClassId,
         content: contentToSend,
-        mode,
+        mode: effectiveMode,
+        operation,
         isRetry: isRetryMode,
         retryUserMessageId,
         onChunk: (chunk: string) => {
@@ -251,48 +698,147 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
         signal: controller.signal,
       });
 
-      // Clear draft after successful transmission
       if (activeStreamRef.current?.generation === generation) {
-        setInputContent('');
-        draftStore.remove(`tutor:${userId}:${activeClassId}:${targetConvId}`);
-        draftStore.remove(`tutor:${userId}:${activeClassId}:new`);
-        reload();
+        if (requiresText) {
+          draftStore.remove(`tutor:${userId}:${activeClassId}:${targetConvId}`);
+          draftStore.remove(`tutor:${userId}:${activeClassId}:new`);
+        }
+
+        activeStreamRef.current = null;
+        setIsStreaming(false);
+        setStreamingContent(null);
+        setPendingUserMessage(null);
+        loadedConvIdsRef.current.add(targetConvId);
+
+        setConvStore(prev => ({
+          scopeId,
+          seeded: true,
+          items: applyCompletedTurn(prev.items, {
+            conversationId: targetConvId,
+            userMessage: optimisticUserMsg,
+            assistantMessage: finalMessage,
+          }),
+        }));
+
+        // Silently reconcile server message IDs (e.g. real user message UUIDs for retries) in the background.
+        const listMessages = adapter.tutor.listMessages;
+        if (listMessages) {
+          const capturedScope = scopeId;
+          const capturedClass = activeClassId;
+          const capturedConv = targetConvId;
+          void listMessages(capturedClass, capturedConv)
+            .then(serverMessages => {
+              if (scopeIdRef.current !== capturedScope) return;
+              if (activeStreamRef.current?.convId === capturedConv) return;
+              loadedConvIdsRef.current.add(capturedConv);
+              setConvStore(prev => {
+                if (prev.scopeId !== capturedScope) return prev;
+                return {
+                  ...prev,
+                  items: replaceConversationMessages(prev.items, capturedConv, serverMessages),
+                };
+              });
+            })
+            .catch(() => {
+              // The turn succeeded and is already displayed; ignore transient background sync failure.
+            });
+        }
       }
     } catch (err) {
       if (!controller.signal.aborted && generationRef.current === generation) {
-        setActionError(err instanceof Error ? err.message : 'Không thể gửi câu hỏi đến trợ lý.');
+        setPendingUserMessage(null);
+        if (requiresText && !isRetryMode) {
+          setInputContent(current => (current.trim() ? current : contentToSend));
+        }
+        setActionError(errorMessage(err));
+        if (err instanceof ApiError && (err.code === 'ASSESSMENT_LOCKED' || err.status === 403)) {
+          reload();
+        }
       }
     } finally {
       if (activeStreamRef.current?.generation === generation) {
         activeStreamRef.current = null;
         setIsStreaming(false);
         setStreamingContent(null);
+        setPendingUserMessage(null);
       }
     }
   };
 
   const handleStopStreaming = async () => {
     const stream = activeStreamRef.current;
+    if (adapter.source === 'live' && stream?.convId) {
+      if (stream.stopRequested) return;
+      stream.stopRequested = true;
+      setStoppingGeneration(stream.generation);
+      const stoppedConvId = stream.convId;
+      try {
+        await adapter.tutor.stopStreaming(stoppedConvId);
+        if (activeStreamRef.current === stream) {
+          activeStreamRef.current = null;
+          stream.controller.abort();
+          setIsStreaming(false);
+          setStreamingContent(null);
+          setPendingUserMessage(null);
+          setInputContent('');
+          draftStore.remove(`tutor:${userId}:${activeClassId}:${stoppedConvId}`);
+          draftStore.remove(`tutor:${userId}:${activeClassId}:new`);
+          void refreshConvInPlace(stoppedConvId);
+        }
+      } catch (error) {
+        if (activeStreamRef.current === stream) {
+          stream.stopRequested = false;
+          setActionError(errorMessage(error));
+        }
+      } finally {
+        setStoppingGeneration(current => (current === stream.generation ? null : current));
+      }
+      return;
+    }
+    const targetConvId = stream?.convId || selectedConvId;
     const identity = identityRef.current;
     const generation = ++generationRef.current;
     const result = await stopTutorStream({
-      conversationId: stream?.convId || selectedConvId,
+      conversationId: targetConvId,
       stopLocally() {
         stream?.controller.abort();
         if (activeStreamRef.current === stream) activeStreamRef.current = null;
-        setIsStreaming(false); setStreamingContent(null);
+        setIsStreaming(false);
+        setStreamingContent(null);
+        setPendingUserMessage(null);
       },
       stopRemote: conversationId => adapter.tutor.stopStreaming(conversationId),
       isCurrent: () => generationRef.current === generation && identityRef.current === identity,
     });
-    if (result.kind === 'confirmed') reload();
+    if (result.kind === 'confirmed') void refreshConvInPlace(targetConvId);
     else if (result.kind === 'unconfirmed') setActionError(errorMessage(result.error));
   };
 
+  const isDesktopSplitPreview = Boolean(previewTarget) && !isCompactViewport;
+  const gridClassName = [
+    'tutor-workspace-grid',
+    !showHistoryDesktop ? 'is-history-collapsed' : '',
+    !showCitationsDesktop && !isDesktopSplitPreview ? 'is-citations-collapsed' : '',
+    isDesktopSplitPreview ? 'is-preview-open' : '',
+    isDesktopSplitPreview && isPreviewWide ? 'is-preview-wide' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
-    <div className="tutor-workspace-root">
+    <div className="tutor-workspace-root" ref={workspaceRootRef}>
       {/* Top Mobile Bar */}
-      <div className="tutor-mobile-controls"><button type="button" className="button small secondary tutor-new-mobile" aria-label="Tạo cuộc trò chuyện mới" onClick={handleOpenNewCompose} disabled={isAssessmentLocked || isStreaming}><Icon name="plus"/>Cuộc trò chuyện mới</button>
+      <div className="tutor-mobile-controls">
+        <button
+          type="button"
+          className="button small secondary tutor-new-mobile"
+          aria-label="Tạo cuộc trò chuyện mới"
+          onClick={handleOpenNewCompose}
+          disabled={isAssessmentLocked || isStreaming}
+        >
+          <Icon name="plus" />
+          Cuộc trò chuyện mới
+        </button>
         <button
           type="button"
           className="button small secondary tutor-history-toggle"
@@ -307,11 +853,11 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
           onClick={() => setIsDrawerCitationsOpen(true)}
         >
           <Icon name="book" />
-          <span>Căn cứ ({activeCitations.length})</span>
+          <span>Căn cứ ({activeGroupedCitations.length})</span>
         </button>
       </div>
 
-      <div className="tutor-workspace-grid">
+      <div className={gridClassName}>
         {/* Left Column: Conversation History */}
         <aside className="tutor-history-col card">
           <div className="history-col-header">
@@ -319,9 +865,9 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
             <button
               id="ux-new-conversation-btn"
               type="button"
-              className="button small primary"
+              className="button small primary tutor-action-primary tutor-new-btn"
               onClick={handleOpenNewCompose}
-              disabled={isAssessmentLocked || isPending}
+              disabled={isAssessmentLocked}
               aria-label="Tạo cuộc trò chuyện mới"
             >
               <Icon name="plus" />
@@ -331,374 +877,897 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
 
           <nav className="history-conv-list" aria-label="Danh sách cuộc trò chuyện">
             {conversations.length === 0 ? (
-              <p className="muted text-xs p-4 text-center">Chưa có cuộc trò chuyện nào.</p>
+              <p className="history-empty-note">Chưa có cuộc trò chuyện nào.</p>
             ) : (
-              conversations.map(conv => (
-                <button
-                  key={conv.id}
-                  type="button"
-                  data-conv-id={conv.id}
-                  className={`history-conv-item ${selectedConvId === conv.id ? 'active' : ''}`}
-                  onClick={() => handleSelectConv(conv.id)}
-                >
-                  <div className="conv-item-top">
-                    <strong className="conv-title">{conv.title}</strong>
-                    <span className="text-xs muted">{conv.updatedAt}</span>
-                  </div>
-                  <p className="conv-preview text-xs muted line-clamp-1">{conv.preview}</p>
-                </button>
-              ))
-            )}
-          </nav>
-        </aside>
-
-        {/* Center Column: Transcript & Composer */}
-        <section className="tutor-chat-col card" tabIndex={0} aria-label="Khu vực trò chuyện với Lumi">
-          {/* AI05: Official Assessment Lock State (Rule D6) */}
-          {isAssessmentLocked && (
-            <div className="tutor-lock-banner card p-4 mb-4" role="alert">
-              <div className="lock-banner-header">
-                <Icon name="lock" />
-                <strong>Khóa tương tác AI trong giờ kiểm tra chính thức</strong>
-              </div>
-              <p className="text-xs mt-1">
-                Bạn đang có lượt kiểm tra chính thức chưa kết thúc ({tutorData.assessmentTitle ?? 'Đang diễn ra'}). Hỏi Lumi tích hợp tạm tắt cho đến khi hệ thống xác nhận lượt làm đã kết thúc.
-              </p>
-              {tutorData.assessmentHref && (
-                <Link href={tutorData.assessmentHref} className="button small primary mt-2 inline-flex">
-                  Đến bài kiểm tra
-                </Link>
-              )}
-            </div>
-          )}
-
-          {/* AI01: No Sources Grounding Banner */}
-          {!hasSources && !isAssessmentLocked && (
-            <div className="notice-box info mb-3">
-              <Icon name="info" />
-              <span>Lớp học chưa có tài liệu chia sẻ. Trợ lý Lumi sẽ giải đáp dựa trên kiến thức phổ thông chung.</span>
-            </div>
-          )}
-
-          {actionError && <p className="notice error mb-3" role="alert">{actionError}</p>}
-
-          {/* Messages Transcript */}
-          <div className="tutor-messages-stream">
-            {explicitUnknownId ? (
-              <div className="tutor-unknown-splash card p-6 text-center" role="alert">
-                <div className="tutor-state-icon"><Icon name="lock"/></div>
-                <h3 className="font-semibold text-base mb-1">Cuộc trò chuyện không tồn tại hoặc không có quyền truy cập</h3>
-                <p className="muted text-sm mb-4">
-                  Mã cuộc trò chuyện ({selectedConvId}) không thuộc quyền sở hữu của bạn hoặc đã bị xóa. Vui lòng chọn một cuộc trò chuyện từ danh sách hoặc bắt đầu cuộc trò chuyện mới.
-                </p>
-                <button
-                  type="button"
-                  className="button secondary small"
-                  onClick={() => {
-                    setSelectedConvId(null);
-                    if (typeof window !== 'undefined') {
-                      const url = new URL(window.location.href);
-                      url.searchParams.delete('conversationId');
-                      window.history.replaceState(null, '', url.toString());
-                    }
-                  }}
-                >
-                  Bỏ chọn mã trò chuyện này
-                </button>
-              </div>
-            ) : !activeConv || activeConv.messages.length === 0 ? (
-              <div className="tutor-empty-splash">
-                <div className="tutor-sparkle-icon"><Icon name="sparkles"/></div>
-                <h3>Chào bạn, mình là Lumi!</h3>
-                <p className="muted text-sm">
-                  Hãy nhập câu hỏi bên dưới để được hướng dẫn phương pháp giải từng bước dựa trên tài liệu bài học của lớp.
-                </p>
-              </div>
-            ) : (
-              activeConv.messages.map((msg, messageIndex) => {
-                const isAssistant = msg.role === 'assistant';
+              conversations.map(conv => {
+                const previewText = collapseWhitespace(conv.preview);
                 return (
-                  <div
-                    key={msg.id}
-                    className={`tutor-msg-wrapper ${isAssistant ? 'assistant' : 'student'}`}
+                  <button
+                    key={conv.id}
+                    type="button"
+                    data-conv-id={conv.id}
+                    aria-current={selectedConvId === conv.id ? 'true' : undefined}
+                    className={`history-conv-item ${selectedConvId === conv.id ? 'active' : ''}`}
+                    onClick={() => handleSelectConv(conv.id)}
                   >
-                    <div className="msg-header">
-                      <strong>{isAssistant ? 'Trợ lý Lumi' : 'Bạn'}</strong>
-                      <span className="text-xs muted">{msg.timestamp}</span>
-                    </div>
-
-                    <div className="msg-bubble">
-                      {isAssistant && msg.stepNumber && (
-                        <div className="step-badge">
-                          Bước {msg.stepNumber} {msg.totalSteps ? ` / ${msg.totalSteps}` : ''}
-                        </div>
-                      )}
-
-                      <div className="msg-content-text">{msg.content}</div>
-
-                      {/* AI04 Incomplete stopped indicator */}
-                      {msg.isIncomplete && (
-                        <div className="incomplete-indicator text-xs muted mt-2">
-                          (Đã dừng phản hồi theo yêu cầu của học sinh)
-                        </div>
-                      )}
-
-                      {/* Pedagogical Hint */}
-                      {msg.pedagogicalHint && (
-                        <div className="pedagogical-hint-box">
-                          <Icon name="book" />
-                          <span>{msg.pedagogicalHint}</span>
-                        </div>
-                      )}
-
-                      {/* AI03: Retry failed message button */}
-                      {msg.isFailed && (
-                        <div className="failed-retry-row mt-2">
-                          <span className="text-xs text-red-600">Gặp lỗi trong quá trình xử lý câu hỏi.</span>
-                          <button
-                            type="button"
-                            className="button small secondary"
-                            onClick={() => { const previous = activeConv.messages.slice(0, messageIndex).reverse().find(m => m.role === 'user'); if (previous) void handleSendMessage(undefined, previous.content, true, previous.id); }}
-                            disabled={isStreaming || isAssessmentLocked}
-                          >
-                            Thử lại câu hỏi
-                          </button>
-                        </div>
-                      )}
-
-                      {/* Citations badges within bubble */}
-                      {msg.citations && msg.citations.length > 0 && (
-                        <div className="msg-citations-row mt-3">
-                          <span className="text-xs muted mr-2">Căn cứ trích dẫn:</span>
-                          {msg.citations.map(c => {
-                            if (!c.isAccessible) {
-                              return (
-                                <span
-                                  key={c.id}
-                                  className="citation-pill-link citation-pill-inaccessible"
-                                  title="Tài liệu trích dẫn không còn khả dụng hoặc đã bị thu hồi"
-                                >
-                                  <Icon name="file" />
-                                  <span>{c.documentTitle} ({c.locator}) [Không khả dụng]</span>
-                                </span>
-                              );
-                            }
-                            return (
-                              <Link
-                                key={c.id}
-                                href={c.readerHref}
-                                className="citation-pill-link"
-                                title={c.excerpt}
-                              >
-                                <Icon name="file" />
-                                <span>{c.documentTitle} ({c.locator})</span>
-                              </Link>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                    <span className="conv-title" title={conv.title}>
+                      {conv.title}
+                    </span>
+                    {previewText && <span className="conv-preview">{previewText}</span>}
+                    <span className="conv-timestamp">{formatDateTimeVi(conv.updatedAt)}</span>
+                  </button>
                 );
               })
             )}
+          </nav>
+          <p className="tutor-privacy-note">Hội thoại riêng tư mặc định</p>
+        </aside>
 
-            {/* Live Streaming Bubble */}
-            {isStreaming && (
-              <div className="tutor-msg-wrapper assistant streaming">
-                <div className="msg-header">
-                  <strong>Trợ lý Lumi</strong>
-                  <span className="badge info text-xs animate-pulse">Đang giải đáp…</span>
-                </div>
-                <div className="msg-bubble">
-                  <div className="msg-content-text">{streamingContent || 'Đang tra cứu tài liệu học tập của lớp…'}</div>
-                </div>
+        {/* Center Column: Transcript & Composer */}
+        <section className="tutor-chat-col card" aria-label="Khu vực trò chuyện với Lumi">
+          {/* Compact Chat Top Bar */}
+          <header className="tutor-chat-header">
+            <div className="tutor-chat-header-left">
+              <button
+                type="button"
+                className="tutor-panel-toggle tutor-desktop-only"
+                aria-expanded={showHistoryDesktop}
+                aria-label={showHistoryDesktop ? 'Ẩn lịch sử hỏi đáp' : 'Hiện lịch sử hỏi đáp'}
+                title={showHistoryDesktop ? 'Ẩn lịch sử hỏi đáp' : 'Hiện lịch sử hỏi đáp'}
+                onClick={() => setShowHistoryDesktop(v => !v)}
+              >
+                <Icon name={showHistoryDesktop ? 'chevronLeft' : 'list'} />
+              </button>
+              {!showHistoryDesktop && (
+                <button
+                  type="button"
+                  className="tutor-panel-toggle tutor-desktop-only tutor-quick-new-btn"
+                  onClick={handleOpenNewCompose}
+                  disabled={isAssessmentLocked || isStreaming}
+                  aria-label="Tạo cuộc trò chuyện mới"
+                  title="Tạo cuộc trò chuyện mới"
+                >
+                  <Icon name="plus" />
+                  <span className="tutor-toggle-label">Mới</span>
+                </button>
+              )}
+              <div className="tutor-chat-title-wrap">
+                <span className="tutor-chat-dot" aria-hidden="true" />
+                <h2 className="tutor-chat-title" title={activeConv?.title ?? 'Cuộc trò chuyện mới'}>
+                  {activeConv?.title ?? 'Cuộc trò chuyện mới'}
+                </h2>
               </div>
+            </div>
+
+            <div className="tutor-chat-header-right">
+              <div className="tutor-mode-segmented" role="group" aria-label="Chế độ giải đáp">
+                <button
+                  type="button"
+                  aria-pressed={mode === 'STEP_BY_STEP'}
+                  className={`tutor-mode-pill ${mode === 'STEP_BY_STEP' ? 'active' : ''}`}
+                  onClick={() => setMode('STEP_BY_STEP')}
+                  disabled={isAssessmentLocked || isStreaming || explicitUnknownId}
+                >
+                  Gợi ý từng bước
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mode === 'QUICK_QA'}
+                  className={`tutor-mode-pill ${mode === 'QUICK_QA' ? 'active' : ''}`}
+                  onClick={() => setMode('QUICK_QA')}
+                  disabled={isAssessmentLocked || isStreaming || explicitUnknownId}
+                >
+                  Hỏi đáp nhanh
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className={`tutor-panel-toggle tutor-desktop-citations-toggle ${
+                  isDesktopSplitPreview || showCitationsDesktop ? 'active' : ''
+                }`}
+                aria-expanded={isDesktopSplitPreview || showCitationsDesktop}
+                aria-label={
+                  isDesktopSplitPreview
+                    ? 'Quay lại danh sách căn cứ'
+                    : showCitationsDesktop
+                    ? 'Ẩn căn cứ tài liệu'
+                    : 'Hiện căn cứ tài liệu'
+                }
+                onClick={() => {
+                  if (previewTarget) {
+                    setPreviewTarget(null);
+                    setShowCitationsDesktop(true);
+                    setRightPanelTab('citations');
+                  } else {
+                    setShowCitationsDesktop(v => !v);
+                  }
+                }}
+              >
+                <Icon name="book" />
+                <span className="tutor-toggle-label">
+                  {isDesktopSplitPreview ? 'Căn cứ' : 'Căn cứ'}
+                </span>
+                {activeGroupedCitations.length > 0 && (
+                  <span className="tutor-count-pill">{activeGroupedCitations.length}</span>
+                )}
+              </button>
+            </div>
+          </header>
+
+          {/* Status & Lock Banners */}
+          {(isAssessmentLocked || (!hasSources && !isAssessmentLocked) || actionError) && (
+            <div className="tutor-chat-banners">
+              {/* AI05: Official Assessment Lock State (Rule D6) */}
+              {isAssessmentLocked && (
+                <div className="tutor-lock-banner card" role="alert">
+                  <div className="lock-banner-header">
+                    <Icon name="lock" />
+                    <strong>Khóa tương tác AI trong giờ kiểm tra chính thức</strong>
+                  </div>
+                  <p>
+                    Bạn đang có lượt kiểm tra chính thức chưa kết thúc ({tutorData.assessmentTitle ?? 'Đang diễn ra'}). Hỏi Lumi tích hợp tạm tắt cho đến khi hệ thống xác nhận lượt làm đã kết thúc.
+                  </p>
+                  {tutorData.assessmentHref && (
+                    <Link href={tutorData.assessmentHref} className="button small primary tutor-lock-action">
+                      Đến bài kiểm tra
+                    </Link>
+                  )}
+                </div>
+              )}
+
+              {/* AI01: No Sources Grounding Banner */}
+              {!hasSources && !isAssessmentLocked && (
+                <div className="notice-box info">
+                  <Icon name="info" />
+                  <span>
+                    Lớp học chưa có tài liệu chia sẻ. Trợ lý Lumi sẽ giải đáp dựa trên kiến thức phổ thông chung.
+                  </span>
+                </div>
+              )}
+
+              {actionError && (
+                <p className="notice error tutor-action-error" role="alert">
+                  {actionError}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Messages Transcript */}
+          <div className="tutor-chat-stream-wrap">
+            <div
+              className="tutor-messages-stream"
+              ref={streamContainerRef}
+              onScroll={e => {
+                const el = e.currentTarget;
+                setShowScrollToBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 240);
+              }}
+            >
+              <div className="tutor-messages-inner">
+              {explicitUnknownId ? (
+                <div className="tutor-unknown-splash card" role="alert">
+                  <div className="tutor-state-icon">
+                    <Icon name="lock" />
+                  </div>
+                  <h3 className="tutor-unknown-title">
+                    Cuộc trò chuyện không tồn tại hoặc không có quyền truy cập
+                  </h3>
+                  <p className="tutor-unknown-desc">
+                    Mã cuộc trò chuyện ({selectedConvId}) không thuộc quyền sở hữu của bạn hoặc đã bị xóa. Vui lòng chọn một cuộc trò chuyện từ danh sách hoặc bắt đầu cuộc trò chuyện mới.
+                  </p>
+                  <button
+                    type="button"
+                    className="button secondary small"
+                    onClick={() => {
+                      setSelectedConvId(null);
+                      if (typeof window !== 'undefined') {
+                        const url = new URL(window.location.href);
+                        url.searchParams.delete('conversationId');
+                        window.history.replaceState(null, '', url.toString());
+                      }
+                    }}
+                  >
+                    Bỏ chọn mã trò chuyện này
+                  </button>
+                </div>
+              ) : isLoadingSelectedConv ? (
+                <div className="tutor-thread-loading" role="status" aria-live="polite">
+                  <span className="loader" />
+                  <span>Đang tải lịch sử hội thoại…</span>
+                </div>
+              ) : showEmptySplash ? (
+                <div className="tutor-empty-splash">
+                  <div className="tutor-sparkle-icon">
+                    <Icon name="sparkles" />
+                  </div>
+                  <h3>Chào bạn, mình là Lumi!</h3>
+                  <p>
+                    Hãy nhập câu hỏi bên dưới để được hướng dẫn phương pháp giải từng bước dựa trên tài liệu bài học của lớp.
+                  </p>
+                  <div className="tutor-starter-prompts" role="group" aria-label="Gợi ý bắt đầu nhanh">
+                    {STARTER_PROMPTS.map(prompt => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        className="tutor-starter-chip"
+                        disabled={isAssessmentLocked || isStreaming}
+                        onClick={() => {
+                          handleInputChange(prompt);
+                          textareaRef.current?.focus();
+                        }}
+                      >
+                        <Icon name="sparkles" />
+                        <span>{prompt}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {(activeConv?.messages ?? []).map((msg, messageIndex) => {
+                    const isAssistant = msg.role === 'assistant';
+                    const msgGroups = isAssistant ? groupMessageCitations(msg.citations) : [];
+                    return (
+                      <div
+                        key={msg.id}
+                        className={`tutor-msg-wrapper ${isAssistant ? 'assistant' : 'student'}`}
+                      >
+                        <div className="msg-header">
+                          {isAssistant && <span className="msg-avatar-badge" aria-hidden="true"><Icon name="sparkles" /></span>}
+                          <strong>{isAssistant ? 'Trợ lý Lumi' : 'Bạn'}</strong>
+                          {isAssistant && msg.stepNumber && (
+                            <span className="step-badge">
+                              Bước {msg.stepNumber}
+                              {msg.totalSteps ? ` / ${msg.totalSteps}` : ''}
+                            </span>
+                          )}
+                          <span className="msg-header-time">{formatDateTimeVi(msg.timestamp)}</span>
+                          {isAssistant && !msg.isStreaming && msg.content.trim() && (
+                            <button
+                              type="button"
+                              className={`msg-copy-btn ${copiedMsgId === msg.id ? 'copied' : ''}`}
+                              onClick={() => void handleCopyMessage(msg.id, msg.content)}
+                              aria-label="Sao chép nội dung trả lời"
+                              title="Sao chép câu trả lời"
+                            >
+                              <Icon name={copiedMsgId === msg.id ? 'check' : 'clipboard'} />
+                              <span>{copiedMsgId === msg.id ? 'Đã chép' : 'Chép'}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="msg-bubble">
+                          {isAssistant ? (
+                            <TutorMessageContent content={msg.content} />
+                          ) : (
+                            <div className="msg-content-text">{msg.content}</div>
+                          )}
+
+                          {/* AI04 Incomplete stopped indicator */}
+                          {msg.isIncomplete && (
+                            <div className="incomplete-indicator">
+                              (Đã dừng phản hồi theo yêu cầu của học sinh)
+                            </div>
+                          )}
+
+                          {/* Pedagogical Hint */}
+                          {msg.pedagogicalHint && (
+                            <div className="pedagogical-hint-box">
+                              <Icon name="book" />
+                              <span>{msg.pedagogicalHint}</span>
+                            </div>
+                          )}
+
+                          {/* AI03: Retry failed message button */}
+                          {msg.isFailed && (
+                            <div className="failed-retry-row">
+                              <span className="failed-retry-note">Gặp lỗi trong quá trình xử lý câu hỏi.</span>
+                              <button
+                                type="button"
+                                className="button small secondary"
+                                onClick={() => {
+                                  const previous = activeConv?.messages
+                                    .slice(0, messageIndex)
+                                    .reverse()
+                                    .find(m => m.role === 'user');
+                                  if (previous) {
+                                    void handleSendMessage(undefined, previous.content, true, previous.id);
+                                  }
+                                }}
+                                disabled={isStreaming || isAssessmentLocked}
+                              >
+                                Thử lại câu hỏi
+                              </button>
+                            </div>
+                          )}
+
+                          {/* Grouped Citations pills within bubble (open side-by-side reader) */}
+                          {msgGroups.length > 0 && (
+                            <div className="msg-citations-row">
+                              <span className="citations-row-label">Căn cứ:</span>
+                              {msgGroups.map(group => {
+                                const c = group.primary;
+                                if (!c.isAccessible) {
+                                  return (
+                                    <span
+                                      key={group.key}
+                                      className="citation-pill-link citation-pill-inaccessible"
+                                      title="Tài liệu trích dẫn không còn khả dụng hoặc đã bị thu hồi"
+                                    >
+                                      <Icon name="file" />
+                                      <span>
+                                        {c.documentTitle} {c.locator ? `(${c.locator})` : ''} [Không khả dụng]
+                                      </span>
+                                    </span>
+                                  );
+                                }
+                                if (isPreviewableCitation(c)) {
+                                  const isActiveInPreview =
+                                    previewTarget?.documentId === c.documentId &&
+                                    (previewTarget.pageNumber ?? undefined) === (c.pageNumber ?? undefined);
+                                  return (
+                                    <button
+                                      key={group.key}
+                                      type="button"
+                                      className={`citation-pill-link ${isActiveInPreview ? 'is-active' : ''}`}
+                                      aria-pressed={isActiveInPreview}
+                                      title={
+                                        group.quotes[0]
+                                          ? `Xem bên phải: “${group.quotes[0]}”`
+                                          : `Xem ${c.documentTitle} bên cạnh`
+                                      }
+                                      onClick={() => openCitationPreview(group, msgGroups)}
+                                    >
+                                      <Icon name="file" />
+                                      <span>
+                                        {c.documentTitle} {c.locator ? `(${c.locator})` : ''}
+                                      </span>
+                                      {group.count > 1 && (
+                                        <span className="citation-pill-count" aria-label={`${group.count} trích dẫn`}>
+                                          ×{group.count}
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                }
+                                return (
+                                  <Link
+                                    key={group.key}
+                                    href={c.readerHref}
+                                    className="citation-pill-link"
+                                    title={c.excerpt}
+                                  >
+                                    <Icon name="file" />
+                                    <span>
+                                      {c.documentTitle} {c.locator ? `(${c.locator})` : ''}
+                                    </span>
+                                    {group.count > 1 && (
+                                      <span className="citation-pill-count">×{group.count}</span>
+                                    )}
+                                  </Link>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Optimistic Student Bubble while streaming */}
+                  {showPendingUserBubble && pendingUserMessage && (
+                    <div className="tutor-msg-wrapper student">
+                      <div className="msg-header">
+                        <strong>Bạn</strong>
+                        <span className="msg-header-time">Đang gửi…</span>
+                      </div>
+                      <div className="msg-bubble">
+                        <div className="msg-content-text">{pendingUserMessage.content}</div>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* Live Streaming Bubble */}
+              {isStreaming && (
+                <div className="tutor-msg-wrapper assistant streaming" role="status" aria-live="polite">
+                  <div className="msg-header">
+                    <span className="msg-avatar-badge" aria-hidden="true">
+                      <Icon name="sparkles" />
+                    </span>
+                    <strong>Trợ lý Lumi</strong>
+                    <span className="badge info animate-pulse">Đang giải đáp…</span>
+                  </div>
+                  <div className="msg-bubble">
+                    {streamingContent ? (
+                      <TutorMessageContent content={streamingContent} />
+                    ) : (
+                      <div className="tutor-streaming-placeholder">
+                        <span className="tutor-typing-dots" aria-hidden="true">
+                          <span />
+                          <span />
+                          <span />
+                        </span>
+                        <span>Đang tra cứu tài liệu và soạn hướng dẫn…</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+              </div>
+            </div>
+
+            {showScrollToBottom && (
+              <button
+                type="button"
+                className="tutor-scroll-bottom-btn"
+                aria-label="Cuộn xuống tin nhắn mới nhất"
+                onClick={() => {
+                  streamContainerRef.current?.scrollTo({
+                    top: streamContainerRef.current.scrollHeight,
+                    behavior: 'smooth',
+                  });
+                }}
+              >
+                <Icon name="chevronDown" />
+                <span>Xuống cuối</span>
+              </button>
             )}
           </div>
 
-          {/* Chat Composer */}
+          {/* Unified Compact Composer */}
           <footer className="tutor-composer-area">
-            {/* Mode selector */}
-            <div className="composer-mode-bar">
-              <span className="text-xs muted mr-2">Chế độ giải đáp:</span>
-              <button
-                type="button"
-                className={`tag cursor-pointer ${mode === 'STEP_BY_STEP' ? 'primary' : 'default'}`}
-                onClick={() => setMode('STEP_BY_STEP')}
-                disabled={isAssessmentLocked || isStreaming || explicitUnknownId}
-              >
-                Gợi ý từng bước
-              </button>
-              <button
-                type="button"
-                className={`tag cursor-pointer ${mode === 'QUICK_QA' ? 'primary' : 'default'}`}
-                onClick={() => setMode('QUICK_QA')}
-                disabled={isAssessmentLocked || isStreaming || explicitUnknownId}
-              >
-                Hỏi đáp nhanh
-              </button>
-
-              {/* AI04: Stop Streaming Button */}
-              {isStreaming && (
-                <button
-                  id="ux-stop-streaming-btn"
-                  type="button"
-                  className="button small danger ml-auto"
-                  onClick={handleStopStreaming}
-                >
-                  <Icon name="stop" />
-                  <span>Dừng tạo câu trả lời</span>
-                </button>
+            <div className="tutor-composer-inner">
+              {activeStepSession && activeConv && !explicitUnknownId && !isAssessmentLocked && (
+                <div className="composer-step-bar" role="group" aria-label="Thao tác hướng dẫn từng bước">
+                  <span className="composer-step-status">
+                    Bước {lastAssistantMsg?.stepNumber ?? 1}
+                    {lastAssistantMsg?.totalSteps ? `/${lastAssistantMsg.totalSteps}` : ''} · Trả lời bên dưới
+                  </span>
+                  <div className="composer-step-actions">
+                    <button
+                      type="button"
+                      className="composer-step-chip"
+                      onClick={() => void handleSendMessage(undefined, '', false, undefined, 'HINT')}
+                      disabled={isStreaming}
+                    >
+                      Gợi ý thêm
+                    </button>
+                    <button
+                      type="button"
+                      className="composer-step-chip"
+                      onClick={() => void handleSendMessage(undefined, '', false, undefined, 'REVEAL')}
+                      disabled={isStreaming}
+                    >
+                      Xem lời giải
+                    </button>
+                    {mode === 'STEP_BY_STEP' && (
+                      <button
+                        type="button"
+                        className="composer-step-chip"
+                        onClick={() => void handleSendMessage(undefined, inputContent, false, undefined, 'ASK')}
+                        disabled={isStreaming || !inputContent.trim()}
+                        title="Bắt đầu câu hỏi mới thay vì kiểm tra bước hiện tại"
+                      >
+                        Hỏi câu mới
+                      </button>
+                    )}
+                  </div>
+                </div>
               )}
-            </div>
 
-            <form onSubmit={handleSendMessage} className="composer-form">
-              <label htmlFor="tutorMessageTextarea" className="sr-only">Nội dung câu hỏi học tập</label>
-              <textarea
-                id="tutorMessageTextarea"
-                className="input composer-textarea"
-                placeholder={
-                  explicitUnknownId
-                    ? 'Cuộc trò chuyện không tồn tại hoặc bạn không có quyền truy cập.'
-                    : isAssessmentLocked
-                    ? 'Chức năng trợ lý tạm khóa trong thời gian diễn ra bài kiểm tra.'
-                    : 'Đặt câu hỏi về bài học, công thức hoặc bài tập…'
-                }
-                rows={3}
-                value={inputContent}
-                onChange={e => handleInputChange(e.target.value)}
-                disabled={isAssessmentLocked || isStreaming || explicitUnknownId}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSendMessage();
-                  }
-                }}
-              />
-              <div className="composer-action-bar">
-                <span className="text-xs muted">Nhấn Enter để gửi, Shift+Enter để xuống dòng</span>
-                <button
-                  id="ux-send-message-btn"
-                  type="submit"
-                  className="button primary"
-                  disabled={isAssessmentLocked || isStreaming || !inputContent.trim() || explicitUnknownId}
-                >
-                  <Icon name="send" />
-                  <span>Gửi câu hỏi</span>
-                </button>
-              </div>
-            </form>
+              <form onSubmit={handleSendMessage} className="composer-form">
+                <div className="composer-box">
+                  <label htmlFor="tutorMessageTextarea" className="sr-only">
+                    Nội dung câu hỏi học tập
+                  </label>
+                  <textarea
+                    ref={textareaRef}
+                    id="tutorMessageTextarea"
+                    className="composer-textarea"
+                    placeholder={
+                      explicitUnknownId
+                        ? 'Cuộc trò chuyện không tồn tại hoặc bạn không có quyền truy cập.'
+                        : isAssessmentLocked
+                        ? 'Chức năng trợ lý tạm khóa trong thời gian diễn ra bài kiểm tra.'
+                        : activeStepSession && mode === 'STEP_BY_STEP'
+                        ? 'Nhập câu trả lời cho bước hiện tại để Lumi kiểm tra…'
+                        : 'Đặt câu hỏi về bài học, công thức hoặc bài tập…'
+                    }
+                    rows={1}
+                    value={inputContent}
+                    onChange={e => handleInputChange(e.target.value)}
+                    disabled={isAssessmentLocked || isStreaming || explicitUnknownId}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleSendMessage();
+                      }
+                    }}
+                  />
+                  <div className="composer-box-footer">
+                    <span className="composer-hint-text">Enter để gửi · Shift+Enter xuống dòng</span>
+                    <div className="composer-action-buttons">
+                      {isStreaming ? (
+                        <button
+                          id="ux-stop-streaming-btn"
+                          type="button"
+                          className="button small danger tutor-stop-stream"
+                          onClick={handleStopStreaming}
+                          disabled={isStopping}
+                        >
+                          <Icon name="stop" />
+                          <span>{isStopping ? 'Đang dừng…' : 'Dừng'}</span>
+                        </button>
+                      ) : (
+                        <button
+                          id="ux-send-message-btn"
+                          type="submit"
+                          className="button small primary tutor-action-primary tutor-send-btn"
+                          disabled={isAssessmentLocked || !inputContent.trim() || explicitUnknownId}
+                        >
+                          <Icon name="send" />
+                          <span>{activeStepSession && mode === 'STEP_BY_STEP' ? 'Kiểm tra' : 'Gửi'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </form>
+            </div>
           </footer>
         </section>
 
-        {/* Right Column: Citations & Quick Notes */}
-        <aside className="tutor-citations-col card">
-          <div className="citations-section-header">
-            <Icon name="book" />
-            <h3>Căn cứ tài liệu</h3>
-          </div>
+        {/* Right Column: Split Document Preview OR Citations / Docs / Notes */}
+        {isDesktopSplitPreview && previewTarget ? (
+          <aside className="tutor-preview-col card">
+            <TutorDocumentPreviewPane
+              target={previewTarget}
+              previewCache={previewCacheRef.current}
+              pdfUrlCache={pdfUrlCacheRef.current}
+              isWide={isPreviewWide}
+              onToggleWide={() => setIsPreviewWide(v => !v)}
+              onSelectSibling={group =>
+                openCitationPreview(group, previewTarget.siblings ?? activeGroupedCitations)
+              }
+              onAskAboutPage={handleAskFromPreview}
+              onBackToList={() => {
+                setPreviewTarget(null);
+                setShowCitationsDesktop(true);
+              }}
+              onClose={() => setPreviewTarget(null)}
+            />
+          </aside>
+        ) : (
+          <aside className="tutor-citations-col card">
+            <div className="citations-section-header">
+              <div className="citations-header-title">
+                <Icon name="book" />
+                <h3>Tài liệu & Căn cứ</h3>
+              </div>
+              {activeClassId && (
+                <Link className="tutor-documents-inline-link" href={`/student/classes/${activeClassId}/documents`}>
+                  <Icon name="folder" />
+                  <span>Mở thư viện</span>
+                </Link>
+              )}
+            </div>
 
-          <Link className="button tutor-documents-link" href={`/student/classes/${activeClassId}/documents`}><Icon name="folder"/>Xem tài liệu lớp</Link>
-          <div className="citations-list">
-            {activeCitations.length === 0 ? (
-              <p className="muted text-xs p-3">Chưa có trích dẫn tài liệu cụ thể trong đoạn hội thoại này.</p>
-            ) : (
-              activeCitations.map(cite => (
-                <div key={cite.id} className="citation-card card p-3 mb-2">
-                  <div className="citation-card-top">
-                    <span className={`badge ${cite.isAccessible ? 'primary' : 'secondary'} text-xs`}>
-                      {cite.isAccessible ? 'Trích dẫn' : 'Trích dẫn cũ'}
-                    </span>
-                    <span className="text-xs font-semibold">{cite.locator}</span>
-                  </div>
-                  <strong className="citation-doc-name text-xs block mt-1">{cite.documentTitle}</strong>
-                  {cite.isAccessible ? (
-                    <>
-                      <blockquote className="citation-quote text-xs muted mt-1">
-                        “{cite.excerpt}”
-                      </blockquote>
-                      <Link href={cite.readerHref} className="link-button text-xs mt-2 block">
-                        Mở tài liệu đúng vị trí →
-                      </Link>
-                    </>
-                  ) : (
-                    <p className="text-xs muted italic mt-1">
-                      Tài liệu gốc đã bị thu hồi hoặc bạn không còn quyền truy cập.
+            <div className="tutor-right-tabs" role="tablist" aria-label="Bảng thông tin bên phải">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightPanelTab === 'citations'}
+                className={`tutor-right-tab ${rightPanelTab === 'citations' ? 'active' : ''}`}
+                onClick={() => setRightPanelTab('citations')}
+              >
+                Căn cứ ({activeGroupedCitations.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightPanelTab === 'documents'}
+                className={`tutor-right-tab ${rightPanelTab === 'documents' ? 'active' : ''}`}
+                onClick={() => setRightPanelTab('documents')}
+              >
+                Tài liệu ({classDocuments.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightPanelTab === 'notes'}
+                className={`tutor-right-tab ${rightPanelTab === 'notes' ? 'active' : ''}`}
+                onClick={() => setRightPanelTab('notes')}
+              >
+                Ghi chú ({tutorData.quickNotes.length})
+              </button>
+            </div>
+
+            <div className="tutor-right-tab-body">
+              {rightPanelTab === 'citations' && (
+                <div className="citations-list">
+                  {isLoadingSelectedConv ? (
+                    <p className="citations-empty-note">Đang tải căn cứ tài liệu…</p>
+                  ) : activeGroupedCitations.length === 0 ? (
+                    <p className="citations-empty-note">
+                      Chưa có trích dẫn tài liệu cụ thể trong đoạn hội thoại này. Bạn có thể chuyển sang tab Tài liệu để mở tài liệu đọc song song.
                     </p>
+                  ) : (
+                    activeGroupedCitations.map(group => {
+                      const cite = group.primary;
+                      const previewable = isPreviewableCitation(cite);
+                      const tabHref = buildCitationReaderHref(cite.readerHref, {
+                        pageNumber: cite.pageNumber,
+                        quote: group.quotes[0] ?? cite.excerpt,
+                        version: cite.version,
+                      });
+                      return (
+                        <div key={group.key} className="citation-card card">
+                          <div className="citation-card-top">
+                            <span className={`badge ${cite.isAccessible ? 'primary' : 'secondary'}`}>
+                              {cite.isAccessible
+                                ? group.count > 1
+                                  ? `Trích dẫn ×${group.count}`
+                                  : 'Trích dẫn'
+                                : 'Trích dẫn cũ'}
+                            </span>
+                            <span className="citation-locator-label">{cite.locator}</span>
+                          </div>
+                          <strong className="citation-doc-name">{cite.documentTitle}</strong>
+                          {cite.isAccessible ? (
+                            <>
+                              {group.quotes[0] && (
+                                <blockquote className="citation-quote">“{group.quotes[0]}”</blockquote>
+                              )}
+                              <div className="citation-card-actions">
+                                {previewable ? (
+                                  <button
+                                    type="button"
+                                    className="link-button tutor-open-preview-btn"
+                                    onClick={() => openCitationPreview(group, activeGroupedCitations)}
+                                  >
+                                    <Icon name="book" />
+                                    <span>Xem bên cạnh</span>
+                                  </button>
+                                ) : (
+                                  <Link href={cite.readerHref} className="link-button">
+                                    Mở danh sách tài liệu →
+                                  </Link>
+                                )}
+                                {previewable && tabHref !== '#' && (
+                                  <a
+                                    href={tabHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="tutor-card-external-link"
+                                    aria-label={`Mở ${cite.documentTitle} ở tab mới`}
+                                    title="Mở toàn trang ở tab mới"
+                                  >
+                                    <Icon name="external" />
+                                  </a>
+                                )}
+                              </div>
+                            </>
+                          ) : (
+                            <p className="citation-revoked-note">
+                              Tài liệu gốc đã bị thu hồi hoặc bạn không còn quyền truy cập.
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })
                   )}
                 </div>
-              ))
-            )}
-          </div>
+              )}
 
-          <div className="quick-notes-section-header mt-4 pt-3 border-t">
-            <Icon name="edit" />
-            <h3>Ghi chú bài học</h3>
-          </div>
-
-          <div className="quick-notes-list">
-            {tutorData.quickNotes.length === 0 ? (
-              <p className="muted text-xs p-3">Chưa có ghi chú nào trong lớp này.</p>
-            ) : (
-              tutorData.quickNotes.map(n => (
-                <div key={n.id} className="quick-note-item card p-2 mb-2">
-                  <span className="badge info text-xs">{n.locator}</span>
-                  <p className="text-xs mt-1 line-clamp-2">{n.noteText}</p>
+              {rightPanelTab === 'documents' && (
+                <div className="tutor-class-docs-list">
+                  {classDocuments.length === 0 ? (
+                    <p className="citations-empty-note">Lớp học chưa có tài liệu nào được chia sẻ.</p>
+                  ) : (
+                    classDocuments.map(doc => (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        className="tutor-class-doc-card card"
+                        onClick={() => openDocumentPreview(doc)}
+                      >
+                        <div className="tutor-class-doc-top">
+                          <span className="badge primary">{doc.format}</span>
+                          {doc.locatorCountLabel && (
+                            <span className="citation-locator-label">{doc.locatorCountLabel}</span>
+                          )}
+                        </div>
+                        <strong className="citation-doc-name">{doc.title}</strong>
+                        <span className="tutor-class-doc-cta">Mở đọc song song →</span>
+                      </button>
+                    ))
+                  )}
                 </div>
-              ))
-            )}
-          </div>
-        </aside>
+              )}
+
+              {rightPanelTab === 'notes' && (
+                <div className="quick-notes-list">
+                  {tutorData.quickNotes.length === 0 ? (
+                    <p className="quick-notes-empty-note">Chưa có ghi chú nào trong lớp này.</p>
+                  ) : (
+                    tutorData.quickNotes.map(n => (
+                      <div key={n.id} className="quick-note-item card">
+                        <div className="quick-note-meta">
+                          <span className="badge info">{n.locator}</span>
+                          <span className="quick-note-doc">{n.documentTitle}</span>
+                        </div>
+                        <p className="quick-note-text line-clamp-3">{n.noteText}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
       </div>
 
+      {/* Compact-Viewport Document Preview Dialog */}
+      {previewTarget && isCompactViewport && (
+        <Dialog
+          open
+          title={previewTarget.documentTitle}
+          className="tutor-preview-dialog"
+          onClose={() => setPreviewTarget(null)}
+        >
+          <TutorDocumentPreviewPane
+            target={previewTarget}
+            previewCache={previewCacheRef.current}
+            pdfUrlCache={pdfUrlCacheRef.current}
+            isWide={false}
+            isCompact
+            onToggleWide={() => {}}
+            onSelectSibling={group =>
+              openCitationPreview(group, previewTarget.siblings ?? activeGroupedCitations)
+            }
+            onAskAboutPage={handleAskFromPreview}
+            onClose={() => setPreviewTarget(null)}
+          />
+        </Dialog>
+      )}
+
       {/* Mobile Drawer: Conversation History */}
-      <Dialog
-        open={isDrawerHistoryOpen}
-        title="Lịch sử hỏi đáp"
-        onClose={() => setIsDrawerHistoryOpen(false)}
-      >
-        <div className="mobile-history-list"><button type="button" className="button primary" disabled={isAssessmentLocked || isStreaming} onClick={() => {handleOpenNewCompose(); setIsDrawerHistoryOpen(false);}}><Icon name="plus"/>Cuộc trò chuyện mới</button>
-          {conversations.map(conv => (
-            <button
-              key={conv.id}
-              type="button"
-              className={`history-conv-item ${selectedConvId === conv.id ? 'active' : ''}`}
-              onClick={() => {
-                handleSelectConv(conv.id);
-                setIsDrawerHistoryOpen(false);
-              }}
-            >
-              <strong>{conv.title}</strong>
-              <p className="text-xs muted">{conv.preview}</p>
-            </button>
-          ))}
+      <Dialog open={isDrawerHistoryOpen} title="Lịch sử hỏi đáp" onClose={() => setIsDrawerHistoryOpen(false)}>
+        <div className="mobile-history-list">
+          <button
+            type="button"
+            className="button primary tutor-new-dialog-btn"
+            disabled={isAssessmentLocked || isStreaming}
+            onClick={() => {
+              handleOpenNewCompose();
+              setIsDrawerHistoryOpen(false);
+            }}
+          >
+            <Icon name="plus" />
+            Cuộc trò chuyện mới
+          </button>
+          {conversations.map(conv => {
+            const previewText = collapseWhitespace(conv.preview);
+            return (
+              <button
+                key={conv.id}
+                type="button"
+                aria-current={selectedConvId === conv.id ? 'true' : undefined}
+                className={`history-conv-item ${selectedConvId === conv.id ? 'active' : ''}`}
+                onClick={() => {
+                  handleSelectConv(conv.id);
+                  setIsDrawerHistoryOpen(false);
+                }}
+              >
+                <span className="conv-title" title={conv.title}>
+                  {conv.title}
+                </span>
+                {previewText && <span className="conv-preview">{previewText}</span>}
+                <span className="conv-timestamp">{formatDateTimeVi(conv.updatedAt)}</span>
+              </button>
+            );
+          })}
+          <p className="tutor-privacy-note">Hội thoại riêng tư mặc định</p>
         </div>
       </Dialog>
 
       {/* Mobile Drawer: Citations & Notes */}
-      <Dialog
-        open={isDrawerCitationsOpen}
-        title="Căn cứ & Ghi chú"
-        onClose={() => setIsDrawerCitationsOpen(false)}
-      >
-        <div className="mobile-citations-list"><Link className="button tutor-documents-link" href={`/student/classes/${activeClassId}/documents`}><Icon name="folder"/>Xem tài liệu lớp</Link>{activeCitations.length === 0 && <p className="muted">Chưa có trích dẫn trong câu trả lời này.</p>}
-          {activeCitations.map(cite => (
-            <div key={cite.id} className="citation-card card p-3 mb-2">
-              <strong>{cite.documentTitle} ({cite.locator})</strong>
-              {cite.isAccessible ? (
-                <>
-                  <p className="text-xs muted mt-1">“{cite.excerpt}”</p>
-                  <Link href={cite.readerHref} className="link-button text-xs mt-1 block">
-                    Mở tài liệu đúng vị trí
-                  </Link>
-                </>
-              ) : (
-                <p className="text-xs muted italic mt-1">Tài liệu không còn khả dụng.</p>
-              )}
-            </div>
-          ))}
-        <section className="mobile-quick-notes"><h3>Ghi chú bài học</h3>{tutorData.quickNotes.length === 0 ? <p className="muted">Chưa có ghi chú trong lớp này.</p> : tutorData.quickNotes.map(note => <article className="quick-note-item card" key={note.id}><span className="note-locator-badge">{note.locator}</span><p>{note.noteText}</p></article>)}</section></div>
+      <Dialog open={isDrawerCitationsOpen} title="Căn cứ & Tài liệu" onClose={() => setIsDrawerCitationsOpen(false)}>
+        <div className="mobile-citations-list">
+          {activeClassId && (
+            <Link className="button tutor-documents-link" href={`/student/classes/${activeClassId}/documents`}>
+              <Icon name="folder" />
+              Xem tài liệu lớp
+            </Link>
+          )}
+          {activeGroupedCitations.length === 0 && (
+            <p className="citations-empty-note">Chưa có trích dẫn trong câu trả lời này.</p>
+          )}
+          {activeGroupedCitations.map(group => {
+            const cite = group.primary;
+            const previewable = isPreviewableCitation(cite);
+            const tabHref = buildCitationReaderHref(cite.readerHref, {
+              pageNumber: cite.pageNumber,
+              quote: group.quotes[0] ?? cite.excerpt,
+              version: cite.version,
+            });
+            return (
+              <div key={group.key} className="citation-card card">
+                <strong className="citation-doc-name">
+                  {cite.documentTitle} {cite.locator ? `(${cite.locator})` : ''}
+                </strong>
+                {cite.isAccessible ? (
+                  <>
+                    {group.quotes[0] && (
+                      <blockquote className="citation-quote">“{group.quotes[0]}”</blockquote>
+                    )}
+                    <div className="citation-card-actions">
+                      {previewable ? (
+                        <button
+                          type="button"
+                          className="link-button tutor-open-preview-btn"
+                          onClick={() => openCitationPreview(group, activeGroupedCitations)}
+                        >
+                          <Icon name="book" />
+                          <span>Xem tài liệu</span>
+                        </button>
+                      ) : (
+                        <Link href={cite.readerHref} className="link-button">
+                          Mở tài liệu đúng vị trí
+                        </Link>
+                      )}
+                      {previewable && tabHref !== '#' && (
+                        <a
+                          href={tabHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="tutor-card-external-link"
+                          aria-label={`Mở ${cite.documentTitle} ở tab mới`}
+                        >
+                          <Icon name="external" />
+                        </a>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <p className="citation-revoked-note">Tài liệu không còn khả dụng.</p>
+                )}
+              </div>
+            );
+          })}
+          {classDocuments.length > 0 && (
+            <section className="mobile-quick-notes">
+              <h3>Tài liệu trong lớp</h3>
+              {classDocuments.map(doc => (
+                <button
+                  key={doc.id}
+                  type="button"
+                  className="tutor-class-doc-card card"
+                  onClick={() => openDocumentPreview(doc)}
+                >
+                  <strong className="citation-doc-name">{doc.title}</strong>
+                  <span className="tutor-class-doc-cta">Mở xem tài liệu →</span>
+                </button>
+              ))}
+            </section>
+          )}
+          <section className="mobile-quick-notes">
+            <h3>Ghi chú bài học</h3>
+            {tutorData.quickNotes.length === 0 ? (
+              <p className="quick-notes-empty-note">Chưa có ghi chú nào trong lớp này.</p>
+            ) : (
+              tutorData.quickNotes.map(note => (
+                <article className="quick-note-item card" key={note.id}>
+                  <span className="note-locator-badge">{note.locator}</span>
+                  <p className="quick-note-text">{note.noteText}</p>
+                </article>
+              ))
+            )}
+          </section>
+        </div>
       </Dialog>
     </div>
   );

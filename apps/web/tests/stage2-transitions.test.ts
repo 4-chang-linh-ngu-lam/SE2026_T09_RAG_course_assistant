@@ -19,54 +19,14 @@ const CLASS_199_ID = '00000000-0000-4000-8000-000000000199'; // TOAN9-9A1 (archi
 const DOC_1_ID = 'doc-1-ham-so-bac-hai';
 const DOC_2_ID = 'doc-2-do-thi-parabol';
 
-test('1. live adapter rejects all uncontracted document and tutor mutations honestly with 503 UNAVAILABLE', { timeout: 10000 }, async () => {
+test('1. live adapter requires file bytes for Document uploads', { timeout: 10000 }, async () => {
   await assert.rejects(
     () => liveAdapter.document.uploadDocument({ name: 'test.pdf', size: 1000, type: 'application/pdf', title: 'Test' }),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
+    (err: unknown) => err instanceof ApiError && err.status === 422 && err.code === 'VALIDATION_ERROR'
   );
   await assert.rejects(
     () => liveAdapter.document.uploadVersion('doc-1', { name: 'test_v2.pdf', size: 1000, type: 'application/pdf' }),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
-  );
-  await assert.rejects(
-    () => liveAdapter.document.retryProcessing('doc-1'),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
-  );
-  await assert.rejects(
-    () => liveAdapter.document.shareDocument('doc-1', ['class-1']),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
-  );
-  await assert.rejects(
-    () => liveAdapter.document.revokeShare('doc-1', 'class-1'),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
-  );
-  await assert.rejects(
-    () => liveAdapter.document.deleteDocument('doc-1'),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
-  );
-  await assert.rejects(
-    () => liveAdapter.document.saveNote({ documentId: 'doc-1', classId: 'class-1', locator: 'Trang 1', noteText: 'Note' }),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
-  );
-  await assert.rejects(
-    () => liveAdapter.document.deleteNote('note-1'),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
-  );
-  await assert.rejects(
-    () => liveAdapter.document.toggleBookmark('doc-1', 'class-1'),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
-  );
-  await assert.rejects(
-    () => liveAdapter.tutor.updateConfig('class-1', 'Instructions'),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
-  );
-  await assert.rejects(
-    () => liveAdapter.tutor.createConversation('class-1'),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
-  );
-  await assert.rejects(
-    () => liveAdapter.tutor.sendMessage({ conversationId: 'c1', classId: 'class-1', content: 'Help', mode: 'STEP_BY_STEP' }),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
+    (err: unknown) => err instanceof ApiError && err.status === 422 && err.code === 'VALIDATION_ERROR'
   );
 });
 
