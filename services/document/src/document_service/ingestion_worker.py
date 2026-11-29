@@ -41,6 +41,7 @@ from document_service.upload_policy import (
 from document_service.upload_security import MalwareDetected, MalwareScanner, UploadSecurityError
 
 _LOGGER = logging.getLogger(__name__)
+_IDEMPOTENCY_REVIEW_REQUIRED = "AI_IDEMPOTENCY_CONFLICT_REVIEW"
 
 
 @dataclass(frozen=True)
@@ -120,6 +121,10 @@ class SqlAlchemyIngestionStore:
                                 IngestionJob.lease_until.is_(None),
                                 IngestionJob.lease_until <= now,
                             ),
+                        ),
+                        or_(
+                            IngestionJob.error_code.is_(None),
+                            IngestionJob.error_code != _IDEMPOTENCY_REVIEW_REQUIRED,
                         ),
                     ),
                 )
@@ -395,16 +400,21 @@ class IngestionWorker:
             )
             self._validate_result(item, result)
         except AIIdempotencyConflict:
-            _LOGGER.warning(
-                "Document ingestion failed job_id=%s error_code=AI_IDEMPOTENCY_CONFLICT",
+            # A 409 cannot prove whether the remote execution already exists; freeze this
+            # execution for reconciliation and never create a replacement idempotency key.
+            _LOGGER.error(
+                "Document ingestion requires operator reconciliation job_id=%s error_code=%s",
                 item.job_id,
+                _IDEMPOTENCY_REVIEW_REQUIRED,
             )
-            self._store.fail_confirmed(
+            self._store.defer(
                 item,
-                error_code="AI_IDEMPOTENCY_CONFLICT",
-                now=datetime.now(UTC),
+                next_action_at=datetime.now(UTC)
+                + timedelta(seconds=self._configuration.worker_backoff_max_seconds),
+                error_code=_IDEMPOTENCY_REVIEW_REQUIRED,
+                ai_job_id=item.ai_job_id,
             )
-            self._record_failure()
+            self._record_success()
             return True
         except AIRequestRejected:
             _LOGGER.warning(
@@ -543,19 +553,19 @@ class IngestionWorker:
     def _retry_delay(self, attempt_number: int, retry_after: int | None) -> float:
         if retry_after is not None and retry_after > 0:
             return min(float(retry_after), float(self._configuration.worker_backoff_max_seconds))
-        cap = min(
-            self._configuration.worker_backoff_min_seconds * 2 ** max(0, attempt_number - 1),
-            self._configuration.worker_backoff_max_seconds,
-        )
+        base = self._configuration.worker_backoff_min_seconds
+        maximum = self._configuration.worker_backoff_max_seconds
+        exponent = min(max(0, attempt_number - 1), maximum.bit_length())
+        cap = min(base * (2**exponent), maximum)
         return self._random_uniform(max(0.5, cap / 2), float(cap))
 
     def _poll_delay(self, attempt_number: int, retry_after: int | None) -> float:
         if retry_after is not None and retry_after > 0:
             return min(float(retry_after), float(self._configuration.worker_poll_max_seconds))
-        cap = min(
-            self._configuration.worker_poll_min_seconds * 2 ** max(0, attempt_number - 1),
-            self._configuration.worker_poll_max_seconds,
-        )
+        base = self._configuration.worker_poll_min_seconds
+        maximum = self._configuration.worker_poll_max_seconds
+        exponent = min(max(0, attempt_number - 1), maximum.bit_length())
+        cap = min(base * (2**exponent), maximum)
         return self._random_uniform(max(0.5, cap / 2), float(cap))
 
     def _record_failure(self) -> None:

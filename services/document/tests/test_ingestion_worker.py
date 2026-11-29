@@ -27,6 +27,7 @@ class _Store:
         self.version_id = uuid4()
         self.idempotency_key = f"document-ingestion:{self.version_id}:initial"
         self.ai_job_id = None
+        self.error_code = None
         self.attempt = 0
         self.claim_calls = 0
         self.defer_calls = []
@@ -37,6 +38,8 @@ class _Store:
         self.upload_failures = []
 
     def claim_next(self, now, lease_seconds):
+        if self.error_code == "AI_IDEMPOTENCY_CONFLICT_REVIEW":
+            return None
         self.claim_calls += 1
         self.attempt += 1
         return ClaimedIngestion(
@@ -51,6 +54,7 @@ class _Store:
 
     def defer(self, item, *, next_action_at, error_code, ai_job_id=None):
         self.ai_job_id = ai_job_id or self.ai_job_id
+        self.error_code = error_code
         self.defer_calls.append((next_action_at, error_code, ai_job_id))
         return True
 
@@ -127,15 +131,19 @@ def test_network_timeout_is_deferred_and_never_marks_job_failed():
     assert store.defer_calls[0][0] > datetime.now(UTC)
 
 
-def test_ai_idempotency_conflict_is_terminal_and_safe():
+def test_ai_idempotency_conflict_requires_reconciliation_and_keeps_execution_identity():
     store = _Store()
     ai = MockAIClient()
     ai.submit_behaviors.append(AIIdempotencyConflict("payload conflict"))
     worker = IngestionWorker(store, ai, _settings())
 
     asyncio.run(worker.run_once())
-    assert store.failed == [("AI_IDEMPOTENCY_CONFLICT", None)]
-    assert store.defer_calls == []
+    asyncio.run(worker.run_once())
+    assert store.failed == []
+    assert store.defer_calls[0][1] == "AI_IDEMPOTENCY_CONFLICT_REVIEW"
+    assert store.defer_calls[0][2] is None
+    assert store.idempotency_key == "document-ingestion:" + str(store.version_id) + ":initial"
+    assert store.claim_calls == 1
 
 
 def test_mismatched_ai_identity_is_never_activated():
@@ -223,6 +231,17 @@ def test_poll_uses_retry_after_and_starter_limits():
     asyncio.run(worker.run_once())
     next_action = store.defer_calls[0][0]
     assert 11 <= (next_action - before).total_seconds() <= 13
+
+
+def test_exponential_delay_is_bounded_for_extremely_large_attempt_numbers():
+    worker = IngestionWorker(
+        _Store(),
+        MockAIClient(),
+        _settings(),
+        random_uniform=lambda low, _high: low,
+    )
+    assert worker._retry_delay(10**9, None) <= 300
+    assert worker._poll_delay(10**9, None) <= 30
 
 
 def test_worker_recovers_published_upload_without_deleting_orphan_on_failure(tmp_path):

@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from learning_service.auth import authorize, require_user
@@ -1386,21 +1386,9 @@ async def assessment_policy_check(
     _service=AI_SERVICE,
     session: Session = DB,
 ):
-    # Core remains the authority for current membership; failure to verify means BLOCK.
     if body.action != "AI_TUTOR":
         return {"policy": "BLOCK", "reason": "UNSUPPORTED_POLICY_ACTION"}
-    try:
-        client = request.app.state.core_authorization_client
-        allowed = await client.check(
-            user_id=body.user_id,
-            classroom_id=body.classroom_id,
-            action="ASSIGNMENT_SUBMIT",
-            correlation_id=getattr(request.state, "correlation_id", None),
-        )
-    except CoreClientError:
-        return {"policy": "BLOCK", "reason": "AUTHORIZATION_UNVERIFIED"}
-    if not allowed:
-        return {"policy": "BLOCK", "reason": "CURRENT_CLASS_ACCESS_UNVERIFIED"}
+    now = datetime.now(UTC)
     active = session.scalar(
         select(Attempt.id)
         .join(Assignment, Attempt.assignment_id == Assignment.id)
@@ -1409,11 +1397,33 @@ async def assessment_policy_check(
         .where(
             Attempt.user_id == body.user_id,
             Assignment.classroom_id == body.classroom_id,
+            Assessment.status == "PUBLISHED",
             Assessment.type == "ASSESSMENT",
+            AssessmentVersion.published_at.is_not(None),
             Attempt.status == "IN_PROGRESS",
+            Attempt.started_at <= now,
+            or_(Attempt.expires_at.is_(None), Attempt.expires_at > now),
+            or_(Assignment.opens_at.is_(None), Assignment.opens_at <= now),
+            or_(
+                Assignment.due_at.is_(None),
+                Assignment.due_at >= now,
+                Assignment.allow_late_submission.is_(True),
+            ),
         )
         .limit(1)
     )
     if active:
         return {"policy": "BLOCK", "reason": "OFFICIAL_ASSESSMENT_IN_PROGRESS"}
+    # Class-side access remains a separate fail-closed check; it does not decide D6.
+    try:
+        allowed = await request.app.state.core_authorization_client.check(
+            user_id=body.user_id,
+            classroom_id=body.classroom_id,
+            action="ASSIGNMENT_SUBMIT",
+            correlation_id=getattr(request.state, "correlation_id", None),
+        )
+    except CoreClientError:
+        return {"policy": "BLOCK", "reason": "CURRENT_CLASS_ACCESS_UNVERIFIED"}
+    if not allowed:
+        return {"policy": "BLOCK", "reason": "CURRENT_CLASS_ACCESS_UNVERIFIED"}
     return {"policy": "ALLOW", "reason": "NO_OFFICIAL_ASSESSMENT_IN_PROGRESS"}
