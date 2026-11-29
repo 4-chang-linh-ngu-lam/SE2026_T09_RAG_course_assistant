@@ -338,7 +338,7 @@ def test_multi_role_practice_requires_current_student_membership(monkeypatch):
 
 @pytest.mark.parametrize("teacher_role", [TeachingRole.PRIMARY, TeachingRole.ASSISTING])
 def test_primary_and_assisting_use_current_assignment_for_teacher_gates(monkeypatch, teacher_role):
-    state, user_id, class_id = _patch_live_class_state(
+    _state, user_id, class_id = _patch_live_class_state(
         monkeypatch,
         roles=["LECTURER"],
         member=False,
@@ -350,9 +350,43 @@ def test_primary_and_assisting_use_current_assignment_for_teacher_gates(monkeypa
     assert public.check_class_authorization_action(
         class_id, user_id, AuthorizationAction.GRADE_MANAGE, session=object()
     )
+    for approval in (
+        AuthorizationAction.ASSESSMENT_APPROVE,
+        AuthorizationAction.GRADE_CORRECTION_APPROVE,
+    ):
+        assert public.check_class_authorization_action(
+            class_id, user_id, approval, session=object()
+        ) is (teacher_role == TeachingRole.PRIMARY)
     assert not public.check_class_authorization_action(
         class_id, user_id, AuthorizationAction.PRACTICE_ACCESS, session=object()
     )
+
+
+@pytest.mark.parametrize(
+    ("roles", "student", "teacher_role"),
+    [
+        (["STUDENT"], True, None),
+        (["ADMIN"], False, None),
+        (["LECTURER"], False, TeachingRole.ASSISTING),
+        (["LECTURER"], False, None),
+    ],
+)
+def test_primary_approval_denied_to_student_admin_assisting_and_revoked_assignment(
+    monkeypatch, roles, student, teacher_role
+):
+    state, user_id, class_id = _patch_live_class_state(
+        monkeypatch,
+        roles=roles,
+        member=student,
+        teacher_role=teacher_role,
+    )
+    for action in (
+        AuthorizationAction.ASSESSMENT_APPROVE,
+        AuthorizationAction.GRADE_CORRECTION_APPROVE,
+    ):
+        assert not public.check_class_authorization_action(
+            class_id, user_id, action, session=object()
+        )
     state["teacher_role"] = None
     assert not public.check_class_authorization_action(
         class_id, user_id, AuthorizationAction.DOCUMENT_SHARE, session=object()
@@ -391,7 +425,11 @@ def test_archived_class_denies_actions_that_create_or_participate(monkeypatch, a
         ("ai", AuthorizationAction.DOCUMENT_READ, False),
         ("learning", AuthorizationAction.ASSIGNMENT_SUBMIT, True),
         ("learning", AuthorizationAction.GRADE_MANAGE, True),
+        ("learning", AuthorizationAction.ASSESSMENT_APPROVE, True),
+        ("learning", AuthorizationAction.GRADE_CORRECTION_APPROVE, True),
         ("learning", AuthorizationAction.DOCUMENT_MANAGE, False),
+        ("document", AuthorizationAction.ASSESSMENT_APPROVE, False),
+        ("ai", AuthorizationAction.GRADE_CORRECTION_APPROVE, False),
         ("notification", AuthorizationAction.AI_QUERY, False),
         ("unknown", AuthorizationAction.DOCUMENT_READ, False),
     ],
@@ -433,8 +471,8 @@ def test_core04_openapi_exposes_strict_class_authorization_contract():
     assert set(operation["responses"]) >= {"200", "401", "403", "422", "500", "503"}
     active_actions = set(spec["components"]["schemas"]["AuthorizationAction"]["enum"])
     assert active_actions == {action.value for action in AuthorizationAction}
-    assert "ASSESSMENT_APPROVE" not in active_actions
-    assert "GRADE_CORRECTION_APPROVE" not in active_actions
+    assert "ASSESSMENT_APPROVE" in active_actions
+    assert "GRADE_CORRECTION_APPROVE" in active_actions
     assert spec["components"]["schemas"]["AuthorizationResourceType"]["enum"] == ["class"]
     assert "get" not in spec["paths"][path]
 
@@ -525,8 +563,6 @@ def test_core04_endpoint_denies_caller_action_mismatch(auth_setup, monkeypatch):
     [
         {"resource_type": "document"},
         {"action": "UNKNOWN_ACTION"},
-        {"action": "ASSESSMENT_APPROVE"},
-        {"action": "GRADE_CORRECTION_APPROVE"},
         {"unrecognized": "field"},
     ],
 )

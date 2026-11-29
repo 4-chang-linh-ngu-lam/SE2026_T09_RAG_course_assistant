@@ -17,6 +17,8 @@ CALLER_ALLOWED_ACTIONS: dict[str, frozenset[AuthorizationAction]] = {
             AuthorizationAction.ASSESSMENT_MANAGE,
             AuthorizationAction.GRADE_MANAGE,
             AuthorizationAction.ANALYTICS_VIEW,
+            AuthorizationAction.ASSESSMENT_APPROVE,
+            AuthorizationAction.GRADE_CORRECTION_APPROVE,
         }
     ),
 }

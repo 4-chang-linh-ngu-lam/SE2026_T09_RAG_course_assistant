@@ -130,6 +130,16 @@ def _core04_class_action_allowed(
         # Document must still validate source ownership/grants; Learning owns
         # draft, primary-approval and assessment-state checks.
         return context.active_class and context.current_teacher
+    if action in {
+        AuthorizationAction.ASSESSMENT_APPROVE,
+        AuthorizationAction.GRADE_CORRECTION_APPROVE,
+    }:
+        return (
+            context.active_class
+            and context.current_teacher
+            and context.assignment is not None
+            and context.assignment.role.value == "PRIMARY"
+        )
     if action == AuthorizationAction.PRACTICE_ACCESS:
         return context.active_class and context.current_student
     if action == AuthorizationAction.ASSIGNMENT_SUBMIT:
