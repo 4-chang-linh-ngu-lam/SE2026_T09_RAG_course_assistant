@@ -57,6 +57,9 @@ services:
       SERVICE_JWT_ISSUED_SCOPES: ${SERVICE_JWT_ISSUED_SCOPES:-[]}
       SERVICE_JWT_TTL_SECONDS: ${SERVICE_JWT_TTL_SECONDS:-300}
       SERVICE_JWT_CLOCK_SKEW_SECONDS: ${SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+      NOTIFICATION_API_URL: ${NOTIFICATION_API_URL:-http://notification:8300}
+      NOTIFICATION_TIMEOUT_SECONDS: ${NOTIFICATION_TIMEOUT_SECONDS:-3}
+      NOTIFICATION_BACKOFF_MAX_SECONDS: ${NOTIFICATION_BACKOFF_MAX_SECONDS:-300}
       COOKIE_SECURE:
       STUDENT_ACTIVATION_EXPIRE_HOURS: ${STUDENT_ACTIVATION_EXPIRE_HOURS:-24}
       SMTP_HOST:
@@ -103,6 +106,19 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
       SMTP_TIMEOUT_SECONDS: ${SMTP_TIMEOUT_SECONDS:-10}
+      SERVICE_JWT_IDENTITY: ${SERVICE_JWT_IDENTITY:-}
+      SERVICE_JWT_ISSUER: ${SERVICE_JWT_ISSUER:-}
+      SERVICE_JWT_KEY_ID: ${SERVICE_JWT_KEY_ID:-}
+      SERVICE_JWT_PRIVATE_KEY_FILE: ${SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      SERVICE_JWT_TRUSTED_KEYS_JSON: ${SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      SERVICE_JWT_EXPECTED_AUDIENCE: ${SERVICE_JWT_EXPECTED_AUDIENCE:-}
+      SERVICE_JWT_ISSUED_AUDIENCES: ${SERVICE_JWT_ISSUED_AUDIENCES:-[]}
+      SERVICE_JWT_ISSUED_SCOPES: ${SERVICE_JWT_ISSUED_SCOPES:-[]}
+      SERVICE_JWT_TTL_SECONDS: ${SERVICE_JWT_TTL_SECONDS:-300}
+      SERVICE_JWT_CLOCK_SKEW_SECONDS: ${SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+      NOTIFICATION_API_URL: ${NOTIFICATION_API_URL:-http://notification:8300}
+      NOTIFICATION_TIMEOUT_SECONDS: ${NOTIFICATION_TIMEOUT_SECONDS:-3}
+      NOTIFICATION_BACKOFF_MAX_SECONDS: ${NOTIFICATION_BACKOFF_MAX_SECONDS:-300}
     depends_on:
       db:
         condition: service_healthy
@@ -280,6 +296,259 @@ services:
     profiles: ["document"]
     volumes:
       - document-files:/var/lib/lumi-document
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  notification-db-init:
+    image: ${NOTIFICATION_IMAGE:-lumi-notification:local}
+    build:
+      context: .
+      dockerfile: services/notification/Dockerfile
+    command: ["python", "-m", "notification_service.bootstrap_database"]
+    environment:
+      NOTIFICATION_ENVIRONMENT: development
+      NOTIFICATION_ALLOW_LOCAL_DATABASE_PROVISIONING: "true"
+      NOTIFICATION_DATABASE_ADMIN_URL: ${NOTIFICATION_DATABASE_ADMIN_URL:-postgresql+psycopg://${POSTGRES_USER:-rag_course}:${POSTGRES_PASSWORD:-change-me-local-only}@db:5432/postgres}
+      NOTIFICATION_DATABASE_URL: ${NOTIFICATION_DATABASE_URL:-postgresql+psycopg://${NOTIFICATION_DATABASE_USER:-lumi_notification}:${NOTIFICATION_DATABASE_PASSWORD:-change-me-notification-local-only}@db:5432/${NOTIFICATION_DATABASE_NAME:-lumi_notification}}
+      NOTIFICATION_DATABASE_NAME: ${NOTIFICATION_DATABASE_NAME:-lumi_notification}
+      NOTIFICATION_DATABASE_USER: ${NOTIFICATION_DATABASE_USER:-lumi_notification}
+      NOTIFICATION_DATABASE_PASSWORD: ${NOTIFICATION_DATABASE_PASSWORD:-change-me-notification-local-only}
+    depends_on:
+      db:
+        condition: service_healthy
+    profiles: ["notification"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  notification-migrate:
+    image: ${NOTIFICATION_IMAGE:-lumi-notification:local}
+    build:
+      context: .
+      dockerfile: services/notification/Dockerfile
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment:
+      NOTIFICATION_DATABASE_URL: ${NOTIFICATION_DATABASE_URL:-postgresql+psycopg://${NOTIFICATION_DATABASE_USER:-lumi_notification}:${NOTIFICATION_DATABASE_PASSWORD:-change-me-notification-local-only}@db:5432/${NOTIFICATION_DATABASE_NAME:-lumi_notification}}
+    depends_on:
+      notification-db-init:
+        condition: service_completed_successfully
+    profiles: ["notification"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  notification:
+    image: ${NOTIFICATION_IMAGE:-lumi-notification:local}
+    build:
+      context: .
+      dockerfile: services/notification/Dockerfile
+    environment:
+      NOTIFICATION_ENVIRONMENT: ${NOTIFICATION_ENVIRONMENT:-development}
+      NOTIFICATION_DATABASE_URL: ${NOTIFICATION_DATABASE_URL:-postgresql+psycopg://${NOTIFICATION_DATABASE_USER:-lumi_notification}:${NOTIFICATION_DATABASE_PASSWORD:-change-me-notification-local-only}@db:5432/${NOTIFICATION_DATABASE_NAME:-lumi_notification}}
+      NOTIFICATION_CORE_API_URL: ${NOTIFICATION_CORE_API_URL:-http://core:8000}
+      NOTIFICATION_LEARNING_API_URL: ${NOTIFICATION_LEARNING_API_URL:-http://learning:8200}
+      NOTIFICATION_DEPENDENCY_TIMEOUT_SECONDS: ${NOTIFICATION_DEPENDENCY_TIMEOUT_SECONDS:-3}
+      NOTIFICATION_SERVICE_JWT_IDENTITY: ${NOTIFICATION_SERVICE_JWT_IDENTITY:-notification}
+      NOTIFICATION_SERVICE_JWT_ISSUER: ${NOTIFICATION_SERVICE_JWT_ISSUER:-}
+      NOTIFICATION_SERVICE_JWT_KEY_ID: ${NOTIFICATION_SERVICE_JWT_KEY_ID:-}
+      NOTIFICATION_SERVICE_JWT_PRIVATE_KEY_FILE: ${NOTIFICATION_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      NOTIFICATION_SERVICE_JWT_TRUSTED_KEYS_JSON: ${NOTIFICATION_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      NOTIFICATION_SERVICE_JWT_EXPECTED_AUDIENCE: ${NOTIFICATION_SERVICE_JWT_EXPECTED_AUDIENCE:-notification}
+      NOTIFICATION_SERVICE_JWT_ISSUED_AUDIENCES: ${NOTIFICATION_SERVICE_JWT_ISSUED_AUDIENCES:-["core","learning"]}
+      NOTIFICATION_SERVICE_JWT_ISSUED_SCOPES: ${NOTIFICATION_SERVICE_JWT_ISSUED_SCOPES:-["core:auth:introspect","core:notifications:resolve","learning:notifications:resolve"]}
+      NOTIFICATION_SERVICE_JWT_TTL_SECONDS: ${NOTIFICATION_SERVICE_JWT_TTL_SECONDS:-300}
+      NOTIFICATION_SERVICE_JWT_CLOCK_SKEW_SECONDS: ${NOTIFICATION_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+    ports:
+      - "127.0.0.1:${NOTIFICATION_PORT:-8300}:8300"
+    depends_on:
+      notification-migrate:
+        condition: service_completed_successfully
+    profiles: ["notification"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8300/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+  in-app-notification-worker:
+    image: ${NOTIFICATION_IMAGE:-lumi-notification:local}
+    build:
+      context: .
+      dockerfile: services/notification/Dockerfile
+    command: ["python", "-m", "notification_service.worker_main"]
+    environment:
+      NOTIFICATION_ENVIRONMENT: ${NOTIFICATION_ENVIRONMENT:-development}
+      NOTIFICATION_DATABASE_URL: ${NOTIFICATION_DATABASE_URL:-postgresql+psycopg://${NOTIFICATION_DATABASE_USER:-lumi_notification}:${NOTIFICATION_DATABASE_PASSWORD:-change-me-notification-local-only}@db:5432/${NOTIFICATION_DATABASE_NAME:-lumi_notification}}
+      NOTIFICATION_CORE_API_URL: ${NOTIFICATION_CORE_API_URL:-http://core:8000}
+      NOTIFICATION_LEARNING_API_URL: ${NOTIFICATION_LEARNING_API_URL:-http://learning:8200}
+      NOTIFICATION_DEPENDENCY_TIMEOUT_SECONDS: ${NOTIFICATION_DEPENDENCY_TIMEOUT_SECONDS:-3}
+      NOTIFICATION_WORKER_LEASE_SECONDS: ${NOTIFICATION_WORKER_LEASE_SECONDS:-60}
+      NOTIFICATION_WORKER_POLL_SECONDS: ${NOTIFICATION_WORKER_POLL_SECONDS:-2}
+      NOTIFICATION_WORKER_BACKOFF_MIN_SECONDS: ${NOTIFICATION_WORKER_BACKOFF_MIN_SECONDS:-5}
+      NOTIFICATION_WORKER_BACKOFF_MAX_SECONDS: ${NOTIFICATION_WORKER_BACKOFF_MAX_SECONDS:-300}
+      NOTIFICATION_WORKER_CIRCUIT_FAILURE_THRESHOLD: ${NOTIFICATION_WORKER_CIRCUIT_FAILURE_THRESHOLD:-5}
+      NOTIFICATION_WORKER_CIRCUIT_WINDOW_SECONDS: ${NOTIFICATION_WORKER_CIRCUIT_WINDOW_SECONDS:-30}
+      NOTIFICATION_WORKER_CIRCUIT_COOLDOWN_SECONDS: ${NOTIFICATION_WORKER_CIRCUIT_COOLDOWN_SECONDS:-30}
+      NOTIFICATION_SERVICE_JWT_IDENTITY: ${NOTIFICATION_SERVICE_JWT_IDENTITY:-notification}
+      NOTIFICATION_SERVICE_JWT_ISSUER: ${NOTIFICATION_SERVICE_JWT_ISSUER:-}
+      NOTIFICATION_SERVICE_JWT_KEY_ID: ${NOTIFICATION_SERVICE_JWT_KEY_ID:-}
+      NOTIFICATION_SERVICE_JWT_PRIVATE_KEY_FILE: ${NOTIFICATION_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      NOTIFICATION_SERVICE_JWT_TRUSTED_KEYS_JSON: ${NOTIFICATION_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      NOTIFICATION_SERVICE_JWT_EXPECTED_AUDIENCE: ${NOTIFICATION_SERVICE_JWT_EXPECTED_AUDIENCE:-notification}
+      NOTIFICATION_SERVICE_JWT_ISSUED_AUDIENCES: ${NOTIFICATION_SERVICE_JWT_ISSUED_AUDIENCES:-["core","learning"]}
+      NOTIFICATION_SERVICE_JWT_ISSUED_SCOPES: ${NOTIFICATION_SERVICE_JWT_ISSUED_SCOPES:-["core:auth:introspect","core:notifications:resolve","learning:notifications:resolve"]}
+      NOTIFICATION_SERVICE_JWT_TTL_SECONDS: ${NOTIFICATION_SERVICE_JWT_TTL_SECONDS:-300}
+      NOTIFICATION_SERVICE_JWT_CLOCK_SKEW_SECONDS: ${NOTIFICATION_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+    depends_on:
+      notification-migrate:
+        condition: service_completed_successfully
+    profiles: ["notification"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  learning-db-init:
+    image: ${LEARNING_IMAGE:-lumi-learning:local}
+    build:
+      context: .
+      dockerfile: services/learning/Dockerfile
+    command: ["python", "-m", "learning_service.bootstrap_database"]
+    environment:
+      LEARNING_ENVIRONMENT: development
+      LEARNING_ALLOW_LOCAL_DATABASE_PROVISIONING: "true"
+      LEARNING_DATABASE_ADMIN_URL: ${LEARNING_DATABASE_ADMIN_URL:-postgresql+psycopg://${POSTGRES_USER:-rag_course}:${POSTGRES_PASSWORD:-change-me-local-only}@db:5432/postgres}
+      LEARNING_DATABASE_URL: ${LEARNING_DATABASE_URL:-postgresql+psycopg://${LEARNING_DATABASE_USER:-lumi_learning}:${LEARNING_DATABASE_PASSWORD:-change-me-learning-local-only}@db:5432/${LEARNING_DATABASE_NAME:-lumi_learning}}
+      LEARNING_DATABASE_NAME: ${LEARNING_DATABASE_NAME:-lumi_learning}
+      LEARNING_DATABASE_USER: ${LEARNING_DATABASE_USER:-lumi_learning}
+      LEARNING_DATABASE_PASSWORD: ${LEARNING_DATABASE_PASSWORD:-change-me-learning-local-only}
+    depends_on:
+      db:
+        condition: service_healthy
+    profiles: ["learning"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  learning-migrate:
+    image: ${LEARNING_IMAGE:-lumi-learning:local}
+    build:
+      context: .
+      dockerfile: services/learning/Dockerfile
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment:
+      LEARNING_DATABASE_URL: ${LEARNING_DATABASE_URL:-postgresql+psycopg://${LEARNING_DATABASE_USER:-lumi_learning}:${LEARNING_DATABASE_PASSWORD:-change-me-learning-local-only}@db:5432/${LEARNING_DATABASE_NAME:-lumi_learning}}
+    depends_on:
+      learning-db-init:
+        condition: service_completed_successfully
+    profiles: ["learning"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  learning:
+    image: ${LEARNING_IMAGE:-lumi-learning:local}
+    build:
+      context: .
+      dockerfile: services/learning/Dockerfile
+    environment:
+      LEARNING_DATABASE_URL: ${LEARNING_DATABASE_URL:-postgresql+psycopg://${LEARNING_DATABASE_USER:-lumi_learning}:${LEARNING_DATABASE_PASSWORD:-change-me-learning-local-only}@db:5432/${LEARNING_DATABASE_NAME:-lumi_learning}}
+      LEARNING_CORE_API_URL: ${LEARNING_CORE_API_URL:-http://core:8000}
+      LEARNING_CORE_TIMEOUT_SECONDS: ${LEARNING_CORE_TIMEOUT_SECONDS:-2}
+      LEARNING_NOTIFICATION_API_URL: ${NOTIFICATION_API_URL:-http://notification:8300}
+      LEARNING_NOTIFICATION_TIMEOUT_SECONDS: ${LEARNING_NOTIFICATION_TIMEOUT_SECONDS:-3}
+      LEARNING_AI_MODE: ${LEARNING_AI_MODE:-disabled}
+      LEARNING_ENVIRONMENT: ${LEARNING_ENVIRONMENT:-development}
+      LEARNING_SERVICE_JWT_IDENTITY: ${LEARNING_SERVICE_JWT_IDENTITY:-learning}
+      LEARNING_SERVICE_JWT_ISSUER: ${LEARNING_SERVICE_JWT_ISSUER:-}
+      LEARNING_SERVICE_JWT_KEY_ID: ${LEARNING_SERVICE_JWT_KEY_ID:-}
+      LEARNING_SERVICE_JWT_PRIVATE_KEY_FILE: ${LEARNING_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      LEARNING_SERVICE_JWT_TRUSTED_KEYS_JSON: ${LEARNING_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      LEARNING_SERVICE_JWT_EXPECTED_AUDIENCE: ${LEARNING_SERVICE_JWT_EXPECTED_AUDIENCE:-learning}
+      LEARNING_SERVICE_JWT_ISSUED_AUDIENCES: ${LEARNING_SERVICE_JWT_ISSUED_AUDIENCES:-["core","notification"]}
+      LEARNING_SERVICE_JWT_ISSUED_SCOPES: ${LEARNING_SERVICE_JWT_ISSUED_SCOPES:-["core:auth:introspect","core:check_access","notification:events:write"]}
+      LEARNING_SERVICE_JWT_TTL_SECONDS: ${LEARNING_SERVICE_JWT_TTL_SECONDS:-300}
+      LEARNING_SERVICE_JWT_CLOCK_SKEW_SECONDS: ${LEARNING_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+    ports:
+      - "127.0.0.1:${LEARNING_PORT:-8200}:8200"
+    depends_on:
+      learning-migrate:
+        condition: service_completed_successfully
+      core:
+        condition: service_healthy
+    profiles: ["learning"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8200/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+  learning-worker:
+    image: ${LEARNING_IMAGE:-lumi-learning:local}
+    build:
+      context: .
+      dockerfile: services/learning/Dockerfile
+    command: ["python", "-m", "learning_service.worker_main"]
+    environment:
+      LEARNING_DATABASE_URL: ${LEARNING_DATABASE_URL:-postgresql+psycopg://${LEARNING_DATABASE_USER:-lumi_learning}:${LEARNING_DATABASE_PASSWORD:-change-me-learning-local-only}@db:5432/${LEARNING_DATABASE_NAME:-lumi_learning}}
+      LEARNING_NOTIFICATION_API_URL: ${NOTIFICATION_API_URL:-http://notification:8300}
+      LEARNING_NOTIFICATION_TIMEOUT_SECONDS: ${LEARNING_NOTIFICATION_TIMEOUT_SECONDS:-3}
+      LEARNING_AI_MODE: ${LEARNING_AI_MODE:-disabled}
+      LEARNING_ENVIRONMENT: ${LEARNING_ENVIRONMENT:-development}
+      LEARNING_SERVICE_JWT_IDENTITY: ${LEARNING_SERVICE_JWT_IDENTITY:-learning}
+      LEARNING_SERVICE_JWT_ISSUER: ${LEARNING_SERVICE_JWT_ISSUER:-}
+      LEARNING_SERVICE_JWT_KEY_ID: ${LEARNING_SERVICE_JWT_KEY_ID:-}
+      LEARNING_SERVICE_JWT_PRIVATE_KEY_FILE: ${LEARNING_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      LEARNING_SERVICE_JWT_TRUSTED_KEYS_JSON: ${LEARNING_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      LEARNING_SERVICE_JWT_EXPECTED_AUDIENCE: ${LEARNING_SERVICE_JWT_EXPECTED_AUDIENCE:-learning}
+      LEARNING_SERVICE_JWT_ISSUED_AUDIENCES: ${LEARNING_SERVICE_JWT_ISSUED_AUDIENCES:-["core","notification"]}
+      LEARNING_SERVICE_JWT_ISSUED_SCOPES: ${LEARNING_SERVICE_JWT_ISSUED_SCOPES:-["core:auth:introspect","core:check_access","notification:events:write"]}
+      LEARNING_SERVICE_JWT_TTL_SECONDS: ${LEARNING_SERVICE_JWT_TTL_SECONDS:-300}
+      LEARNING_SERVICE_JWT_CLOCK_SKEW_SECONDS: ${LEARNING_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+    depends_on:
+      learning-migrate:
+        condition: service_completed_successfully
+    profiles: ["learning"]
     restart: unless-stopped
     read_only: true
     tmpfs:
