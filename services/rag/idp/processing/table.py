@@ -131,8 +131,15 @@ def usable_tables(tables: list[dict], width: float, height: float) -> list[dict]
     page_area = max(1.0, float(width) * float(height))
     for table in tables:
         rows = table.get("rows") or []
+        cleaned = clean_table_rows(rows)
+        active_cols = len({
+            col_idx
+            for row in cleaned
+            for col_idx, cell in enumerate(row)
+            if cell
+        })
         metrics = table_metrics(rows)
-        if metrics["rows"] < 2 or metrics["cols"] < 2 or metrics["filled"] < 2:
+        if metrics["rows"] < 2 or metrics["cols"] < 2 or active_cols < 2 or metrics["filled"] < 2:
             continue
         bbox = table.get("bbox") or [0, 0, 0, 0]
         area_ratio = (

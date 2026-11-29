@@ -397,7 +397,7 @@ class PaddleGGUFFormulaReader:
         }
 
     def __call__(self, crop, timeout: float = 20) -> dict:
-        if not self._circuit_breaker.allow_request():
+        if not self._custom_breaker and not self._circuit_breaker.allow_request():
             raise CircuitOpenError("remote model serving circuit breaker is open")
         extra_kwargs: dict = {}
         if self.allowed_hosts:
@@ -458,7 +458,7 @@ class PaddleGGUFTextReader:
         }
 
     def __call__(self, crop) -> str:
-        if not self._circuit_breaker.allow_request():
+        if not self._custom_breaker and not self._circuit_breaker.allow_request():
             raise CircuitOpenError("remote model serving circuit breaker is open")
         extra_kwargs: dict = {}
         if self.allowed_hosts:

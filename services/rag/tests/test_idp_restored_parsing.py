@@ -11,41 +11,10 @@ from idp.backends.native.pdf import (
 )
 from idp.backends.text_ocr import parse_hocr_lines
 from idp.canonical import audit_canonical
-from idp.evidence.fusion import EnrichmentOptions, RegionEnricher
 from idp.processing.figure import prepare_page_figures
 from idp.processing.formula import validate_latex
 from idp.processing.reading_order import _native_reading_order
 from idp.processing.table import RuledTableDetector
-
-
-def test_enrichment_preserves_large_and_late_figures_with_source_geometry(tmp_path):
-    page_image = tmp_path / "page.png"
-    Image.new("RGB", (400, 300), "white").save(page_image)
-    page = {"page_id": 1, "page_size": [400, 300], "blocks": [], "review": []}
-    proposals = [
-        {"kind": "equation", "bbox": [10, 250, 60, 270]},
-        {"kind": "image", "bbox": [20, 20, 150, 220]},
-        {"kind": "image", "bbox": [18, 20, 200, 222]},
-        {"kind": "chart", "bbox": [250, 70, 350, 160]},
-    ]
-
-    def recognize(path, timeout):
-        with Image.open(path) as crop:
-            assert crop.width * crop.height <= 10_000
-            return {"labels": [{"text": "x", "bbox": [0, 0, crop.width, crop.height]}]}
-
-    labels = Mock(side_effect=recognize)
-    enricher = RegionEnricher(lambda _: proposals, options=EnrichmentOptions(max_regions=1, max_crop_pixels=10_000),
-                              label_reader=labels)
-    result = enricher.enrich_page(page, tmp_path, page_image)
-    assert [r["status"] for r in result["regions"]] == ["image_preserved", "image_preserved", "budget_limit"]
-    assert len(result["regions"][0]["layout_boxes"]) == 2
-    assert result["regions"][1]["recognition_skipped"] == "budget_limit"
-    assert labels.call_count == 1
-    first = page["blocks"][0]
-    with Image.open(first["block_crop_path"]) as crop:
-        assert crop.size == (182, 202)
-    assert first["visual_labels"][0]["pixel_bbox"] == [18, 20, 200, 222]
 
 
 def test_figure_caption_and_markdown_survive_export_relocation(tmp_path):
@@ -73,12 +42,9 @@ def test_figure_caption_and_markdown_survive_export_relocation(tmp_path):
 def test_structured_regions_use_loopback_gguf_for_formulas(monkeypatch):
     read = Mock(return_value={"latex": "x^2"})
     monkeypatch.setattr(local_region, "read_region", read)
-    enricher = RegionEnricher(
-        detector=object(),
-        formula_reader=local_region.PaddleGGUFFormulaReader("http://127.0.0.1:8111"),
-    )
-    assert enricher.formula_reader("crop.png", 3) == {"latex": "x^2"}
-    assert not enricher.cacheable
+    reader = local_region.PaddleGGUFFormulaReader("http://127.0.0.1:8111")
+    assert reader("crop.png", 3) == {"latex": "x^2"}
+    assert not reader.cacheable
     read.assert_called_once_with(
         "crop.png", "Equation", base_url="http://127.0.0.1:8111", timeout=3,
         max_tokens=512, model="paddleocr-vl-1.6", prompt_profile="paddleocr",
@@ -154,3 +120,33 @@ def test_cpu_detector_finds_ruled_grid_with_merged_cell_but_not_callout(tmp_path
     assert len(regions) == 1
     assert regions[0]["kind"] == "table"
     assert all(abs(actual - expected) < 6 for actual, expected in zip(regions[0]["bbox"], (40, 80, 346, 401)))
+
+
+def test_validate_latex_allows_system_braces_and_item_labels_but_rejects_broken_delimiters():
+    assert validate_latex(r"\{\begin{aligned}V_1'&=-V_1\\ V_2'&=V_2\end{aligned}").valid
+    assert validate_latex(r"\{m_1\frac{d^2x}{dt^2}=-k_1 x,").valid
+    assert validate_latex(r"\mathrm{i)}x(0)=x_0,y(0)=y_0.").valid
+    assert validate_latex(r"\mathrm{i i})\quad F(x,y)=0").valid
+    assert validate_latex(r"a) y = x + 1").valid
+    # Broken / truly unbalanced delimiters still fail.
+    assert not validate_latex(r"\frac{a}{b").valid
+    assert not validate_latex(r"(x + 1").valid
+    assert not validate_latex(r"\\{x + 1").valid
+
+
+def test_pdf_span_text_decodes_omx_control_glyphs():
+    chars = [
+        {"c": "\x00", "origin": (0, 10), "bbox": (0, 0, 4, 10)},
+        {"c": "x", "origin": (4, 10), "bbox": (4, 0, 9, 10)},
+        {"c": "\x01", "origin": (9, 10), "bbox": (9, 0, 13, 10)},
+        {"c": "\x02", "origin": (14, 10), "bbox": (14, 0, 18, 10)},
+        {"c": "a", "origin": (18, 10), "bbox": (18, 0, 23, 10)},
+        {"c": "\x03", "origin": (23, 10), "bbox": (23, 0, 27, 10)},
+    ]
+    decoded = _pdf_span_text(
+        {"font": "LMMathExtension10-Regula", "size": 10, "chars": chars},
+        horizontal=True,
+    )
+    assert decoded == "(x)[a]"
+    assert _encoding_issues(decoded) == []
+

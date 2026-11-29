@@ -74,8 +74,10 @@ def validate_edit(original: dict, edited: dict | None) -> dict:
         if item_type == "multiple_choice" and len(correct) < 2:
             raise ContractError("edit_invalid_key")
         distractors = edited.get("distractors")
-        if not isinstance(distractors, list) or len(distractors) < 2 or not all(
-                isinstance(d, dict) and isinstance(d.get("text"), str) and d["text"].strip() for d in distractors):
+        min_distractors = 2 if item_type == "single_choice" else 1
+        if (not isinstance(distractors, list) or len(distractors) < min_distractors
+                or len(correct) + len(distractors) > 5
+                or not all(isinstance(d, dict) and isinstance(d.get("text"), str) and d["text"].strip() for d in distractors)):
             raise ContractError("edit_invalid_distractors")
         texts = correct + [d["text"] for d in distractors]
         item_contracts.distinct(texts)
@@ -95,6 +97,16 @@ def validate_edit(original: dict, edited: dict | None) -> dict:
     for text in texts + [edited.get("stem") or edited.get("context") or "", edited.get("explanation", "")]:
         if not isinstance(text, str) or not text.strip() or not item_contracts.latex_balanced(text):
             raise ContractError("edit_invalid_text")
+    if item_type == "true_false_4":
+        orig_statements = original.get("statements") or []
+        merged_statements = []
+        for idx, stmt in enumerate(edited["statements"]):
+            orig_ev = orig_statements[idx].get("evidence", []) if idx < len(orig_statements) else []
+            merged_statements.append({**stmt, "evidence": orig_ev or stmt.get("evidence", [])})
+        out = {**edited, "statements": merged_statements}
+        if "evidence" in original:
+            out["evidence"] = original["evidence"]
+        return out
     return {**edited, "evidence": original.get("evidence", edited.get("evidence", []))}
 
 
@@ -111,7 +123,7 @@ def export_payload(draft: dict, *, job: dict, approved_by: str) -> dict:
         "level": draft["level"],
         "generated_by": "AI", "approved_by": approved_by,
         "edited_after_generation": draft["status"] == EDITED_ACCEPTED,
-        "provenance": {"job_id": job["id"], "item_draft_id": draft["id"],
+        "provenance": {"job_id": job["id"] if "id" in job else job["job_id"], "item_draft_id": draft["id"],
                        "task_version": provenance.get("task_version"),
                        "model_sha256": provenance.get("model_sha256"), "seed": draft.get("seed"),
                        "evidence_sha256": provenance.get("evidence_sha256")},

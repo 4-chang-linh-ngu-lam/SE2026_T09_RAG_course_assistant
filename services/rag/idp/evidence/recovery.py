@@ -369,10 +369,17 @@ def recover_bad_native_blocks(
                     "rotation": angle,
                 })
             else:
-                block.setdefault("review_flags", []).append({
-                    "code": "EMPTY_BLOCK",
-                    "severity": "warning",
-                })
+                if not (block.get("text") or "").strip():
+                    block.setdefault("review_flags", []).append({
+                        "code": "EMPTY_BLOCK",
+                        "severity": "warning",
+                    })
+                else:
+                    block.setdefault("review_flags", []).append({
+                        "code": "TEXT_OCR_RECOVERY_FAILED",
+                        "severity": "warning",
+                        "reason": "empty_ocr_output",
+                    })
 
     existing = {(item.get("block_id"), item.get("code")) for item in page.get("review") or []}
     for block in page["blocks"]:

@@ -30,6 +30,15 @@ _IY_MAP = {
     "quĩ": "quỹ",
     "quị": "quỵ",
 }
+_FOLDED_IY_MAP = {
+    "li": "ly",
+    "ki": "ky",
+    "ti": "ty",
+    "mi": "my",
+    "si": "sy",
+    "vi": "vy",
+    "qui": "quy",
+}
 
 
 @lru_cache(maxsize=8192)
@@ -70,9 +79,11 @@ def accent_fold(text):
 
 class FieldedBM25:
     """Compute statistics over the authorized subset, not denied document text."""
-    def __init__(self, children, *, fold_accents=False):
+    def __init__(self, children, *, fold_accents=False, use_bigrams=True):
         if type(fold_accents) is not bool:
             raise ValueError("fold_accents must be bool")
+        if type(use_bigrams) is not bool:
+            raise ValueError("use_bigrams must be bool")
         self.children = children
         self.fold_accents = fold_accents
         self.fields = {}
@@ -90,7 +101,7 @@ class FieldedBM25:
                     postings[term].append((i, tf))
             self.fields[name] = (lengths, average, postings)
         self.bigram_field = None
-        if not getattr(self, "bigrams", False):
+        if use_bigrams:
             bigram_counts = []
             for c in children:
                 ordered = self.query_terms(c.get("index_body", c["text"]))
@@ -107,7 +118,11 @@ class FieldedBM25:
         normalized = [normalize_vi_orthography(t) for t in terms(text)]
         if not self.fold_accents:
             return normalized
-        return [folded for t in normalized if (folded := accent_fold(t))]
+        return [
+            _FOLDED_IY_MAP.get(folded, folded)
+            for t in normalized
+            if (folded := accent_fold(t))
+        ]
 
     def matched_term_count(self, query):
         """Authorized-vocabulary coverage, not semantic answerability."""

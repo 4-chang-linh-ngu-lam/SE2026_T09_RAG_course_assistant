@@ -62,7 +62,9 @@ def mask_revoked(rendered: dict, allowed_source_ids) -> dict:
     for claim in rendered["claims"]:
         citations = []
         for cite in claim["citations"]:
-            if cite["source_id"] in allowed:
+            if cite.get("masked"):
+                citations.append(cite)
+            elif cite.get("source_id") in allowed:
                 citations.append(cite)
             else:
                 citations.append({"masked": True, "reason": "source_access_revoked"})

@@ -29,10 +29,64 @@ class MathError(ValueError):
     code = "invalid_expression"
 
 
+def _replace_decimal_commas(text: str) -> str:
+    comma_counts: dict[int, int] = {}
+    paren_stack: list[tuple[int, str, int]] = []
+    for idx, ch in enumerate(text):
+        if ch == "(":
+            pos = idx - 1
+            while pos >= 0 and text[pos].isspace():
+                pos -= 1
+            end = pos + 1
+            while pos >= 0 and (text[pos].isalnum() or text[pos] == "_"):
+                pos -= 1
+            func_name = text[pos + 1 : end]
+            paren_stack.append((idx, func_name, 0))
+        elif ch == "," and paren_stack:
+            open_idx, func_name, count = paren_stack[-1]
+            paren_stack[-1] = (open_idx, func_name, count + 1)
+        elif ch == ")" and paren_stack:
+            open_idx, _func_name, count = paren_stack.pop()
+            comma_counts[open_idx] = count
+
+    buf = list(text)
+    call_stack: list[tuple[int, str]] = []
+    for idx, ch in enumerate(text):
+        if ch == "(":
+            pos = idx - 1
+            while pos >= 0 and text[pos].isspace():
+                pos -= 1
+            end = pos + 1
+            while pos >= 0 and (text[pos].isalnum() or text[pos] == "_"):
+                pos -= 1
+            call_stack.append((idx, text[pos + 1 : end]))
+        elif ch == ")" and call_stack:
+            call_stack.pop()
+        elif ch == ",":
+            if idx == 0 or idx + 1 >= len(text) or not (text[idx - 1].isdigit() and text[idx + 1].isdigit()):
+                continue
+            left = idx - 1
+            while left >= 0 and buf[left].isdigit():
+                left -= 1
+            if left >= 0 and buf[left] == ".":
+                continue
+            right = idx + 1
+            while right < len(buf) and buf[right].isdigit():
+                right += 1
+            if right < len(buf) and buf[right] == ".":
+                continue
+            if call_stack:
+                open_idx, func_name = call_stack[-1]
+                if func_name in {"log", "round"} and comma_counts.get(open_idx, 0) <= 1:
+                    continue
+            buf[idx] = "."
+    return "".join(buf)
+
+
 def normalise_expression(text: str) -> str:
     text = (text.replace("×", "*").replace("·", "*").replace("÷", "/").replace("−", "-")
             .replace("^", "**").replace("√", "sqrt").replace("π", "pi"))
-    return _DECIMAL_COMMA.sub(".", text)
+    return _replace_decimal_commas(text)
 
 
 def parse_number(text) -> float:
@@ -107,7 +161,7 @@ def _eval(node):
             raise MathError("arity")
         try:
             return _check(_FUNCTIONS[node.func.id](*([args[0], int(args[1])] if node.func.id == "round" and len(args) == 2 else args)))
-        except (ValueError, OverflowError):
+        except (ValueError, OverflowError, ZeroDivisionError):
             raise MathError("domain error") from None
     raise MathError(f"forbidden syntax: {type(node).__name__}")
 

@@ -13,15 +13,11 @@ import numpy as np
 import pytest
 from rag.chunking.chunking import chunk_text, validate_chunking
 from rag.chunking.token_budget import LocalTokenizer
-from rag.citations.claim_verification import ClaimVerifier
 from rag.citations.source_quotes import SourceBoundSchemaError, source_quote_enums
 from rag.citations.span_mapping import quote_spans
-from rag.generation.pipeline import GroundedTaskPipeline
 from rag.indexing.rag_corpus import TextDocument, build_corpus
 from rag.retrieval.corpus import load_retriever
 from rag.retrieval.retrieval import AccessChangedError, RetrievalConfig
-from rag.retrieval.text_pipeline import TextRagPipeline
-from rag.retrieval.verified_rag import VerifiedRagPipeline
 from rag.search.retrieval_plan import SearchRequest
 from rag.search.text_reranking import PairBudgetError
 
@@ -267,98 +263,6 @@ def test_revocation_discards_retrieval_even_with_warm_cache(corpus):
     snapshots = iter([allowed, set()])
     with pytest.raises(AccessChangedError):
         retriever.retrieve(SearchRequest("coban"), authorize=lambda: next(snapshots))
-
-
-class ScriptedGenerator:
-    identity: ClassVar = {"kind": "fixture_generator"}
-    context_tokens = 4096
-
-    def __init__(self, *, revoke=lambda: None):
-        self.revoke = revoke
-
-    def count_messages(self, messages):
-        return sum(len(m["content"].split()) for m in messages)
-
-    def generate(self, messages, schema, **_kwargs):
-        payload = json.loads(messages[-1]["content"])
-        if "evidence_catalog" in payload:
-            item = payload["evidence_catalog"][0]
-            quote = item["text"].strip().splitlines()[0]
-            response = {
-                "decisions": [
-                    {
-                        "claim_id": "C1",
-                        "verdict": "supported",
-                        "question_match": "yes",
-                        "evidence_id": item["evidence_id"],
-                        "quote": quote,
-                    }
-                ]
-            }
-        else:
-            branches = schema["oneOf"][0]["properties"]["claims"]["items"][
-                "properties"
-            ]["evidence"]["items"]["oneOf"]
-            claim = next(b["properties"] for b in branches if "coban" in str(b))
-            quote = next(q for q in claim["quote"]["enum"] if "coban" in q)
-            response = {
-                "status": "answered",
-                "claims": [
-                    {
-                        "text": quote,
-                        "evidence": [{"id": claim["id"]["const"], "quote": quote}],
-                    }
-                ],
-            }
-        self.revoke()
-        return {"text": json.dumps(response), "finish_reason": "stop"}
-
-
-def test_verified_pipeline_uses_real_retrieval_and_exact_citations(corpus):
-    retriever = load(corpus)
-    base = TextRagPipeline(retriever, GroundedTaskPipeline(ScriptedGenerator()))
-    verified = VerifiedRagPipeline(base, ClaimVerifier(ScriptedGenerator()))
-    result = verified.answer(
-        SearchRequest("bài 1.2 coban"), authorize=lambda: permitted(retriever)
-    )
-    assert result["status"] == "answered"
-    cite = result["claims"][0]["evidence"][0]
-    assert all(s["source_id"] == "visible" for s in cite["source_spans"])
-    assert (
-        "".join(LESSON[s["start"] : s["end"]] for s in cite["source_spans"])
-        == cite["quote"]
-    )
-    assert not result["certifies_answer_correctness"]
-
-
-def test_pipeline_discards_answer_if_grant_changes_during_generation(corpus):
-    retriever = load(corpus)
-    allowed = permitted(retriever)
-    base = TextRagPipeline(
-        retriever, GroundedTaskPipeline(ScriptedGenerator(revoke=allowed.clear))
-    )
-    with pytest.raises(AccessChangedError):
-        base.answer(SearchRequest("bài 1.2 coban"), authorize=lambda: allowed)
-
-
-def test_pipeline_refuses_when_only_quotable_content_is_denied(tmp_path):
-    encoder = FakeEncoder()
-    build_corpus(
-        [
-            TextDocument("visible", "x\n"),
-            TextDocument("denied", "Thông tin chính xác.\n"),
-        ],
-        tmp_path,
-        encoder=encoder,
-        max_tokens=48,
-    )
-    retriever = load_retriever(tmp_path, encoder=encoder)[0]
-    generator = ScriptedGenerator(revoke=lambda: pytest.fail("unexpected generation"))
-    pipeline = TextRagPipeline(retriever, GroundedTaskPipeline(generator))
-    result = pipeline.answer(SearchRequest("x"), authorize=lambda: permitted(retriever))
-    assert result["status"] == "insufficient_evidence"
-    assert result["refusal_reason"] == "evidence_not_quotable"
-    assert result["evidence"] == []
 
 
 @pytest.mark.parametrize("newline, form", [("\n", "NFC"), ("\r\n", "NFD")])

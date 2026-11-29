@@ -4,15 +4,34 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 import time
 import urllib.error
 import urllib.request
 from typing import Any
+from urllib.parse import urlsplit
 
 try:
     import httpx
 except ImportError:
     httpx = None  # type: ignore[assignment]
+
+
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
+_RETRY_BACKOFF_SECONDS = (1.0, 2.5, 5.0)
+
+
+def _retry_delay_seconds(resp, attempt: int) -> float:
+    default_delay = _RETRY_BACKOFF_SECONDS[min(attempt, len(_RETRY_BACKOFF_SECONDS) - 1)]
+    header = resp.headers.get("Retry-After") if hasattr(resp, "headers") else None
+    if isinstance(header, str):
+        try:
+            parsed = float(header.strip())
+            if math.isfinite(parsed) and 0 < parsed <= 15:
+                return parsed
+        except ValueError:
+            pass
+    return default_delay
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -23,7 +42,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _compact_schema_for_prompt(node: Any) -> Any:
-    """Replace huge citation quote enums with concise length/verbatim constraints for prompts."""
+    """Replace huge citation quote/sentence-ID enums with concise prompt constraints."""
     if isinstance(node, dict):
         props = node.get("properties")
         if isinstance(props, dict):
@@ -52,10 +71,43 @@ def _compact_schema_for_prompt(node: Any) -> Any:
                     for k, v in props.items()
                 }
                 return {**node, "properties": compact_props}
+            cite_spec = props.get("cite")
+            if (
+                isinstance(cite_spec, dict)
+                and cite_spec.get("type") == "array"
+                and isinstance(cite_spec.get("items"), dict)
+                and isinstance(cite_spec["items"].get("enum"), list)
+                and len(cite_spec["items"]["enum"]) > 12
+            ):
+                compact_cite = {
+                    **cite_spec,
+                    "items": {
+                        "type": "string",
+                        "description": 'Sentence ID from evidence brackets, e.g. "S1.1"',
+                    },
+                }
+                return {
+                    **node,
+                    "properties": {
+                        k: (compact_cite if k == "cite" else _compact_schema_for_prompt(v))
+                        for k, v in props.items()
+                    },
+                }
         return {k: _compact_schema_for_prompt(v) for k, v in node.items()}
     if isinstance(node, list):
         return [_compact_schema_for_prompt(item) for item in node]
     return node
+
+
+def _has_cite_id_schema(node: Any) -> bool:
+    if isinstance(node, dict):
+        props = node.get("properties")
+        if isinstance(props, dict) and "cite" in props:
+            return True
+        return any(_has_cite_id_schema(v) for v in node.values())
+    if isinstance(node, list):
+        return any(_has_cite_id_schema(item) for item in node)
+    return False
 
 
 def _schema_instruction(schema: dict[str, Any]) -> str:
@@ -64,6 +116,12 @@ def _schema_instruction(schema: dict[str, Any]) -> str:
         ensure_ascii=False,
         separators=(",", ":"),
     )
+    if _has_cite_id_schema(schema):
+        return (
+            "Respond with ONE valid JSON object only (no markdown fences, no extra prose) "
+            'matching this JSON Schema. For "cite", list 1-2 exact sentence IDs from the [S1.1] '
+            f"tags in evidence (without brackets):\n{compact}"
+        )
     return (
         "You MUST respond with a single valid JSON object (no markdown fences, no extra prose) "
         'that strictly conforms to this JSON Schema. Whenever a field specifies "enum" or '
@@ -265,12 +323,36 @@ def _fill_empty_arrays(value: Any, schema: dict[str, Any]) -> Any:
     return value
 
 
+def _normalize_cite_ids(node: Any) -> Any:
+    if isinstance(node, dict):
+        out = {}
+        for key, value in node.items():
+            if key == "cite" and isinstance(value, list):
+                normalized = []
+                for item in value:
+                    if isinstance(item, str):
+                        clean = item.strip()
+                        if clean.startswith("[") and clean.endswith("]"):
+                            clean = clean[1:-1].strip()
+                        normalized.append(clean)
+                    else:
+                        normalized.append(item)
+                out[key] = normalized
+            else:
+                out[key] = _normalize_cite_ids(value)
+        return out
+    if isinstance(node, list):
+        return [_normalize_cite_ids(item) for item in node]
+    return node
+
+
 def _normalize_response_json(content: str, schema: dict[str, Any]) -> str:
     try:
         parsed = json.loads(_strip_code_fence(content))
     except ValueError:
         return content
     parsed = _fill_empty_arrays(parsed, schema)
+    parsed = _normalize_cite_ids(parsed)
     enums_by_id: dict[str, list[str]] = {}
     _extract_quote_enums(schema, enums_by_id)
     if enums_by_id:
@@ -316,11 +398,21 @@ class OpenAICompatibleGenerator:
         output_ceiling: int = 1024,
         timeout: float = 60.0,
         disable_reasoning: bool | None = None,
+        openrouter_provider: str | None = None,
     ) -> None:
         clean_base = str(base_url).strip().rstrip("/")
         if not clean_base.startswith(("https://", "http://")):
             raise ValueError("base_url must be http or https")
         clean_base = clean_base.removesuffix("/chat/completions")
+        is_openrouter = urlsplit(clean_base).hostname == "openrouter.ai"
+        if openrouter_provider is not None:
+            if not isinstance(openrouter_provider, str) or not openrouter_provider.strip():
+                raise ValueError("openrouter_provider must be a nonempty string")
+            if not is_openrouter:
+                raise ValueError("Provider routing requires an OpenRouter URL")
+            clean_provider: str | None = openrouter_provider.strip()
+        else:
+            clean_provider = None
         if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("api_key is required")
         if not isinstance(model, str) or not model.strip():
@@ -350,18 +442,19 @@ class OpenAICompatibleGenerator:
         self.base_url = clean_base
         self._api_key = api_key.strip()
         self.model = model.strip()
+        self.openrouter_provider = clean_provider
         self.context_tokens = context_tokens
         self.max_new_tokens = max_new_tokens
         self.output_ceiling = output_ceiling
         self.timeout = float(timeout)
         self.disable_reasoning = (
-            ("openrouter.ai" in clean_base.lower())
-            if disable_reasoning is None
-            else bool(disable_reasoning)
+            is_openrouter if disable_reasoning is None else bool(disable_reasoning)
         )
         self.counter = _ApproxTokenCounter()
         self._default_opener = urllib.request.build_opener(_NoRedirect())
         self.opener = self._default_opener
+        self._client_lock = threading.Lock()
+        self._closed = False
         self._http_client = (
             httpx.Client(
                 follow_redirects=False,
@@ -380,12 +473,28 @@ class OpenAICompatibleGenerator:
             "output_ceiling": output_ceiling,
             "external_inference": True,
         }
+        if self.openrouter_provider is not None:
+            self.identity["openrouter_provider"] = self.openrouter_provider
+
+    def __enter__(self) -> OpenAICompatibleGenerator:
+        return self
+
+    def __exit__(self, *_args) -> None:
+        self.close()
 
     def close(self) -> None:
-        client = getattr(self, "_http_client", None)
+        lock = getattr(self, "_client_lock", None)
+        if lock is not None:
+            with lock:
+                self._closed = True
+                client = getattr(self, "_http_client", None)
+                self._http_client = None
+        else:
+            self._closed = True
+            client = getattr(self, "_http_client", None)
+            self._http_client = None
         if client is not None:
             client.close()
-            self._http_client = None
 
     def count_messages(self, messages: list[dict[str, str]]) -> int:
         total = 4
@@ -398,6 +507,13 @@ class OpenAICompatibleGenerator:
         self, messages: list[dict[str, str]], schema: dict[str, Any]
     ) -> int:
         return self.count_messages(_inject_schema_prompt(messages, schema))
+
+    def effective_max_new_tokens(self, max_new_tokens: int) -> int:
+        return (
+            max_new_tokens
+            if max_new_tokens <= 256
+            else min(max_new_tokens * 3, max(max_new_tokens, self.output_ceiling))
+        )
 
     def generate(
         self,
@@ -435,9 +551,10 @@ class OpenAICompatibleGenerator:
         if isinstance(prof_penalty, (int, float)) and not isinstance(prof_penalty, bool):
             presence_penalty = float(prof_penalty)
 
-        effective_budget = (
-            budget if budget <= 256 else min(budget * 2, max(budget, self.output_ceiling))
-        )
+        effective_budget = self.effective_max_new_tokens(budget)
+        prompt_tokens = self.count_request_tokens(messages, schema)
+        if prompt_tokens + budget > self.context_tokens:
+            raise ValueError("complete chat prompt exceeds budget; truncation forbidden")
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": _inject_schema_prompt(messages, schema),
@@ -446,6 +563,8 @@ class OpenAICompatibleGenerator:
             "response_format": {"type": "json_object"},
             "stream": False,
         }
+        if self.openrouter_provider is not None:
+            payload["provider"] = {"only": [self.openrouter_provider], "allow_fallbacks": False}
         if self.disable_reasoning:
             payload["reasoning"] = {"enabled": False}
         if top_p is not None and 0 < top_p <= 1:
@@ -461,26 +580,52 @@ class OpenAICompatibleGenerator:
             "Authorization": f"Bearer {self._api_key}",
         }
         started = time.perf_counter()
-        if (
-            self.opener is self._default_opener
-            and self._http_client is not None
-            and httpx is not None
-        ):
-            try:
-                resp = self._http_client.post(
-                    f"{self.base_url}/chat/completions",
-                    content=data,
-                    headers=headers,
-                )
-            except httpx.TimeoutException as exc:
-                raise TimeoutError(str(exc)) from exc
-            except httpx.HTTPError as exc:
-                raise OSError(str(exc)) from exc
-            if 300 <= resp.status_code < 400:
-                raise OSError(f"redirect blocked ({resp.status_code})")
-            if resp.status_code >= 400:
-                raise OSError(f"HTTP {resp.status_code}")
-            raw = resp.content
+        lock = getattr(self, "_client_lock", None)
+        if lock is not None:
+            with lock:
+                closed = getattr(self, "_closed", False)
+                client = getattr(self, "_http_client", None)
+        else:
+            closed = getattr(self, "_closed", False)
+            client = getattr(self, "_http_client", None)
+        using_default_opener = self.opener is self._default_opener
+        if closed and using_default_opener:
+            raise OSError("generator client is closed")
+        if using_default_opener and client is not None and httpx is not None:
+            raw: bytes | None = None
+            for attempt in range(len(_RETRY_BACKOFF_SECONDS) + 1):
+                delay: float | None = None
+                try:
+                    with client.stream(
+                        "POST",
+                        f"{self.base_url}/chat/completions",
+                        content=data,
+                        headers=headers,
+                    ) as resp:
+                        if 300 <= resp.status_code < 400:
+                            raise OSError(f"redirect blocked ({resp.status_code})")
+                        if resp.status_code in _TRANSIENT_HTTP_STATUSES and attempt < len(
+                            _RETRY_BACKOFF_SECONDS
+                        ):
+                            delay = _retry_delay_seconds(resp, attempt)
+                        elif resp.status_code >= 400:
+                            raise OSError(f"HTTP {resp.status_code}")
+                        else:
+                            chunks = bytearray()
+                            for chunk in resp.iter_bytes():
+                                chunks.extend(chunk)
+                                if len(chunks) > 2_000_000:
+                                    raise ValueError("generation response byte limit")
+                            raw = bytes(chunks)
+                            break
+                except httpx.TimeoutException as exc:
+                    raise TimeoutError(str(exc)) from exc
+                except (httpx.HTTPError, RuntimeError) as exc:
+                    raise OSError(str(exc)) from exc
+                if delay is not None:
+                    time.sleep(delay)
+            if raw is None:
+                raise OSError("HTTP 429")
         else:
             request = urllib.request.Request(
                 f"{self.base_url}/chat/completions",
@@ -501,15 +646,15 @@ class OpenAICompatibleGenerator:
         message = first.get("message") if isinstance(first, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str):
-            raise (
-                ValueError("missing message content in completion response")
+            raise ValueError(
+                "missing message content in completion response"
                 if content is None
-                else TypeError("invalid message content type")
+                else "invalid message content type"
             )
         return {
             "text": _normalize_response_json(content, schema),
             "finish_reason": first.get("finish_reason"),
             "usage": body.get("usage"),
             "seconds": seconds,
-            "max_new_tokens": budget,
+            "max_new_tokens": effective_budget,
         }

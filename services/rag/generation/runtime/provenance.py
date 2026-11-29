@@ -19,7 +19,7 @@ def generation_record(*, task: str, task_version: str, schema: dict, messages: l
     usage = raw.get("usage")
     usage = usage if isinstance(usage, dict) else {}
     text = raw.get("text")
-    return {
+    record = {
         "task": task, "task_version": task_version, "attempt": attempt,
         "schema_sha256": sha256_json(schema), "prompt_sha256": sha256_json(messages),
         **evidence_fingerprint,
@@ -33,3 +33,7 @@ def generation_record(*, task: str, task_version: str, schema: dict, messages: l
         "raw_response_sha256": hashlib.sha256(text.encode()).hexdigest() if isinstance(text, str) else None,
         "outcome": outcome, "error_code": error_code, "flags": sorted(set(flags)),
     }
+    for key in ("adapter", "model", "external_inference", "openrouter_provider"):
+        if key in generator_identity:
+            record[key] = generator_identity[key]
+    return record

@@ -231,15 +231,58 @@ def fuse_vl_regions(
             if btype not in REPLACED_TYPES or in_table or in_failed or not covered_by_succeeded:
                 keep.append(block)
 
-    page["blocks"] = sorted(keep + new_blocks, key=lambda b: (b["bbox"][1], b["bbox"][0]))
+    page["blocks"] = sorted(
+        keep + new_blocks,
+        key=lambda b: (b["bbox"][1], b["bbox"][0]) if b.get("bbox") else (float("inf"), float("inf")),
+    )
     for order, block in enumerate(page["blocks"]):
         block["order"] = order
     enrichment = page.get("structured_enrichment")
     if enrichment:
-        enrichment["regions"] = [r for r in enrichment.get("regions") or [] if r.get("kind") != "Equation"]
+        size = page.get("page_size") or [0, 0]
+        image_size = enrichment.get("image_size") or size
+        sx = size[0] / image_size[0] if image_size and image_size[0] else 1.0
+        sy = size[1] / image_size[1] if image_size and image_size[1] else 1.0
+
+        def _region_box(reg: dict):
+            box = reg.get("bbox")
+            if box:
+                return tuple(box)
+            pbox = reg.get("pixel_bbox")
+            if pbox:
+                return (pbox[0] * sx, pbox[1] * sy, pbox[2] * sx, pbox[3] * sy)
+            return None
+
+        remaining_regions = []
+        for reg in enrichment.get("regions") or []:
+            if reg.get("kind") == "Equation":
+                rbox = _region_box(reg)
+                if rbox and any(_intersect(rbox, sb) / _area(rbox) > 0.55 for sb in succeeded_boxes):
+                    continue
+            remaining_regions.append(reg)
+        enrichment["regions"] = remaining_regions
+    kept_ids = {b.get("block_id") for b in page["blocks"] if b.get("block_id") is not None}
+    has_unresolved_regions = bool(
+        enrichment
+        and any(
+            reg.get("status") in {"unresolved", "budget_limit", "pixel_limit"}
+            or reg.get("recognition_skipped") == "budget_limit"
+            or (reg.get("kind") == "Equation" and reg.get("status") is None)
+            for reg in (enrichment.get("regions") or [])
+        )
+    )
+    failed_structured = any(r.get("kind") in {"Equation", "Table"} for r in failed_regions)
+    clear_structured_flags = not failed_structured and not has_unresolved_regions
     page["review"] = [
         f for f in page.get("review") or []
-        if f.get("block_id") is None and f.get("code") not in {"STRUCTURED_REGION_UNRESOLVED", "STRUCTURED_BUDGET_EXHAUSTED"}
+        if (f.get("block_id") is not None and f.get("block_id") in kept_ids)
+        or (
+            f.get("block_id") is None
+            and (
+                not clear_structured_flags
+                or f.get("code") not in {"STRUCTURED_REGION_UNRESOLVED", "STRUCTURED_BUDGET_EXHAUSTED"}
+            )
+        )
     ]
     summary["lines"] = len(new_blocks)
     summary["failed_regions"] = failed_regions

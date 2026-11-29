@@ -133,21 +133,29 @@ def _structured_markdown(block: dict[str, Any]) -> str:
     return ""
 
 
-def _block_text(block: dict[str, Any]) -> str:
-    if (
-        not isinstance(block, dict)
-        or block.get("excluded")
-        or block.get("excluded_from_content")
-        or block.get("held")
-        or block.get("retrieval_eligible") is False
-        or (block.get("type") or block.get("block_type")) in _SKIPPED_BLOCK_TYPES
-    ):
-        return ""
+def _block_is_held(block: dict[str, Any]) -> bool:
+    return bool(block.get("held")) and block.get("review_approved") is not True
+
+
+def _raw_block_readable_text(block: dict[str, Any]) -> str:
     structured = _structured_markdown(block)
     if structured:
         return structured
     raw = block.get("text") or block.get("markdown") or ""
     return raw.strip() if isinstance(raw, str) else ""
+
+
+def _block_text(block: dict[str, Any]) -> str:
+    if (
+        not isinstance(block, dict)
+        or block.get("excluded")
+        or block.get("excluded_from_content")
+        or _block_is_held(block)
+        or block.get("retrieval_eligible") is False
+        or (block.get("type") or block.get("block_type")) in _SKIPPED_BLOCK_TYPES
+    ):
+        return ""
+    return _raw_block_readable_text(block)
 
 
 def _heading_level(block: dict[str, Any]) -> int | None:
@@ -211,7 +219,7 @@ _CONTEXT_HEADING_MAX_CHARS = 160
 def _context_heading(block: dict[str, Any]) -> str:
     if (
         not isinstance(block, dict)
-        or block.get("held") is not True
+        or not _block_is_held(block)
         or block.get("excluded")
         or block.get("excluded_from_content")
         or block.get("retrieval_eligible") is False
@@ -392,4 +400,83 @@ def locate_spans_in_canonical(
     return location
 
 
-__all__ = ["canonical_to_markdown", "locate_spans_in_canonical"]
+def canonical_tutor_coverage(artifact: dict[str, Any]) -> dict[str, Any]:
+    """Compute metadata-only Tutor usability coverage across readable Canonical blocks."""
+    total_blocks = 0
+    usable_blocks = 0
+    held_blocks = 0
+    review_approved_blocks = 0
+    total_chars = 0
+    usable_chars = 0
+    held_block_types: dict[str, int] = {}
+    held_items: list[dict[str, Any]] = []
+
+    if isinstance(artifact, dict):
+        reader_pages = artifact.get("reader_pages")
+        if isinstance(reader_pages, list):
+            for page in reader_pages:
+                if not isinstance(page, dict):
+                    continue
+                for p in page.get("paragraphs") or []:
+                    if isinstance(p, str) and (clean := p.strip()):
+                        total_blocks += 1
+                        usable_blocks += 1
+                        total_chars += len(clean)
+                        usable_chars += len(clean)
+        elif isinstance(pages := artifact.get("pages"), list):
+            for idx, page in enumerate(pages, 1):
+                if not isinstance(page, dict):
+                    continue
+                page_num = _page_number(page, idx)
+                for block in page.get("blocks") or []:
+                    if (
+                        not isinstance(block, dict)
+                        or block.get("excluded")
+                        or block.get("excluded_from_content")
+                        or (block.get("type") or block.get("block_type")) in _SKIPPED_BLOCK_TYPES
+                    ):
+                        continue
+                    text = _raw_block_readable_text(block)
+                    if not text:
+                        continue
+                    total_blocks += 1
+                    total_chars += len(text)
+                    is_held = _block_is_held(block) or block.get("retrieval_eligible") is False
+                    if not is_held:
+                        usable_blocks += 1
+                        usable_chars += len(text)
+                        if block.get("held") and block.get("review_approved") is True:
+                            review_approved_blocks += 1
+                    else:
+                        held_blocks += 1
+                        btype = str(block.get("type") or block.get("block_type") or "Text")
+                        held_block_types[btype] = held_block_types.get(btype, 0) + 1
+                        reasons = [
+                            str(r)
+                            for r in (block.get("hold_reasons") or ())
+                            if isinstance(r, str)
+                        ]
+                        block_id = block.get("block_id")
+                        held_items.append(
+                            {
+                                "page": page_num,
+                                "block_id": block_id if isinstance(block_id, str) else None,
+                                "type": btype,
+                                "hold_reasons": reasons,
+                            }
+                        )
+
+    return {
+        "total_blocks": total_blocks,
+        "usable_blocks": usable_blocks,
+        "held_blocks": held_blocks,
+        "review_approved_blocks": review_approved_blocks,
+        "total_chars": total_chars,
+        "usable_chars": usable_chars,
+        "usable_ratio": round(usable_chars / total_chars, 4) if total_chars else 0.0,
+        "held_block_types": dict(sorted(held_block_types.items())),
+        "held_items": held_items,
+    }
+
+
+__all__ = ["canonical_to_markdown", "canonical_tutor_coverage", "locate_spans_in_canonical"]

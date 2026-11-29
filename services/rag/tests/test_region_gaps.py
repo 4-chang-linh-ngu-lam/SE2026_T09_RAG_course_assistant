@@ -7,7 +7,6 @@ from idp.canonical import audit_canonical, build_canonical
 from idp.input.validation import _encoding_issues
 from idp.processing.formula import _encoding_problem
 from idp.evidence.recovery import RecoveryOptions, recover_text_regions
-from idp.evidence.fusion import EnrichmentOptions, RegionEnricher
 from rag.retrieval.canonical_harness import (
     build_chunks,
     citation_index,
@@ -31,20 +30,31 @@ def ok_page(page_id, blocks, review=()):
             "review": [{"code": c, "severity": "warning"} for c in review], "blocks": blocks}
 
 
-def test_structured_pixel_limit_leaves_a_held_placeholder_that_splits_text(tmp_path):
-    image = tmp_path / "page.png"
-    Image.new("RGB", (400, 300), "white").save(image)
-    page = ok_page(1, [text_block("above", "Định nghĩa như sau:", 10),
-                       text_block("below", "Khi đó hàm số liên tục.", 200)])
-    enricher = RegionEnricher(lambda _: [{"kind": "equation", "bbox": [10, 100, 390, 160]}],
-                              options=EnrichmentOptions(max_crop_pixels=100))
-    report = enricher.enrich_page(page, tmp_path, image)
-    assert [r["status"] for r in report["regions"]] == ["pixel_limit"]
-    gap_id = report["regions"][0]["block_id"]
-    # Inserted in reading order, between the two text blocks.
-    assert [b["block_id"] for b in page["blocks"]] == ["above", gap_id, "below"]
-
+def test_structured_pixel_limit_leaves_a_held_placeholder_that_splits_text():
+    page = ok_page(
+        1,
+        [
+            text_block("above", "Định nghĩa như sau:", 10),
+            text_block("below", "Khi đó hàm số liên tục.", 200),
+        ],
+        review=["STRUCTURED_PIXEL_LIMIT"],
+    )
+    page["structured_enrichment"] = {
+        "image_size": [400, 300],
+        "regions": [
+            {
+                "kind": "Equation",
+                "status": "pixel_limit",
+                "recognition_skipped": "pixel_limit",
+                "block_id": None,
+                "pixel_bbox": [10, 100, 390, 160],
+            }
+        ],
+    }
     doc = build_canonical([page], "f.pdf", SHA, "t", expected_pages=[1])
+    gap_id = doc["pages"][0]["blocks"][1]["block_id"]
+    assert [b["block_id"] for b in doc["pages"][0]["blocks"]] == ["above", gap_id, "below"]
+
     audit = audit_canonical(doc, trusted_parsers={"pdf_text"})
     assert audit["pass"]
     quality = audit["quality"]

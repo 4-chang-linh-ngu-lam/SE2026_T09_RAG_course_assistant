@@ -34,8 +34,11 @@ def parse_json_object(text) -> dict:
             raise ContractError("duplicate_json_keys")
         return value
 
+    def reject_constant(_token):
+        raise ContractError("invalid_json")
+
     try:
-        value = json.loads(text, object_pairs_hook=unique)
+        value = json.loads(text, object_pairs_hook=unique, parse_constant=reject_constant)
     except ContractError:
         raise
     except (ValueError, TypeError):

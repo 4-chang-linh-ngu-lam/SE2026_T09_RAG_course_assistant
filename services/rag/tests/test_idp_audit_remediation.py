@@ -16,22 +16,19 @@ import numpy as np
 from PIL import Image, ImageDraw
 import pytest
 
-from idp import publish as idp_publish
 from idp.backends.layout import detect_missed_ink_regions
-from idp.backends.native.office import (
-    csv_pages,
+from idp.backends.native.registry import NativeParseResult, NativeParserRegistry, default_native_parser_registry
+from idp.backends.native.spreadsheets_slides import csv_pages, pptx_pages, xlsx_pages
+from idp.backends.native.text_formats import (
     decode_txt,
     email_pages,
-    extract_office_pages,
     html_pages,
     md_pages,
-    pptx_pages,
     txt_pages,
-    xlsx_pages,
 )
-from idp.backends.native.registry import NativeParseResult, NativeParserRegistry, default_native_parser_registry
+from idp.canonical import contract as canonical_contract
 from idp.config import GENERAL, MATH_VI, ParseConfig, RenderConfig, detect_math_profile
-from idp.evidence.fusion import RegionEnricher, enrichment_summary, fuse_vl_regions, regions, vl_reread_page
+from idp.evidence.vl_fusion import fuse_vl_regions, regions, vl_reread_page
 from idp.evidence.recovery import RecoveryOptions
 from idp.ingest import ingest_file
 from idp.input.profiler import PageProfile, profile_pdf_page
@@ -40,7 +37,7 @@ from idp.pipeline.native_escalation import vlm_read_native_blocks
 from idp.pipeline.ocr_executor import execute_ruled_table_task, run_scan_page_with_retry, vlm_structured_ocr_tasks
 from idp.pipeline.page_router import PageDecision, PageRoute, PageRouter
 from idp.pipeline.region_router import RegionAction, RegionRouter, RegionTask
-from idp.pipeline.reporting import maybe_upgrade_auto_profile
+from idp.pipeline.reporting import enrichment_summary, maybe_upgrade_auto_profile
 from idp.pipeline.scheduler import AdaptiveScheduler, ModelPool
 from idp.processing.render import PageRenderCache
 from idp.runtime.compatibility import probe_runtime, runtime_manifest
@@ -221,10 +218,10 @@ def test_canonical_v1_and_v2_unification_preserves_bare_legacy_citations():
             }
         ],
     }
-    normalized = idp_publish.normalize_canonical(v1_doc)
+    normalized = canonical_contract.normalize_canonical(v1_doc)
     assert normalized["document_version"] == f"sha256:{sha}"
     blk = normalized["pages"][0]["blocks"][0]
-    assert blk["provenance"]["version"] == idp_publish.PROVENANCE_VERSION
+    assert blk["provenance"]["version"] == canonical_contract.PROVENANCE_VERSION
     assert blk["provenance"]["region_id"] is None
     assert blk["provenance"]["evidence_refs"] == []
     assert normalized["pages"][0]["page_route"] == "SCAN_FAST_OCR"
@@ -251,7 +248,7 @@ def test_canonical_v1_and_v2_unification_preserves_bare_legacy_citations():
             }
         ],
     }
-    norm_v2 = idp_publish.normalize_canonical(v2_ocr)
+    norm_v2 = canonical_contract.normalize_canonical(v2_ocr)
     audit_v2 = audit_canonical(norm_v2)
     assert audit_v2["quality"]["confidence_calibrated"] is False
     assert audit_v2["quality"]["confidence_semantics"] == "uncalibrated_heuristic_routing_score"
@@ -270,8 +267,8 @@ def test_ingest_file_emits_runtime_manifest_and_unified_provenance(tmp_path):
     canonical = json.loads((out_dir / "canonical.json").read_text(encoding="utf-8"))
     report = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
     assert canonical["schema_version"] == "idp-canonical-1"
-    assert canonical["canonical_contract_version"] == idp_publish.CANONICAL_CONTRACT_VERSION
-    assert canonical["provenance_version"] == idp_publish.PROVENANCE_VERSION
+    assert canonical["canonical_contract_version"] == canonical_contract.CANONICAL_CONTRACT_VERSION
+    assert canonical["provenance_version"] == canonical_contract.PROVENANCE_VERSION
     assert canonical["document_version"].startswith("sha256:")
     assert canonical["runtime_manifest"]["schema_version"] == "idp-runtime-compat-1"
     assert report["runtime_manifest"]["schema_version"] == "idp-runtime-compat-1"
@@ -303,7 +300,6 @@ def test_native_parser_registry_and_legacy_facade_exports(tmp_path):
     assert parsed.pages[0]["profile"] == "math_vi"
 
     # Facade exports remain callable/importable without circular imports
-    assert callable(extract_office_pages)
     assert callable(txt_pages)
     assert callable(md_pages)
     assert callable(html_pages)
@@ -313,7 +309,6 @@ def test_native_parser_registry_and_legacy_facade_exports(tmp_path):
     assert callable(email_pages)
     assert callable(decode_txt)
     assert callable(regions) and callable(vl_reread_page) and callable(enrichment_summary)
-    assert RegionEnricher is not None
 
     bench_ast = ast.parse((RAG_ROOT / "tools" / "benchmark_idp.py").read_text(encoding="utf-8"))
     imported = {
@@ -468,7 +463,6 @@ def test_run_scan_page_with_retry_rerenders_at_retry_dpi(tmp_path):
             config=cfg,
             detector=None,
             vl_reader=None,
-            region_enricher=None,
             dual_reader=None,
             region_router=RegionRouter(cfg.router),
             recovery_options=RecoveryOptions(),
@@ -862,4 +856,194 @@ def test_post_json_keepalive_retries_connection_aborted_on_reused_socket(monkeyp
     assert r1 == b'{"ok": 1}'
     assert r2 == b'{"ok": 2}'
     assert len(created) == 2
+
+
+def test_escalate_native_page_merges_formula_cluster_and_clears_stale_encoding_flag(tmp_path):
+    from idp.config import ExecutionConfig, ParseConfig, RenderConfig, RouterConfig
+    from idp.pipeline.native_escalation import escalate_native_page, vlm_read_native_blocks
+    from idp.pipeline.region_router import RegionRouter
+
+    pdf_path = tmp_path / "math.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_text((100, 100), "x(t) = cos(sqrt(k/m) t)")
+    doc.save(pdf_path)
+    doc.close()
+
+    cache = PageRenderCache(pdf_path, tmp_path / "render", RenderConfig(base_dpi=150))
+    try:
+        scheduler = AdaptiveScheduler()
+        b1 = {
+            "block_id": "p0001_b001",
+            "block_type": "Text",
+            "bbox": [95.0, 88.0, 130.0, 104.0],
+            "text": "x(t)=",
+            "source": "pymupdf",
+            "review_flags": [
+                {"code": "FORMULA_TEXT_LAYER_FRAGMENT", "severity": "warning"},
+                {"code": "TEXT_ENCODING_REVIEW", "severity": "warning"},
+            ],
+        }
+        b2 = {
+            "block_id": "p0001_b002",
+            "block_type": "Text",
+            "bbox": [132.0, 88.0, 175.0, 104.0],
+            "text": "cos(t)",
+            "source": "pymupdf",
+            "review_flags": [{"code": "FORMULA_TEXT_LAYER_FRAGMENT", "severity": "warning"}],
+        }
+        prose = {
+            "block_id": "p0001_b003",
+            "block_type": "Text",
+            "bbox": [40.0, 130.0, 360.0, 150.0],
+            "text": "Đây là nghiệm tổng quát của phương trình vi phân đã cho.",
+            "source": "pymupdf",
+            "review_flags": [],
+        }
+        page_dict = {"page_id": 1, "page_size": [400, 300], "blocks": [b1, b2, prose], "review": []}
+        tasks = RegionRouter(RouterConfig()).route_native_page_regions(page_dict, has_vlm=True)
+
+        calls = []
+
+        class _ClusterVLReader:
+            def __call__(self, image, kind):
+                calls.append((kind, image.size))
+                return [("x(t)=\\cos(t)", 0.94, [])]
+
+        cfg = ParseConfig(render=RenderConfig(base_dpi=150), router=RouterConfig(), execution=ExecutionConfig())
+        escalate_native_page(
+            page_dict,
+            tasks,
+            tmp_path / "out",
+            tmp_path / "out" / "assets",
+            lang="vie",
+            profile_name="math_vi",
+            render_cache=cache,
+            scheduler=scheduler,
+            telemetry={},
+            config=cfg,
+            vl_reader=_ClusterVLReader(),
+            dual_reader=None,
+            inc_ocr_calls=lambda *_a: None,
+            execute_ruled_table_fn=lambda *_a, **_kw: None,
+        )
+        assert len(calls) == 1
+        assert [b["block_id"] for b in page_dict["blocks"]] == ["p0001_b001", "p0001_b003"]
+        merged = page_dict["blocks"][0]
+        assert merged["block_type"] == "Equation"
+        assert merged["merged_block_ids"] == ["p0001_b001", "p0001_b002"]
+        assert merged["bbox"] == [95.0, 88.0, 175.0, 104.0]
+        assert not any(
+            f["code"] in {"TEXT_ENCODING_REVIEW", "FORMULA_TEXT_LAYER_FRAGMENT"}
+            for f in merged["review_flags"]
+        )
+
+        # Retain TEXT_ENCODING_REVIEW if the transcribed Equation still has encoding issues.
+        dirty = {
+            "block_id": "p0001_b099",
+            "block_type": "Equation",
+            "bbox": [95.0, 88.0, 175.0, 104.0],
+            "text": "x\x01",
+            "source": "pymupdf",
+            "review_flags": [{"code": "TEXT_ENCODING_REVIEW", "severity": "warning"}],
+        }
+        vlm_read_native_blocks(
+            {"page_id": 1, "page_size": [400, 300], "blocks": [dirty], "review": []},
+            [dirty],
+            RegionAction.VLM_FORMULA,
+            tmp_path / "out2",
+            cache,
+            scheduler,
+            "math_vi",
+            vl_reader=lambda _img, _k: [("x\x01=1", 0.9, [])],
+            region_timeout_seconds=10.0,
+        )
+        assert any(f["code"] == "TEXT_ENCODING_REVIEW" for f in dirty["review_flags"])
+    finally:
+        cache.close()
+
+
+def test_recovery_empty_ocr_keeps_nonempty_block_out_of_empty_block_and_escalates_encoding(tmp_path, monkeypatch):
+    from idp.config import ExecutionConfig, ParseConfig, RenderConfig, RouterConfig
+    from idp.evidence import recovery
+    from idp.pipeline.native_escalation import escalate_native_page
+    from idp.pipeline.region_router import RegionRouter
+
+    pdf_path = tmp_path / "rec.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_text((40, 80), "Phuong trinh co nghiem")
+    doc.save(pdf_path)
+    doc.close()
+
+    # 1) recover_bad_native_blocks returning empty OCR on non-empty text sets TEXT_OCR_RECOVERY_FAILED, not EMPTY_BLOCK.
+    monkeypatch.setattr(recovery, "choose_ocr_language", lambda _l: ("vie", []))
+    monkeypatch.setattr(recovery, "ocr_crop_with_orientation", lambda *_a, **_kw: ("", 0.0, 0))
+    blk_nonempty = {
+        "block_id": "p0001_b001",
+        "block_type": "Text",
+        "bbox": [35.0, 65.0, 220.0, 95.0],
+        "text": "\x01 cos x",
+        "source": "pymupdf",
+        "review_flags": [{"code": "TEXT_ENCODING_REVIEW", "severity": "warning"}],
+    }
+    blk_empty = {
+        "block_id": "p0001_b002",
+        "block_type": "Text",
+        "bbox": [35.0, 110.0, 220.0, 140.0],
+        "text": "",
+        "source": "pymupdf",
+        "review_flags": [],
+    }
+    p_dict = {"page_id": 1, "page_size": [400, 300], "blocks": [blk_nonempty, blk_empty], "review": []}
+    img_path = tmp_path / "p1.png"
+    Image.new("RGB", (400, 300), "white").save(img_path)
+    recovery.recover_bad_native_blocks(
+        p_dict, img_path, profile="general", language="vie", work=tmp_path / "rec_work", bad_blocks=[blk_nonempty, blk_empty]
+    )
+    codes_nonempty = {f["code"] for f in blk_nonempty["review_flags"]}
+    codes_empty = {f["code"] for f in blk_empty["review_flags"]}
+    assert "TEXT_OCR_RECOVERY_FAILED" in codes_nonempty and "EMPTY_BLOCK" not in codes_nonempty
+    assert "EMPTY_BLOCK" in codes_empty
+
+    # 2) escalate_native_page escalates still_bad blocks with encoding_issues to VLM_TEXT and clears failure flags.
+    cache = PageRenderCache(pdf_path, tmp_path / "render", RenderConfig(base_dpi=150))
+    try:
+        scheduler = AdaptiveScheduler()
+        bad_blk = {
+            "block_id": "p0001_b010",
+            "block_type": "Text",
+            "bbox": [35.0, 65.0, 220.0, 95.0],
+            "text": "\x01 Phương trình",
+            "source": "pymupdf",
+            "review_flags": [{"code": "TEXT_ENCODING_REVIEW", "severity": "warning"}],
+        }
+        esc_page = {"page_id": 1, "page_size": [400, 300], "blocks": [bad_blk], "review": []}
+        tasks = RegionRouter(RouterConfig()).route_native_page_regions(esc_page, has_vlm=True)
+        cfg = ParseConfig(render=RenderConfig(base_dpi=150), router=RouterConfig(), execution=ExecutionConfig())
+        escalate_native_page(
+            esc_page,
+            tasks,
+            tmp_path / "esc_out",
+            tmp_path / "esc_out" / "assets",
+            lang="vie",
+            profile_name="general",
+            render_cache=cache,
+            scheduler=scheduler,
+            telemetry={},
+            config=cfg,
+            vl_reader=lambda _img, _kind: [("Phương trình đúng", 0.96, [])],
+            dual_reader=None,
+            inc_ocr_calls=lambda *_a: None,
+            execute_ruled_table_fn=lambda *_a, **_kw: None,
+        )
+        assert bad_blk["text"] == "Phương trình đúng"
+        assert not any(
+            f["code"] in {"TEXT_ENCODING_REVIEW", "TEXT_OCR_RECOVERY_FAILED", "EMPTY_BLOCK"}
+            for f in bad_blk["review_flags"]
+        )
+    finally:
+        cache.close()
+
+
 

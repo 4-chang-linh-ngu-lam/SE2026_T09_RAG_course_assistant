@@ -21,7 +21,17 @@ def file_sha256(path):
 
 
 class OnnxBgeM3:
-    def __init__(self, model_path, tokenizer_path, *, provenance, threads=2, max_tokens=512):
+    def __init__(
+        self,
+        model_path,
+        tokenizer_path,
+        *,
+        provenance,
+        threads=2,
+        max_tokens=512,
+        cpu_mem_arena: bool = False,
+        memory_pattern: bool = False,
+    ):
         import numpy as np
         import onnxruntime as ort
         from tokenizers import Tokenizer
@@ -29,6 +39,8 @@ class OnnxBgeM3:
             raise ValueError("threads must be an integer in 1..16")
         if type(max_tokens) is not int or not 8 <= max_tokens <= 8192:
             raise ValueError("max_tokens must be an integer in 8..8192")
+        if type(cpu_mem_arena) is not bool or type(memory_pattern) is not bool:
+            raise ValueError("cpu_mem_arena and memory_pattern must be booleans")
         if not isinstance(provenance, dict) or any(not isinstance(provenance.get(k), str)
                                                   or not provenance[k] for k in ("repo", "revision", "variant")):
             raise ValueError("artifact repo, immutable revision and variant must be declared")
@@ -43,8 +55,8 @@ class OnnxBgeM3:
             raise ValueError("BGE-M3 tokenizer must define <pad>")
         options = ort.SessionOptions()
         options.intra_op_num_threads, options.inter_op_num_threads = threads, 1
-        options.enable_cpu_mem_arena = False
-        options.enable_mem_pattern = False
+        options.enable_cpu_mem_arena = cpu_mem_arena
+        options.enable_mem_pattern = memory_pattern
         self.session = ort.InferenceSession(str(model_path), sess_options=options, providers=["CPUExecutionProvider"])
         if self.session.get_providers() != ["CPUExecutionProvider"]:
             raise RuntimeError("CPU-only provider was not established")
@@ -57,7 +69,7 @@ class OnnxBgeM3:
             "model_sha256": file_sha256(model_path), "tokenizer_sha256": file_sha256(tokenizer_path),
             "onnxruntime": ort.__version__, "tokenizers": self.counter.identity["runtime_version"],
             "providers": self.session.get_providers(), "intra_threads": threads, "inter_threads": 1,
-            "cpu_mem_arena": False, "memory_pattern": False, "dimension": 1024,
+            "cpu_mem_arena": cpu_mem_arena, "memory_pattern": memory_pattern, "dimension": 1024,
             "pooling": "cls_l2", "max_input_tokens": max_tokens, "query_prefix": "", "passage_prefix": ""}
 
     def _validate(self, value):

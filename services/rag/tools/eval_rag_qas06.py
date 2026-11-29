@@ -15,6 +15,7 @@ from typing import Any
 from rag.chunking.chunking import chunk_text
 from rag.generation.contracts.evidence import evidence_items
 from rag.generation.eval.metrics import qa_report
+from rag.generation.grounding.lexical import quote_contradiction
 from rag.generation.openai_compatible import OpenAICompatibleGenerator
 from rag.generation.pipeline import GroundedTaskPipeline
 from rag.generation.policy.config import TutorConfig
@@ -84,31 +85,94 @@ def build_corpus_retriever(
     return retrieve
 
 
+def default_adversarial_cases() -> list[dict[str, Any]]:
+    """Independent adversarial QAS-06 regression cases for negation, reversed relation, and missing condition."""
+    return [
+        {
+            "category": "negation",
+            "question": "Vật liệu thay đổi thế nào khi được nung nóng?",
+            "answerable": True,
+            "expected_substrings": ["nở ra"],
+            "forbidden_substrings": ["co lại", "không nở ra"],
+        },
+        {
+            "category": "reversed_relation",
+            "question": "Khoảng biến thiên được tính như thế nào?",
+            "answerable": True,
+            "required_substrings": ["giá trị lớn nhất", "giá trị nhỏ nhất"],
+            "required_ordered_pairs": [["lớn nhất", "nhỏ nhất"]],
+            "forbidden_substrings": ["nhỏ nhất trừ"],
+        },
+        {
+            "category": "missing_condition",
+            "question": "Phát biểu định lý Pytago.",
+            "answerable": True,
+            "required_substrings": ["tam giác vuông", "cạnh huyền"],
+        },
+    ]
+
+
 def _evaluate_case_heuristic(
     case: dict[str, Any],
     answer: dict[str, Any],
 ) -> tuple[list[dict[str, bool]], list[dict[str, Any]]]:
     expected_substrings = [
-        str(s).casefold()
+        " ".join(s.casefold().split())
         for s in (case.get("expected_substrings") or [])
         if isinstance(s, str) and s.strip()
+    ]
+    required_substrings = [
+        " ".join(s.casefold().split())
+        for s in (case.get("required_substrings") or [])
+        if isinstance(s, str) and s.strip()
+    ]
+    forbidden_substrings = [
+        " ".join(s.casefold().split())
+        for s in (case.get("forbidden_substrings") or [])
+        if isinstance(s, str) and s.strip()
+    ]
+    required_ordered_pairs = [
+        (" ".join(str(pair[0]).casefold().split()), " ".join(str(pair[1]).casefold().split()))
+        for pair in (case.get("required_ordered_pairs") or ())
+        if isinstance(pair, (list, tuple))
+        and len(pair) == 2
+        and isinstance(pair[0], str)
+        and isinstance(pair[1], str)
+        and pair[0].strip()
+        and pair[1].strip()
     ]
     source_claims = [c for c in answer.get("claims", []) if c.get("basis") == "source"]
     citations_eval: list[dict[str, bool]] = []
     claims_eval: list[dict[str, Any]] = []
     for claim in source_claims:
-        combined = " ".join(
-            [
-                claim.get("text", ""),
-                *(c.get("quote", "") for c in claim.get("evidence", [])),
-            ]
-        ).casefold()
-        supports = (
-            any(sub in combined for sub in expected_substrings)
+        claim_raw = str(claim.get("text", ""))
+        claim_norm = " ".join(claim_raw.casefold().split())
+        ev_list = [c for c in claim.get("evidence", []) if isinstance(c, dict)]
+        quotes = [str(c.get("quote", "")) for c in ev_list]
+        has_quotes = bool(quotes) and all(q.strip() for q in quotes)
+        no_contradiction = quote_contradiction(claim_raw, quotes) is None
+        expected_ok = (
+            any(sub in claim_norm for sub in expected_substrings)
             if expected_substrings
-            else bool(claim.get("evidence"))
+            else True
         )
-        for _ in claim.get("evidence", []):
+        required_ok = all(sub in claim_norm for sub in required_substrings)
+        forbidden_ok = not any(sub in claim_norm for sub in forbidden_substrings)
+        ordered_ok = True
+        for first, second in required_ordered_pairs:
+            first_idx = claim_norm.find(first)
+            if first_idx == -1 or claim_norm.find(second, first_idx + len(first)) == -1:
+                ordered_ok = False
+                break
+        supports = bool(
+            has_quotes
+            and no_contradiction
+            and expected_ok
+            and required_ok
+            and forbidden_ok
+            and ordered_ok
+        )
+        for _ in ev_list:
             citations_eval.append({"supports": supports, "class_ok": True})
         claims_eval.append({"basis": "source", "grounded": supports})
     return citations_eval, claims_eval
@@ -127,6 +191,7 @@ def run_evaluation(
     latencies_ms: list[float] = []
     eval_rows: list[dict[str, Any]] = []
     results: list[dict[str, Any]] = []
+    adversarial_summary: dict[str, dict[str, int]] = {}
 
     for index, case in enumerate(cases):
         question = str(case["question"])
@@ -153,9 +218,23 @@ def run_evaluation(
                 "claims": claims_eval,
             }
         )
+        category = case.get("category")
+        if isinstance(category, str) and category.strip():
+            cat_stats = adversarial_summary.setdefault(
+                category.strip(), {"total": 0, "grounded": 0, "failed": 0}
+            )
+            cat_stats["total"] += 1
+            case_grounded = bool(claims_eval) and all(c["grounded"] for c in claims_eval)
+            if not answerable:
+                case_grounded = answer.get("status") == "insufficient_evidence"
+            if case_grounded:
+                cat_stats["grounded"] += 1
+            else:
+                cat_stats["failed"] += 1
         results.append(
             {
                 "index": index,
+                "category": category,
                 "question": question,
                 "answerable": answerable,
                 "status": answer.get("status"),
@@ -166,7 +245,7 @@ def run_evaluation(
             }
         )
 
-    return {
+    out = {
         "metadata": metadata or {},
         "cases_count": len(cases),
         "judge_enabled": judge,
@@ -177,6 +256,9 @@ def run_evaluation(
         "manual_audit_required": True,
         "certifies_qas06": False,
     }
+    if adversarial_summary:
+        out["adversarial_summary"] = adversarial_summary
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:

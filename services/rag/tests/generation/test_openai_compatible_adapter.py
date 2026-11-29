@@ -312,3 +312,312 @@ def test_source_quote_enums_preserves_coordinate_semicolon_and_snaps_multiline_q
     res_h03 = answer_quick(pipeline, question="Theo định luật Kirchhoff, I₂ + I_C1 bằng gì?", evidence=ev)
     assert res_h03["status"] == "answered"
     assert len(res_h03["claims"]) == 1
+
+
+def test_openai_compatible_openrouter_provider_validation_host_check_and_provenance():
+    import pytest
+
+    for bad_provider in ("", "   ", 123):
+        with pytest.raises(ValueError, match="openrouter_provider"):
+            OpenAICompatibleGenerator(
+                "https://openrouter.ai/api/v1",
+                "sk-test",
+                openrouter_provider=bad_provider,  # type: ignore[arg-type]
+            )
+
+    with pytest.raises(ValueError, match="OpenRouter URL"):
+        OpenAICompatibleGenerator(
+            "https://evil.example.com/openrouter.ai",
+            "sk-test",
+            openrouter_provider="deepinfra",
+        )
+
+    evil = OpenAICompatibleGenerator("https://evil.example.com/openrouter.ai", "sk-test")
+    assert evil.disable_reasoning is False
+    evil.close()
+
+    or_gen = OpenAICompatibleGenerator(
+        "https://openrouter.ai/api/v1",
+        "sk-test",
+        model="deepseek/deepseek-v4.1-flash-1017",
+        openrouter_provider="  deepinfra  ",
+    )
+    assert or_gen.disable_reasoning is True
+    assert or_gen.openrouter_provider == "deepinfra"
+    assert or_gen.identity["openrouter_provider"] == "deepinfra"
+
+    ev = _sample_evidence()
+    payload = json.dumps(
+        {
+            "status": "answered",
+            "claims": [
+                {
+                    "text": "Khoảng biến thiên R là hiệu giữa giá trị lớn nhất và nhỏ nhất.",
+                    "basis": "source",
+                    "evidence": [
+                        {
+                            "id": "S1",
+                            "quote": (
+                                "Khoảng biến thiên, kí hiệu là R, là hiệu số giữa giá trị "
+                                "lớn nhất và giá trị nhỏ nhất trong mẫu số liệu."
+                            ),
+                        }
+                    ],
+                }
+            ],
+            "missing_parts": [],
+        },
+        ensure_ascii=False,
+    )
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class FakeOpener:
+        def open(self, request, timeout=None):
+            del request, timeout
+            body = {
+                "choices": [{"finish_reason": "stop", "message": {"content": payload}}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 8},
+            }
+            return FakeResponse(json.dumps(body).encode("utf-8"))
+
+    or_gen.opener = FakeOpener()
+    res = answer_quick(GroundedTaskPipeline(or_gen), question="Khoảng biến thiên là gì?", evidence=ev)
+    assert res["status"] == "answered"
+    prov = res["provenance"][-1]
+    assert prov["adapter"] == "openai-compatible-generator-1"
+    assert prov["model"] == "deepseek/deepseek-v4.1-flash-1017"
+    assert prov["external_inference"] is True
+    assert prov["openrouter_provider"] == "deepinfra"
+    or_gen.close()
+
+
+def test_openai_compatible_stream_aborts_early_and_closed_client_fails_closed():
+    import httpx
+    import pytest
+
+    consumed = 0
+
+    class ChunkedStream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal consumed
+            for _ in range(5):
+                consumed += 1
+                yield b"x" * 700_000
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=ChunkedStream())
+
+    gen = OpenAICompatibleGenerator("https://api.example.com", "sk-test", model="deepseek-chat")
+    gen._http_client.close()
+    gen._http_client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        follow_redirects=False,
+        timeout=gen.timeout,
+    )
+    try:
+        with pytest.raises(ValueError, match="byte limit"):
+            gen.generate([{"role": "user", "content": "hi"}], {"type": "object"})
+        assert consumed == 3
+    finally:
+        gen.close()
+
+    with pytest.raises(OSError, match="closed"):
+        gen.generate([{"role": "user", "content": "hi"}], {"type": "object"})
+
+
+def test_openai_compatible_budget_preflight_nonstring_content_and_nonfinite_json():
+    import pytest
+    from rag.generation.contracts.errors import ContractError, parse_json_object
+    from rag.generation.contracts.schema_subset import SchemaViolation, check
+    from rag.generation.contracts.errors import GenerationUnavailable
+
+    # Reject NaN/Infinity in JSON parsing and schema checks.
+    with pytest.raises(ContractError, match="invalid_json"):
+        parse_json_object('{"tolerance": NaN}')
+    with pytest.raises(SchemaViolation):
+        check({"tolerance": float("nan")}, {"type": "object", "properties": {"tolerance": {"type": "number", "minimum": 0}}})
+    with pytest.raises(SchemaViolation, match="non-finite"):
+        check({"tolerance": float("nan")}, {"type": "object", "properties": {"tolerance": {"minimum": 0}}})
+
+    # Budget alignment + preflight context overflow check + non-string message content -> GenerationUnavailable.
+    gen = OpenAICompatibleGenerator(
+        "https://api.example.com",
+        "sk-test",
+        context_tokens=1024,
+        max_new_tokens=300,
+        output_ceiling=600,
+    )
+    try:
+        assert gen.effective_max_new_tokens(300) == 600
+        with pytest.raises(ValueError, match="exceeds budget"):
+            gen.generate([{"role": "user", "content": "a " * 800}], {"type": "object"})
+
+        class FakeResponse(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        class ListContentOpener:
+            def open(self, request, timeout=None):
+                del request, timeout
+                return FakeResponse(
+                    json.dumps(
+                        {"choices": [{"finish_reason": "stop", "message": {"content": [{"type": "text", "text": "{}"}]}}]}
+                    ).encode("utf-8")
+                )
+
+        gen.opener = ListContentOpener()
+        with pytest.raises(ValueError, match="invalid message content type"):
+            gen.generate([{"role": "user", "content": "hi"}], {"type": "object"})
+
+        gen2 = OpenAICompatibleGenerator(
+            "https://api.example.com",
+            "sk-test",
+            context_tokens=4096,
+            max_new_tokens=300,
+            output_ceiling=600,
+        )
+        gen2.opener = ListContentOpener()
+        try:
+            with pytest.raises(GenerationUnavailable):
+                GroundedTaskPipeline(gen2).run(
+                    QUICK, {"question": "Khoảng biến thiên?", "config": None}, _sample_evidence()[:1]
+                )
+        finally:
+            gen2.close()
+    finally:
+        gen.close()
+
+
+def test_openai_compatible_retries_transient_429_and_respects_retry_after(monkeypatch):
+    import httpx
+    import rag.generation.openai_compatible as oa_mod
+
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(oa_mod.time, "sleep", sleep_calls.append)
+
+    attempts = {"count": 0}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] <= 2:
+            return httpx.Response(429, headers={"Retry-After": "0.25"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"ok": true}'}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 4},
+            },
+        )
+
+    gen = OpenAICompatibleGenerator(
+        "https://api.example.com",
+        "sk-test",
+        context_tokens=4096,
+        max_new_tokens=128,
+        output_ceiling=256,
+    )
+    gen._http_client.close()
+    gen._http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        out = gen.generate(
+            [{"role": "user", "content": "hi"}],
+            {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}},
+        )
+        assert json.loads(out["text"]) == {"ok": True}
+        assert attempts["count"] == 3
+        assert sleep_calls == [0.25, 0.25]
+    finally:
+        gen.close()
+
+
+def test_openai_compatible_sentence_id_prompt_compaction_and_bracket_normalization():
+    from rag.generation.openai_compatible import _normalize_response_json
+    from rag.generation.tasks.qa.quick import QUICK_V2, answer_quick
+
+    long_records = []
+    for i in range(1, 5):
+        txt = (
+            f"Câu {i}.1 nêu định nghĩa cơ bản về phương trình vi phân cấp {i}. "
+            f"Câu {i}.2 nêu điều kiện tồn tại nghiệm duy nhất trên miền xác định. "
+            f"Câu {i}.3 nêu công thức nghiệm tổng quát kèm hằng số C1 và C2. "
+            f"Câu {i}.4 nêu ví dụ minh họa cụ thể."
+        )
+        long_records.append(
+            {
+                "source_id": f"doc-{i}",
+                "section_path": ["Chương 1", f"Mục {i}"],
+                "text": txt,
+                "source_spans": [{"start": 0, "end": len(txt), "source_start": 0, "source_end": len(txt)}],
+            }
+        )
+    ev = evidence_items(long_records)
+    schema = QUICK_V2.build_schema({"question": "Phương trình?", "config": TutorConfig().to_dict()}, ev)
+    instruction = _schema_instruction(schema)
+    # > 12 sentence IDs get compacted in prompt while remaining strictly enforced server-side.
+    assert '"S4.4"' not in instruction
+    assert '"cite"' in instruction
+
+    fenced = '```json\n{"status":"answered","claims":[{"text":"Có công thức nghiệm.","basis":"source","cite":["[S1.1]"]}]}\n```'
+    normalized = json.loads(_normalize_response_json(fenced, schema))
+    assert normalized["claims"][0]["cite"] == ["S1.1"]
+    assert normalized["missing_parts"] == []
+
+    sent_bodies: list[dict] = []
+
+    class FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    class FakeOpener:
+        def open(self, request, timeout=None):
+            del timeout
+            sent_bodies.append(json.loads(request.data.decode("utf-8")))
+            content = json.dumps(
+                {
+                    "status": "answered",
+                    "claims": [
+                        {
+                            "text": "Định nghĩa cơ bản về phương trình vi phân cấp 1.",
+                            "basis": "source",
+                            "cite": ["[S1.1]"],
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            )
+            return FakeResp(
+                json.dumps(
+                    {
+                        "choices": [{"finish_reason": "stop", "message": {"content": content}}],
+                        "usage": {"prompt_tokens": 50, "completion_tokens": 20},
+                    }
+                ).encode("utf-8")
+            )
+
+    gen = OpenAICompatibleGenerator("https://api.example.com", "sk-test", model="deepseek-chat")
+    gen.opener = FakeOpener()
+    try:
+        ans = answer_quick(
+            GroundedTaskPipeline(gen),
+            question="Phương trình vi phân cấp 1?",
+            evidence=ev,
+            use_sentence_ids=True,
+        )
+        assert ans["status"] == "answered"
+        assert ans["claims"][0]["evidence"][0]["source_id"] == "doc-1"
+        assert "[S1.1]" in sent_bodies[0]["messages"][1]["content"]
+        assert '"text"' not in sent_bodies[0]["messages"][1]["content"]
+    finally:
+        gen.close()

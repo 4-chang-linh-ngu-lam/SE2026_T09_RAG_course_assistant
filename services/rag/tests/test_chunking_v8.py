@@ -344,3 +344,59 @@ def test_report_counts_logical_structure():
     report = chunk_text(METHOD, source_id="s", counter=WordCounter(), max_tokens=200)["report"]
     assert report["mixed_content_parents"] == 1 and report["atomic_parent_count"] == 0
     assert re.fullmatch(r"\d+", str(report["build_counter"]["counter_calls"]))
+
+
+def test_chunking_is_current_detects_same_size_same_mtime_atomic_replace_and_version_change(
+    tmp_path, monkeypatch
+):
+    import os
+    import rag.retrieval.corpus as corpus_mod
+
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps({"chunking_version": CHUNKING_VERSION}), encoding="utf-8"
+    )
+    assert chunking_is_current(tmp_path)
+
+    st = manifest_path.stat()
+    replacement = tmp_path / "manifest.json.new"
+    replacement.write_text(
+        json.dumps({"chunking_version": "idp-text-chunking-09"}), encoding="utf-8"
+    )
+    assert replacement.stat().st_size == st.st_size
+    os.utime(replacement, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(replacement, manifest_path)
+    os.utime(manifest_path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert not chunking_is_current(tmp_path)
+
+    manifest_path.write_text(
+        json.dumps({"chunking_version": CHUNKING_VERSION}), encoding="utf-8"
+    )
+    assert chunking_is_current(tmp_path)
+    monkeypatch.setattr(corpus_mod, "CHUNKING_VERSION", "idp-text-chunking-99")
+    assert not chunking_is_current(tmp_path)
+
+
+def test_materialize_fails_closed_when_eligible_empty_even_without_context_refs():
+    from rag.chunking.chunk_views import materialize
+
+    bundle = chunk_text(
+        "# Mục 1\n\nĐoạn văn không có context_refs.\n",
+        source_id="s1",
+        counter=WordCounter(),
+        max_tokens=100,
+    )
+    children = {c["id"]: c for c in bundle["children"]}
+    parents = {p["id"]: p for p in bundle["parents"]}
+    child = bundle["children"][0]
+    record = {
+        "id": child["id"],
+        "source_id": child["source_id"],
+        "text": child["text"],
+        "child_ids": [child["id"]],
+        "source_spans": child["source_spans"],
+    }
+    assert materialize(record, children, parents, eligible=set()) is None
+    assert materialize({**record, "child_ids": ["missing"]}, children, parents, eligible={child["id"]}) is None
+    assert materialize({**record, "child_ids": []}, children, parents, eligible={child["id"]}) is None
+    assert materialize(record, children, parents, eligible={child["id"]}) is record

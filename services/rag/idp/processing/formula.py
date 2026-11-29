@@ -296,7 +296,15 @@ class ValidationResult:
 
 def _balanced(s: str, left: str, right: str) -> bool:
     depth = 0
+    backslashes = 0
     for ch in s:
+        if ch == "\\":
+            backslashes += 1
+            continue
+        escaped = (backslashes % 2 == 1)
+        backslashes = 0
+        if escaped:
+            continue
         if ch == left:
             depth += 1
         elif ch == right:
@@ -304,6 +312,19 @@ def _balanced(s: str, left: str, right: str) -> bool:
             if depth < 0:
                 return False
     return depth == 0
+
+
+_LEADING_ITEM_LABEL = re.compile(
+    r"^\s*(?:"
+    r"\\mathrm\{\s*(?:i\s*i\s*i|i\s*v|i\s*i|i|v|[a-zA-Z0-9])\s*\)\s*\}(?=\s|\\|[A-Za-z0-9(\[{])"
+    r"|\\mathrm\{\s*(?:i\s*i\s*i|i\s*v|i\s*i|i|v|[a-zA-Z0-9])\s*\}\s*\)(?=\s|\\|[A-Za-z0-9(\[{])"
+    r"|(?:iii|iv|ii|i|v|[a-zA-Z0-9])\s*\)(?=\s|\\(?:quad|qquad|,|;))"
+    r")"
+)
+
+
+def _strip_leading_item_label(s: str) -> str:
+    return _LEADING_ITEM_LABEL.sub("", s, count=1)
 
 
 def _strip_intervals(s: str) -> str:
@@ -327,7 +348,7 @@ def validate_latex(latex: str) -> ValidationResult:
     if not s:
         return ValidationResult(False, "empty", "empty latex")
     balance_source = _outside_text_groups(s)
-    interval_source = _strip_intervals(balance_source)
+    interval_source = _strip_leading_item_label(_strip_intervals(balance_source))
     if not (
         _balanced(balance_source, "{", "}")
         and _balanced(interval_source, "(", ")")
@@ -428,6 +449,13 @@ _OMX = {
 }
 _OMX_TEXT_OPERATOR = {0x48, 0x50, 0x51, 0x52}
 _OMX_DISPLAY_LIMITS = {0x58, 0x59}
+
+
+def decode_omx_char(char: str, font: str) -> str:
+    """Decode MathExtension/CMEX control-byte delimiter glyphs into Unicode brackets/operators."""
+    if len(char) == 1 and _EXTENSION_FONT.search(font or ""):
+        return _OMX.get(ord(char), char)
+    return char
 _TEXT_OPERATOR_DROP = 0.82
 _PROSE_WORD = re.compile(r"[^\W\d_]{2,}")
 _PRIMES = set("′″‴")
@@ -464,6 +492,7 @@ class Rebuilt:
     structured: bool
     issues: list[str]
     chars: str
+    decoded_chars: str = ""
 
 
 def page_glyphs(page, rect) -> list[Glyph]:
@@ -585,6 +614,7 @@ def _linear(glyphs: list[Glyph]) -> tuple[str, bool]:
 def rebuild(glyphs: list[Glyph], rules: list[tuple[float, float, float]]) -> Rebuilt:
     issues = []
     chars = "".join(g.c for g in glyphs)
+    decoded_chars = "".join(decode_omx_char(g.c, g.font) for g in glyphs)
     mapped = []
     for g in glyphs:
         if _EXTENSION_FONT.search(g.font):
@@ -637,7 +667,7 @@ def rebuild(glyphs: list[Glyph], rules: list[tuple[float, float, float]]) -> Reb
         work = [g for g in work if id(g) not in consumed] + [token]
         structured = True
     text, scripted = _linear(work)
-    return Rebuilt(text, structured or scripted, sorted(set(issues)), chars)
+    return Rebuilt(text, structured or scripted, sorted(set(issues)), chars, decoded_chars)
 
 
 def _same_characters(a: str, b: str) -> bool:
@@ -728,10 +758,10 @@ def reconstruct_page_math(blocks: list[dict], page) -> list[dict]:
         local_rules = [r for r in rules if bbox[0] - 1 <= r[0] and r[1] <= bbox[2] + 1 and bbox[1] <= r[2] <= bbox[3]]
         result = rebuild(page_glyphs(page, bbox), local_rules)
         source = "".join(m.get("text") or "" for m in members)
-        if (
-            result.issues or _incomplete(result.text)
-            or not _same_characters(result.chars, source)
-        ):
+        same_chars = _same_characters(result.chars, source) or (
+            bool(result.decoded_chars) and _same_characters(result.decoded_chars, source)
+        )
+        if result.issues or _incomplete(result.text) or not same_chars:
             continue
         consumed |= region
         first = members[0]

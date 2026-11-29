@@ -15,7 +15,7 @@ from idp.config import NATIVE_TRUSTED_PARSERS, RouterConfig
 from idp.ingest import ingest_file
 from idp.input.filetypes import InputError, InputLimits
 from idp.input.profiler import profile_pdf_document
-from idp.ocr.vl_primary import PaddleVLPrimaryReader
+from idp.backends.vision_ocr import PaddleVLPrimaryReader
 from idp.pipeline import orchestrator as orch_mod
 from idp.pipeline.page_router import PageRoute, PageRouter
 from idp.pipeline.region_router import RegionAction, RegionRouter
@@ -881,7 +881,6 @@ def test_section_header_table_dedup_full_budget_guard_and_retry_pixels(tmp_path)
         config=retry_cfg,
         detector=None,
         vl_reader=None,
-        region_enricher=None,
         dual_reader=None,
         region_router=RegionRouter(retry_cfg.router),
         recovery_options=RecoveryOptions(),
@@ -1013,4 +1012,237 @@ def test_structural_section_header_filtering_merging_and_duplicate_suppression(t
         cache.close()
     tbl_blk = tbl_page["blocks"][0]
     assert "boom table read" in tbl_blk["structured_provenance"]["error"]
+
+
+def test_p1_idp_security_cache_native_retrieval_fusion_circuit_and_benchmark(tmp_path, monkeypatch):
+    import json
+    from idp.backends.native.docx import _asset_path
+    from idp.backends.native.pdf import make_block
+    from idp.backends.vision_ocr import PaddleGGUFFormulaReader, PaddleGGUFTextReader
+    from idp.canonical.contract import iter_retrievable_blocks
+    from idp.config import NATIVE_TRUSTED_PARSERS
+    from idp.evidence.vl_fusion import fuse_vl_regions
+    from idp.ingest import ingest_file
+    from idp.pipeline.orchestrator import AdaptiveHybridOrchestrator
+    from idp.serving.client import CircuitOpenError, ServingCircuitBreaker
+    import idp.backends.vision_ocr as vision_ocr
+    import tools.benchmark_idp as bench_mod
+
+    # 1) _asset_path blocks absolute, /c/, and ../ traversal while allowing assets inside assets_dir.
+    assets = tmp_path / "assets"
+    (assets / "media").mkdir(parents=True)
+    inside = assets / "media" / "fig1.png"
+    inside.write_bytes(b"png")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("secret", encoding="utf-8")
+    assert _asset_path(assets, "media/fig1.png") == inside.resolve()
+    assert _asset_path(assets, "../secret.txt") is None
+    assert _asset_path(assets, str(outside)) is None
+    assert _asset_path(assets, "/c/Windows/win.ini") is None
+
+    # 2) Orchestrator cache isolates distinct source_acl & source_metadata across ingests.
+    md_path = tmp_path / "sample.md"
+    md_path.write_text("# Bài 1\n\nNội dung bài học mẫu về phương trình bậc nhất.\n", encoding="utf-8")
+    reg_db = tmp_path / "reg.sqlite"
+    orch = AdaptiveHybridOrchestrator()
+    res_a = orch.run(
+        md_path,
+        tmp_path / "out_a",
+        registry_path=reg_db,
+        source_acl={"groups": ["class-A"]},
+        source_metadata={"owner": "teacher-A"},
+    )
+    res_b = orch.run(
+        md_path,
+        tmp_path / "out_b",
+        registry_path=reg_db,
+        source_acl={"groups": ["class-B"]},
+        source_metadata={"owner": "teacher-B"},
+    )
+    can_a = json.loads((tmp_path / "out_a" / "canonical.json").read_text(encoding="utf-8"))
+    can_b = json.loads((tmp_path / "out_b" / "canonical.json").read_text(encoding="utf-8"))
+    assert can_a["source_acl"] == {"groups": ["class-A"]}
+    assert can_b["source_acl"] == {"groups": ["class-B"]}
+    assert can_b["source_metadata"] == {"owner": "teacher-B"}
+    assert res_b.get("cache_hit") is not True
+
+    # 3) Native non-spatial markdown ingestion produces retrievable blocks despite bbox=None.
+    ing = ingest_file(md_path, tmp_path / "out_md")
+    can_md = json.loads(Path(ing["canonical_path"]).read_text(encoding="utf-8"))
+    blocks = list(iter_retrievable_blocks(can_md, trusted_parsers=NATIVE_TRUSTED_PARSERS))
+    assert blocks and all(b["bbox"] is None for b in blocks)
+
+    # 4) fuse_vl_regions preserves unresolved Equation regions and review flags when only Text succeeds.
+    page = {
+        "page_id": 1,
+        "page_size": [600, 800],
+        "blocks": [
+            make_block("b_txt", "Text", [20, 20, 300, 50], "Đoạn văn", "Đoạn văn"),
+            make_block("b_other", "Text", [20, 400, 300, 430], "Khác", "Khác", review_flags=[{"code": "LOW_CONFIDENCE"}]),
+        ],
+        "structured_enrichment": {
+            "image_size": [600, 800],
+            "regions": [{"kind": "Equation", "pixel_bbox": [20, 120, 300, 180]}],
+        },
+        "review": [
+            {"code": "STRUCTURED_REGION_UNRESOLVED", "severity": "warning", "block_id": None},
+            {"code": "LOW_CONFIDENCE", "severity": "warning", "block_id": "b_other"},
+        ],
+    }
+    fuse_vl_regions(
+        page,
+        [("Text", (20.0, 20.0, 300.0, 50.0), [(20.0, 20.0, 300.0, 50.0)])],
+        [([("Đoạn văn", 0.99, [])], None)],
+        replace_all_text=False,
+    )
+    assert len(page["structured_enrichment"]["regions"]) == 1
+    assert {f["code"] for f in page["review"]} == {"STRUCTURED_REGION_UNRESOLVED", "LOW_CONFIDENCE"}
+
+    # 5) Shared ServingCircuitBreaker recovers in half-open state instead of double-checking & deadlocking.
+    now = {"t": 0.0}
+    monkeypatch.setattr("idp.serving.client.time.monotonic", lambda: now["t"])
+    breaker = ServingCircuitBreaker(failure_threshold=2, cooldown_seconds=5.0)
+    formula_reader = PaddleGGUFFormulaReader("http://127.0.0.1:8081", circuit_breaker=breaker)
+    text_reader = PaddleGGUFTextReader("http://127.0.0.1:8081", circuit_breaker=breaker)
+
+    def fake_post_fail(*_args, **kwargs):
+        cb = kwargs.get("circuit_breaker")
+        if cb and not cb.allow_request():
+            raise CircuitOpenError("open")
+        if cb:
+            cb.record_failure("OSError")
+        raise OSError("down")
+
+    monkeypatch.setattr(vision_ocr, "_post_chat_completion", fake_post_fail)
+    crop = Image.new("RGB", (40, 20), "white")
+    for _ in range(2):
+        with pytest.raises(OSError):
+            formula_reader(crop)
+    with pytest.raises(CircuitOpenError):
+        text_reader(crop)
+
+    def fake_post_ok(*_args, **kwargs):
+        cb = kwargs.get("circuit_breaker")
+        if cb and not cb.allow_request():
+            raise CircuitOpenError("open")
+        if cb:
+            cb.record_success()
+        return {"choices": [{"finish_reason": "stop", "message": {"content": "x = 1"}}]}
+
+    now["t"] = 6.0  # past cooldown -> half-open probe must succeed!
+    monkeypatch.setattr(vision_ocr, "_post_chat_completion", fake_post_ok)
+    assert formula_reader(crop)["latex"] == "x = 1"
+    assert breaker.state()["status"] == "closed"
+
+    # 6) tools.benchmark_idp._aggregate exists and aggregates ok/err rows.
+    agg = bench_mod._aggregate([
+        {"file": "a.pdf", "pages": 2, "elapsed_seconds": 1.0, "peak_ram_mb": 12.5, "render_count": 2, "ocr_calls": 1, "vlm_calls": 0, "chars_extracted": 100, "blocks_extracted": 5, "rag_chunks_indexed": 3, "ingestion_auto_publish_pass": True},
+        {"file": "b.pdf", "error": "boom", "elapsed_seconds": 0.5},
+    ])
+    assert agg["files_total"] == 2 and agg["files_ok"] == 1 and agg["files_err"] == 1
+    assert agg["total_rag_chunks"] == 3 and agg["auto_publish_pass_count"] == 1
+
+
+def test_route_native_page_clusters_adjacent_math_fragments_and_skips_prose():
+    router = RegionRouter(RouterConfig(max_vlm_regions_per_page=2))
+    page = {
+        "page_id": 11,
+        "page_size": [600, 800],
+        "blocks": [
+            {
+                "block_id": "p0011_b009",
+                "block_type": "Text",
+                "bbox": [93.9, 306.7, 490.9, 332.6],
+                "text": "Khi đó ta nhận được nghiệm của phương trình vi phân trên là",
+            },
+            {
+                "block_id": "p0011_b010",
+                "block_type": "Text",
+                "bbox": [296.3, 342.0, 313.6, 354.0],
+                "text": "(√k",
+                "review_flags": [
+                    {"code": "FORMULA_TEXT_LAYER_FRAGMENT", "severity": "warning"},
+                    {"code": "TEXT_ENCODING_REVIEW", "severity": "warning"},
+                ],
+            },
+            {
+                "block_id": "p0011_b011",
+                "block_type": "Text",
+                "bbox": [338.6, 342.0, 345.9, 352.0],
+                "text": "t)",
+                "review_flags": [{"code": "FORMULA_TEXT_LAYER_FRAGMENT", "severity": "warning"}],
+            },
+            {
+                "block_id": "p0011_b012",
+                "block_type": "Text",
+                "bbox": [233.9, 348.4, 294.5, 361.0],
+                "text": "x(t)=x0 cos",
+                "review_flags": [{"code": "FORMULA_TEXT_LAYER_FRAGMENT", "severity": "warning"}],
+            },
+            {
+                "block_id": "p0011_b013",
+                "block_type": "Text",
+                "bbox": [313.6, 348.4, 338.6, 359.3],
+                "text": "/k/m t.",
+                "review_flags": [{"code": "FORMULA_TEXT_LAYER_FRAGMENT", "severity": "warning"}],
+            },
+            {
+                "block_id": "p0011_b014",
+                "block_type": "Text",
+                "bbox": [347.8, 348.4, 350.8, 359.3],
+                "text": ".",
+                "review_flags": [{"code": "FORMULA_TEXT_LAYER_FRAGMENT", "severity": "warning"}],
+            },
+            {
+                "block_id": "p0011_b015",
+                "block_type": "Text",
+                "bbox": [93.9, 362.0, 490.9, 378.0],
+                "text": "Kết quả này cho thấy vật dao động điều hòa tự do.",
+            },
+            {
+                "block_id": "p0011_b016",
+                "block_type": "Equation",
+                "bbox": [200.0, 379.0, 360.0, 398.0],
+                "text": "y = 0",
+                "review_flags": [{"code": "FORMULA_TEXT_LAYER_UNVERIFIED", "severity": "warning"}],
+            },
+        ],
+    }
+    tasks = router.route_native_page_regions(page, has_vlm=True)
+    vlm_tasks = [t for t in tasks if t.action == RegionAction.VLM_FORMULA]
+    assert len(vlm_tasks) == 2
+    assert vlm_tasks[0].source_block_ids == [
+        "p0011_b010",
+        "p0011_b011",
+        "p0011_b012",
+        "p0011_b013",
+        "p0011_b014",
+    ]
+    assert vlm_tasks[0].bbox == [233.9, 342.0, 350.8, 361.0]
+    # Second separate equation was NOT merged across intervening prose block p0011_b015.
+    assert vlm_tasks[1].source_block_ids == ["p0011_b016"]
+
+
+def test_usable_tables_rejects_single_active_column_code_box():
+    from idp.processing.table import usable_tables
+
+    code_box = {
+        "bbox": [72.0, 150.0, 500.0, 360.0],
+        "rows": [
+            ["", None, ""],
+            ["", "from __future__ import print_function", ""],
+            ["", "import numpy as np", ""],
+            ["", "", ""],
+        ],
+    }
+    real_table = {
+        "bbox": [72.0, 400.0, 500.0, 520.0],
+        "rows": [
+            ["Method", "Accuracy"],
+            ["Softmax", "92.19%"],
+        ],
+    }
+    kept = usable_tables([code_box, real_table], 600.0, 800.0)
+    assert kept == [real_table]
+
 

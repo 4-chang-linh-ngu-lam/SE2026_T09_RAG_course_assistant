@@ -48,19 +48,20 @@ def pandoc_json_text(text: str):
 def _asset_path(assets: Path, target: str) -> Path | None:
     if not target:
         return None
+    assets_root = assets.resolve()
     candidate = Path(target)
-    if candidate.is_absolute() and candidate.exists():
-        return candidate
     candidates = [
         assets / target,
         assets / candidate.name,
         assets / "media" / candidate.name,
     ]
-    if target.startswith("/c/"):
-        candidates.append(Path("C:/" + target[3:]))
     for p in candidates:
-        if p.exists():
-            return p
+        try:
+            resolved = p.resolve(strict=True)
+        except OSError:
+            continue
+        if resolved.is_file() and resolved.is_relative_to(assets_root):
+            return resolved
     return None
 
 

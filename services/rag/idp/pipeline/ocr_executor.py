@@ -13,7 +13,7 @@ from idp.backends.native.pdf import make_block, make_page
 from idp.backends.text_ocr import lines_to_blocks, ocr_labels
 from idp.backends.vision_ocr import SOURCE as VL_SOURCE, _unwrap_latex
 from idp.evidence.cross_read import dual_read_page, table_agreement
-from idp.evidence.fusion import vl_reread_page
+from idp.evidence.vl_fusion import vl_reread_page
 from idp.evidence.recovery import RecoveryOptions, recover_text_regions
 from idp.pipeline.native_escalation import apply_budget_skipped_flags
 from idp.pipeline.page_router import PageDecision
@@ -114,7 +114,6 @@ def run_scan_page_with_retry(
     config,
     detector,
     vl_reader,
-    region_enricher,
     dual_reader,
     region_router: RegionRouter,
     recovery_options: RecoveryOptions,
@@ -204,7 +203,6 @@ def run_scan_page_with_retry(
         config=config,
         detector=detector,
         vl_reader=vl_reader,
-        region_enricher=region_enricher,
         dual_reader=dual_reader,
         region_router=region_router,
         recovery_options=recovery_options,
@@ -243,7 +241,6 @@ def process_ocr_page(
     config,
     detector,
     vl_reader,
-    region_enricher,
     dual_reader,
     region_router: RegionRouter,
     recovery_options: RecoveryOptions,
@@ -369,24 +366,21 @@ def process_ocr_page(
     page["region_tasks"] = [t.as_dict() for t in tasks]
     record_task_telemetry(telemetry, tasks)
 
-    if region_enricher is not None:
-        region_enricher.enrich_page(page, out_dir, image_path, precomputed_layout=layout_regions)
-    else:
-        execute_ocr_region_tasks(
-            page,
-            tasks,
-            out_dir,
-            assets_dir,
-            image_path=image_path,
-            lang=lang,
-            profile_name=profile_name,
-            render_cache=render_cache,
-            scheduler=scheduler,
-            telemetry=telemetry,
-            config=config,
-            vl_reader=vl_reader,
-            inc_ocr_calls=inc_ocr_calls,
-        )
+    execute_ocr_region_tasks(
+        page,
+        tasks,
+        out_dir,
+        assets_dir,
+        image_path=image_path,
+        lang=lang,
+        profile_name=profile_name,
+        render_cache=render_cache,
+        scheduler=scheduler,
+        telemetry=telemetry,
+        config=config,
+        vl_reader=vl_reader,
+        inc_ocr_calls=inc_ocr_calls,
+    )
 
     _suppress_table_overlapping_ocr_blocks(page)
 

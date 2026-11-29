@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 import shutil
 from pathlib import Path
@@ -9,7 +10,6 @@ from typing import Any
 
 from idp.canonical import build_canonical
 from idp.config import NATIVE_TRUSTED_PARSERS, PIPELINE_VERSION, resolve_profile
-from idp.evidence.fusion import enrichment_summary
 from idp.input.validation import InputError
 from idp.pipeline.scheduler import GLOBAL_MODEL_POOL
 from idp.processing.figure import classify_page
@@ -77,14 +77,23 @@ def scale_box(box: list[float] | tuple[float, float, float, float], sx: float, s
     return [float(box[0]) * sx, float(box[1]) * sy, float(box[2]) * sx, float(box[3]) * sy]
 
 
-def resolve_trusted_parsers(
-    trusted_parsers: set[str] | None,
-    *,
-    is_marker_input: bool = False,
-) -> set[str]:
+def resolve_trusted_parsers(trusted_parsers: set[str] | None) -> set[str]:
     if trusted_parsers is None:
-        return set() if is_marker_input else set(NATIVE_TRUSTED_PARSERS)
+        return set(NATIVE_TRUSTED_PARSERS)
     return {p for p in trusted_parsers if p not in UNTRUSTED_AUTO_PARSERS}
+
+
+def enrichment_summary(pages: list[dict]) -> dict:
+    """Summarize structured_enrichment telemetry attached to parsed pages."""
+    reports = [p["structured_enrichment"] for p in pages if p.get("structured_enrichment")]
+    all_regions = [r for report in reports for r in report["regions"]]
+    return {
+        "pages": len(reports),
+        "regions": len(all_regions),
+        "kinds": dict(Counter(r["kind"] for r in all_regions)),
+        "statuses": dict(Counter(r["status"] for r in all_regions)),
+        "seconds": round(sum(r["seconds"] for r in reports), 3),
+    }
 
 
 def copy_cached_artifacts(cached_canonical: Path, out_dir: Path) -> dict | None:
@@ -180,7 +189,6 @@ def finalize_and_write_outputs(
     content_loss: dict[str, Any],
     telemetry: dict[str, Any],
     trusted_parsers: set[str] | None,
-    is_marker_input: bool,
     source_acl: dict | None,
     source_metadata: dict | None,
     max_chars: int,
@@ -200,7 +208,7 @@ def finalize_and_write_outputs(
         "pptx": "python-pptx",
         "email": "email",
     }
-    default_native_source = source_label_map.get(source_type) if not is_marker_input else None
+    default_native_source = source_label_map.get(source_type)
     pages.sort(key=lambda p: p["page_id"])
     total_chars = 0
     for page in pages:
@@ -255,7 +263,7 @@ def finalize_and_write_outputs(
     markdown_path = out / "markdown.md"
     atomic_write_text(markdown_path, all_markdown + ("\n" if all_markdown else ""))
 
-    effective_trusted = resolve_trusted_parsers(trusted_parsers, is_marker_input=is_marker_input)
+    effective_trusted = resolve_trusted_parsers(trusted_parsers)
     expected_pages = [p["page_id"] for p in pages]
     if not page_manifest:
         page_manifest = [
@@ -302,7 +310,7 @@ def finalize_and_write_outputs(
     atomic_write_text(ingestion_report_path, json.dumps(audit, ensure_ascii=False, indent=1))
     review_queue_path = write_review_queue(out, review_items)
 
-    require_bbox = file_kind in {"pdf", "image"} and not is_marker_input
+    require_bbox = file_kind in {"pdf", "image"}
     output_errors = validate_outputs(out, pages, require_bbox=require_bbox)
     consistency = digital_consistency_audit(pages, content_loss, source_type, output_errors)
     audit_report_path = out / "audit_report.json"

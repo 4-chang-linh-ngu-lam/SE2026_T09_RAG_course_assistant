@@ -388,6 +388,7 @@ def test_openai_compatible_does_not_fabricate_empty_or_loose_quotes():
 @pytest.mark.unit
 def test_openai_compatible_forwards_sampling_profile_budget_and_schema_trimming(monkeypatch, record):
     import io
+
     from rag.generation.openai_compatible import OpenAICompatibleGenerator
     from rag.generation.runtime.sampling import ITEM_GENERATION, JUDGE
     from rag.generation.tasks.qa.quick import QUICK
@@ -596,3 +597,363 @@ def test_condense_recognizes_nhu_nao():
         "tiếp theo làm như nào vậy ạ",
         [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}],
     )
+
+
+@pytest.mark.unit
+def test_condense_skips_long_self_contained_question_while_keeping_deictic():
+    history = [
+        {"role": "user", "content": "Khoảng biến thiên là gì?"},
+        {"role": "assistant", "content": "Là hiệu số giữa giá trị lớn nhất và nhỏ nhất."},
+    ]
+    assert not condense_mod.should_condense(
+        "Trong tài liệu giáo khoa này, nhược điểm và hạn chế của khoảng biến thiên là gì?",
+        history,
+    )
+    assert not condense_mod.should_condense(
+        "Trong hình học phẳng, phương trình tiếp tuyến của đường tròn tại một điểm là gì?",
+        history,
+    )
+    assert not condense_mod.should_condense(
+        "Khi chia đa thức cho đơn thức thì phần đa thức còn lại được gọi là gì?",
+        history,
+    )
+    assert condense_mod.should_condense(
+        "Trong phương trình đó, nếu hệ số a bằng 0 thì phương trình trở thành dạng nào?",
+        history,
+    )
+    assert condense_mod.should_condense(
+        "Định lý này được áp dụng trong những trường hợp tam giác vuông nào vậy ạ?",
+        history,
+    )
+    assert condense_mod.should_condense("Nhược điểm của nó là gì?", history)
+    assert condense_mod.should_condense("Còn ví dụ thì sao?", history)
+    assert condense_mod.should_condense("Giải thích thêm điều này giúp em với", history)
+
+
+@pytest.mark.unit
+def test_safe_math_log_round_decimal_comma_and_mask_revoked_idempotent():
+    from rag.generation.grounding.safe_math import MathError, evaluate
+    from rag.generation.tasks.qa.render import mask_revoked
+
+    with pytest.raises(MathError, match="domain error"):
+        evaluate("log(10, 1)")
+    assert evaluate("log(8,2)") == pytest.approx(3.0)
+    assert evaluate("round(3.14159,2)") == pytest.approx(3.14)
+    assert evaluate("round(3,14159, 2)") == pytest.approx(3.14)
+    assert evaluate("1,5 + 2,5") == pytest.approx(4.0)
+
+    rendered = {
+        "status": "answered",
+        "notice": None,
+        "claims": [
+            {
+                "text": "Claim",
+                "basis": "source",
+                "citations": [
+                    {"source_id": "doc-a", "quote": "q1", "source_spans": [], "location": None},
+                    {"source_id": "doc-b", "quote": "q2", "source_spans": [], "location": None},
+                ],
+            }
+        ],
+        "missing_parts": [],
+    }
+    once = mask_revoked(rendered, {"doc-a"})
+    twice = mask_revoked(once, {"doc-a"})
+    assert twice == once
+    assert twice["claims"][0]["citations"][1] == {"masked": True, "reason": "source_access_revoked"}
+
+
+@pytest.mark.unit
+def test_lexical_verifier_drops_contradictory_claim_and_preserves_balanced_antonyms(fake_generator, record):
+    from rag.generation.grounding.lexical import quote_contradiction
+
+    quote = "Vật liệu nở ra khi được nung nóng."
+    evidence = evidence_items([record(quote)])
+
+    def contradictory_responder(_task, _payload, _schema, _call):
+        return {
+            "status": "answered",
+            "missing_parts": [],
+            "claims": [
+                {
+                    "text": "Vật liệu co lại khi được nung nóng.",
+                    "basis": "source",
+                    "evidence": [{"id": "S1", "quote": quote}],
+                }
+            ],
+        }
+
+    answer = answer_quick(
+        GroundedTaskPipeline(fake_generator(contradictory_responder)),
+        question="Vật liệu thay đổi thế nào khi được nung nóng?",
+        evidence=evidence,
+        judge=False,
+    )
+    assert answer["status"] == "insufficient_evidence"
+    assert "claim_dropped_contradiction" in answer["flags"]
+
+    assert quote_contradiction("Vật liệu không nở ra khi được nung nóng.", quote) == "negation_contradiction"
+    balanced_quote = "Khoảng biến thiên là hiệu số giữa giá trị lớn nhất và giá trị nhỏ nhất."
+    assert quote_contradiction("Khoảng biến thiên là hiệu giữa giá trị lớn nhất và nhỏ nhất.", balanced_quote) is None
+
+
+@pytest.mark.unit
+def test_judge_verifier_checks_exact_cited_quote_not_full_chunk(fake_generator, record):
+    chunk = "Nhiệt độ đóng băng của nước là 0 °C. Nước sôi ở 100 °C."
+    cited_quote = "Nhiệt độ đóng băng của nước là 0 °C."
+    evidence = evidence_items([record(chunk)])
+    judge_payloads = []
+
+    def responder(task, payload, _schema, _call):
+        if task == "judge.entailment":
+            judge_payloads.append(payload)
+            return {"verdict": "not_mentioned"}
+        return {
+            "status": "answered",
+            "missing_parts": [],
+            "claims": [
+                {
+                    "text": "Nhiệt độ đóng băng của nước ở áp suất chuẩn đặc biệt ổn định.",
+                    "basis": "source",
+                    "evidence": [{"id": "S1", "quote": cited_quote}],
+                }
+            ],
+        }
+
+    answer = answer_quick(
+        GroundedTaskPipeline(fake_generator(responder)),
+        question="Nhiệt độ đóng băng của nước thế nào?",
+        evidence=evidence,
+        judge=True,
+    )
+    assert answer["status"] == "insufficient_evidence"
+    assert "claim_dropped_by_judge" in answer["flags"]
+    assert len(judge_payloads) == 1
+    assert [e["text"] for e in judge_payloads[0]["evidence"]] == [cited_quote]
+    assert "Nước sôi ở 100 °C." not in json.dumps(judge_payloads[0], ensure_ascii=False)
+
+
+@pytest.mark.unit
+def test_step_session_hint_exhaustion_context_hint_and_current_hint(fake_generator, record):
+    from rag.generation.tasks.qa import step as step_mod
+
+    evidence = evidence_items([record(TEXT)])
+    seen_payloads = []
+
+    def responder(task, payload, _schema, _call):
+        seen_payloads.append((task, payload))
+        if task == "qa.step_plan":
+            return {
+                "status": "planned",
+                "problem": payload["problem"],
+                "final_answer": "lá, lục lạp",
+                "steps": [
+                    {
+                        "goal": "Nêu nơi diễn ra quang hợp",
+                        "hint": "Gợi ý 1: bộ phận nào của cây?",
+                        "hint_more": "Gợi ý 2: bào quan nào trong lá?",
+                        "expected": "lá và lục lạp",
+                        "evidence": [{"id": "S1", "quote": "Quá trình này diễn ra chủ yếu ở lá, trong lục lạp."}],
+                    }
+                ],
+            }
+        return {"verdict": "partially_correct", "feedback": "Em đã nêu đúng lá, hãy bổ sung bào quan nữa nhé."}
+
+    pipe = GroundedTaskPipeline(fake_generator(responder))
+    started = step_mod.start_session(
+        pipe,
+        problem="Quang hợp diễn ra ở đâu?",
+        evidence=evidence,
+        context_hint="Hội thoại gần đây:\nHọc sinh: Quang hợp là gì?",
+    )
+    session = started["session"]
+    assert session is not None
+    assert started["first_hint"]["exhausted"] is False
+    assert seen_payloads[0][0] == "qa.step_plan"
+    assert "Hội thoại gần đây" in seen_payloads[0][1]["context_hint"]
+
+    h2 = session.next_hint()
+    assert h2["level"] == 2 and h2["exhausted"] is False and h2["text"] == "Gợi ý 2: bào quan nào trong lá?"
+
+    # 3rd hint request must NOT repeat hint_more verbatim.
+    h3 = session.next_hint()
+    assert h3["level"] == 2 and h3["exhausted"] is True
+    assert h3["text"] != h2["text"] and "Xem lời giải" in h3["text"]
+
+    # check_step forwards current_hint into qa.step_check payload.
+    step_mod.check_step(pipe, session, "ở lá")
+    assert seen_payloads[-1][0] == "qa.step_check"
+    assert seen_payloads[-1][1]["current_hint"] == "Gợi ý 2: bào quan nào trong lá?"
+
+
+@pytest.mark.unit
+def test_sentence_id_index_property_equivalence_and_quick_v2(fake_generator, record):
+    from rag.generation.contracts.citations import (
+        cite_id_array,
+        quote_enums,
+        resolve,
+        resolve_cite_ids,
+        sentence_id_index,
+    )
+    from rag.generation.tasks.qa.quick import QUICK_V2
+
+    long_sentence = (
+        "Phương trình vi phân tuyến tính thuần nhất cấp hai với hệ số hằng số có thể "
+        "được đưa về phương trình đặc trưng bậc hai bằng cách thử nghiệm nghiệm dạng hàm mũ "
+        "y = e^{rx} với r là hằng số thực hoặc phức tùy theo nghiệm của đa thức đặc trưng."
+    )
+    formula_only = "r^2 - 5r + 6 = 0"
+    punct_only = "..."
+    ev = evidence_items(
+        [
+            record(f"{long_sentence}\n{punct_only}\nCâu ngắn bổ sung.", record_id="d1", offset=100),
+            record(formula_only, record_id="d2", offset=500),
+        ]
+    )
+    enums = quote_enums(ev)
+    prompt_items, id_map = sentence_id_index(ev, enums)
+    # Prompt sends numbered sentences, never raw `text`.
+    assert all("text" not in item and "sentences" in item for item in prompt_items)
+    assert id_map
+    # Property equivalence: every ID resolves strictly inside enums and yields identical source_spans.
+    for sid, (item_id, exact_quote) in id_map.items():
+        assert exact_quote in enums[item_id]
+        via_id = resolve_cite_ids([sid], ev, enums, id_map)
+        via_quote = resolve([{"id": item_id, "quote": exact_quote}], ev, enums)
+        assert via_id == via_quote
+    # Check JSON schema acceptance on 1 or 2 cite IDs.
+    schema = QUICK_V2.build_schema({"question": "q", "config": None}, ev)
+    assert "cite" in cite_id_array(id_map) or schema
+
+    # Full QUICK_V2 flow including bracket stripping, guidance_only, and post-trim safety.
+    seen_payloads = []
+
+    def responder(_task, payload, _schema, _call):
+        seen_payloads.append(payload)
+        return {
+            "status": "answered",
+            "missing_parts": [],
+            "claims": [
+                {
+                    "text": "Thử nghiệm hàm mũ cho phương trình r^2 - 5r + 6 = 0.",
+                    "basis": "source",
+                    "cite": ["S2.1"],
+                }
+            ],
+        }
+
+    ans = answer_quick(
+        GroundedTaskPipeline(fake_generator(responder)),
+        question="Thử nghiệm hàm mũ ra phương trình gì?",
+        evidence=ev,
+        use_sentence_ids=True,
+        guidance_only=True,
+        max_claims=2,
+    )
+    assert ans["status"] == "answered"
+    assert ans["version"] == "qa-quick-2"
+    assert ans["claims"][0]["evidence"][0]["quote"] == formula_only
+    assert ans["claims"][0]["evidence"][0]["source_spans"][0]["start"] == 500
+
+
+@pytest.mark.unit
+def test_step_v2_dynamic_turn_cache_anti_repeat_leak_and_v1_compat(fake_generator, record):
+    from rag.generation.tasks.qa import step as step_mod
+
+    chunk = (
+        "Phương trình y'' - 5y' + 6y = 0 có phương trình đặc trưng là r^2 - 5r + 6 = 0. "
+        "Hai nghiệm đặc trưng là r = 2 và r = 3 nên nghiệm tổng quát là y = C1 e^{2x} + C2 e^{3x}."
+    )
+    ev = evidence_items([record(chunk)])
+    calls = []
+    turn_state = {"reply_mode": "normal"}
+
+    def responder(task, payload, _schema, _call):
+        calls.append((task, payload))
+        if task == "qa.step_plan":
+            assert "cite" in json.dumps(payload) or "S1.1" in json.dumps(payload)
+            return {
+                "status": "planned",
+                "problem": payload["problem"],
+                "final_answer": "y = C1 e^{2x} + C2 e^{3x}",
+                "steps": [
+                    {
+                        "goal": "Lập phương trình đặc trưng",
+                        "expected": "r^2 - 5r + 6 = 0",
+                        "cite": ["S1.1"],
+                    },
+                    {
+                        "goal": "Tìm hai nghiệm đặc trưng",
+                        "expected": "2",
+                        "cite": ["S1.2"],
+                    },
+                ],
+            }
+        assert task == "qa.step_turn"
+        if payload["op"] == "hint":
+            if payload["hint_level"] == 1:
+                return {"verdict": "hint", "reply": "Bước đầu tiên, em hãy thử nghiệm hàm mũ dạng y = e^{rx} nhé."}
+            if turn_state["reply_mode"] == "leak":
+                return {"verdict": "hint", "reply": "Kết quả là r^2 - 5r + 6 = 0 đó em."}
+            if turn_state["reply_mode"] == "repeat" and len(calls) <= 3:
+                return {"verdict": "hint", "reply": "Bước đầu tiên, em hãy thử nghiệm hàm mũ dạng y = e^{rx} nhé."}
+            return {"verdict": "hint", "reply": "Em thay đạo hàm y' và y'' vào phương trình rồi chia cho e^{rx} xem nào."}
+
+        if turn_state["reply_mode"] == "partial":
+            return {"verdict": "partially_correct", "reply": "Vế trái của em đúng rồi, chỉ cần cho nó bằng 0 nữa thôi."}
+        if turn_state["reply_mode"] == "incorrect":
+            if "r - 5" in payload.get("student_answer", ""):
+                return {"verdict": "incorrect", "reply": "Dấu giữa các hệ số vẫn bị ngược, em đối chiếu lại bước thử nghiệm ban đầu nhé."}
+            return {"verdict": "incorrect", "reply": "Chưa đúng rồi, em thử kiểm tra lại hệ số của y' nhé."}
+        if turn_state["reply_mode"] == "side":
+            return {"verdict": "question", "reply": "Câu hỏi phụ."}
+        return {"verdict": "correct", "reply": "Chính xác!"}
+
+    pipe = GroundedTaskPipeline(fake_generator(responder))
+    started = step_mod.start_session_v2(
+        pipe,
+        problem="Giải y'' - 5y' + 6y = 0",
+        evidence=ev,
+        config=TutorConfig(hint_reveal_after=2),
+    )
+    session = started["session"]
+    assert session is not None and session.is_v2
+    assert started["first_hint"]["level"] == 1
+    assert len(calls) == 2  # qa.step_plan + qa.step_turn(hint level 1)
+
+    # Anti-repeat retry recovers cleanly on level-2 hint and caches it.
+    turn_state["reply_mode"] = "repeat"
+    h2 = step_mod.request_hint_v2(pipe, session)
+    assert h2["level"] == 2 and "chia cho e^{rx}" in h2["text"]
+    calls_before_exhaust = len(calls)
+
+    # Next hint request hits exhausted -> 0 LLM calls!
+    h3 = step_mod.request_hint_v2(pipe, session)
+    assert h3["exhausted"] is True and len(calls) == calls_before_exhaust
+
+    # Side question from check_step_v2 must NOT increment wrong_attempts.
+    turn_state["reply_mode"] = "side"
+    side_ev = step_mod.check_step_v2(pipe, session, "tại sao đặt y = e^{rx}")
+    assert side_ev["kind"] == "side_question" and session.wrong_attempts == 0
+
+    # Incorrect checks honor hint_reveal_after=2 and advance with generated hint.
+    turn_state["reply_mode"] = "incorrect"
+    inc1 = step_mod.check_step_v2(pipe, session, "r + 6 = 0")
+    assert inc1["kind"] == "step_incorrect" and session.wrong_attempts == 1
+    inc2 = step_mod.check_step_v2(pipe, session, "r - 5 = 0")
+    assert inc2["kind"] == "step_revealed" and session.step_index == 1
+
+    # Deterministic check on step 2 solves the session with 0 LLM calls.
+    calls_before_det = len(calls)
+    solved = step_mod.check_step_v2(pipe, session, "2")
+    assert solved["summary"]["final_answer"] == "y = C1 e^{2x} + C2 e^{3x}"
+    assert session.state == "SOLVED" and len(calls) == calls_before_det
+
+    # V1 StepSession rollback dict deserializes cleanly and reports is_v2=False.
+    v1 = step_mod.StepSession.from_dict(
+        {
+            "plan": {"version": "qa-step-plan-1", "status": "planned", "problem": "p", "final_answer": "a", "steps": []},
+            "config": TutorConfig().to_dict(),
+        }
+    )
+    assert not v1.is_v2

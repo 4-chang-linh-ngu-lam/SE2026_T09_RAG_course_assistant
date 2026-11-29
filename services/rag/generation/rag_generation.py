@@ -4,9 +4,15 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import threading
 import time
 import urllib.parse
 import urllib.request
+
+try:
+    import httpx
+except ImportError:
+    httpx = None  # type: ignore[assignment]
 
 from ..embedding.bge_embedding import file_sha256
 
@@ -58,21 +64,64 @@ class LlamaGenerator:
         self.origin, self.timeout = origin.rstrip("/"), timeout
         self.model_path = Path(model_path).resolve(strict=True)
         self.context_tokens, self.max_new_tokens = context_tokens, max_new_tokens
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-        props = self._props()
-        digest = file_sha256(self.model_path)
-        if provenance.get("sha256") is not None and provenance["sha256"] != digest:
-            raise ValueError("generator model SHA256 mismatch")
-        self.model = props["model_alias"]
-        self.identity = {"adapter": "idp-local-llama-generator-1", "model_sha256": digest,
-            "server_executable_sha256": file_sha256(server_path), "build_info": props["build_info"],
-            "artifact_provenance": {k: provenance[k] for k in ("repo", "revision", "variant")},
-            "context_tokens": context_tokens, "max_new_tokens": max_new_tokens,
-            "output_ceiling": output_ceiling,
-            "sampling": {"temperature": .7, "top_p": .8, "top_k": 20, "min_p": 0,
-                         "presence_penalty": 1.5, "seed": 42, "thinking": False},
-            "external_inference": False, "verifies_cpu_offload": False}
-        self.counter = LlamaTokenCounter(self)
+        self._default_opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), _NoRedirect()
+        )
+        self.opener = self._default_opener
+        self._client_lock = threading.Lock()
+        self._closed = False
+        self._http_client = (
+            httpx.Client(
+                follow_redirects=False,
+                timeout=self.timeout,
+                trust_env=False,
+                limits=httpx.Limits(max_connections=4, max_keepalive_connections=4),
+            )
+            if httpx is not None
+            else None
+        )
+        self._props_lock = threading.Lock()
+        self._props_ttl_seconds = 30.0
+        try:
+            props = self._props()
+            self._cached_props = props
+            self._props_checked_at = time.monotonic()
+            digest = file_sha256(self.model_path)
+            if provenance.get("sha256") is not None and provenance["sha256"] != digest:
+                raise ValueError("generator model SHA256 mismatch")
+            self.model = props["model_alias"]
+            self.identity = {"adapter": "idp-local-llama-generator-1", "model_sha256": digest,
+                "server_executable_sha256": file_sha256(server_path), "build_info": props["build_info"],
+                "artifact_provenance": {k: provenance[k] for k in ("repo", "revision", "variant")},
+                "context_tokens": context_tokens, "max_new_tokens": max_new_tokens,
+                "output_ceiling": output_ceiling,
+                "sampling": {"temperature": .7, "top_p": .8, "top_k": 20, "min_p": 0,
+                             "presence_penalty": 1.5, "seed": 42, "thinking": False},
+                "external_inference": False, "verifies_cpu_offload": False}
+            self.counter = LlamaTokenCounter(self)
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> None:
+        self.close()
+
+    def close(self) -> None:
+        lock = getattr(self, "_client_lock", None)
+        if lock is not None:
+            with lock:
+                self._closed = True
+                client = getattr(self, "_http_client", None)
+                self._http_client = None
+        else:
+            self._closed = True
+            client = getattr(self, "_http_client", None)
+            self._http_client = None
+        if client is not None:
+            client.close()
 
     def _request(self, route, payload=None):
         if route not in {"/props", "/tokenize", "/apply-template", "/v1/chat/completions"}:
@@ -80,10 +129,47 @@ class LlamaGenerator:
         data = None if payload is None else json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
         if data is not None and len(data) > 1_000_000:
             raise ValueError("generation request byte limit")
-        request = urllib.request.Request(self.origin + route, data=data,
-            headers={"Content-Type": "application/json"})
-        with self.opener.open(request, timeout=self.timeout) as response:
-            raw = response.read(1_000_001)
+        lock = getattr(self, "_client_lock", None)
+        if lock is not None:
+            with lock:
+                closed = getattr(self, "_closed", False)
+                client = getattr(self, "_http_client", None)
+        else:
+            closed = getattr(self, "_closed", False)
+            client = getattr(self, "_http_client", None)
+        using_default_opener = getattr(self, "opener", None) is getattr(
+            self, "_default_opener", object()
+        )
+        if closed and using_default_opener:
+            raise OSError("generator client is closed")
+        if using_default_opener and client is not None and httpx is not None:
+            method = "GET" if data is None else "POST"
+            req_kwargs = (
+                {}
+                if data is None
+                else {"content": data, "headers": {"Content-Type": "application/json"}}
+            )
+            try:
+                with client.stream(method, self.origin + route, **req_kwargs) as resp:
+                    if 300 <= resp.status_code < 400:
+                        raise ValueError("local generation does not follow redirects")
+                    if resp.status_code >= 400:
+                        raise OSError(f"HTTP {resp.status_code}")
+                    chunks = bytearray()
+                    for chunk in resp.iter_bytes():
+                        chunks.extend(chunk)
+                        if len(chunks) > 1_000_000:
+                            raise ValueError("generation response byte limit")
+                    raw = bytes(chunks)
+            except httpx.TimeoutException as exc:
+                raise TimeoutError(str(exc)) from exc
+            except (httpx.HTTPError, RuntimeError) as exc:
+                raise OSError(str(exc)) from exc
+        else:
+            request = urllib.request.Request(self.origin + route, data=data,
+                headers={"Content-Type": "application/json"})
+            with self.opener.open(request, timeout=self.timeout) as response:
+                raw = response.read(1_000_001)
         if len(raw) > 1_000_000:
             raise ValueError("generation response byte limit")
         value = json.loads(raw)
@@ -99,6 +185,42 @@ class LlamaGenerator:
                 or props.get("total_slots") != 1 or not isinstance(props.get("model_alias"), str)
                 or not isinstance(props.get("build_info"), (str, dict)) or not props["build_info"]):
             raise ValueError("server model/context/single-slot contract differs")
+        return props
+
+    def _invalidate_props_cache(self) -> None:
+        lock = getattr(self, "_props_lock", None)
+        if lock is not None:
+            with lock:
+                self._cached_props = None
+                self._props_checked_at = None
+        else:
+            self._cached_props = None
+            self._props_checked_at = None
+
+    def _current_props(self):
+        ttl = getattr(self, "_props_ttl_seconds", 0.0)
+        if ttl <= 0:
+            return self._props()
+        lock = getattr(self, "_props_lock", None)
+        if lock is not None:
+            with lock:
+                now = time.monotonic()
+                checked_at = getattr(self, "_props_checked_at", None)
+                cached = getattr(self, "_cached_props", None)
+                if cached is not None and checked_at is not None and (now - checked_at) < ttl:
+                    return cached
+                props = self._props()
+                self._cached_props = props
+                self._props_checked_at = time.monotonic()
+                return props
+        now = time.monotonic()
+        checked_at = getattr(self, "_props_checked_at", None)
+        cached = getattr(self, "_cached_props", None)
+        if cached is not None and checked_at is not None and (now - checked_at) < ttl:
+            return cached
+        props = self._props()
+        self._cached_props = props
+        self._props_checked_at = time.monotonic()
         return props
 
     def count_messages(self, messages):
@@ -129,17 +251,25 @@ class LlamaGenerator:
             fields = profile.request_fields(42 if seed is None else seed)
             cache_prompt = fields.pop("cache_prompt")
             sampling = fields
-        props = self._props()
+        props = self._current_props()
         if props["model_alias"] != self.model or props["build_info"] != self.identity["build_info"]:
             raise ValueError("generator runtime changed after binding")
-        tokens = self.count_messages(messages)
+        try:
+            tokens = self.count_messages(messages)
+        except (OSError, TimeoutError, ValueError):
+            self._invalidate_props_cache()
+            raise
         if tokens + max_new + 64 > self.context_tokens:
             raise ValueError("complete chat prompt exceeds budget; truncation forbidden")
         started = time.perf_counter()
-        response = self._request("/v1/chat/completions", {"model": self.model, "messages": messages,
-            "max_tokens": max_new, **sampling, "stream": False,
-            "cache_prompt": cache_prompt, "chat_template_kwargs": {"enable_thinking": False},
-            "response_format": {"type": "json_object", "schema": schema}})
+        try:
+            response = self._request("/v1/chat/completions", {"model": self.model, "messages": messages,
+                "max_tokens": max_new, **sampling, "stream": False,
+                "cache_prompt": cache_prompt, "chat_template_kwargs": {"enable_thinking": False},
+                "response_format": {"type": "json_object", "schema": schema}})
+        except (OSError, TimeoutError, ValueError):
+            self._invalidate_props_cache()
+            raise
         choices = response.get("choices")
         if not isinstance(choices, list) or len(choices) != 1:
             raise ValueError("expected one generator choice")
