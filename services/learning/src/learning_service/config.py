@@ -1,0 +1,78 @@
+from math import isfinite
+from typing import Literal
+from urllib.parse import urlsplit
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+
+
+class Settings(BaseSettings):
+    database_url: SecretStr | None = None
+    core_api_url: str = "http://core:8000"
+    core_timeout_seconds: float = Field(default=2.0, gt=0)
+    service_jwt_identity: str = "learning"
+    service_jwt_issuer: str | None = None
+    service_jwt_key_id: str | None = None
+    service_jwt_private_key_file: str | None = None
+    service_jwt_trusted_keys_json: str | None = None
+    service_jwt_expected_audience: str = "learning"
+    service_jwt_issued_audiences: list[str] = Field(default_factory=lambda: ["core"])
+    service_jwt_issued_scopes: list[str] = Field(
+        default_factory=lambda: ["core:auth:introspect", "core:check_access"]
+    )
+    service_jwt_ttl_seconds: int = Field(default=300, gt=0, le=300)
+    service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
+    environment: Literal["development", "testing", "production"] = "production"
+    ai_mode: Literal["disabled", "http", "mock"] = "disabled"
+    ai_api_url: str | None = None
+    ai_timeout_seconds: float = Field(default=10, gt=0)
+    worker_lease_seconds: int = Field(default=30, gt=0)
+    worker_poll_seconds: float = Field(default=2, gt=0)
+    model_config = SettingsConfigDict(env_prefix="LEARNING_", env_file=".env", extra="ignore")
+
+    @field_validator("database_url")
+    @classmethod
+    def validate_database_url(cls, value: SecretStr | None) -> SecretStr | None:
+        if (
+            value is not None
+            and make_url(value.get_secret_value()).drivername != "postgresql+psycopg"
+        ):
+            raise ValueError("Learning database URL must use postgresql+psycopg")
+        return value
+
+    @field_validator("core_api_url")
+    @classmethod
+    def validate_core_origin(cls, value: str) -> str:
+        try:
+            parsed = urlsplit(value)
+            port = parsed.port
+        except ValueError:
+            raise ValueError("LEARNING_CORE_API_URL must be an HTTP origin") from None
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or (port is not None and not 1 <= port <= 65535)
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("LEARNING_CORE_API_URL must be an HTTP origin")
+        return f"{parsed.scheme}://{parsed.netloc}"
+
+    @model_validator(mode="after")
+    def validate_ai_mode(self):
+        if self.ai_mode == "mock" and self.environment != "testing":
+            raise ValueError("Mock AI is only allowed in Testing")
+        if self.ai_mode == "http" and not self.ai_api_url:
+            raise ValueError("HTTP AI mode requires LEARNING_AI_API_URL")
+        if not isfinite(self.core_timeout_seconds) or not isfinite(self.ai_timeout_seconds):
+            raise ValueError("Service timeouts must be finite")
+        if self.worker_lease_seconds <= self.ai_timeout_seconds:
+            raise ValueError("AI worker lease must exceed the AI timeout")
+        return self
+
+
+settings = Settings()
