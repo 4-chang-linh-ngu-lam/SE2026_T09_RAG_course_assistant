@@ -207,3 +207,13 @@ DOC-D01 đến DOC-D07 ACCEPTED. Chuyển sang technical design: database/ERD, p
 Ngày 27/11/2026, Technical Lead ACCEPTED DOC04-D01–D09 theo `docs/architect/document-design/15_DOC04_CONTRACT_DECISIONS.md`. Correlation ID, upload 5 formats/50,000,000-byte default, filename rules, cursor pagination 20/100, concealment, Retry-After delta-seconds, Core user-introspection direction, Document AI caller/audience/scopes và per-request single-class grant shape được ghi nhận.
 
 DOC-03/04 implementation vẫn pending final engineering review. Acceptance decisions không đồng nghĩa upload/CRUD/grants/RAG routes đã được triển khai. CORE-10 cần design/implementation review riêng trước khi expose protected User APIs. AI-facing DTO, job-scoped file claims/streaming, content signature, OOXML safety limits, malware/quarantine và runtime key provisioning/rotation vẫn pending.
+
+## Phase 1 — Document Service implementation status (2026-11-29)
+
+Mục này cập nhật implementation status sau các dòng R1 lịch sử ở trên; không thay đổi accepted RAG/Document ownership hoặc Business Rules.
+
+CORE-10 và Document Phase 1 có local implementation trên branch coding: Core live introspection dùng Identity account/session-version/session-family state; Document public CRUD/version/grant routes gọi Core qua HTTP; AI-facing Document file/RAG-scope routes yêu cầu caller `ai` với operation scopes; worker dùng PostgreSQL lease/fencing, shared idempotency key, retry/backoff/jitter/circuit breaker và version activation. Các route không thêm gateway hoặc Web adapter, RAG algorithms không thay đổi.
+
+Uploads kiểm byte thật và cấu trúc PDF/text/OOXML; upload giữ fail-closed vì chưa có malware scanner/quarantine provider. DOC-11 chỉ khóa trạng thái `DELETING` và revoke grants; physical source/index deletion, retention và backup erasure giữ OPEN theo DOC-OD-09. AI vẫn là thư viện RAG, chưa có HTTP service/contract tương thích; HTTP adapter và mock là phía Document đề xuất, chưa phải real integration.
+
+Testing-server PostgreSQL/migration/concurrency/restart/fault tests chưa chạy vì SERVER-01 chưa có endpoint/fingerprint hiện hành được xác minh. Runtime Service JWT key/trust provisioning/rotation và consumer rollout vẫn pending. Chi tiết tests, acceptance status theo DOC-05–11 và blockers nằm trong `docs/architect/document-design/16_DOCUMENT_MVP_IMPLEMENTATION_REPORT.md`; local results không được coi là PostgreSQL, cross-service hoặc production verification.

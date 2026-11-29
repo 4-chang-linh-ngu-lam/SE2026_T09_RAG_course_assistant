@@ -1,6 +1,6 @@
-# Document Service Foundation
+# Document Service — MVP Phase 1
 
-Document là service độc lập, sở hữu database/schema và volume file riêng. Foundation hiện có health checks, model/migration, storage adapter, shared Service JWT dependency/client, DTO và planned OpenAPI artifact. Runtime vẫn chưa có public/internal business routes, upload/CRUD, grants, AI worker hoặc version activation.
+Document là service độc lập, sở hữu database/schema và volume file riêng. Runtime có public API metadata/version/grant, Core User JWT introspection, internal file/RAG scope endpoints, local immutable storage và PostgreSQL ingestion worker. Mức hoàn thiện và security gates theo từng operation nằm trong [implementation report](../../docs/architect/document-design/16_DOCUMENT_MVP_IMPLEMENTATION_REPORT.md).
 
 ## Ranh giới dữ liệu
 
@@ -13,17 +13,33 @@ Document là service độc lập, sở hữu database/schema và volume file ri
 Từ repository root, sao chép `.env.example` thành `.env` nếu cần thay giá trị local, sau đó chạy:
 
 ```sh
-docker compose --profile document up -d --build document
+docker compose --profile document up -d --build document document-worker
 docker compose --profile document ps
 ```
 
-Compose chạy lần lượt local DB bootstrap, migration và service. Health routes nội bộ: `/health/live` và `/health/ready`. Dừng service mà không xóa dữ liệu:
+Compose chạy local DB bootstrap, migration, API và worker; API không publish port ra host. Health routes nội bộ: `/health/live` và `/health/ready`. Xem worker bằng `docker compose --profile document logs -f document-worker`. Dừng process mà không xóa database/file volume:
 
 ```sh
-docker compose --profile document stop document
+docker compose --profile document stop document document-worker
 ```
 
 Không dùng `docker compose down -v` nếu cần giữ local database hoặc file volume.
+
+Compose sample đặt `DOCUMENT_ENVIRONMENT=development` và `DOCUMENT_AI_MODE=mock`. Mock AI chỉ chạy trong Development/Testing; nó mô phỏng job acceptance/idempotency/status và không tự bật trong Production. Muốn dùng adapter HTTP cần đặt `DOCUMENT_AI_MODE=http`, `DOCUMENT_AI_API_URL`, `DOCUMENT_INTERNAL_URL` và provision shared Service JWT keys/trust map. API thật của AI chưa được xác nhận bởi team AI.
+
+Chạy worker độc lập sau khi cài `packages/service-auth` và `services/document` trong môi trường Python 3.12:
+
+```sh
+python -m document_service.worker_main
+```
+
+Worker dùng cùng `DOCUMENT_DATABASE_URL`, `DOCUMENT_STORAGE_ROOT`, `DOCUMENT_AI_MODE` và Service JWT settings. Mock mode chỉ mô phỏng AI; restart/fault, PostgreSQL lease/locking và real AI compatibility cần môi trường Testing/AI tương ứng.
+
+Public route inventory: `POST/GET /api/v1/documents`, `GET/PATCH/DELETE /api/v1/documents/{id}`, version upload/list/read/download, grants create/list/revoke, `GET /api/v1/classrooms/{cid}/documents` và ingestion-job list/retry/read. Các route cần User JWT gọi Core `POST /internal/v1/auth/introspect`; class operations gọi Core `POST /internal/v1/authorization/check`. Không có gateway/proxy route hoặc frontend live adapter trong Phase 1.
+
+Uploads giới hạn kích thước toàn multipart body bằng cách đếm chunk thực (không tin `Content-Length`), sau đó kiểm byte file, signature/EOF PDF, UTF-8 text, Unicode filename và OOXML entry/path/expansion bounds; không extract archive. Scanner malware là dependency bắt buộc nhưng chưa có implementation/provider được cấu hình; do đó upload trả `503` mặc định và phải giữ gate này trước khi cho người dùng gửi file. Không dùng fixture/mode giả thay scanner trong Production.
+
+Xóa chỉ ghi trạng thái `DELETING` và revoke grants đồng transaction; service không hard-delete file/index. Retention, physical cleanup, backup erasure và cross-service deletion completion còn chờ DOC-OD-09. Notes/bookmarks chưa có route/schema trong DOC-T03; không được giả lập.
 
 ## Storage contract
 
@@ -38,13 +54,14 @@ Không dùng `docker compose down -v` nếu cần giữ local database hoặc fi
 ## Authentication và API contract foundation
 
 - Document dùng `lumi_service_auth` từ `packages/service-auth`; không có JWT protocol, issuer, key store hay verifier riêng. Cài từ repository root theo thứ tự: `python -m pip install ./packages/service-auth`, sau đó `python -m pip install -e "./services/document[dev]"`. CI cài cùng local path trước package Document. Compose dùng repository root làm build context để wheelhouse có cả hai package; runtime image cài wheel offline.
-- `DOCUMENT_SERVICE_JWT_IDENTITY` và inbound audience là `document`; caller `ai` chỉ nhận operation scopes `document:file:read`, `document:rag_scope:read` và `document:rag_scope:validate` theo D08. Shared RS256 trust map vẫn phải được vận hành provision; X-Service-Key và User JWT không thay Service JWT. Internal business routes chưa được gắn dependency.
-- Core client chỉ gửi `POST /internal/v1/authorization/check`, audience `core`, scope `core:check_access`, với `DOCUMENT_READ`, `DOCUMENT_SHARE` hoặc `DOCUMENT_MANAGE`. `allowed=false` là business deny; non-200, timeout hoặc response sai schema đều là dependency/protocol error và fail closed. Không retry, cache quyết định hoặc gọi trong transaction. `DOCUMENT_CORE_AUTHORIZATION_TIMEOUT_SECONDS` phải được cấu hình trước khi gọi Core; không có timeout mặc định.
-- Core client hiện mở/đóng một `AsyncClient` mỗi lần gọi, tránh global client thiếu lifecycle; connection pooling được deferred tới trước DOC-12/SYS-06.
+- `DOCUMENT_SERVICE_JWT_IDENTITY` và inbound audience là `document`; caller `ai` chỉ nhận operation scopes `document:file:read`, `document:rag_scope:read` và `document:rag_scope:validate` theo D08. Shared RS256 trust map vẫn phải được provision; X-Service-Key và User JWT không thay Service JWT.
+- Public User JWT không được xác minh bằng Core secret tại Document; `CoreIdentityClient` gửi token qua body tới `POST /internal/v1/auth/introspect` bằng Service JWT `aud=core`, scope `core:auth:introspect`. Core trả current roles/account/session family; kết quả `active=false` là 401 ở Document, dependency/key lỗi là 503. Không retry/cache/log token. Token legacy thiếu `session_family_id` phải đăng nhập lại trước khi dùng Document.
+- Core class client chỉ gửi `POST /internal/v1/authorization/check`, audience `core`, scope `core:check_access`, với `DOCUMENT_READ`, `DOCUMENT_SHARE` hoặc `DOCUMENT_MANAGE`. `allowed=false` là business deny; non-200, timeout hoặc response sai schema đều là dependency/protocol error và fail closed. Không retry/cache quyết định hoặc gọi trong transaction. `DOCUMENT_CORE_AUTHORIZATION_TIMEOUT_SECONDS` phải được cấu hình trước khi gọi Core; không có timeout mặc định.
+- Core Identity và authorization clients dùng một `AsyncClient` được đóng trong FastAPI lifespan; timeout hữu hạn, redirect/env proxy tắt, không retry/cache. Mock transport tests xác minh fail-closed behavior.
 - `X-Correlation-ID` và `error.correlation_id` là canonical theo D01; `X-Request-ID` chỉ là alias. Header canonical hợp lệ thắng khi hai ID mâu thuẫn; alias chỉ dùng khi canonical vắng; canonical hiện diện nhưng sai định dạng tạo UUID mới. Error handler chỉ chuyển tiếp `WWW-Authenticate`, `Allow` và `Retry-After` delta-seconds hợp lệ; header arbitrary không được forward. 405 giữ `Allow`; error fallback dùng Core-compatible `HTTP_ERROR` cho client errors và `INTERNAL_ERROR` cho server errors khi không có code registry cụ thể.
-- Upload contract chốt PDF/PPTX/DOCX/TXT/Markdown và default 50 MB decimal = `50_000_000` bytes/file. Cấu hình `DOCUMENT_MAX_UPLOAD_SIZE_BYTES`; `validate_actual_upload_size` đếm bytes thực tế theo bounded reads rồi rewind stream, không dựa Content-Length và fail closed nếu stream không rewind được. Filename validator giữ Unicode, từ chối path/control/empty/unsupported extension và không rewrite tên; storage key luôn do backend sinh. Đây chỉ là validation helper: content signature/MIME, OOXML archive limits, malware/quarantine chưa làm và không có upload route.
+- Upload contract chốt PDF/PPTX/DOCX/TXT/Markdown và default 50 MB decimal = `50_000_000` bytes/file. Cấu hình `DOCUMENT_MAX_UPLOAD_SIZE_BYTES`; bounded preflight kiểm bytes thực, UTF-8/PDF signatures/EOF và OOXML package limits. Filename giữ Unicode, từ chối path/control/empty/unsupported extension; storage key backend sinh. Malware scanner chưa được tích hợp nên API giữ security gate và không lưu tệp khi scanner thiếu.
 - List DTO dùng cursor opaque, `limit` default 20/max 100. `Retry-After` dùng delta-seconds chỉ khi server biết delay; R1 không đặt retry schedule.
-- `contracts/openapi.json` là planned contract artifact cho 16 public operations và ba nhóm internal operations, được kiểm tra bởi `openapi-spec-validator` trong test/dev. Runtime application hiện chỉ đăng ký health routes; OpenAPI artifact không được mount vào live app. Core cần triển khai/review CORE-10 live User-token/account/session validation trước khi public Document routes được expose. AI-facing scope DTO vẫn PROPOSED/PENDING CONFIRMATION.
+- `contracts/openapi.json` ghi 16 public operations và ba nhóm internal operations, có `x-runtime-status` theo từng operation; nó không được mount làm public `/openapi.json`. Structural OpenAPI 3.1 validation chạy như test/dev dependency. AI-facing ingestion DTO/poll contract còn pending cross-team confirmation.
 - Key provisioning/rotation và consumer rollout chưa triển khai. Không đặt private key thật trong `.env.example`, Git hoặc image; chỉ cấu hình đường dẫn tới key đã được vận hành provision.
 
 ## Python checks
