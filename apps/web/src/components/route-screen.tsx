@@ -2,7 +2,7 @@
 import {Suspense,useCallback,useEffect,useMemo,useState} from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import {useSearchParams} from 'next/navigation';
+import {useRouter, useSearchParams} from 'next/navigation';
 import {getRoute,homeFor,type RouteId} from '@/config/routes';
 import {adapter} from '@/lib/data';
 import {canOpenRoute,SAFE_ROUTE_QUERY_KEYS,withSafeRouteQuery} from '@/lib/navigation';
@@ -21,7 +21,7 @@ const FeatureEntry=dynamic(()=>import('@/features').then(module=>module.FeatureE
 });
 
 function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams}){
-  const session=useSession(),route=getRoute(routeId),searchParams=useSearchParams();
+  const session=useSession(),route=getRoute(routeId),searchParams=useSearchParams(),router=useRouter();
   const queryParams:RouteParams={};
   searchParams?.forEach((value,key)=>{if(SAFE_ROUTE_QUERY_KEYS.has(key))queryParams[key]=value;});
   const paramsKey=canonicalParams({...queryParams,...params});
@@ -30,10 +30,14 @@ function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams})
   const [revision,setRevision]=useState(0);
   const actorKey=JSON.stringify([session.user?.id,session.user?.roles,session.user?.school_id]);
   const snapshotKey=JSON.stringify([routeId,resourceKey,actorKey,revision]);
-  const featureKey=JSON.stringify([routeId,resourceKey,actorKey]);
+  const tutorClassKey=params.classId??effectiveParams.classId??'';
+  // Selecting a Tutor conversation loads its history in-place without unmounting or blanking the workspace.
+  const featureKey=JSON.stringify([routeId,routeId==='s.tutor'?tutorClassKey:resourceKey,actorKey]);
   const summaryKey=JSON.stringify([routeId,resourceKey,actorKey]);
+  const scopeKey=routeId==='s.tutor'?featureKey:summaryKey;
+  const loadKey=routeId==='s.tutor'?JSON.stringify([routeId,tutorClassKey,actorKey,revision]):snapshotKey;
   const selfLoading=featureOwnsRead(routeId);
-  const [snapshot,setSnapshot]=useState<{key:string;data:WorkspaceData}|null>(null);
+  const [snapshot,setSnapshot]=useState<{key:string;scopeKey:string;data:WorkspaceData}|null>(null);
   const [domain,setDomain]=useState<{key:string;value:ClassSummaryState}|null>(null);
   const publicRoute=route.allowedRoles.includes('public');
   const publish=useCallback((value:ClassSummaryState)=>{
@@ -42,25 +46,30 @@ function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams})
   },[summaryKey,params.classId]);
 
   useEffect(()=>{
+    if(!publicRoute&&session.status==='signed-out'&&!session.user){
+      router.replace('/login?next='+encodeURIComponent(windowPath(route.path,effectiveParams)));
+    }
+  },[publicRoute,session.status,session.user,router,route.path,effectiveParams]);
+  useEffect(()=>{
     if(selfLoading||publicRoute||session.status!=='authenticated'||!session.user||!canOpenRoute(route,session.user.roles)){
       setSnapshot(null);return;
     }
     const controller=new AbortController();
     void adapter.workspace.load(routeId,effectiveParams,controller.signal)
-      .then(data=>{if(!controller.signal.aborted)setSnapshot({key:snapshotKey,data});})
-      .catch(error=>{if(!controller.signal.aborted)setSnapshot({key:snapshotKey,data:{kind:'unavailable',message:errorMessage(error)}});});
+      .then(data=>{if(!controller.signal.aborted)setSnapshot({key:loadKey,scopeKey,data});})
+      .catch(error=>{if(!controller.signal.aborted)setSnapshot({key:loadKey,scopeKey,data:{kind:'unavailable',message:errorMessage(error)}});});
     return()=>controller.abort();
     // Position-only query updates keep the current resource; explicit reload reads current params.
-  },[snapshotKey,selfLoading,publicRoute,session.status]);
+  },[loadKey,scopeKey,selfLoading,publicRoute,session.status]);
 
   if(publicRoute)return <AuthView key={routeId} route={route}/>;
-  if(session.status==='loading')return <main className="standalone"><Brand/><StatePanel busy title="Đang kiểm tra phiên…"/></main>;
-  if(session.status==='unavailable')return <main className="standalone"><Brand/><StatePanel title="Chưa thể kiểm tra phiên" message={session.error??undefined}><button className="button" onClick={()=>void session.reload()}>Thử lại</button><Link href="/login">Đăng nhập</Link></StatePanel></main>;
-  if(!session.user)return <main className="standalone"><Brand/><StatePanel title="Đăng nhập để tiếp tục"><Link className="button primary" href={'/login?next='+encodeURIComponent(windowPath(route.path,effectiveParams))}>Đăng nhập</Link></StatePanel></main>;
-  if(!canOpenRoute(route,session.user.roles))return <main className="standalone"><Brand/><StatePanel title="Bạn không có quyền mở nội dung này"><Link href={homeFor(session.user.roles)}>Về trang chủ</Link></StatePanel></main>;
+  if(session.status==='loading')return <main id="main-content" tabIndex={-1} className="standalone"><Brand/><StatePanel busy title="Đang kiểm tra phiên…"/></main>;
+  if(session.status==='unavailable')return <main id="main-content" tabIndex={-1} className="standalone"><Brand/><StatePanel title="Chưa thể kiểm tra phiên" message={session.error??undefined}><button className="button" onClick={()=>void session.reload()}>Thử lại</button><Link href="/login">Đăng nhập</Link></StatePanel></main>;
+  if(!session.user)return <main id="main-content" tabIndex={-1} className="standalone"><Brand/><StatePanel title="Đăng nhập để tiếp tục"><Link className="button primary" href={'/login?next='+encodeURIComponent(windowPath(route.path,effectiveParams))}>Đăng nhập</Link></StatePanel></main>;
+  if(!canOpenRoute(route,session.user.roles))return <main id="main-content" tabIndex={-1} className="standalone"><Brand/><StatePanel title="Bạn không có quyền mở nội dung này"><Link href={homeFor(session.user.roles)}>Về trang chủ</Link></StatePanel></main>;
   const pathRole:Role|null=route.path.startsWith('/teacher')?'LECTURER':route.path.startsWith('/admin')?'ADMIN':route.path.startsWith('/student')?'STUDENT':null;
   const role=pathRole&&session.user.roles.includes(pathRole)?pathRole:session.user.roles.includes('ADMIN')?'ADMIN':session.user.roles.includes('LECTURER')?'LECTURER':'STUDENT';
-  const data=snapshot?.key===snapshotKey?snapshot.data:null;
+  const data=snapshot&&(snapshot.key===loadKey||snapshot.scopeKey===scopeKey)?snapshot.data:null;
   const summaryState=domain?.key===summaryKey?domain.value:undefined;
   const summary=selfLoading?summaryState?.summary:data?.kind==='ready'?data.classSummary:undefined;
   const classLoading=Boolean(params.classId)&&(selfLoading?summaryState?.pending??true:data===null);
@@ -73,6 +82,6 @@ function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams})
   </ClassSummaryProvider>;
 }
 export function RouteScreen({routeId,params}:{routeId:RouteId;params:RouteParams}){
-  return <Suspense fallback={<main className="standalone"><Brand/><StatePanel busy title="Đang tải trang…"/></main>}><RouteScreenInner routeId={routeId} params={params}/></Suspense>;
+  return <Suspense fallback={<main id="main-content" tabIndex={-1} className="standalone"><Brand/><StatePanel busy title="Đang tải trang…"/></main>}><RouteScreenInner routeId={routeId} params={params}/></Suspense>;
 }
 function windowPath(path:string,params:RouteParams){return withSafeRouteQuery(path.replace(/:(\w+)/g,(_,key:string)=>encodeURIComponent(params[key]??'')),params);}

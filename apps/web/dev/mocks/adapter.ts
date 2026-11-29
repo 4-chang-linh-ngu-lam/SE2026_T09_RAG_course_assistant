@@ -1,4 +1,5 @@
 import { documentFileError } from '../../src/lib/document-upload';
+import { documentVersionState } from '../../src/lib/document-versions';
 import { createIntelligencePort } from './intelligence';
 import { auditedPort, readPreviewAudit } from './audit';
 import { createDataRequestReview } from './data-request-review';
@@ -97,6 +98,23 @@ let notifications: NotificationItem[] = structuredClone(initialNotifications);
 // Stage 2 stateful mock stores:
 let documents: DocumentItem[] = structuredClone(mockDocuments);
 let documentVersions: Record<string, DocumentVersion[]> = structuredClone(mockDocumentVersions);
+const uploadedDocumentFiles = new Map<string, { blob: Blob; filename: string }>();
+
+function updateMockServingVersion(doc: DocumentItem, versions: DocumentVersion[]) {
+  const { latest, serving } = documentVersionState(versions);
+  if (latest) {
+    doc.processingStatus = latest.status;
+    doc.processingError = latest.errorMessage;
+  }
+  if (!serving) return;
+  doc.currentVersion = serving.versionNumber;
+  doc.updatedAt = new Date().toISOString();
+  for (const version of versions) {
+    version.isServing = version === serving;
+    version.isSuperseded = version.status === 'READY' && version !== serving;
+  }
+  for (const grant of documentGrants[doc.id] ?? []) grant.servingVersion = serving.versionNumber;
+}
 let documentGrants: Record<string, ClassDocumentGrant[]> = structuredClone(mockDocumentGrants);
 let personalNotes: PersonalNoteItem[] = structuredClone(initialPersonalNotes);
 let bookmarks: BookmarkItem[] = structuredClone(initialBookmarks);
@@ -533,6 +551,27 @@ export const adapter: DataAdapter = {
       if (data.kind !== 'ready' || !data.teacherPracticeEditor) throw new ApiError('UNAVAILABLE', data.kind === 'ready' ? 'Không tìm thấy bài luyện tập.' : data.message, 403);
       return data.teacherPracticeEditor;
     },
+    async createNewVersion(scope) {
+      const user = signedIn();
+      requireClassInteraction(scope.classId, user, true);
+      const editor = teacherPracticeEditors[scope.practiceId];
+      if (!editor || editor.classId !== scope.classId) throw new ApiError('NOT_FOUND', 'Không tìm thấy bài luyện tập.', 404);
+      if (!editor.isDraft) {
+        editor.isDraft = true;
+        editor.currentVersionNumber += 1;
+        editor.versionLabel = `Bản nháp phiên bản ${editor.currentVersionNumber}: ${editor.title}`;
+        editor.questions = editor.questions.map(q => ({ ...q, isReviewed: false }));
+        editor.reviewedCount = 0;
+        editor.canPublish = false;
+        const actRow = teacherActivities.find(
+          a => a.type === 'PRACTICE' && a.classId === scope.classId && a.resourceId === scope.practiceId,
+        );
+        if (actRow) {
+          actRow.status = 'DRAFT';
+          actRow.dueOrTimeLabel = 'Bản nháp';
+        }
+      }
+    },
   }),
   classroom: createClassroomAdminPort(previewContext),
   intelligence: intelligencePort,
@@ -802,10 +841,24 @@ export const adapter: DataAdapter = {
     },
   },
   notifications: {
+    async listPage(options) {
+      const user = signedIn();
+      const allItems = await actorNotifications(user);
+      const unreadCount = allItems.filter(item => !item.isRead).length;
+      let filtered = allItems;
+      if (options?.unreadOnly) filtered = filtered.filter(item => !item.isRead);
+      if (options?.classId) filtered = filtered.filter(item => item.classId === options.classId);
+      if (options?.type) filtered = filtered.filter(item => (item.eventType ?? item.category) === options.type);
+      const offset = options?.cursor ? Math.max(0, Number(options.cursor) || 0) : 0;
+      const limit = Math.min(100, Math.max(1, options?.limit ?? 20));
+      const pageItems = filtered.slice(offset, offset + limit).map(item => structuredClone(item));
+      const nextCursor = offset + pageItems.length < filtered.length ? String(offset + pageItems.length) : null;
+      return { items: pageItems, unreadCount, nextCursor };
+    },
     async markAsRead(id) {
       const user = signedIn();
       const foreign = notifications.find(item => item.id === id && item.userId !== user.id);
-      if (foreign) throw new ApiError('FORBIDDEN', 'Kh?ng c? quy?n thao t?c tr?n th?ng b?o c?a ng??i kh?c.', 403);
+      if (foreign) throw new ApiError('FORBIDDEN', 'Không có quyền thao tác trên thông báo của người khác.', 403);
       const notif = (await actorNotifications(user)).find(n => n.id === id);
       if (!notif) {
         throw new ApiError('NOT_FOUND', 'Không tìm thấy thông báo.', 404);
@@ -830,11 +883,38 @@ export const adapter: DataAdapter = {
   document: {
     async previewClassSource(input) {
       const user = signedIn();
-      if (!user.roles.includes('LECTURER') || !previewContext.teachingRole(user.id, input.classId) || !previewContext.sourceAccessible(user.id, input.classId, input.documentId, input.version)) throw new ApiError('FORBIDDEN', 'Nguồn không còn được chia sẻ hoặc bạn không được phân công trong lớp.', 403);
+      const isTeacher = user.roles.includes('LECTURER') && Boolean(previewContext.teachingRole(user.id, input.classId));
+      const isEnrolledStudent = user.roles.includes('STUDENT') && previewContext.studentMembership(user.id, input.classId) === 'ACTIVE';
+      const grant = (documentGrants[input.documentId] ?? []).find(g => g.classId === input.classId && g.isShared);
       const doc = documents.find(d => d.id === input.documentId);
       const content = mockReaderModels[input.documentId];
-      if (!doc || !content || (content.viewingVersion ?? content.servingVersion) !== input.version || !content.pageContents?.length) throw new ApiError('UNAVAILABLE', 'Nội dung đọc của phiên bản này chưa sẵn sàng.', 503);
-      return { documentId: doc.id, classId: input.classId, title: doc.title, version: input.version, totalPages: content.totalPages, pages: structuredClone(content.pageContents) };
+      const selectedVersion = input.version ?? grant?.servingVersion ?? content?.viewingVersion ?? content?.servingVersion;
+      if ((!isTeacher && !isEnrolledStudent) || selectedVersion === undefined || !previewContext.sourceAccessible(user.id, input.classId, input.documentId, selectedVersion)) {
+        throw new ApiError('FORBIDDEN', 'Nguồn không còn được chia sẻ hoặc bạn không có quyền xem trong lớp.', 403);
+      }
+      if (!doc || !content || (content.viewingVersion ?? content.servingVersion) !== selectedVersion || !content.pageContents?.length) {
+        throw new ApiError('UNAVAILABLE', 'Nội dung đọc của phiên bản này chưa sẵn sàng.', 503);
+      }
+      return {
+        documentId: doc.id,
+        classId: input.classId,
+        title: doc.title,
+        version: selectedVersion,
+        format: doc.format,
+        totalPages: content.totalPages,
+        pages: structuredClone(content.pageContents),
+      };
+    },
+    async downloadClassDocument(classId, documentId, version) {
+      const user = signedIn();
+      const grant = (documentGrants[documentId] ?? []).find(item => item.classId === classId && item.isShared);
+      const selected = version ?? grant?.servingVersion;
+      if (selected === undefined || !previewContext.sourceAccessible(user.id, classId, documentId, selected)) {
+        throw new ApiError('FORBIDDEN', 'Bạn hiện không có quyền tải nguồn tài liệu này.', 403);
+      }
+      const file = uploadedDocumentFiles.get(`${documentId}:${selected}`);
+      if (!file) throw new ApiError('UNAVAILABLE', 'Tệp gốc chưa khả dụng trong bản xem trước.', 503);
+      return file;
     },
     async uploadDocument(file) {
       const user = signedIn();
@@ -849,9 +929,6 @@ export const adapter: DataAdapter = {
       const ext = '.' + file.name.split('.').pop()?.toLowerCase();
       if (!documentCapabilityPolicy.allowedExtensions.includes(ext)) {
         throw new ApiError('VALIDATION_ERROR', `Định dạng tệp ${ext} không được hỗ trợ. Vui lòng chọn PDF, PPTX, DOCX, TXT hoặc MD.`);
-      }
-      if (file.size > documentCapabilityPolicy.maxSizeBytes) {
-        throw new ApiError('VALIDATION_ERROR', 'Kích thước tệp vượt quá giới hạn 50MB cho phép.');
       }
       const format: DocumentFormat = ext === '.pdf' ? 'PDF' : ext === '.pptx' ? 'PPTX' : ext === '.docx' ? 'DOCX' : ext === '.txt' ? 'TXT' : 'MD';
       const docId = 'doc-' + crypto.randomUUID();
@@ -873,6 +950,7 @@ export const adapter: DataAdapter = {
       documents.unshift(newDoc);
       documentVersions[docId] = [
         {
+          id: crypto.randomUUID(),
           versionNumber: 1,
           filename: file.name,
           fileSizeFormatted: `${(file.size / (1024 * 1024)).toFixed(1)} MB`,
@@ -881,6 +959,7 @@ export const adapter: DataAdapter = {
           isServing: true,
         },
       ];
+      if (file.file) uploadedDocumentFiles.set(`${docId}:1`, { blob: file.file, filename: file.name });
       documentGrants[docId] = [];
       return structuredClone(newDoc);
     },
@@ -904,30 +983,35 @@ export const adapter: DataAdapter = {
       const maxVer = vers.length > 0 ? Math.max(...vers.map(v => v.versionNumber)) : doc.currentVersion;
       const nextVer = maxVer + 1;
       const isFailed = file.name.toLowerCase().includes('draft') || file.name.toLowerCase().includes('fail');
+      const status = isFailed ? 'FAILED' : file.name.toLowerCase().includes('review') ? 'NEEDS_REVIEW' : 'READY';
       const version: DocumentVersion = {
+        id: crypto.randomUUID(),
         versionNumber: nextVer,
         filename: file.name,
         fileSizeFormatted: `${(file.size / (1024 * 1024)).toFixed(1)} MB`,
         uploadedAt: 'Vừa xong',
-        status: isFailed ? 'FAILED' : 'READY',
+        status,
         errorMessage: isFailed ? 'Lỗi phân tích cú pháp font vector tại trang 4.' : undefined,
-        isServing: !isFailed,
+        isServing: status === 'READY',
       };
-      if (!isFailed) {
-        for (const v of vers) {
-          v.isServing = false;
-        }
-        doc.currentVersion = nextVer;
-        doc.updatedAt = new Date().toISOString();
-        const grants = documentGrants[documentId] ?? [];
-        for (const g of grants) {
-          g.servingVersion = nextVer;
-        }
-      }
       documentVersions[documentId] = [version, ...vers];
+      updateMockServingVersion(doc, documentVersions[documentId]);
+      if (file.file) uploadedDocumentFiles.set(`${documentId}:${nextVer}`, { blob: file.file, filename: file.name });
       return structuredClone(version);
     },
-    async retryProcessing(documentId, versionNumber) {
+    async acceptVersion(documentId, versionId) {
+      const user = signedIn();
+      const doc = documents.find(item => item.id === documentId && item.ownerId === user.id);
+      if (!doc || !user.roles.includes('LECTURER')) throw new ApiError('NOT_FOUND', 'Tài liệu không tồn tại.', 404);
+      const versions = documentVersions[documentId] ?? [];
+      const version = versions.find(item => item.id === versionId);
+      if (!version) throw new ApiError('NOT_FOUND', 'Không tìm thấy phiên bản tài liệu.', 404);
+      if (version.status !== 'NEEDS_REVIEW') throw new ApiError('CONFLICT', 'Phiên bản không ở trạng thái cần rà soát.', 409);
+      version.status = 'READY';
+      updateMockServingVersion(doc, versions);
+      return structuredClone(version);
+    },
+    async retryProcessing(documentId, versionNumber, versionId) {
       const user = signedIn();
       const doc = documents.find(d => d.id === documentId);
       if (!doc) throw new ApiError('NOT_FOUND', 'Tài liệu không tồn tại.', 404);
@@ -935,23 +1019,12 @@ export const adapter: DataAdapter = {
         throw new ApiError('FORBIDDEN', 'Chỉ chủ sở hữu mới có quyền thao tác trên tài liệu này.', 403);
       }
       const vers = documentVersions[documentId] ?? [];
-      const targetVer = versionNumber !== undefined ? vers.find(v => v.versionNumber === versionNumber) : [...vers].sort((a,b) => b.versionNumber-a.versionNumber)[0];
+      const targetVer = versionId ? vers.find(v => v.id === versionId) : versionNumber !== undefined ? vers.find(v => v.versionNumber === versionNumber) : documentVersionState(vers).latest;
       if (!targetVer) throw new ApiError('NOT_FOUND', 'Không tìm thấy phiên bản tài liệu.', 404);
       targetVer.status = 'READY';
       targetVer.errorMessage = undefined;
 
-      // Consistent single serving version among READY versions:
-      const readyVersions = vers.filter(v => v.status === 'READY');
-      const maxReadyVer = Math.max(...readyVersions.map(v => v.versionNumber));
-      for (const v of vers) {
-        v.isServing = (v.versionNumber === maxReadyVer);
-      }
-      doc.currentVersion = maxReadyVer;
-      doc.processingStatus = 'READY';
-      const grants = documentGrants[documentId] ?? [];
-      for (const g of grants) {
-        g.servingVersion = maxReadyVer;
-      }
+      updateMockServingVersion(doc, vers);
       return structuredClone(doc);
     },
     async shareDocument(documentId, classIds) {
@@ -1024,13 +1097,17 @@ export const adapter: DataAdapter = {
       doc.sharedClasses = existing.filter(g => g.isShared).map(g => ({ classId: g.classId, className: g.className, grantedAt: g.grantedAt ?? 'Hôm nay' }));
       doc.sharedClassCount = doc.sharedClasses.length;
     },
-    async deleteDocument(documentId) {
+    async deleteDocument(documentId, options) {
       const user = signedIn();
       const doc = documents.find(d => d.id === documentId);
       if (!doc) throw new ApiError('NOT_FOUND', 'Tài liệu không tồn tại.', 404);
       if (doc.ownerId !== user.id) {
         throw new ApiError('FORBIDDEN', 'Chỉ chủ sở hữu mới có quyền xóa tài liệu nguồn.', 403);
       }
+      if ((documentGrants[documentId] ?? []).some(grant => grant.isShared) && !options?.confirmMultiClass) {
+        throw new ApiError('CONFLICT', 'Hãy xác nhận xóa tài liệu đang được chia sẻ.', 409);
+      }
+      for (const version of documentVersions[documentId] ?? []) uploadedDocumentFiles.delete(`${documentId}:${version.versionNumber}`);
       documents = documents.filter(d => d.id !== documentId);
       delete documentVersions[documentId];
       delete documentGrants[documentId];
@@ -1098,7 +1175,7 @@ export const adapter: DataAdapter = {
       }
       personalNotes = personalNotes.filter(n => n.id !== noteId);
     },
-    async toggleBookmark(documentId, classId, locator, version) {
+    async toggleBookmark(documentId, classId, locator, version, pageNumber) {
       const user = signedIn();
       if (!user.roles.includes('STUDENT')) {
         throw new ApiError('FORBIDDEN', 'Chỉ học sinh mới có dấu trang cá nhân.', 403);
@@ -1117,7 +1194,7 @@ export const adapter: DataAdapter = {
         return { bookmarked: false };
       }
       const capturedVersion = version ?? grant.servingVersion ?? doc.currentVersion;
-      const pageNum = locator?.match(/\d+/)?.[0] ? parseInt(locator.match(/\d+/)![0], 10) : 1;
+      const pageNum = pageNumber ?? (locator?.match(/\d+/)?.[0] ? parseInt(locator.match(/\d+/)![0], 10) : 1);
       const newBm: BookmarkItem = {
         id: 'bm-' + crypto.randomUUID(),
         userId: user.id,
@@ -1158,6 +1235,23 @@ export const adapter: DataAdapter = {
       };
       teacherTutorConfigs[classId] = conf;
       return structuredClone(conf);
+    },
+    async listMessages(classId, conversationId, signal) {
+      signal?.throwIfAborted();
+      const user = signedIn();
+      if (!user.roles.includes('STUDENT')) {
+        throw new ApiError('FORBIDDEN', 'Chỉ học sinh mới có thể xem hội thoại Trợ lý AI.', 403);
+      }
+      const activeClassIds = getStudentActiveClassIds(user.id);
+      if (!activeClassIds.includes(classId)) {
+        throw new ApiError('FORBIDDEN', 'Bạn không thuộc danh sách học sinh đang học của lớp này.', 403);
+      }
+      const key = `${user.id}:${classId}`;
+      const conv = (tutorConversations[key] ?? []).find(c => c.id === conversationId);
+      if (!conv) {
+        throw new ApiError('NOT_FOUND', 'Cuộc trò chuyện không tồn tại.', 404);
+      }
+      return structuredClone(conv.messages);
     },
     async createConversation(classId, title) {
       const user = signedIn();
@@ -2200,6 +2294,8 @@ export const adapter: DataAdapter = {
         return {
           kind: 'ready',
           notifications: structuredClone(userNotifs),
+          notificationUnreadCount: userNotifs.filter(item => !item.isRead).length,
+          notificationNextCursor: null,
         };
       }
 
@@ -2433,7 +2529,18 @@ export const adapter: DataAdapter = {
       // Stage 2: Student AI Tutor (base-5d1ab390, AI01, AI02, AI03, AI04, AI05, SH_R03)
       if (routeId === 's.tutor') {
         const convList = tutorConversations[`${user.id}:${params.classId}`] ?? [];
-        const hasSources = documents.some(d => (documentGrants[d.id] ?? []).some(g => g.classId === params.classId && g.isShared));
+        const classDocs = documents
+          .filter(d => (documentGrants[d.id] ?? []).some(g => g.classId === params.classId && g.isShared))
+          .map(d => {
+            const grant = (documentGrants[d.id] ?? []).find(g => g.classId === params.classId && g.isShared)!;
+            return {
+              ...currentDocumentView(d, user),
+              currentVersion: grant.servingVersion,
+              processingStatus: (documentVersions[d.id] ?? []).find(v => v.versionNumber === grant.servingVersion)?.status ?? d.processingStatus,
+              isBookmarked: bookmarks.some(b => b.documentId === d.id && b.classId === params.classId && b.userId === user.id),
+            };
+          });
+        const hasSources = classDocs.length > 0;
         const isExam = isMockAssessmentLocked(user.id, params.classId);
         const lockInfo = getMockAssessmentLockInfo(user.id, params.classId);
 
@@ -2454,6 +2561,7 @@ export const adapter: DataAdapter = {
             assessmentTitle: lockInfo?.title ?? 'Kiểm tra 45 phút: Hàm số bậc hai',
             assessmentHref: `/student/classes/${params.classId}/assessments`,
             classHasSources: hasSources,
+            classDocuments: structuredClone(classDocs),
             citations: [], // No hardcoded default doc1 citations!
             quickNotes: personalNotes
               .filter(n => n.userId === user.id && n.classId === params.classId)

@@ -2,6 +2,7 @@ import { routeHref } from '@/config/routes';
 import { ApiError } from '../api/errors';
 import type { HttpRequest } from '../api/http';
 import type { CalendarEvent, ClassSummary, FeedComment, FeedPost, NotificationItem, Page, User, WorkspaceData } from '../domain';
+import type { DataAdapter } from './port';
 import type { LiveIdentitySession } from './live-identity';
 
 type Request = HttpRequest;
@@ -49,13 +50,18 @@ function decodeClass(value: unknown): ClassSummary {
   if (!['ACTIVE', 'ARCHIVED'].includes(String(source.status))) return invalid();
   if (!['AUTO', 'MANUAL'].includes(String(source.enrollment_mode))) return invalid();
   const teachingRole = source.teaching_role;
+  const membershipStatus = source.membership_status;
+  if (membershipStatus != null && !['ACTIVE', 'ENDED'].includes(String(membershipStatus))) return invalid();
   if (teachingRole !== undefined && teachingRole !== null && !['PRIMARY', 'ASSISTING'].includes(String(teachingRole))) return invalid();
   return {
     id: string(source.id),
-    code: '',
+    code: optionalString(source.code) ?? '',
     name: string(source.name),
     status: source.status as ClassSummary['status'],
     metadata: `Khối ${grade} · ${source.enrollment_mode === 'AUTO' ? 'Tự động' : 'Quản lý'}`,
+    teacherName: optionalString(source.primary_teacher_name),
+    ...(membershipStatus ? { membershipStatus: membershipStatus as ClassSummary['membershipStatus'] } : {}),
+    studentCount: source.student_count == null ? undefined : typeof source.student_count === 'number' && Number.isInteger(source.student_count) && source.student_count >= 0 ? source.student_count : invalid(),
     ...(teachingRole ? { teachingRole: teachingRole as ClassSummary['teachingRole'] } : {}),
   };
 }
@@ -121,40 +127,341 @@ function decodeCalendarEvent(value: unknown, className?: string): CalendarEvent 
   };
 }
 
-const notificationCopy: Record<string, { title: string; content: string; category: NotificationItem['category']; target: 'feed' | 'calendar' | 'classes' | null }> = {
-  CLASS_ENROLLMENT_CHANGED: { title: 'Danh sách lớp đã thay đổi', content: 'Thông tin ghi danh của lớp đã được cập nhật.', category: 'CLASS', target: 'classes' },
-  CLASS_ENROLLMENT_MODE_CHANGED: { title: 'Chế độ ghi danh đã thay đổi', content: 'Chế độ ghi danh của lớp đã được cập nhật.', category: 'CLASS', target: 'classes' },
-  CLASS_TEACHERS_CHANGED: { title: 'Phân công giáo viên đã thay đổi', content: 'Phân công giảng dạy của lớp đã được cập nhật.', category: 'CLASS', target: 'classes' },
-  CLASS_STATUS_CHANGED: { title: 'Trạng thái lớp đã thay đổi', content: 'Trạng thái lớp học đã được cập nhật.', category: 'CLASS', target: 'classes' },
-  CLASS_STUDENT_TRANSFERRED: { title: 'Thông tin chuyển lớp', content: 'Ghi danh lớp học của bạn đã được cập nhật.', category: 'CLASS', target: 'classes' },
-  HOMEROOM_STUDENT_TRANSFERRED: { title: 'Thông tin lớp hành chính', content: 'Danh sách lớp hành chính của bạn đã được cập nhật.', category: 'CLASS', target: 'classes' },
-  SOCIAL_POST_CREATED: { title: 'Bài viết mới', content: 'Có bài viết mới trong bảng tin lớp.', category: 'CLASS', target: 'feed' },
-  SOCIAL_COMMENT_CREATED: { title: 'Bình luận mới', content: 'Có bình luận mới trong bảng tin lớp.', category: 'CLASS', target: 'feed' },
-  CALENDAR_DEADLINE_CHANGED: { title: 'Lịch lớp học đã cập nhật', content: 'Thời hạn hoặc sự kiện học tập của lớp đã thay đổi.', category: 'ASSIGNMENT', target: 'calendar' },
+type NotificationDescriptor = {
+  title: string;
+  content: string;
+  category: NotificationItem['category'];
+  categoryLabel: string;
+  targetHref?: string;
+  targetLabel?: string;
+  secondaryHref?: string;
+  secondaryLabel?: string;
+  actionHint?: string;
 };
 
-function decodeNotification(value: unknown, actor: User, classNames: Map<string, string>): NotificationItem {
+function describeNotification(
+  type: string,
+  payload: RecordValue,
+  actor: User,
+  classesById: Map<string, ClassSummary>,
+): NotificationDescriptor {
+  const classId = uuidOrUndefined(payload.class_id);
+  const resourceId = uuidOrUndefined(payload.resource_id);
+  const destinationClassId = uuidOrUndefined(payload.destination_class_id);
+  const cls = classId ? classesById.get(classId) : undefined;
+  const destCls = destinationClassId ? classesById.get(destinationClassId) : undefined;
+  const isLecturer = actor.roles.includes('LECTURER');
+  const isStudent = actor.roles.includes('STUDENT');
+  const isAdmin = actor.roles.includes('ADMIN');
+  const classEndedOrArchived = Boolean(cls && (cls.status === 'ARCHIVED' || cls.membershipStatus === 'ENDED'));
+
+  if (type === 'CLASS_ENROLLMENT_CHANGED' || type === 'CLASS_ENROLLMENT_MODE_CHANGED') {
+    const isMode = type === 'CLASS_ENROLLMENT_MODE_CHANGED';
+    return {
+      title: isMode ? 'Chế độ ghi danh đã thay đổi' : 'Danh sách lớp đã thay đổi',
+      content: isMode
+        ? 'Cơ chế ghi danh tự động hoặc quản lý thủ công của lớp đã được cập nhật.'
+        : 'Thông tin ghi danh thành viên của lớp đã được cập nhật.',
+      category: 'CLASS',
+      categoryLabel: 'Ghi danh',
+      targetHref: isLecturer ? routeHref('t.classes') ?? undefined : isStudent ? routeHref('s.classes') ?? undefined : isAdmin && classId ? routeHref('a.enrollment', { classId }) ?? undefined : undefined,
+      targetLabel: isAdmin ? 'Quản lý ghi danh' : 'Mở danh sách lớp',
+      ...(!isAdmin && classId && !classEndedOrArchived
+        ? {
+            secondaryHref: routeHref(isLecturer ? 't.overview' : 's.overview', { classId }) ?? undefined,
+            secondaryLabel: 'Vào tổng quan lớp',
+          }
+        : {}),
+      actionHint: 'Kiểm tra danh sách lớp hiện tại để xác nhận quyền truy cập và lịch học của bạn.',
+    };
+  }
+  if (type === 'CLASS_TEACHERS_CHANGED') {
+    return {
+      title: 'Phân công giáo viên đã thay đổi',
+      content: 'Phân công giáo viên chính hoặc giáo viên phối hợp của lớp đã được cập nhật.',
+      category: 'CLASS',
+      categoryLabel: 'Phân công',
+      targetHref: isLecturer ? routeHref('t.classes') ?? undefined : isStudent ? routeHref('s.classes') ?? undefined : isAdmin && classId ? routeHref('a.classSettings', { classId }) ?? undefined : undefined,
+      targetLabel: isAdmin ? 'Cấu hình lớp học' : 'Mở danh sách lớp',
+    };
+  }
+  if (type === 'CLASS_STATUS_CHANGED') {
+    const status = optionalString(payload.status);
+    if (status === 'ARCHIVED') {
+      return {
+        title: 'Lớp học đã được lưu trữ',
+        content: 'Lớp học đã chuyển sang trạng thái lưu trữ. Học sinh chỉ có thể xem lại lịch sử học tập cá nhân.',
+        category: 'CLASS',
+        categoryLabel: 'Lưu trữ lớp',
+        targetHref: isStudent && classId ? routeHref('s.history', { classId }) ?? undefined : isLecturer ? routeHref('t.classes') ?? undefined : isStudent ? routeHref('s.classes') ?? undefined : isAdmin && classId ? routeHref('a.lifecycle', { classId }) ?? undefined : undefined,
+        targetLabel: isStudent && classId ? 'Xem lịch sử lớp' : isAdmin ? 'Quản lý vòng đời lớp' : 'Mở danh sách lớp',
+      };
+    }
+    if (status === 'ACTIVE') {
+      return {
+        title: 'Lớp học đã được khôi phục',
+        content: 'Lớp học đã hoạt động trở lại và mở lại quyền truy cập nội dung lớp.',
+        category: 'CLASS',
+        categoryLabel: 'Khôi phục lớp',
+        targetHref: classId ? (isLecturer ? routeHref('t.overview', { classId }) ?? undefined : isStudent ? routeHref('s.overview', { classId }) ?? undefined : isAdmin ? routeHref('a.classSettings', { classId }) ?? undefined : undefined) : undefined,
+        targetLabel: isAdmin ? 'Cấu hình lớp học' : 'Vào lớp học',
+      };
+    }
+    return {
+      title: 'Trạng thái lớp đã thay đổi',
+      content: 'Trạng thái lớp học đã được cập nhật.',
+      category: 'CLASS',
+      categoryLabel: 'Lớp học',
+      targetHref: isLecturer ? routeHref('t.classes') ?? undefined : isStudent ? routeHref('s.classes') ?? undefined : isAdmin ? routeHref('a.classes') ?? undefined : undefined,
+      targetLabel: 'Mở danh sách lớp',
+    };
+  }
+  if (type === 'CLASS_STUDENT_TRANSFERRED') {
+    return {
+      title: 'Thông tin chuyển lớp',
+      content: destCls
+        ? `Ghi danh của bạn đã được chuyển sang lớp ${destCls.name}.`
+        : 'Ghi danh lớp học của bạn đã được cập nhật sang lớp mới.',
+      category: 'CLASS',
+      categoryLabel: 'Chuyển lớp',
+      targetHref: isStudent && destinationClassId
+        ? routeHref('s.overview', { classId: destinationClassId }) ?? routeHref('s.classes') ?? undefined
+        : isStudent
+          ? routeHref('s.classes') ?? undefined
+          : isAdmin && classId
+            ? routeHref('a.enrollment', { classId }) ?? undefined
+            : undefined,
+      targetLabel: isStudent && destinationClassId ? 'Vào lớp mới' : 'Mở danh sách lớp',
+      ...(isStudent && classId
+        ? { secondaryHref: routeHref('s.history', { classId }) ?? undefined, secondaryLabel: 'Xem lịch sử lớp cũ' }
+        : {}),
+    };
+  }
+  if (type === 'HOMEROOM_STUDENT_TRANSFERRED') {
+    return {
+      title: 'Thông tin lớp hành chính',
+      content: 'Danh sách lớp hành chính của bạn đã được cập nhật.',
+      category: 'CLASS',
+      categoryLabel: 'Lớp hành chính',
+      targetHref: isStudent ? routeHref('s.classes') ?? undefined : isAdmin ? routeHref('a.homerooms') ?? undefined : undefined,
+      targetLabel: isAdmin ? 'Quản lý lớp hành chính' : 'Mở danh sách lớp',
+    };
+  }
+  if (type === 'SOCIAL_POST_CREATED') {
+    return {
+      title: 'Bài viết mới',
+      content: 'Có bài viết mới trong bảng tin lớp.',
+      category: 'CLASS',
+      categoryLabel: 'Bảng tin',
+      targetHref: classId ? (isLecturer ? routeHref('t.feed', { classId }) ?? undefined : isStudent ? routeHref('s.feed', { classId }) ?? undefined : undefined) : undefined,
+      targetLabel: 'Mở bảng tin',
+    };
+  }
+  if (type === 'SOCIAL_COMMENT_CREATED') {
+    return {
+      title: 'Bình luận mới',
+      content: 'Có bình luận mới phản hồi trên bài viết của bạn trong bảng tin lớp.',
+      category: 'CLASS',
+      categoryLabel: 'Thảo luận',
+      targetHref: classId ? (isLecturer ? routeHref('t.feed', { classId }) ?? undefined : isStudent ? routeHref('s.feed', { classId }) ?? undefined : undefined) : undefined,
+      targetLabel: 'Mở bảng tin',
+    };
+  }
+  if (type === 'CALENDAR_DEADLINE_CHANGED') {
+    return {
+      title: 'Lịch lớp học đã cập nhật',
+      content: 'Thời hạn hoặc sự kiện học tập của lớp đã thay đổi.',
+      category: 'ASSIGNMENT',
+      categoryLabel: 'Hạn nộp',
+      targetHref: classId ? (isLecturer ? routeHref('t.calendar', { classId }) ?? undefined : isStudent ? routeHref('s.calendar', { classId }) ?? undefined : undefined) : undefined,
+      targetLabel: 'Mở lịch',
+      ...(classId && !classEndedOrArchived
+        ? {
+            secondaryHref: isLecturer ? routeHref('t.activities', { classId }) ?? undefined : isStudent ? routeHref('s.assignments', { classId }) ?? undefined : undefined,
+            secondaryLabel: isLecturer ? 'Mở hoạt động lớp' : isStudent ? 'Xem bài tập lớp' : undefined,
+          }
+        : {}),
+    };
+  }
+  if (type === 'CALENDAR_EVENT_CHANGED') {
+    const action = optionalString(payload.action);
+    const title = action === 'CREATED' ? 'Lịch lớp có sự kiện mới' : action === 'DELETED' ? 'Sự kiện lịch lớp đã được hủy' : 'Sự kiện lịch lớp đã cập nhật';
+    const content = action === 'CREATED'
+      ? 'Giáo viên vừa thêm sự kiện mới vào lịch học của lớp.'
+      : action === 'DELETED'
+        ? 'Một sự kiện trên lịch học của lớp vừa được xóa bỏ.'
+        : 'Thông tin hoặc khung giờ của sự kiện trên lịch lớp vừa được điều chỉnh.';
+    return {
+      title,
+      content,
+      category: 'CLASS',
+      categoryLabel: 'Lịch học',
+      targetHref: classId ? (isLecturer ? routeHref('t.calendar', { classId }) ?? undefined : isStudent ? routeHref('s.calendar', { classId }) ?? undefined : undefined) : undefined,
+      targetLabel: 'Mở lịch lớp',
+    };
+  }
+  if (type === 'ASSESSMENT_RESULT_RELEASED') {
+    const historyHref = resourceId ? routeHref('s.historyResult', { resultId: resourceId }) ?? undefined : undefined;
+    return {
+      title: 'Đã công bố kết quả kiểm tra',
+      content: 'Bạn có thể xem kết quả trong danh sách bài kiểm tra.',
+      category: 'EXAM',
+      categoryLabel: 'Kết quả kiểm tra',
+      targetHref: classId && isStudent
+        ? (classEndedOrArchived && historyHref ? historyHref : routeHref('s.assessments', { classId }) ?? undefined)
+        : undefined,
+      targetLabel: classEndedOrArchived ? 'Xem kết quả lưu trữ' : 'Mở danh sách bài kiểm tra',
+      ...(!classEndedOrArchived && isStudent && historyHref
+        ? { secondaryHref: historyHref, secondaryLabel: 'Xem bảng điểm chi tiết' }
+        : {}),
+      actionHint: 'Bạn có thể rà soát đáp án chi tiết và gửi yêu cầu phúc khảo trong thời hạn quy định.',
+    };
+  }
+  if (type === 'ASSIGNMENT_GRADED') {
+    const historyHref = resourceId ? routeHref('s.historyResult', { resultId: resourceId }) ?? undefined : undefined;
+    return {
+      title: 'Bài tập đã được chấm điểm',
+      content: 'Giáo viên đã chấm bài nộp và công bố điểm cùng nhận xét cho bạn.',
+      category: 'ASSIGNMENT',
+      categoryLabel: 'Chấm bài tập',
+      targetHref: classId && isStudent
+        ? (classEndedOrArchived && historyHref ? historyHref : routeHref('s.assignments', { classId }) ?? undefined)
+        : undefined,
+      targetLabel: classEndedOrArchived ? 'Xem kết quả lưu trữ' : 'Mở bài tập & điểm',
+      ...(!classEndedOrArchived && isStudent && historyHref
+        ? { secondaryHref: historyHref, secondaryLabel: 'Xem chi tiết điểm' }
+        : {}),
+    };
+  }
+  if (type === 'GRADE_PROPOSAL_PENDING') {
+    return {
+      title: 'Đề xuất điều chỉnh điểm đang chờ duyệt',
+      content: 'Mở hàng chờ chấm để xem đề xuất.',
+      category: 'EXAM',
+      categoryLabel: 'Duyệt sửa điểm',
+      targetHref: classId && isLecturer ? routeHref('t.gradingQueue', { classId }) ?? undefined : undefined,
+      targetLabel: 'Mở hàng chờ chấm',
+      ...(classId && resourceId && isLecturer
+        ? { secondaryHref: routeHref('t.correctionApproval', { classId, proposalId: resourceId }) ?? undefined, secondaryLabel: 'Xem hồ sơ đề xuất' }
+        : {}),
+    };
+  }
+  if (type === 'GRADE_REVISION_APPROVED') {
+    return {
+      title: 'Điểm số của bạn đã được cập nhật',
+      content: 'Đề xuất điều chỉnh điểm đã được giáo viên chính phê duyệt chính thức.',
+      category: 'EXAM',
+      categoryLabel: 'Cập nhật điểm',
+      targetHref: classId && isStudent
+        ? (classEndedOrArchived ? routeHref('s.history', { classId }) ?? undefined : routeHref('s.progress', { classId }) ?? undefined)
+        : undefined,
+      targetLabel: classEndedOrArchived ? 'Xem lịch sử lớp' : 'Xem tiến độ & điểm',
+    };
+  }
+  if (type === 'APPEAL_CREATED') {
+    return {
+      title: 'Có yêu cầu phúc khảo mới từ học sinh',
+      content: 'Học sinh vừa gửi yêu cầu xem xét lại điểm bài làm. Vui lòng kiểm tra và phản hồi.',
+      category: 'EXAM',
+      categoryLabel: 'Phúc khảo mới',
+      targetHref: classId && isLecturer
+        ? (resourceId ? routeHref('t.correction', { classId, appealId: resourceId }) ?? undefined : routeHref('t.gradingQueue', { classId }) ?? undefined)
+        : undefined,
+      targetLabel: resourceId ? 'Xem yêu cầu phúc khảo' : 'Mở hàng chờ chấm',
+      ...(classId && resourceId && isLecturer
+        ? { secondaryHref: routeHref('t.gradingQueue', { classId }) ?? undefined, secondaryLabel: 'Mở hàng chờ chấm' }
+        : {}),
+    };
+  }
+  if (type === 'APPEAL_RESOLVED') {
+    return {
+      title: 'Yêu cầu phúc khảo đã được giải quyết',
+      content: 'Bạn có thể xem kết quả phúc khảo trong danh sách bài kiểm tra.',
+      category: 'EXAM',
+      categoryLabel: 'Phúc khảo',
+      targetHref: classId && isStudent
+        ? (classEndedOrArchived ? routeHref('s.history', { classId }) ?? undefined : routeHref('s.assessments', { classId }) ?? undefined)
+        : undefined,
+      targetLabel: classEndedOrArchived ? 'Xem lịch sử lớp' : 'Mở danh sách bài kiểm tra',
+    };
+  }
+  if (type === 'ASSESSMENT_APPROVAL_PENDING') {
+    return {
+      title: 'Có đề kiểm tra đang chờ duyệt công bố',
+      content: 'Giáo viên phối hợp vừa trình đề kiểm tra chờ giáo viên chính kiểm tra và phê duyệt.',
+      category: 'EXAM',
+      categoryLabel: 'Duyệt đề thi',
+      targetHref: classId && isLecturer
+        ? (resourceId ? routeHref('t.assessmentApproval', { classId, assessmentId: resourceId }) ?? undefined : routeHref('t.activities', { classId }) ?? undefined)
+        : undefined,
+      targetLabel: resourceId ? 'Mở trang duyệt đề' : 'Mở hoạt động lớp',
+    };
+  }
+  if (type === 'ASSESSMENT_APPROVAL_REJECTED') {
+    return {
+      title: 'Đề kiểm tra cần chỉnh sửa lại',
+      content: 'Đề kiểm tra vừa được trả lại kèm góp ý để chỉnh sửa trước khi duyệt công bố.',
+      category: 'EXAM',
+      categoryLabel: 'Trả lại đề',
+      targetHref: classId && isLecturer
+        ? (resourceId ? routeHref('t.assessmentEditor', { classId, assessmentId: resourceId }) ?? undefined : routeHref('t.activities', { classId }) ?? undefined)
+        : undefined,
+      targetLabel: resourceId ? 'Mở trình soạn đề' : 'Mở hoạt động lớp',
+    };
+  }
+  if (type === 'PRACTICE_PUBLISHED') {
+    return {
+      title: 'Có bài luyện tập mới trong lớp',
+      content: 'Giáo viên đã công bố một bài luyện tập mới để học sinh ôn tập kiến thức.',
+      category: 'ASSIGNMENT',
+      categoryLabel: 'Luyện tập',
+      targetHref: classId
+        ? (isLecturer ? routeHref('t.activities', { classId }) ?? undefined : isStudent && !classEndedOrArchived ? routeHref('s.practice', { classId }) ?? undefined : undefined)
+        : undefined,
+      targetLabel: isLecturer ? 'Mở hoạt động lớp' : 'Vào danh sách luyện tập',
+    };
+  }
+  if (type === 'ASSIGNMENT_DEADLINE_EXTENDED') {
+    return {
+      title: 'Hạn nộp bài tập của bạn đã được gia hạn',
+      content: 'Giáo viên vừa điều chỉnh gia hạn thời gian nộp bài tập riêng cho bạn.',
+      category: 'ASSIGNMENT',
+      categoryLabel: 'Gia hạn nộp bài',
+      targetHref: classId && isStudent && !classEndedOrArchived
+        ? (resourceId ? routeHref('s.assignment', { classId, assignmentId: resourceId }) ?? undefined : routeHref('s.assignments', { classId }) ?? undefined)
+        : undefined,
+      targetLabel: 'Mở bài tập',
+    };
+  }
+  return {
+    title: 'Thông báo mới',
+    content: 'Bạn có một thông báo mới từ hệ thống Lumi.',
+    category: 'SYSTEM',
+    categoryLabel: 'Hệ thống',
+  };
+}
+
+function decodeNotification(value: unknown, actor: User, classesById: Map<string, ClassSummary>): NotificationItem {
   const source = record(value), type = string(source.type), payload = record(source.payload_json);
   if (typeof source.read !== 'boolean') return invalid();
-  const spec = notificationCopy[type] ?? { title: 'Thông báo mới', content: 'Bạn có một thông báo mới.', category: 'SYSTEM' as const, target: null };
   const classId = uuidOrUndefined(payload.class_id);
-  const className = classId ? classNames.get(classId) : undefined;
-  const rolePrefix = actor.roles.includes('LECTURER') ? '/teacher' : actor.roles.includes('STUDENT') ? '/student' : null;
-  let targetHref: string | undefined;
-  if (rolePrefix && classId && spec.target === 'feed') targetHref = routeHref(rolePrefix === '/teacher' ? 't.feed' : 's.feed', { classId }) ?? `${rolePrefix}/classes/${classId}/feed`;
-  else if (rolePrefix && classId && spec.target === 'calendar') targetHref = routeHref(rolePrefix === '/teacher' ? 't.calendar' : 's.calendar', { classId }) ?? `${rolePrefix}/classes/${classId}/calendar`;
-  else if (rolePrefix && spec.target === 'classes') targetHref = routeHref(rolePrefix === '/teacher' ? 't.classes' : 's.classes') ?? `${rolePrefix}/classes`;
+  const className = classId ? classesById.get(classId)?.name : undefined;
+  const spec = describeNotification(type, payload, actor, classesById);
   return {
     id: string(source.id),
     userId: actor.id,
+    eventType: type,
     title: spec.title,
     content: className ? `${spec.content} (${className})` : spec.content,
     category: spec.category,
+    categoryLabel: spec.categoryLabel,
     createdAt: string(source.created_at),
     isRead: source.read,
     ...(classId ? { classId } : {}),
     ...(className ? { className } : {}),
-    ...(targetHref ? { targetHref, targetLabel: spec.target === 'feed' ? 'Mở bảng tin' : spec.target === 'calendar' ? 'Mở lịch' : 'Mở danh sách lớp' } : {}),
+    ...(spec.targetHref && spec.targetLabel ? { targetHref: spec.targetHref, targetLabel: spec.targetLabel } : {}),
+    ...(spec.secondaryHref && spec.secondaryLabel ? { secondaryHref: spec.secondaryHref, secondaryLabel: spec.secondaryLabel } : {}),
+    ...(spec.actionHint ? { actionHint: spec.actionHint } : {}),
   };
 }
 
@@ -171,7 +478,7 @@ async function allPages<T>(request: Request, id: 'classes' | 'calendarEvents', d
   throw new ApiError('PAGE_LIMIT', 'Dữ liệu có quá nhiều trang để tải an toàn. Hãy thu hẹp phạm vi.', 413);
 }
 
-async function allNotificationPages(request: Request, signal?: AbortSignal): Promise<{ items: unknown[]; unreadCount: number }> {
+async function allNotificationPages(request: Request, signal?: AbortSignal): Promise<{ items: unknown[]; unreadCount: number; nextCursor: string | null }> {
   const items: unknown[] = [];
   let cursor: string | undefined, unreadCount = 0;
   for (let pageNumber = 0; pageNumber < 20; pageNumber++) {
@@ -181,10 +488,10 @@ async function allNotificationPages(request: Request, signal?: AbortSignal): Pro
     items.push(...source.items);
     unreadCount = source.unread_count;
     const next = optionalString(source.next_cursor);
-    if (!next) return { items, unreadCount };
+    if (!next) return { items, unreadCount, nextCursor: null };
     cursor = next;
   }
-  throw new ApiError('PAGE_LIMIT', 'Thông báo có quá nhiều trang để tải an toàn. Hãy tải lại sau.', 413);
+  return { items, unreadCount, nextCursor: cursor ?? null };
 }
 
 function toIso(value: string | undefined): string {
@@ -195,6 +502,8 @@ function toIso(value: string | undefined): string {
 }
 
 export function createLiveCore(session: LiveIdentitySession) {
+  const classCache = new Map<string, { expiresAt: number; map: Map<string, ClassSummary> }>();
+
   async function actor(): Promise<User> {
     const current = session.currentUser() ?? await session.identity.restore();
     if (!current) throw new ApiError('UNAUTHENTICATED', 'Phiên đăng nhập đã hết hạn.', 401);
@@ -205,8 +514,32 @@ export function createLiveCore(session: LiveIdentitySession) {
     return session.authenticated(request => allPages(request, 'classes', decodeClass, undefined, {}, signal));
   }
 
+  async function readCachedClassMap(actorId: string, signal?: AbortSignal, force = false): Promise<Map<string, ClassSummary>> {
+    const cached = classCache.get(actorId);
+    if (!force && cached && cached.expiresAt > Date.now()) return cached.map;
+    try {
+      const classes = await readClasses(signal);
+      const map = new Map(classes.map(cls => [cls.id, cls]));
+      classCache.set(actorId, { expiresAt: Date.now() + 60_000, map });
+      return map;
+    } catch {
+      return cached?.map ?? new Map<string, ClassSummary>();
+    }
+  }
+
   async function readClass(classId: string, signal?: AbortSignal) {
     return session.authenticated(async request => decodeClass(await request('classDetail', { pathParams: { classId }, signal })));
+  }
+
+  async function readClassMembers(classId: string, signal?: AbortSignal) {
+    return session.authenticated(async request => {
+      const values = await request('classMembers', { pathParams: { classId }, signal });
+      if (!Array.isArray(values)) return invalid();
+      return values.map(value => {
+        const source = record(value);
+        return { id: string(source.student_id), displayName: optionalString(source.student_display_name) };
+      }).sort((a, b) => (a.displayName ?? '').localeCompare(b.displayName ?? '', 'vi') || a.id.localeCompare(b.id));
+    });
   }
 
   async function readPosts(classId: string, cursor?: string, signal?: AbortSignal): Promise<Page<FeedPost>> {
@@ -245,7 +578,7 @@ export function createLiveCore(session: LiveIdentitySession) {
       const first = snapshot.items[0];
       if (!first) return null;
       const post = decodePost(first, current);
-      return post.authorId === current.id ? null : {
+      return {
         id: post.id,
         studentName: post.authorName,
         className: cls.name,
@@ -253,7 +586,7 @@ export function createLiveCore(session: LiveIdentitySession) {
         createdAt: post.createdAt,
         content: post.content,
       };
-    }))).then(items => items.filter((item): item is NonNullable<typeof item> => item !== null));
+    }))).then(items => items.filter((item): item is NonNullable<typeof item> => item !== null).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
   }
 
   function localDayRange() {
@@ -266,7 +599,7 @@ export function createLiveCore(session: LiveIdentitySession) {
 
   async function loadWorkspace(routeId: string, params: Record<string, string>, signal?: AbortSignal): Promise<WorkspaceData> {
     const current = await actor();
-    const pendingCapabilities = ['Class history', 'Document', 'Learning', 'AI Tutor', 'Learner Intelligence'];
+    const pendingCapabilities = ['Learner Intelligence'];
     if (['s.home', 's.classes'].includes(routeId)) {
       const classes = await readClasses(signal);
       if (routeId === 's.home') return { kind: 'ready', classes, pendingCapabilities, studentHome: { activeClasses: classes.filter(row => row.status === 'ACTIVE'), upcomingTasks: [], recentStudies: [], tutorSuggestions: [] } };
@@ -276,18 +609,29 @@ export function createLiveCore(session: LiveIdentitySession) {
       const classes = (await readClasses(signal)).filter(isCurrentlyAssignedTeacher);
       if (routeId === 't.home') {
         const range = localDayRange();
-        const [todaySchedule, recentDiscussions] = await Promise.all([
+        const [todaySchedule, recentDiscussions, rosters] = await Promise.all([
           Promise.all(classes.filter(cls => cls.status === 'ACTIVE').map(cls => readEvents(cls.id, cls.name, signal, range))).then(rows => rows.flat()),
           readRecentClassPosts(classes, current, signal),
+          Promise.all(classes.filter(cls => cls.status === 'ACTIVE').map(cls => readClassMembers(cls.id, signal))),
         ]);
-        return { kind: 'ready', classes, pendingCapabilities, teacherHome: { assignedClasses: classes, recentDiscussions, todaySchedule } };
+        return { kind: 'ready', classes, pendingCapabilities, teacherHome: { assignedClasses: classes, recentDiscussions, todaySchedule, stats: { totalClasses: classes.length, totalStudents: new Set(rosters.flat().map(member => member.id)).size } } };
       }
       return { kind: 'ready', classes, pendingCapabilities };
     }
     if (routeId === 's.overview' || routeId === 't.overview') {
       const classId = params.classId;
       if (!classId) return { kind: 'unavailable', message: 'Thiếu mã lớp trong đường dẫn.' };
-      return { kind: 'ready', classSummary: await readClass(classId, signal), pendingCapabilities };
+      const [classSummary, posts] = await Promise.all([
+        readClass(classId, signal),
+        session.authenticated(request => request('posts', { pathParams: { classId }, query: { limit: 1 }, signal })).then(value => page(value, item => decodePost(item, current))),
+      ]);
+      const latest = posts.items[0];
+      const classMembers = routeId === 't.overview' ? await readClassMembers(classId, signal) : undefined;
+      return { kind: 'ready', classSummary, classMembers, pendingCapabilities, classOverview: {
+        summary: classSummary,
+        ...(latest ? { announcement: { id: latest.id, authorName: latest.authorName, authorRole: '', authorInitials: latest.authorName.trim().split(/\s+/).slice(-2).map(part => part[0]).join(''), timeAgo: new Date(latest.createdAt).toLocaleString('vi-VN'), title: 'Bài viết mới nhất', content: latest.content } } : {}),
+        recentMaterials: [], upcomingActivities: [],
+      } };
     }
     if (routeId === 's.feed' || routeId === 't.feed') {
       const classId = params.classId;
@@ -308,19 +652,26 @@ export function createLiveCore(session: LiveIdentitySession) {
       return { kind: 'ready', classes, calendarEvents: events, displayDate: new Date().toISOString(), pendingCapabilities };
     }
     if (routeId === 'account.notifications') {
-      const [classes, inbox] = await Promise.all([
-        readClasses(signal),
+      const [classesById, inbox] = await Promise.all([
+        readCachedClassMap(current.id, signal, true),
         session.authenticated(request => allNotificationPages(request, signal)),
       ]);
-      const classNames = new Map(classes.map(cls => [cls.id, cls.name]));
-      const notifications = inbox.items.map(item => decodeNotification(item, current, classNames));
-      return { kind: 'ready', notifications, notificationUnreadCount: inbox.unreadCount, pendingCapabilities };
+      const notifications = inbox.items.map(item => decodeNotification(item, current, classesById));
+      return {
+        kind: 'ready',
+        notifications,
+        notificationUnreadCount: inbox.unreadCount,
+        notificationNextCursor: inbox.nextCursor,
+        pendingCapabilities,
+      };
     }
-    return { kind: 'unavailable', message: 'Luồng này chưa có adapter Core được triển khai.' };
+    return { kind: 'unavailable', message: 'Chức năng này chưa khả dụng ở phiên bản hiện tại. Bạn có thể tiếp tục sử dụng lớp học, bảng tin và lịch.' };
   }
 
   return {
     identity: session.identity,
+    classroomReads: { list: readClasses, detail: readClass },
+    readClass, readClasses, readClassMembers, readEvents,
     social: {
       listPosts: readPosts,
       listComments: readComments,
@@ -363,6 +714,30 @@ export function createLiveCore(session: LiveIdentitySession) {
       },
     },
     notifications: {
+      async listPage(options?: Parameters<DataAdapter['notifications']['listPage']>[0]) {
+        return session.authenticated(async request => {
+          const current = await actor();
+          const query: Record<string, string | number | undefined> = {
+            limit: options?.limit ?? 20,
+            cursor: options?.cursor,
+            ...(options?.unreadOnly ? { unread_only: 'true' } : {}),
+            ...(options?.classId ? { class_id: options.classId } : {}),
+            ...(options?.type ? { type: options.type } : {}),
+          };
+          const [classesById, raw] = await Promise.all([
+            readCachedClassMap(current.id, options?.signal),
+            request('notifications', { query, signal: options?.signal }),
+          ]);
+          const source = record(raw);
+          if (!Array.isArray(source.items) || typeof source.unread_count !== 'number'
+            || !Number.isInteger(source.unread_count) || source.unread_count < 0) return invalid();
+          return {
+            items: source.items.map(item => decodeNotification(item, current, classesById)),
+            unreadCount: source.unread_count,
+            nextCursor: optionalString(source.next_cursor) ?? null,
+          };
+        });
+      },
       async markAsRead(id: string) {
         await session.authenticated(request => request('markNotificationRead', { pathParams: { notificationId: id } }), true);
       },

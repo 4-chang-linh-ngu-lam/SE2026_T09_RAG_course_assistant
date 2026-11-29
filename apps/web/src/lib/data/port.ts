@@ -16,6 +16,7 @@ import type {
   FeedPost,
   IssuedCode,
   Login,
+  NotificationItem,
   Page,
   PersonalNoteItem,
   PracticeAnswer,
@@ -26,6 +27,7 @@ import type {
   TutorConversation,
   TutorMessage,
   TutorMode,
+  TutorPolicyConfig,
   User,
   WorkspaceData,
 } from '../domain';
@@ -68,29 +70,42 @@ export interface DataAdapter {
     deleteEvent(id: string, classId?: string): Promise<void>;
   };
   notifications: {
+    listPage(options?: {
+      limit?: number;
+      cursor?: string;
+      unreadOnly?: boolean;
+      classId?: string;
+      type?: string;
+      signal?: AbortSignal;
+    }): Promise<{ items: NotificationItem[]; unreadCount: number; nextCursor: string | null }>;
     markAsRead(id: string): Promise<void>;
     markAllAsRead(): Promise<void>;
   };
   document: {
-    previewClassSource(input: {classId: string; documentId: string; version: number}): Promise<ClassSourcePreview>;
-    uploadDocument(file: { name: string; size: number; type: string; title: string; description?: string }): Promise<DocumentItem>;
-    uploadVersion(documentId: string, file: { name: string; size: number; type: string }): Promise<DocumentVersion>;
-    retryProcessing(documentId: string, versionNumber?: number): Promise<DocumentItem>;
+    previewClassSource(input: {classId: string; documentId: string; version?: number}): Promise<ClassSourcePreview>;
+    uploadDocument(file: { name: string; size: number; type: string; file?: File | Blob; title: string; description?: string }): Promise<DocumentItem>;
+    uploadVersion(documentId: string, file: { name: string; size: number; type: string; file?: File | Blob }): Promise<DocumentVersion>;
+    acceptVersion(documentId: string, versionId: string): Promise<DocumentVersion>;
+    retryProcessing(documentId: string, versionNumber?: number, versionId?: string): Promise<DocumentItem>;
+    downloadClassDocument(classId: string, documentId: string, version?: number): Promise<{ blob: Blob; filename?: string }>;
     shareDocument(documentId: string, classIds: string[]): Promise<void>;
     revokeShare(documentId: string, classId: string): Promise<void>;
-    deleteDocument(documentId: string): Promise<void>;
+    deleteDocument(documentId: string, options?: { confirmMultiClass?: boolean }): Promise<void>;
     saveNote(input: { id?: string; documentId: string; classId: string; locator: string; noteText: string; version?: number; pageNumber?: number; sourceQuote?: string }): Promise<PersonalNoteItem>;
     deleteNote(noteId: string): Promise<void>;
-    toggleBookmark(documentId: string, classId: string, locator?: string, version?: number): Promise<{ bookmarked: boolean }>;
+    toggleBookmark(documentId: string, classId: string, locator?: string, version?: number, pageNumber?: number): Promise<{ bookmarked: boolean }>;
   };
   tutor: {
+    updatePolicyConfig?(classId: string, policy: Omit<TutorPolicyConfig, 'version'> & { expectedVersion: number | null }): Promise<TeacherTutorInstructionConfig>;
     updateConfig(classId: string, instructions: string): Promise<TeacherTutorInstructionConfig>;
+    listMessages?(classId: string, conversationId: string, signal?: AbortSignal): Promise<TutorMessage[]>;
     createConversation(classId: string, title?: string): Promise<TutorConversation>;
     sendMessage(input: {
       classId: string;
       conversationId: string;
       content: string;
       mode: TutorMode;
+      operation?: 'ASK' | 'CHECK' | 'HINT' | 'REVEAL';
       onChunk?: (chunk: string) => void;
       signal?: AbortSignal;
       isRetry?: boolean;
@@ -116,6 +131,7 @@ export interface DataAdapter {
       practiceId: string;
       attemptId: string;
       answers: Record<string, PracticeAnswer>;
+      currentQuestionIndex?: number;
     }): Promise<{ savedAt: string }>;
     finishPracticeAttempt(input: {
       classId: string;
@@ -133,16 +149,19 @@ export interface DataAdapter {
       title?: string;
       topic?: string;
       questions: PracticeQuestion[];
+      expectedRevision?: string;
     }): Promise<{ savedAt: string; reviewedCount: number; canPublish: boolean }>;
     publishPractice(input: {
       classId: string;
       practiceId: string;
+      expectedRevision?: string;
     }): Promise<{ success: boolean; practiceId: string; publishedVersionId: string }>;
     reviewEditorQuestion(input: {
       classId: string;
       practiceId: string;
       questionId: string;
       approved: boolean;
+      expectedRevision?: string;
     }): Promise<{ reviewedCount: number; canPublish: boolean }>;
   };
   // Future domain extension ports:
