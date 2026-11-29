@@ -2,6 +2,21 @@
 
 Service JWT theo shared foundation SYS-02/CORE-T04; khác User JWT, có issuer/audience/scope/expiry/source identity. Internal route không public qua gateway.
 
+## User identity introspection — CORE-10
+
+`POST /internal/v1/auth/introspect` nhận `{access_token: string}` trong JSON body. Route bắt buộc Service JWT trước khi đọc token người dùng:
+
+- Audience: `core`.
+- Scope: `core:auth:introspect`.
+- Caller allowlist: `document`, `learning`, `ai`, `notification`.
+- Caller khác hoặc thiếu scope: 403; Service JWT thiếu/sai: 401.
+
+Core dùng đúng User JWT verifier và Identity lookup hiện hành để kiểm chữ ký, thuật toán, claim/expiry, account `ACTIVE`, `session_version` và role hiện tại từ database. Token mới mang `session_family_id`; Identity xác nhận family vẫn có refresh session chưa revoke và chưa hết hạn. Token cũ không có session binding trả `{active:false}` cho internal consumer cho tới khi người dùng đăng nhập lại. Logout một phiên revoke family đó; logout-all/status/recovery đổi `session_version` và revoke toàn bộ family.
+
+Response cho credential không hợp lệ, hết hạn, tài khoản không active, session đã revoke hoặc phiên bản session cũ là `{active:false}` với HTTP 200. Khi active, response tối thiểu là `{active:true, sub:UUID, roles:[...], school_id:UUID|null}`; không trả email, username, password/session secret hoặc user token. Identity database/config unavailable trả 503. Request body/access token không được ghi log. Không cấp User JWT signing secret cho consumer, không cache kết quả và không thêm gateway route.
+
+Document/Learning/AI/Notification gọi contract này bằng Service JWT và access token gốc trong request body. Mỗi consumer vẫn phải áp dụng resource authorization của service sở hữu dữ liệu.
+
 ## Authorization — CORE-T03
 
 Đã triển khai class-scoped adapter:

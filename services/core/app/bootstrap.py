@@ -5,6 +5,7 @@ from app.modules.administration.router import router as administration_router
 from app.modules.classroom.router import internal_router as classroom_internal_router
 from app.modules.classroom.router import router as classroom_router
 from app.modules.health.router import router as health_router
+from app.modules.identity.internal_auth import router as identity_internal_auth_router
 from app.modules.identity.public import get_identity_user_lookup
 from app.modules.identity.router import router as identity_router
 from app.modules.notification.router import router as notification_router
@@ -16,6 +17,7 @@ def register_routers(app: FastAPI) -> None:
     # Một điểm đăng ký router; các module nghiệp vụ sẽ thêm khi được triển khai.
     app.include_router(health_router)
     app.include_router(identity_router)
+    app.include_router(identity_internal_auth_router)
     app.include_router(classroom_router)
     app.include_router(classroom_internal_router)
     app.include_router(social_router)

@@ -20,6 +20,7 @@ class AccessClaims(BaseModel):
     sub: UUID
     roles: list[str]
     session_version: int = Field(ge=0, strict=True)
+    session_family_id: UUID | None = None
     exp: int = Field(strict=True)
     iat: int = Field(strict=True)
 
@@ -41,7 +42,13 @@ def _signing_key() -> str:
     return settings.secret_key.get_secret_value()
 
 
-def create_access_token(user_id: UUID, roles: list[str], session_version: int) -> str:
+def create_access_token(
+    user_id: UUID,
+    roles: list[str],
+    session_version: int,
+    *,
+    session_family_id: UUID | None = None,
+) -> str:
     if not set(roles) <= SYSTEM_ROLES:
         raise ValueError("Unknown system role")
     now = datetime.now(UTC)
@@ -49,19 +56,32 @@ def create_access_token(user_id: UUID, roles: list[str], session_version: int) -
         sub=user_id,
         roles=roles,
         session_version=session_version,
+        session_family_id=session_family_id,
         iat=int(now.timestamp()),
         exp=int((now + timedelta(minutes=settings.access_token_expire_minutes)).timestamp()),
     )
-    return jwt.encode(claims.model_dump(mode="json"), _signing_key(), algorithm=settings.algorithm)
+    return jwt.encode(
+        claims.model_dump(mode="json", exclude_none=True),
+        _signing_key(),
+        algorithm=settings.algorithm,
+    )
 
 
 def decode_access_token(token: str) -> AccessClaims:
-    payload = jwt.decode(
-        token,
-        _signing_key(),
-        algorithms=[settings.algorithm],
-        options={"require": ["sub", "roles", "session_version", "exp", "iat"]},
-    )
+    if not isinstance(token, str) or not token:
+        raise jwt.InvalidTokenError("Invalid access token")
+    key = _signing_key()
+    try:
+        payload = jwt.decode(
+            token,
+            key,
+            algorithms=[settings.algorithm],
+            options={"require": ["sub", "roles", "session_version", "exp", "iat"]},
+        )
+    except jwt.InvalidTokenError:
+        raise
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise jwt.InvalidTokenError("Invalid access token") from exc
     try:
         claims = AccessClaims.model_validate(payload)
     except ValidationError as exc:
