@@ -1,0 +1,103 @@
+"""FastAPI adapter for the shared Lumi Service JWT verifier."""
+
+from collections.abc import Iterable
+from enum import StrEnum
+from typing import Annotated
+
+from fastapi import Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from lumi_service_auth import (
+    InsufficientServiceScope,
+    InvalidServiceJwt,
+    ServiceJwtConfigurationError,
+    ServicePrincipal,
+    verify_service_jwt,
+)
+
+from document_service.config import Settings, settings
+from document_service.service_auth import service_auth_config
+
+service_bearer = HTTPBearer(auto_error=False, scheme_name="ServiceJWT")
+DOCUMENT_SERVICE_IDENTITY = "document"
+DOCUMENT_SERVICE_AUDIENCE = "document"
+DOCUMENT_AI_CALLER = "ai"
+
+
+class DocumentAiScope(StrEnum):
+    FILE_READ = "document:file:read"
+    RAG_SCOPE_READ = "document:rag_scope:read"
+    RAG_SCOPE_VALIDATE = "document:rag_scope:validate"
+
+
+DOCUMENT_AI_OPERATION_SCOPES = {
+    "GET /internal/v1/versions/{version_id}/file": DocumentAiScope.FILE_READ,
+    "GET /internal/v1/classrooms/{classroom_id}/rag-scope": DocumentAiScope.RAG_SCOPE_READ,
+    "POST /internal/v1/rag-scope/validate": DocumentAiScope.RAG_SCOPE_VALIDATE,
+}
+
+
+def require_service_jwt(
+    *,
+    required_scopes: Iterable[str],
+    allowed_callers: Iterable[str],
+    configuration: Settings = settings,
+):
+    """Create an internal-route dependency; each route supplies its approved scope."""
+    if isinstance(required_scopes, (str, bytes)) or isinstance(allowed_callers, (str, bytes)):
+        raise TypeError("Service JWT scopes and callers must be collections of strings")
+    scopes = frozenset(required_scopes)
+    callers = frozenset(allowed_callers)
+    if not scopes or any(not isinstance(scope, str) or not scope.strip() for scope in scopes):
+        raise ValueError("At least one non-empty Service JWT scope is required")
+    if not callers or any(not isinstance(caller, str) or not caller.strip() for caller in callers):
+        raise ValueError("At least one trusted service caller is required")
+
+    def authenticate(
+        credentials: Annotated[
+            HTTPAuthorizationCredentials | None,
+            Depends(service_bearer),
+        ],
+    ) -> ServicePrincipal:
+        if credentials is None:
+            raise HTTPException(
+                status_code=401,
+                detail="UNAUTHENTICATED",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if (
+            configuration.service_jwt_identity != DOCUMENT_SERVICE_IDENTITY
+            or configuration.service_jwt_expected_audience != DOCUMENT_SERVICE_AUDIENCE
+        ):
+            raise HTTPException(status_code=503, detail="SERVICE_AUTH_UNAVAILABLE") from None
+        try:
+            principal = verify_service_jwt(
+                credentials.credentials,
+                service_auth_config(configuration),
+                required_scopes=scopes,
+                audience=DOCUMENT_SERVICE_AUDIENCE,
+            )
+        except ServiceJwtConfigurationError:
+            raise HTTPException(status_code=503, detail="SERVICE_AUTH_UNAVAILABLE") from None
+        except InsufficientServiceScope:
+            raise HTTPException(status_code=403, detail="FORBIDDEN") from None
+        except InvalidServiceJwt:
+            raise HTTPException(
+                status_code=401,
+                detail="UNAUTHENTICATED",
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from None
+        if principal.service_id not in callers:
+            raise HTTPException(status_code=403, detail="FORBIDDEN")
+        return principal
+
+    return authenticate
+
+
+def require_document_ai_scope(scope: DocumentAiScope, *, configuration: Settings = settings):
+    if scope not in DOCUMENT_AI_OPERATION_SCOPES.values():
+        raise ValueError("The scope is not registered for a Document internal operation")
+    return require_service_jwt(
+        required_scopes={scope.value},
+        allowed_callers={DOCUMENT_AI_CALLER},
+        configuration=configuration,
+    )

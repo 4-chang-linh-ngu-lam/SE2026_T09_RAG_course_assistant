@@ -131,8 +131,8 @@ services:
   document-db-init:
     image: ${DOCUMENT_IMAGE:-lumi-document:local}
     build:
-      context: ./services/document
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/document/Dockerfile
     command: ["python", "-m", "document_service.bootstrap_database"]
     environment:
       DOCUMENT_DATABASE_ADMIN_URL: ${DOCUMENT_DATABASE_ADMIN_URL:-postgresql+psycopg://${POSTGRES_USER:-rag_course}:${POSTGRES_PASSWORD:-change-me-local-only}@db:5432/postgres}
@@ -157,8 +157,8 @@ services:
   document-migrate:
     image: ${DOCUMENT_IMAGE:-lumi-document:local}
     build:
-      context: ./services/document
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/document/Dockerfile
     command: ["python", "-m", "alembic", "upgrade", "head"]
     environment:
       DOCUMENT_DATABASE_URL: ${DOCUMENT_DATABASE_URL:-postgresql+psycopg://${DOCUMENT_DATABASE_USER:-lumi_document}:${DOCUMENT_DATABASE_PASSWORD:-change-me-document-local-only}@db:5432/${DOCUMENT_DATABASE_NAME:-lumi_document}}
@@ -177,11 +177,24 @@ services:
   document:
     image: ${DOCUMENT_IMAGE:-lumi-document:local}
     build:
-      context: ./services/document
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/document/Dockerfile
     environment:
       DOCUMENT_DATABASE_URL: ${DOCUMENT_DATABASE_URL:-postgresql+psycopg://${DOCUMENT_DATABASE_USER:-lumi_document}:${DOCUMENT_DATABASE_PASSWORD:-change-me-document-local-only}@db:5432/${DOCUMENT_DATABASE_NAME:-lumi_document}}
       DOCUMENT_STORAGE_ROOT: ${DOCUMENT_STORAGE_ROOT:-/var/lib/lumi-document/files}
+      DOCUMENT_CORE_API_URL: ${DOCUMENT_CORE_API_URL:-http://core:8000}
+      DOCUMENT_CORE_AUTHORIZATION_TIMEOUT_SECONDS: ${DOCUMENT_CORE_AUTHORIZATION_TIMEOUT_SECONDS:-}
+      DOCUMENT_SERVICE_JWT_IDENTITY: ${DOCUMENT_SERVICE_JWT_IDENTITY:-document}
+      DOCUMENT_SERVICE_JWT_ISSUER: ${DOCUMENT_SERVICE_JWT_ISSUER:-}
+      DOCUMENT_SERVICE_JWT_KEY_ID: ${DOCUMENT_SERVICE_JWT_KEY_ID:-}
+      DOCUMENT_SERVICE_JWT_PRIVATE_KEY_FILE: ${DOCUMENT_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      DOCUMENT_SERVICE_JWT_TRUSTED_KEYS_JSON: ${DOCUMENT_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      DOCUMENT_SERVICE_JWT_EXPECTED_AUDIENCE: ${DOCUMENT_SERVICE_JWT_EXPECTED_AUDIENCE:-document}
+      DOCUMENT_SERVICE_JWT_ISSUED_AUDIENCES: ${DOCUMENT_SERVICE_JWT_ISSUED_AUDIENCES:-["core"]}
+      DOCUMENT_SERVICE_JWT_ISSUED_SCOPES: ${DOCUMENT_SERVICE_JWT_ISSUED_SCOPES:-["core:check_access"]}
+      DOCUMENT_SERVICE_JWT_TTL_SECONDS: ${DOCUMENT_SERVICE_JWT_TTL_SECONDS:-300}
+      DOCUMENT_SERVICE_JWT_CLOCK_SKEW_SECONDS: ${DOCUMENT_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+      DOCUMENT_MAX_UPLOAD_SIZE_BYTES: ${DOCUMENT_MAX_UPLOAD_SIZE_BYTES:-50000000}
     volumes:
       - document-files:/var/lib/lumi-document
     depends_on:

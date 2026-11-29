@@ -685,7 +685,8 @@ def test_health_only_app_reports_liveness_and_fails_readiness_without_database()
         assert client.get("/health/live").json() == {"status": "live"}
         ready = client.get("/health/ready")
         assert ready.status_code == 503
-        assert ready.json() == {"detail": "Document database unavailable"}
+        assert ready.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+        assert ready.headers["X-Correlation-ID"] == ready.json()["error"]["correlation_id"]
         assert client.get("/api/v1/documents").status_code == 404
         assert client.get("/docs").status_code == 404
 

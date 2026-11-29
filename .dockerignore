@@ -1,4 +1,4 @@
-# Root context is used only for the Core image; keep the context minimal.
+# Root context is used for Core and Document images; keep it allowlisted.
 **
 !packages/
 !packages/service-auth/
@@ -14,6 +14,14 @@
 !services/core/migrations/
 !services/core/migrations/**
 !services/core/alembic.ini
+!services/document/
+!services/document/Dockerfile
+!services/document/pyproject.toml
+!services/document/src/
+!services/document/src/**
+!services/document/migrations/
+!services/document/migrations/**
+!services/document/alembic.ini
 **/__pycache__/
 **/*.py[cod]
 **/*.egg-info/

@@ -1,6 +1,13 @@
 # DOC-00.8 — Backlog triển khai đề xuất sau khảo sát
 
-Roadmap dưới đây đã đối chiếu DOC-T07 với Master Implementation Plan tại c7f56c7. Đây là đề xuất để Technical Lead review, chưa phải lệnh bắt đầu DOC-01 hoặc thay đổi roadmap đã ACCEPTED.
+Roadmap dưới đây được lập sau DOC-00 và là snapshot lịch sử. Trạng thái hiện tại và các quyết định DOC04-D01–D09 được cập nhật ở amendment bên dưới và Master Implementation Plan; phần lịch sử không còn là blocker cho DOC-01/02. Tài liệu này không cho phép bắt đầu DOC-05/06 ngoài phạm vi review riêng.
+
+## Amendment — DOC-03/DOC-04-R1 accepted decisions (27/11/2026)
+
+- Technical Lead ACCEPTED DOC04-D01–D09; chi tiết/superseding map nằm trong `document-design/15_DOC04_CONTRACT_DECISIONS.md`.
+- DOC-01/02 local engineering accepted. DOC-03/04 foundation implemented locally and pending final review; không có business routes/runtime exposure.
+- Các ghi chú cũ coi inbound Document audience/scope, correlation naming, 50 MB/format list, pagination, concealment, Retry-After hoặc grant body là chưa quyết định đã được superseded bởi DOC04-D01/D02/D04/D05/D06/D08/D09.
+- Vẫn open: CORE-10 live User JWT/session validation; upload content signature/OOXML/quarantine; AI-facing DTO/job-scope confirmation; runtime key provisioning/rotation; SERVER-01 verification. Các mục này không tự mở rộng phạm vi DOC-03/04-R1.
 
 ## MIP alignment và quan hệ chạy song song
 

@@ -1,0 +1,3279 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Lumi Document planned API contract",
+    "version": "0.1.0",
+    "description": "Contract-only artifact. It describes accepted/planned operations and does not represent routes implemented or exposed by the runtime service."
+  },
+  "paths": {
+    "/api/v1/documents": {
+      "post": {
+        "operationId": "createDocument",
+        "summary": "Tải tài liệu đầu tiên",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "201 only after the file and initial version/job are durable; planned, not implemented.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Accepted formats: PDF, PPTX, DOCX, TXT, Markdown. The server validates actual file content; filename and client MIME are insufficient."
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file",
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "x-contract-status": "accepted-DOC04-D02; content-signature/quarantine pending",
+          "x-max-file-size-bytes": 50000000,
+          "x-max-file-size-configurable": true,
+          "x-size-limit-source": "actual streamed bytes; do not trust Content-Length",
+          "x-accepted-upload-formats": [
+            "PDF",
+            "PPTX",
+            "DOCX",
+            "TXT",
+            "Markdown"
+          ],
+          "x-accepted-upload-extensions": [
+            ".pdf",
+            ".pptx",
+            ".docx",
+            ".txt",
+            ".md",
+            ".markdown"
+          ],
+          "x-content-signature-validation": "required before persistence; not implemented by DOC-04",
+          "x-ooxml-archive-and-quarantine-gate": "DOC-05",
+          "x-malware-scan-and-quarantine": "pending-DOC-05-security-gate"
+        }
+      },
+      "get": {
+        "operationId": "listDocuments",
+        "summary": "Danh sách thư viện tài liệu",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque continuation cursor.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Planned success status 200.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": []
+      }
+    },
+    "/api/v1/documents/{id}": {
+      "get": {
+        "operationId": "getDocument",
+        "summary": "Chi tiết tài liệu",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Planned success status 200.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": []
+      },
+      "patch": {
+        "operationId": "updateDocument",
+        "summary": "Cập nhật thông tin tài liệu",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: proposed.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Planned success status 200.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "proposed",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentPatchRequest"
+              }
+            }
+          },
+          "x-contract-status": "proposed"
+        }
+      },
+      "delete": {
+        "operationId": "requestDocumentDeletion",
+        "summary": "Yêu cầu xóa tài liệu",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "202 acknowledges a request; it does not mean physical deletion or retention cleanup is complete."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": [
+          "deletion-job response"
+        ]
+      }
+    },
+    "/api/v1/documents/{id}/versions": {
+      "post": {
+        "operationId": "uploadDocumentVersion",
+        "summary": "Tải phiên bản tài liệu",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "201 only after the file and version are durable; planned, not implemented.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentVersionRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": [
+          "content signature validation, OOXML archive checks and quarantine policy"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "Accepted formats: PDF, PPTX, DOCX, TXT, Markdown. The server validates actual file content; filename and client MIME are insufficient."
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "x-contract-status": "accepted-DOC04-D02; content-signature/quarantine pending",
+          "x-max-file-size-bytes": 50000000,
+          "x-max-file-size-configurable": true,
+          "x-size-limit-source": "actual streamed bytes; do not trust Content-Length",
+          "x-accepted-upload-formats": [
+            "PDF",
+            "PPTX",
+            "DOCX",
+            "TXT",
+            "Markdown"
+          ],
+          "x-accepted-upload-extensions": [
+            ".pdf",
+            ".pptx",
+            ".docx",
+            ".txt",
+            ".md",
+            ".markdown"
+          ],
+          "x-content-signature-validation": "required before persistence; not implemented by DOC-04",
+          "x-ooxml-archive-and-quarantine-gate": "DOC-05",
+          "x-malware-scan-and-quarantine": "pending-DOC-05-security-gate"
+        }
+      },
+      "get": {
+        "operationId": "listDocumentVersions",
+        "summary": "Lịch sử phiên bản",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque continuation cursor.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Planned success status 200.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentVersionPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": []
+      }
+    },
+    "/api/v1/documents/{id}/versions/{vid}": {
+      "get": {
+        "operationId": "getDocumentVersion",
+        "summary": "Chi tiết phiên bản",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "vid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Planned success status 200.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentVersionRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": []
+      }
+    },
+    "/api/v1/documents/{id}/versions/{vid}/download": {
+      "get": {
+        "operationId": "downloadDocumentVersion",
+        "summary": "Tải tệp nguồn",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "vid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Planned success status 200.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": []
+      }
+    },
+    "/api/v1/documents/{id}/grants": {
+      "post": {
+        "operationId": "createDocumentGrant",
+        "summary": "Chia sẻ tài liệu vào lớp",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted-body-proposed-status.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Planned success status 201.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted-body-proposed-status",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": [
+          "grant creation success status"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantCreateRequest"
+              }
+            }
+          },
+          "x-contract-status": "accepted-body-proposed-status"
+        }
+      },
+      "get": {
+        "operationId": "listDocumentGrants",
+        "summary": "Danh sách quyền chia sẻ",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque continuation cursor.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Planned success status 200.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": []
+      }
+    },
+    "/api/v1/documents/{id}/grants/{gid}": {
+      "delete": {
+        "operationId": "revokeDocumentGrant",
+        "summary": "Thu hồi quyền chia sẻ",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "gid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "204 acknowledges grant revocation; it does not mean derived index cleanup is complete."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": []
+      }
+    },
+    "/api/v1/classrooms/{cid}/documents": {
+      "get": {
+        "operationId": "listClassroomDocuments",
+        "summary": "Tài liệu trong lớp",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque continuation cursor.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Planned success status 200.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": []
+      }
+    },
+    "/api/v1/documents/{id}/versions/{vid}/jobs": {
+      "get": {
+        "operationId": "listVersionJobs",
+        "summary": "Danh sách lượt xử lý",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "vid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque continuation cursor.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Planned success status 200.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestionJobPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": []
+      },
+      "post": {
+        "operationId": "retryVersionIngestion",
+        "summary": "Yêu cầu thử xử lý lại",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "vid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "202 acknowledges a retry request; it does not mean ingestion succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestionJobRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": [
+          "retry request/idempotency payload"
+        ]
+      }
+    },
+    "/api/v1/documents/{id}/versions/{vid}/jobs/{jid}": {
+      "get": {
+        "operationId": "getIngestionJob",
+        "summary": "Trạng thái lượt xử lý",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "UserJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "vid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "jid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Planned success status 200.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestionJobRead"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": []
+      }
+    },
+    "/internal/v1/versions/{version_id}/file": {
+      "get": {
+        "operationId": "streamIngestionFile",
+        "summary": "Tệp phiên bản theo job",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "security": [
+          {
+            "ServiceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Ingestion-Job-ID",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Planned success status 200.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Content-Length": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Content-SHA256": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[0-9A-Fa-f]{64}$"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": [
+          "A",
+          "I",
+          " ",
+          "j",
+          "o",
+          "b",
+          " ",
+          "c",
+          "l",
+          "a",
+          "i",
+          "m",
+          " ",
+          "d",
+          "e",
+          "t",
+          "a",
+          "i",
+          "l",
+          "s",
+          ",",
+          " ",
+          "s",
+          "t",
+          "r",
+          "e",
+          "a",
+          "m",
+          "i",
+          "n",
+          "g",
+          " ",
+          "l",
+          "i",
+          "m",
+          "i",
+          "t",
+          "s"
+        ],
+        "x-approved-caller": "ai",
+        "x-required-service-audience": "document",
+        "x-required-service-scope": "document:file:read"
+      }
+    },
+    "/internal/v1/classrooms/{classroom_id}/rag-scope": {
+      "get": {
+        "operationId": "getClassroomRagScope",
+        "summary": "Phạm vi RAG hiện hành của lớp",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted-path-proposed-dto.",
+        "security": [
+          {
+            "ServiceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "classroom_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Planned success status 200.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassroomRagScopeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted-path-proposed-dto",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": [
+          "AI-facing DTO"
+        ],
+        "x-approved-caller": "ai",
+        "x-required-service-audience": "document",
+        "x-required-service-scope": "document:rag_scope:read"
+      }
+    },
+    "/internal/v1/rag-scope/validate": {
+      "post": {
+        "operationId": "validateRagScope",
+        "summary": "Kiểm tra phạm vi tài liệu đã dùng",
+        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted-path-proposed-dto.",
+        "security": [
+          {
+            "ServiceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Planned success status 200.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RagScopeValidationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "accepted-path-proposed-dto",
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": [
+          "AI-facing DTO"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RagScopeValidationRequest"
+              }
+            }
+          },
+          "x-contract-status": "accepted-path-proposed-dto"
+        },
+        "x-approved-caller": "ai",
+        "x-required-service-audience": "document",
+        "x-required-service-scope": "document:rag_scope:validate"
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "BadRequest": {
+        "description": "The request is invalid.",
+        "headers": {
+          "X-Correlation-ID": {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "X-Request-ID": {
+            "description": "Compatibility alias of the canonical X-Correlation-ID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DocumentErrorEnvelope"
+            }
+          }
+        },
+        "x-error-contract-status": "DOC04-D01-B-ACCEPTED",
+        "x-current-core-error-reference": {
+          "$ref": "#/components/schemas/CoreErrorEnvelope"
+        }
+      },
+      "Unauthorized": {
+        "description": "Authentication is missing or invalid.",
+        "headers": {
+          "X-Correlation-ID": {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "X-Request-ID": {
+            "description": "Compatibility alias of the canonical X-Correlation-ID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DocumentErrorEnvelope"
+            }
+          }
+        },
+        "x-error-contract-status": "DOC04-D01-B-ACCEPTED",
+        "x-current-core-error-reference": {
+          "$ref": "#/components/schemas/CoreErrorEnvelope"
+        }
+      },
+      "MethodNotAllowed": {
+        "description": "The HTTP method is not allowed for this path.",
+        "headers": {
+          "X-Correlation-ID": {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "X-Request-ID": {
+            "description": "Compatibility alias of the canonical X-Correlation-ID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "Allow": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DocumentErrorEnvelope"
+            }
+          }
+        },
+        "x-error-contract-status": "DOC04-D01-B-ACCEPTED",
+        "x-current-core-error-reference": {
+          "$ref": "#/components/schemas/CoreErrorEnvelope"
+        }
+      },
+      "Forbidden": {
+        "description": "The actor or caller is not authorized.",
+        "headers": {
+          "X-Correlation-ID": {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "X-Request-ID": {
+            "description": "Compatibility alias of the canonical X-Correlation-ID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DocumentErrorEnvelope"
+            }
+          }
+        },
+        "x-error-contract-status": "DOC04-D01-B-ACCEPTED",
+        "x-current-core-error-reference": {
+          "$ref": "#/components/schemas/CoreErrorEnvelope"
+        }
+      },
+      "NotFound": {
+        "description": "The resource is not available.",
+        "headers": {
+          "X-Correlation-ID": {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "X-Request-ID": {
+            "description": "Compatibility alias of the canonical X-Correlation-ID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DocumentErrorEnvelope"
+            }
+          }
+        },
+        "x-error-contract-status": "DOC04-D01-B-ACCEPTED",
+        "x-current-core-error-reference": {
+          "$ref": "#/components/schemas/CoreErrorEnvelope"
+        }
+      },
+      "Conflict": {
+        "description": "The request conflicts with the current resource state.",
+        "headers": {
+          "X-Correlation-ID": {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "X-Request-ID": {
+            "description": "Compatibility alias of the canonical X-Correlation-ID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DocumentErrorEnvelope"
+            }
+          }
+        },
+        "x-error-contract-status": "DOC04-D01-B-ACCEPTED",
+        "x-current-core-error-reference": {
+          "$ref": "#/components/schemas/CoreErrorEnvelope"
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "The uploaded file exceeds the accepted limit.",
+        "headers": {
+          "X-Correlation-ID": {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "X-Request-ID": {
+            "description": "Compatibility alias of the canonical X-Correlation-ID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DocumentErrorEnvelope"
+            }
+          }
+        },
+        "x-error-contract-status": "DOC04-D01-B-ACCEPTED",
+        "x-current-core-error-reference": {
+          "$ref": "#/components/schemas/CoreErrorEnvelope"
+        }
+      },
+      "UnsupportedMediaType": {
+        "description": "The uploaded file format is not accepted.",
+        "headers": {
+          "X-Correlation-ID": {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "X-Request-ID": {
+            "description": "Compatibility alias of the canonical X-Correlation-ID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DocumentErrorEnvelope"
+            }
+          }
+        },
+        "x-error-contract-status": "DOC04-D01-B-ACCEPTED",
+        "x-current-core-error-reference": {
+          "$ref": "#/components/schemas/CoreErrorEnvelope"
+        }
+      },
+      "ValidationError": {
+        "description": "The request does not match the contract.",
+        "headers": {
+          "X-Correlation-ID": {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "X-Request-ID": {
+            "description": "Compatibility alias of the canonical X-Correlation-ID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DocumentErrorEnvelope"
+            }
+          }
+        },
+        "x-error-contract-status": "DOC04-D01-B-ACCEPTED",
+        "x-current-core-error-reference": {
+          "$ref": "#/components/schemas/CoreErrorEnvelope"
+        }
+      },
+      "RateLimited": {
+        "description": "The request is rate limited; Retry-After policy is pending.",
+        "headers": {
+          "X-Correlation-ID": {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "X-Request-ID": {
+            "description": "Compatibility alias of the canonical X-Correlation-ID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "Retry-After": {
+            "description": "Delta-seconds, when a retry delay is known.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DocumentErrorEnvelope"
+            }
+          }
+        },
+        "x-error-contract-status": "DOC04-D01-B-ACCEPTED",
+        "x-current-core-error-reference": {
+          "$ref": "#/components/schemas/CoreErrorEnvelope"
+        }
+      },
+      "InternalError": {
+        "description": "An unexpected server error occurred.",
+        "headers": {
+          "X-Correlation-ID": {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "X-Request-ID": {
+            "description": "Compatibility alias of the canonical X-Correlation-ID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DocumentErrorEnvelope"
+            }
+          }
+        },
+        "x-error-contract-status": "DOC04-D01-B-ACCEPTED",
+        "x-current-core-error-reference": {
+          "$ref": "#/components/schemas/CoreErrorEnvelope"
+        }
+      },
+      "ServiceUnavailable": {
+        "description": "A required dependency cannot be verified.",
+        "headers": {
+          "X-Correlation-ID": {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "X-Request-ID": {
+            "description": "Compatibility alias of the canonical X-Correlation-ID.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DocumentErrorEnvelope"
+            }
+          }
+        },
+        "x-error-contract-status": "DOC04-D01-B-ACCEPTED",
+        "x-current-core-error-reference": {
+          "$ref": "#/components/schemas/CoreErrorEnvelope"
+        }
+      }
+    },
+    "securitySchemes": {
+      "UserJWT": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Planned public user authentication; live session validation is unresolved."
+      },
+      "ServiceJWT": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Shared SYS-02 Service JWT; audience=document and operation-specific scopes are accepted by DOC04-D08."
+      }
+    },
+    "schemas": {
+      "DocumentLifecycle": {
+        "enum": [
+          "ACTIVE",
+          "DELETING",
+          "DELETED"
+        ],
+        "title": "DocumentLifecycle",
+        "type": "string"
+      },
+      "DocumentVersionSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "version_number": {
+            "exclusiveMinimum": 0,
+            "title": "Version Number",
+            "type": "integer"
+          },
+          "file_status": {
+            "$ref": "#/components/schemas/FileStatus"
+          }
+        },
+        "required": [
+          "id",
+          "version_number",
+          "file_status"
+        ],
+        "title": "DocumentVersionSummary",
+        "type": "object"
+      },
+      "FileStatus": {
+        "enum": [
+          "UPLOADING",
+          "STORED",
+          "FAILED"
+        ],
+        "title": "FileStatus",
+        "type": "string"
+      },
+      "IngestionStatus": {
+        "enum": [
+          "PENDING",
+          "PROCESSING",
+          "SUCCEEDED",
+          "FAILED"
+        ],
+        "title": "IngestionStatus",
+        "type": "string"
+      },
+      "DocumentRead": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "owner_id": {
+            "format": "uuid",
+            "title": "Owner Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DocumentLifecycle"
+          },
+          "latest_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentVersionSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "active_rag_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentVersionSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ingestion_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IngestionStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rag_ready": {
+            "title": "Rag Ready",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "owner_id",
+          "title",
+          "status",
+          "latest_version",
+          "active_rag_version",
+          "ingestion_status",
+          "rag_ready",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "DocumentRead",
+        "type": "object"
+      },
+      "DocumentVersionRead": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "document_id": {
+            "format": "uuid",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "version_number": {
+            "exclusiveMinimum": 0,
+            "title": "Version Number",
+            "type": "integer"
+          },
+          "original_filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Filename"
+          },
+          "mime_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mime Type"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
+          },
+          "file_status": {
+            "$ref": "#/components/schemas/FileStatus"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "stored_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stored At"
+          }
+        },
+        "required": [
+          "id",
+          "document_id",
+          "version_number",
+          "original_filename",
+          "mime_type",
+          "size_bytes",
+          "file_status",
+          "created_at",
+          "stored_at"
+        ],
+        "title": "DocumentVersionRead",
+        "type": "object"
+      },
+      "GrantRead": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "document_id": {
+            "format": "uuid",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "classroom_id": {
+            "format": "uuid",
+            "title": "Classroom Id",
+            "type": "string"
+          },
+          "granted_by": {
+            "format": "uuid",
+            "title": "Granted By",
+            "type": "string"
+          },
+          "granted_at": {
+            "format": "date-time",
+            "title": "Granted At",
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          }
+        },
+        "required": [
+          "id",
+          "document_id",
+          "classroom_id",
+          "granted_by",
+          "granted_at",
+          "revoked_at"
+        ],
+        "title": "GrantRead",
+        "type": "object"
+      },
+      "IngestionJobRead": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "version_id": {
+            "format": "uuid",
+            "title": "Version Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/IngestionStatus"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          }
+        },
+        "required": [
+          "id",
+          "version_id",
+          "status",
+          "error_code",
+          "created_at",
+          "updated_at",
+          "completed_at"
+        ],
+        "title": "IngestionJobRead",
+        "type": "object"
+      },
+      "DocumentCreateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "DocumentCreateRequest",
+        "type": "object"
+      },
+      "DocumentPatchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "DocumentPatchRequest",
+        "type": "object"
+      },
+      "GrantCreateRequest": {
+        "additionalProperties": false,
+        "description": "Proposed one-class request; Web currently supplies a list of class IDs.",
+        "properties": {
+          "classroom_id": {
+            "format": "uuid",
+            "title": "Classroom Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "classroom_id"
+        ],
+        "title": "GrantCreateRequest",
+        "type": "object"
+      },
+      "DocumentPage": {
+        "additionalProperties": false,
+        "description": "Accepted cursor response shape; query implementation belongs to DOC-05.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentRead"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "DocumentPage",
+        "type": "object"
+      },
+      "DocumentPageQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cursor"
+          },
+          "limit": {
+            "default": 20,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "DocumentPageQuery",
+        "type": "object"
+      },
+      "DocumentVersionPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentVersionRead"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "DocumentVersionPage",
+        "type": "object"
+      },
+      "GrantPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GrantRead"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "GrantPage",
+        "type": "object"
+      },
+      "IngestionJobPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IngestionJobRead"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "IngestionJobPage",
+        "type": "object"
+      },
+      "DocumentErrorDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "correlation_id": {
+            "format": "uuid",
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": true,
+            "title": "Details",
+            "type": "object"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "correlation_id"
+        ],
+        "title": "DocumentErrorDetail",
+        "type": "object"
+      },
+      "DocumentErrorEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/DocumentErrorDetail"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "DocumentErrorEnvelope",
+        "type": "object"
+      },
+      "CoreCorrelationErrorDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "correlation_id": {
+            "format": "uuid",
+            "title": "Correlation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "correlation_id"
+        ],
+        "title": "CoreCorrelationErrorDetail",
+        "type": "object"
+      },
+      "CoreErrorEnvelope": {
+        "additionalProperties": false,
+        "description": "Reference shape currently emitted by Core; not Document's selected body shape.",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/CoreCorrelationErrorDetail"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "CoreErrorEnvelope",
+        "type": "object"
+      },
+      "DocumentAuthorizationAction": {
+        "enum": [
+          "DOCUMENT_READ",
+          "DOCUMENT_SHARE",
+          "DOCUMENT_MANAGE"
+        ],
+        "title": "DocumentAuthorizationAction",
+        "type": "string"
+      },
+      "CoreAuthorizationCheckRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          },
+          "resource_type": {
+            "const": "class",
+            "title": "Resource Type",
+            "type": "string"
+          },
+          "resource_id": {
+            "format": "uuid",
+            "title": "Resource Id",
+            "type": "string"
+          },
+          "action": {
+            "$ref": "#/components/schemas/DocumentAuthorizationAction"
+          }
+        },
+        "required": [
+          "user_id",
+          "resource_type",
+          "resource_id",
+          "action"
+        ],
+        "title": "CoreAuthorizationCheckRequest",
+        "type": "object"
+      },
+      "CoreAuthorizationCheckResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed": {
+            "title": "Allowed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed"
+        ],
+        "title": "CoreAuthorizationCheckResponse",
+        "type": "object"
+      },
+      "InternalFileResponseHeaders": {
+        "additionalProperties": false,
+        "description": "Headers for the proposed binary response; this is not a JSON body DTO.",
+        "properties": {
+          "content_length": {
+            "minimum": 0,
+            "title": "Content Length",
+            "type": "integer"
+          },
+          "content_type": {
+            "title": "Content Type",
+            "type": "string"
+          },
+          "content_sha256": {
+            "pattern": "^[0-9A-Fa-f]{64}$",
+            "title": "Content Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content_length",
+          "content_type",
+          "content_sha256"
+        ],
+        "title": "InternalFileResponseHeaders",
+        "type": "object"
+      },
+      "RagScopeDocumentRef": {
+        "additionalProperties": false,
+        "description": "AI-facing reference proposal; exact cross-team shape is pending confirmation.",
+        "properties": {
+          "document_id": {
+            "format": "uuid",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "version_id": {
+            "format": "uuid",
+            "title": "Version Id",
+            "type": "string"
+          },
+          "index_ref": {
+            "title": "Index Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document_id",
+          "version_id",
+          "index_ref"
+        ],
+        "title": "RagScopeDocumentRef",
+        "type": "object"
+      },
+      "ClassroomRagScopeResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "classroom_id": {
+            "format": "uuid",
+            "title": "Classroom Id",
+            "type": "string"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/RagScopeDocumentRef"
+            },
+            "title": "Documents",
+            "type": "array"
+          }
+        },
+        "required": [
+          "classroom_id",
+          "documents"
+        ],
+        "title": "ClassroomRagScopeResponse",
+        "type": "object"
+      },
+      "RagScopeValidationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "classroom_id": {
+            "format": "uuid",
+            "title": "Classroom Id",
+            "type": "string"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/RagScopeDocumentRef"
+            },
+            "title": "Documents",
+            "type": "array"
+          }
+        },
+        "required": [
+          "classroom_id",
+          "documents"
+        ],
+        "title": "RagScopeValidationRequest",
+        "type": "object"
+      },
+      "RagScopeValidationResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          },
+          "invalid_documents": {
+            "items": {
+              "$ref": "#/components/schemas/RagScopeDocumentRef"
+            },
+            "title": "Invalid Documents",
+            "type": "array"
+          }
+        },
+        "required": [
+          "valid",
+          "invalid_documents"
+        ],
+        "title": "RagScopeValidationResponse",
+        "type": "object"
+      }
+    }
+  },
+  "x-runtime-implemented": false,
+  "x-contract-status": "planned; unresolved fields are identified per operation",
+  "x-error-correlation-decision": "DOC04-D01-B-ACCEPTED",
+  "x-inbound-document-audience": "document",
+  "x-inbound-document-scopes": {
+    "GET /internal/v1/versions/{version_id}/file": "document:file:read",
+    "GET /internal/v1/classrooms/{classroom_id}/rag-scope": "document:rag_scope:read",
+    "POST /internal/v1/rag-scope/validate": "document:rag_scope:validate"
+  },
+  "x-ai-dto-status": "PROPOSED-PENDING-CROSS-TEAM-CONFIRMATION"
+}

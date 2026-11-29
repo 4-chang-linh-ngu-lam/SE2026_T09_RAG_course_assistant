@@ -13,4 +13,5 @@
 | B10 | QA gốc, workload/SLO, RPO/RTO, VPS real AI sizing | TL + team | system acceptance |
 | B11 | RAG-D02 canonical nội bộ deferred | AI/RAG team | AI internal design |
 | B12 | CI/test inventory discrepancy và evidence hiện trạng | TL + team | baseline |
+| B13 | CORE-10 — thiết kế/triển khai contract xác minh User JWT, trạng thái account và live session từ Core cho service consumer; chưa có endpoint/scope/DTO accepted | TL + Core/Identity | Trước khi expose protected Document public API |
 Không tự giải quyết blocker bằng giả định. Đối chiếu business rules A–M và QA gốc; ghi decision mới khi cần. Các tài liệu service là thiết kế mục tiêu, không xác nhận code. Không sửa application code/merge/deploy trong lượt này.

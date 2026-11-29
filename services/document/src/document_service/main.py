@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
 from document_service.db import Database, DatabaseConfigurationError, database
+from document_service.errors import register_error_handlers
 
 
 class LivenessResponse(BaseModel):
@@ -31,6 +32,7 @@ def create_app(database_instance: Database = database) -> FastAPI:
         openapi_url=None,
         lifespan=lifespan,
     )
+    register_error_handlers(app)
 
     @app.get("/health/live", response_model=LivenessResponse)
     def live() -> LivenessResponse:

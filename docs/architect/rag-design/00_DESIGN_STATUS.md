@@ -201,3 +201,9 @@ DOC-D01 đến DOC-D07 ACCEPTED. Chuyển sang technical design: database/ERD, p
 - DOC-00 read-only application code: khảo sát Document/Core/AI boundaries, DB/migrations, auth, storage, compose, frontend, tests/CI, business rules. Phân loại EXISTS_COMPATIBLE / EXISTS_NEEDS_CHANGE / MISSING / CONFLICT, evidence file/line, đề xuất reuse và backlog/AC mapping. Không review lại thuật toán RAG. Không tự giải quyết conflict kiến trúc.
 - Mỗi task: preflight Git, scope file, implementation, verification, evidence, Engineering Review, Technical Lead approval; không tự commit/push/merge/deploy. Mock không thay thế real integration acceptance. Mapping AC theo DOC-T06, hoàn thiện sau DOC-00.
 - Milestone: DOC-D01–07 và DOC-T01–07 ACCEPTED về thiết kế; DOC-01/02 LOCAL ENGINEERING ACCEPTED. PostgreSQL migration/ACL/concurrency và storage-volume restart verification còn BLOCKED bởi SERVER-01. RAG-D02 deferred; AI compatibility, exact contracts/configuration và các pending decisions vẫn mở. Các bước tiếp theo tuân theo DOC-T07 dependency roadmap và Master Implementation Plan.
+
+## DOC-03 + DOC-04-R1 — Accepted contract decisions
+
+Ngày 27/11/2026, Technical Lead ACCEPTED DOC04-D01–D09 theo `docs/architect/document-design/15_DOC04_CONTRACT_DECISIONS.md`. Correlation ID, upload 5 formats/50,000,000-byte default, filename rules, cursor pagination 20/100, concealment, Retry-After delta-seconds, Core user-introspection direction, Document AI caller/audience/scopes và per-request single-class grant shape được ghi nhận.
+
+DOC-03/04 implementation vẫn pending final engineering review. Acceptance decisions không đồng nghĩa upload/CRUD/grants/RAG routes đã được triển khai. CORE-10 cần design/implementation review riêng trước khi expose protected User APIs. AI-facing DTO, job-scoped file claims/streaming, content signature, OOXML safety limits, malware/quarantine và runtime key provisioning/rotation vẫn pending.
