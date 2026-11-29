@@ -1,4 +1,4 @@
-"""Version-one allowlist for the existing Classroom and Social producers."""
+"""Payload allowlist and recipient policy for in-app notification producers."""
 
 import hashlib
 from datetime import datetime
@@ -12,9 +12,17 @@ from app.common.outbox import OUTBOX_SCHEMA_VERSION, OutboxEvent
 from app.modules.classroom.public import (
     ClassAccessAction,
     check_class_action,
+    get_class_lecturer_ids,
     get_notification_audience,
 )
-from app.modules.identity.public import get_users_summaries
+from app.modules.identity.public import check_user_is_lecturer, get_users_summaries
+from app.modules.notification.schemas import (
+    LEARNING_CLASS_EVENTS,
+    LEARNING_RESOURCE_BY_EVENT,
+    LEARNING_STUDENT_EVENTS,
+    LEARNING_TEACHER_EVENTS,
+    LearningResourceType,
+)
 from app.modules.social.feed.public import get_visible_post_ref
 
 
@@ -59,6 +67,20 @@ class DeadlineChanged(EventPayload):
     version: int = Field(ge=1)
 
 
+class CalendarEventChanged(EventPayload):
+    calendar_event_id: UUID
+    author_id: UUID
+    action: Literal["CREATED", "UPDATED", "DELETED"]
+
+
+class LearningEvent(EventPayload):
+    school_id: UUID
+    recipient_ids: None = None
+    resource_type: LearningResourceType
+    resource_id: UUID
+    student_id: UUID | None = None
+
+
 EVENT_SCHEMAS = {
     "CLASS_ENROLLMENT_CHANGED": ClassChanged,
     "CLASS_ENROLLMENT_MODE_CHANGED": ClassChanged,
@@ -69,6 +91,8 @@ EVENT_SCHEMAS = {
     "SOCIAL_POST_CREATED": PostCreated,
     "SOCIAL_COMMENT_CREATED": CommentCreated,
     "CALENDAR_DEADLINE_CHANGED": DeadlineChanged,
+    "CALENDAR_EVENT_CHANGED": CalendarEventChanged,
+    **dict.fromkeys(LEARNING_RESOURCE_BY_EVENT, LearningEvent),
 }
 
 
@@ -87,6 +111,10 @@ def prepare_delivery(session: Session, event: OutboxEvent) -> tuple[list[UUID], 
         if isinstance(payload, PostCreated)
         else payload.event_id
         if isinstance(payload, DeadlineChanged)
+        else payload.calendar_event_id
+        if isinstance(payload, CalendarEventChanged)
+        else payload.resource_id
+        if isinstance(payload, LearningEvent)
         else payload.class_id
     )
     if str(aggregate_id) != event.aggregate_id:
@@ -101,6 +129,8 @@ def prepare_delivery(session: Session, event: OutboxEvent) -> tuple[list[UUID], 
         raise InvalidEvent("Missing source scope")
     if payload.school_id is not None and payload.school_id != audience.school_id:
         raise InvalidEvent("Mismatched school")
+    if isinstance(payload, LearningEvent):
+        return prepare_learning_delivery(session, event, payload, audience)
     candidates = set(
         payload.recipient_ids if payload.recipient_ids is not None else audience.recipient_ids
     )
@@ -108,6 +138,8 @@ def prepare_delivery(session: Session, event: OutboxEvent) -> tuple[list[UUID], 
         candidates = {payload.student_id}
     elif isinstance(payload, CommentCreated):
         candidates &= {payload.post_author_id}
+    elif isinstance(payload, CalendarEventChanged):
+        candidates.discard(payload.author_id)
     if isinstance(payload, PostCreated):
         candidates.discard(payload.author_id)
         if get_visible_post_ref(payload.class_id, payload.post_id, session=session) is None:
@@ -119,7 +151,7 @@ def prepare_delivery(session: Session, event: OutboxEvent) -> tuple[list[UUID], 
         if user is None or user.school_id != audience.school_id:
             continue
         if (
-            isinstance(payload, (PostCreated, DeadlineChanged))
+            isinstance(payload, (PostCreated, DeadlineChanged, CalendarEventChanged))
             and not check_class_action(
                 payload.class_id, user_id, ClassAccessAction.READ_CLASS_CONTENT, session=session
             ).allowed
@@ -134,6 +166,54 @@ def prepare_delivery(session: Session, event: OutboxEvent) -> tuple[list[UUID], 
     }
     if homeroom:
         safe["homeroom_id"] = safe.pop("class_id")
+    safe.update(event_id=str(event.id), schema_version=event.schema_version)
+    return recipients, safe
+
+
+def prepare_learning_delivery(
+    session: Session,
+    event: OutboxEvent,
+    payload: LearningEvent,
+    audience=None,
+) -> tuple[list[UUID], dict]:
+    student_event = event.event_type in LEARNING_STUDENT_EVENTS
+    teacher_event = event.event_type in LEARNING_TEACHER_EVENTS
+    class_event = event.event_type in LEARNING_CLASS_EVENTS
+    if (
+        payload.resource_type != LEARNING_RESOURCE_BY_EVENT.get(event.event_type)
+        or payload.resource_type != event.aggregate_type
+        or not (student_event or teacher_event or class_event)
+        or (payload.student_id is not None) != student_event
+    ):
+        raise InvalidEvent("Mismatched Learning resource or recipient")
+    if student_event:
+        candidates = {payload.student_id}
+    elif teacher_event:
+        candidates = set(get_class_lecturer_ids(payload.class_id, session=session))
+    else:
+        if audience is None:
+            audience = get_notification_audience(payload.class_id, session=session)
+            if audience is None:
+                raise InvalidEvent("Missing source scope")
+        candidates = set(audience.recipient_ids)
+    users = get_users_summaries(sorted(candidates), session=session)
+    recipients = []
+    for user_id, user in sorted(users.items()):
+        if user.school_id != payload.school_id:
+            continue
+        if teacher_event:
+            allowed = check_user_is_lecturer(user_id, session=session)
+        elif student_event:
+            allowed = check_class_action(
+                payload.class_id, user_id, ClassAccessAction.READ_OWN_HISTORY, session=session
+            ).allowed
+        else:
+            allowed = check_class_action(
+                payload.class_id, user_id, ClassAccessAction.READ_CLASS_CONTENT, session=session
+            ).allowed
+        if allowed:
+            recipients.append(user_id)
+    safe = payload.model_dump(mode="json", include={"class_id", "resource_type", "resource_id"})
     safe.update(event_id=str(event.id), schema_version=event.schema_version)
     return recipients, safe
 

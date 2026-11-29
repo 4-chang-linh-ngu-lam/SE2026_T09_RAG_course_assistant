@@ -21,6 +21,7 @@ class ClassAccessAction(StrEnum):
     PARTICIPATE_CURRENT_CLASS = "participate_current_class"
     MODERATE_CLASS_CONTENT = "moderate_class_content"
     MANAGE_CLASS_CALENDAR = "manage_class_calendar"
+    MANAGE_CLASS_DOCUMENTS = "manage_class_documents"
     READ_OWN_HISTORY = "read_own_history"
     READ_DOCUMENT_SOURCE = "read_document_source"
     USE_AI_TUTOR = "use_ai_tutor"
@@ -135,6 +136,9 @@ class ClassResponse(BaseModel):
     status: ClassStatus
     version: int
     teaching_role: TeachingRole | None = None
+    primary_teacher_name: str | None = None
+    student_count: int | None = None
+    membership_status: MembershipStatus | None = None
 
 
 class TeachingAssignmentsRequest(RequestModel):
@@ -180,6 +184,7 @@ class MembershipRosterRequest(RequestModel):
 class MembershipResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    student_display_name: str | None = None
     id: UUID
     class_id: UUID
     student_id: UUID

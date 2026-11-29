@@ -28,6 +28,14 @@ __all__ += ["NotificationAudienceDTO", "get_notification_audience"]
 __all__ += ["RosterImportSnapshot", "admin_append_roster", "admin_preview_roster"]
 __all__ += ["maintenance_provision_schools", "maintenance_schools", "seed_dev_classroom"]
 __all__ += ["maintenance_user_schools"]
+__all__ += ["require_class_school"]
+
+
+def require_class_school(class_id: UUID, school_id: UUID, *, session: Session) -> None:
+    """Verify the class's school and hold a shared lock for the caller's transaction."""
+    klass = ClassroomRepository(session).get_class(class_id, for_share=True)
+    if klass is None or klass.school_id != school_id:
+        raise AppError(404)
 
 
 def admin_preview_roster(
@@ -152,7 +160,10 @@ def check_class_action(
             allowed = active_class and (current_student or current_teacher)
         elif action == ClassAccessAction.MODERATE_CLASS_CONTENT:
             allowed = active_class and (current_teacher or is_admin)
-        elif action == ClassAccessAction.MANAGE_CLASS_CALENDAR:
+        elif action in (
+            ClassAccessAction.MANAGE_CLASS_CALENDAR,
+            ClassAccessAction.MANAGE_CLASS_DOCUMENTS,
+        ):
             allowed = active_class and current_teacher
         elif action == ClassAccessAction.READ_OWN_HISTORY:
             allowed = "STUDENT" in roles and repository.has_membership_history(class_id, user_id)
@@ -160,8 +171,11 @@ def check_class_action(
             allowed = current_student or current_teacher
         elif action == ClassAccessAction.USE_AI_TUTOR:
             allowed = active_class and current_student
-        else:  # GRADE_SUBMITTED_WORK; Learning checks the assigned submission separately.
+        elif action == ClassAccessAction.GRADE_SUBMITTED_WORK:
+            # Learning checks the assigned submission separately.
             allowed = active_class and current_teacher
+        else:
+            allowed = False
 
         if not allowed:
             return denied
