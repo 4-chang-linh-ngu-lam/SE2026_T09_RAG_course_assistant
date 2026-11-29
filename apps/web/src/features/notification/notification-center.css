@@ -2,7 +2,7 @@
 
 .lumi-notification-container {
   display: grid;
-  grid-template-columns: minmax(360px, 460px) minmax(0, 1fr);
+  grid-template-columns: minmax(340px, 440px) minmax(0, 1fr);
   gap: 24px;
   align-items: start;
   width: 100%;
@@ -26,17 +26,18 @@
   padding: 0;
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  border-radius: 12px;
+  border-radius: 14px;
   overflow: hidden;
   box-sizing: border-box;
 }
 
 .lumi-notification-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 20px;
+  gap: 12px 14px;
+  padding: 18px 20px;
   border-bottom: 1px solid #e2e8f0;
   background: #ffffff;
   min-width: 0;
@@ -44,6 +45,14 @@
 
 .lumi-notification-title-block {
   min-width: 0;
+  flex: 1 1 160px;
+}
+
+.lumi-notification-heading-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .lumi-notification-heading {
@@ -55,6 +64,18 @@
   letter-spacing: -0.3px;
 }
 
+.lumi-notification-unread-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .lumi-notification-subtitle {
   font-size: 12px;
   color: #64748b;
@@ -63,26 +84,37 @@
 
 .lumi-notification-header-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
+  max-width: 100%;
 }
 
 .lumi-notification-btn-refresh,
 .lumi-notification-btn-markall {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   font-size: 12px;
   font-weight: 500;
-  padding: 6px 12px;
-  min-height: 34px;
+  padding: 8px 12px;
+  min-height: 40px;
+  max-width: 100%;
+  white-space: nowrap;
   border-radius: 8px;
   border: 1px solid #cbd5e1;
   background: #ffffff;
   color: #0f172a;
   cursor: pointer;
   transition: background-color 0.15s, border-color 0.15s;
+}
+
+.lumi-notification-btn-refresh svg,
+.lumi-notification-btn-markall svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
 }
 
 .lumi-notification-btn-refresh:hover,
@@ -97,17 +129,85 @@
   cursor: not-allowed;
 }
 
-/* ================== TABS ================== */
+/* ================== CONTROLS: SEARCH, TABS, CLASS & CHIPS ================== */
+
+.lumi-notification-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.lumi-notification-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.lumi-notification-search-icon {
+  position: absolute;
+  left: 12px;
+  color: #64748b;
+  display: inline-flex;
+  pointer-events: none;
+}
+
+.lumi-notification-search-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.lumi-notification-search-input {
+  width: 100%;
+  min-height: 38px !important;
+  padding: 7px 36px 7px 36px !important;
+  font-size: 13px;
+  border-radius: 9px !important;
+  border: 1px solid #cbd5e1 !important;
+  background: #ffffff !important;
+}
+
+.lumi-notification-search-clear {
+  position: absolute;
+  right: 6px;
+  min-width: 28px;
+  min-height: 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lumi-notification-search-clear:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.lumi-notification-search-clear svg {
+  width: 14px;
+  height: 14px;
+}
 
 .lumi-notification-tabs-bar {
-  padding: 10px 20px;
-  border-bottom: 1px solid #e2e8f0;
-  background: #f8fafc;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .lumi-notification-tabs {
-  display: inline-flex;
-  gap: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
   background: #e2e8f0;
   padding: 3px;
   border-radius: 8px;
@@ -116,8 +216,9 @@
 .lumi-notification-tab {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 6px 14px;
+  padding: 6px 12px;
   border: 0;
   background: transparent;
   font-size: 12px;
@@ -126,16 +227,11 @@
   border-radius: 6px;
   cursor: pointer;
   transition: background-color 0.15s, color 0.15s, box-shadow 0.15s;
-  min-height: 32px;
+  min-height: 34px;
 }
 
 .lumi-notification-tab:hover {
   color: #0f172a;
-}
-
-.lumi-notification-tab:focus-visible {
-  outline: 2px solid #2563eb;
-  outline-offset: 1px;
 }
 
 .lumi-notification-tab.is-active {
@@ -158,6 +254,58 @@
   display: inline-block;
 }
 
+.lumi-notification-class-filter {
+  flex: 1 1 130px;
+  min-width: 120px;
+}
+
+.lumi-notification-class-select {
+  min-height: 36px !important;
+  padding: 6px 10px !important;
+  font-size: 12px;
+  border-radius: 8px !important;
+  border: 1px solid #cbd5e1 !important;
+  background: #ffffff !important;
+}
+
+.lumi-notification-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lumi-notification-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.lumi-notification-chip:hover {
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+.lumi-notification-chip.is-active {
+  background: #eff6ff;
+  border-color: #2563eb;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.lumi-notification-chip-count {
+  font-size: 10.5px;
+  opacity: 0.78;
+}
+
 /* ================== ALERTS & BANNERS ================== */
 
 .lumi-notification-alerts-region {
@@ -167,6 +315,7 @@
 
 .lumi-notification-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -200,7 +349,7 @@
   align-items: flex-start;
   gap: 8px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 200px;
 }
 
 .lumi-notification-banner-text {
@@ -215,20 +364,20 @@
 
 .lumi-notification-banner-btn {
   flex-shrink: 0;
-  padding: 4px 10px;
-  min-height: 28px;
-  font-size: 11px;
+  padding: 8px 14px;
+  min-height: 36px;
+  font-size: 12px;
   font-weight: 600;
   border-radius: 6px;
 }
 
-/* ================== SCROLLABLE LIST ================== */
+/* ================== SCROLLABLE DATE-GROUPED LIST ================== */
 
 .lumi-notification-list-scroll {
   overflow-y: auto;
   overflow-x: hidden;
-  max-height: calc(100vh - 280px);
-  min-height: 320px;
+  max-height: calc(100vh - 340px);
+  min-height: 300px;
   scrollbar-width: thin;
   outline: none;
 }
@@ -238,9 +387,23 @@
   outline-offset: -2px;
 }
 
+.lumi-notification-group-label {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 7px 18px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+
 .lumi-notification-empty-list {
   text-align: center;
-  padding: 48px 24px;
+  padding: 44px 24px;
   color: #64748b;
 }
 
@@ -269,16 +432,19 @@
 
 .lumi-notification-empty-text {
   font-size: 12px;
-  margin: 0;
+  margin: 0 auto;
   max-width: 280px;
-  margin-left: auto;
-  margin-right: auto;
   line-height: 1.5;
+}
+
+.lumi-notification-btn-clearfilter {
+  margin-top: 14px;
 }
 
 /* ================== NOTIFICATION ITEM ================== */
 
 .lumi-notification-listitem {
+  position: relative;
   display: block;
   margin: 0;
   padding: 0;
@@ -292,7 +458,7 @@
   font-size: inherit;
   line-height: inherit;
   color: inherit;
-  padding: 16px 20px;
+  padding: 15px 18px;
   border-top: 0;
   border-right: 0;
   border-bottom: 1px solid #f1f5f9;
@@ -300,12 +466,15 @@
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease;
   outline: none;
-  position: relative;
   background: #ffffff;
   box-sizing: border-box;
   margin: 0;
   -webkit-appearance: none;
   appearance: none;
+}
+
+.lumi-notification-item.is-unread {
+  background: #fbfdff;
 }
 
 .lumi-notification-item:hover {
@@ -323,18 +492,12 @@
   border-left-color: #2563eb;
 }
 
-.lumi-notification-item.is-selected:focus-visible {
-  background-color: #eff6ff;
-  outline: 2px solid #2563eb;
-  outline-offset: -2px;
-}
-
 .lumi-notification-item-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 7px;
   flex-wrap: wrap;
 }
 
@@ -364,13 +527,14 @@
 
 .lumi-notification-item-title {
   display: block;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   line-height: 1.4;
   color: #0f172a;
-  margin: 0 0 6px;
+  margin: 0 0 5px;
   overflow-wrap: anywhere;
   word-break: break-word;
+  padding-right: 30px;
 }
 
 .lumi-notification-item.is-read .lumi-notification-item-title {
@@ -394,7 +558,7 @@
 .lumi-notification-item-footer {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
 }
 
 .lumi-notification-status-indicator {
@@ -412,6 +576,48 @@
   color: #94a3b8;
 }
 
+.lumi-notification-quick-read {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid #dbeafe;
+  background: #ffffff;
+  color: #2563eb;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.14s ease, background-color 0.14s ease;
+}
+
+.lumi-notification-listitem:hover .lumi-notification-quick-read,
+.lumi-notification-listitem:focus-within .lumi-notification-quick-read {
+  opacity: 1;
+}
+
+.lumi-notification-quick-read:hover:not(:disabled) {
+  background: #eff6ff;
+  border-color: #2563eb;
+}
+
+.lumi-notification-quick-read svg {
+  width: 14px;
+  height: 14px;
+}
+
+.lumi-notification-loadmore-wrap {
+  padding: 14px 16px;
+  display: flex;
+  justify-content: center;
+  border-top: 1px solid #f1f5f9;
+  background: #fafafa;
+}
+
 /* ================== CATEGORY BADGES ================== */
 
 .lumi-notification-badge {
@@ -423,7 +629,6 @@
   font-size: 11px;
   font-weight: 600;
   line-height: 1.4;
-  white-space: nowrap;
   border: 1px solid transparent;
 }
 
@@ -475,7 +680,8 @@
   background-color: #f1f5f9;
   padding: 2px 6px;
   border-radius: 4px;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }
 
 /* ================== DETAIL PANE ================== */
@@ -486,18 +692,22 @@
   min-width: 0;
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  border-radius: 12px;
+  border-radius: 14px;
   padding: 28px;
   box-sizing: border-box;
-  max-height: calc(100vh - 160px);
+  max-height: calc(100vh - 140px);
   overflow-y: auto;
   scrollbar-width: thin;
+}
+
+.lumi-notification-mobile-back-row {
+  display: none;
 }
 
 .lumi-notification-detail-article {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
   min-width: 0;
 }
 
@@ -511,7 +721,8 @@
   border-bottom: 1px solid #e2e8f0;
 }
 
-.lumi-notification-detail-meta-left {
+.lumi-notification-detail-meta-left,
+.lumi-notification-detail-meta-right {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -553,7 +764,6 @@
 .lumi-notification-detail-date {
   font-size: 12px;
   color: #64748b;
-  white-space: nowrap;
 }
 
 .lumi-notification-detail-title {
@@ -564,75 +774,83 @@
   margin: 0;
   letter-spacing: -0.3px;
   overflow-wrap: anywhere;
-  word-break: break-word;
   outline: none;
 }
 
-.lumi-notification-detail-title:focus-visible {
-  outline: 2px solid #93c5fd;
-  outline-offset: 4px;
-  border-radius: 4px;
-}
-
-.lumi-notification-context-box {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
+.lumi-notification-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  margin: 0;
+  padding: 14px 16px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
 }
 
-.lumi-notification-context-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  background: #eff6ff;
-  color: #2563eb;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-}
-
-.lumi-notification-context-meta {
+.lumi-notification-meta-cell {
   min-width: 0;
 }
 
-.lumi-notification-context-name {
-  font-size: 13px;
+.lumi-notification-meta-cell dt {
+  font-size: 11px;
   font-weight: 600;
-  color: #0f172a;
+  color: #64748b;
+  margin-bottom: 2px;
 }
 
-.lumi-notification-context-sub {
-  font-size: 11px;
-  color: #64748b;
-  margin-top: 2px;
+.lumi-notification-meta-cell dd {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: #0f172a;
+  overflow-wrap: anywhere;
 }
 
 .lumi-notification-detail-body {
-  font-size: 14px;
+  font-size: 14.5px;
   line-height: 1.65;
   color: #1e293b;
   overflow-wrap: anywhere;
-  word-break: break-word;
 }
 
 .lumi-notification-detail-body p {
-  margin: 0 0 12px;
+  margin: 0;
 }
 
-.lumi-notification-detail-body p:last-child {
-  margin-bottom: 0;
+.lumi-notification-hint-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.lumi-notification-hint-box svg {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.lumi-notification-hint-box p {
+  margin: 0;
 }
 
 .lumi-notification-access-notice {
-  margin: 8px 0;
+  margin: 4px 0;
 }
 
 .lumi-notification-detail-actions {
-  padding-top: 18px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 16px;
   border-top: 1px solid #e2e8f0;
 }
 
@@ -640,6 +858,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-height: 44px;
   font-weight: 600;
   font-size: 13px;
 }
@@ -651,51 +870,49 @@
   color: #64748b;
 }
 
+.lumi-notification-container :is(button, a):not(.lumi-notification-item):focus-visible {
+  outline: 3px solid #2563eb;
+  outline-offset: 2px;
+}
+
 /* ================== RESPONSIVE BREAKPOINTS ================== */
 
 @media (max-width: 960px) {
   .lumi-notification-container {
-    grid-template-columns: 1fr;
-    gap: 20px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
   }
 
-  .lumi-notification-master {
-    max-height: none;
-  }
-
-  .lumi-notification-list-scroll {
-    max-height: 480px;
-  }
-
-  .lumi-notification-detail {
+  .lumi-notification-container .lumi-notification-detail {
+    display: none;
     max-height: none;
     padding: 20px;
   }
+
+  .lumi-notification-container.is-mobile-detail-open .lumi-notification-master {
+    display: none;
+  }
+
+  .lumi-notification-container.is-mobile-detail-open .lumi-notification-detail {
+    display: flex;
+  }
+
+  .lumi-notification-mobile-back-row {
+    display: flex;
+  }
+
+  .lumi-notification-list-scroll {
+    max-height: calc(100vh - 280px);
+  }
+
+  .lumi-notification-quick-read {
+    opacity: 1;
+  }
 }
 
-@media (max-width: 480px) {
-  .lumi-notification-header {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 12px;
-  }
-
-  .lumi-notification-header-actions {
-    width: 100%;
-    justify-content: flex-start;
-    flex-wrap: wrap;
-  }
-
-  .lumi-notification-item {
-    padding: 12px 14px;
-  }
-
-  .lumi-notification-detail {
-    padding: 16px;
-  }
-
-  .lumi-notification-detail-title {
-    font-size: 18px;
+@media (max-width: 540px) {
+  .lumi-notification-meta-grid {
+    grid-template-columns: 1fr;
   }
 
   .lumi-notification-btn-navigate {
@@ -704,14 +921,11 @@
   }
 }
 
-/* Keyboard actions and long content remain usable in the compact pane. */
-.lumi-notification-container :is(button,a):focus-visible{outline:3px solid #2563eb;outline-offset:2px}
-.lumi-notification-btn-text{border:0;background:transparent;color:#1d4ed8;font:inherit;text-decoration:underline;cursor:pointer;padding:6px 8px}
-.lumi-notification-btn-retry{max-width:100%;white-space:normal}
-@media(max-width:480px){
- .lumi-notification-header-actions :is(button,a),.lumi-notification-banner button{min-height:44px;white-space:normal;max-width:100%}
- .lumi-notification-tabs{display:flex;flex-wrap:wrap;max-width:100%}
- .lumi-notification-tab{min-height:44px;flex:1 1 auto}
- .lumi-notification-banner-content{min-width:0}
- .lumi-notification-banner-text{overflow-wrap:anywhere}
+@media (prefers-reduced-motion: reduce) {
+  .lumi-notification-container *,
+  .lumi-notification-container *::before,
+  .lumi-notification-container *::after {
+    transition: none;
+    animation: none;
+  }
 }

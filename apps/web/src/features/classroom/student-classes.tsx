@@ -1,8 +1,10 @@
 'use client';
 import { useState, useMemo } from 'react';
-import Link from 'next/link';
+import Link from '@/components/available-link';
 import type { RouteDefinition } from '@/config/routes';
 import { routeHref } from '@/config/routes';
+import { dataMode } from '@/lib/data';
+import { isRouteAvailable } from '@/lib/route-availability';
 import type { WorkspaceData } from '@/lib/domain';
 import { StatePanel, Icon } from '@/components/ui';
 
@@ -136,11 +138,16 @@ export function StudentClassesFeature({ route: _route, data, reload }: Props) {
               : routeHref('s.overview', { classId: cls.id }) ?? `/student/classes/${cls.id}/overview`;
 
             return (
-              <article key={cls.id} className="card class-card student-class-card">
+              <article key={cls.id} className={`card class-card student-class-card ${isHistorical ? 'is-archived' : ''}`}>
                 <div className="class-card-top">
-                  <span className={`tag ${isHistorical ? 'default' : 'primary'}`}>
-                    {cls.code || 'Lớp học'}
-                  </span>
+                  <div className="class-card-ident">
+                    <span className="class-card-emblem" aria-hidden="true">
+                      <Icon name="book" />
+                    </span>
+                    <span className={`tag ${isHistorical ? 'default' : 'primary'}`}>
+                      {cls.code || 'Lớp học'}
+                    </span>
+                  </div>
                   {cls.membershipStatus === 'ENDED' ? (
                     <span className="badge warning">Đã kết thúc ghi danh</span>
                   ) : cls.status === 'ARCHIVED' ? (
@@ -168,6 +175,15 @@ export function StudentClassesFeature({ route: _route, data, reload }: Props) {
                   >
                     {isHistorical ? 'Xem lịch sử lớp' : 'Vào lớp'} <Icon name="chevronRight" />
                   </Link>
+                  {!isHistorical && isRouteAvailable('s.tutor', dataMode) && (
+                    <Link
+                      className="button secondary small class-card-ai-btn"
+                      href={routeHref('s.tutor', { classId: cls.id }) ?? `/student/classes/${cls.id}/tutor`}
+                    >
+                      <Icon name="sparkles" />
+                      <span>Hỏi Lumi</span>
+                    </Link>
+                  )}
                 </div>
               </article>
             );
