@@ -2,8 +2,9 @@
 
 **Ngày:** 29/11/2026  
 **Branch:** `codex/rag-technical-discovery`  
-**Baseline của lượt này:** `7d10034`  
-**Phạm vi:** tổng hợp trạng thái code hiện có và bằng chứng kiểm thử mục tiêu; không thay thế runtime acceptance.
+**Baseline Learning:** `7d10034`  
+**Baseline DOC-RV-409 remediation:** `c2db3f1`  
+**Phạm vi:** tổng hợp trạng thái code và bằng chứng regression; không thay thế runtime acceptance.
 
 ## Tóm tắt trạng thái
 
@@ -16,7 +17,7 @@ Learning đã có local implementation cho Question Bank, snapshot Assessment, A
 | Vấn đề | Thay đổi | Bằng chứng mục tiêu |
 |---|---|---|
 | D6 | Policy endpoint kiểm tra attempt trực tiếp trong Learning DB. BLOCK yêu cầu Assessment chính thức đã công bố, version đã công bố, attempt `IN_PROGRESS`, đã bắt đầu và chưa hết `expires_at`; đồng thời xét `opens_at`/`due_at` theo UTC server clock. Assignment đã đóng không bỏ chặn attempt đang chạy. `ASSIGNMENT_SUBMIT` chỉ là class-side gate riêng trước ALLOW, không thay quyết định D6. | `services/learning/tests/test_d6_policy.py`: active attempt bị BLOCK ngay cả khi Core không thể kiểm tra; attempt hết hạn và trạng thái/type/cửa sổ thời gian không khớp không BLOCK; class-side deny vẫn fail-closed. |
-| Document HTTP 409 | Worker defer sang trạng thái cần reconciliation, không gọi `fail_confirmed`, giữ stable idempotency key và ngăn worker tự claim lại job chờ xử lý thủ công. | `test_ai_idempotency_conflict_requires_reconciliation_and_keeps_execution_identity` kiểm tra không FAILED, identity không đổi và lần chạy tiếp không claim execution mới. |
+| Document HTTP 409 | Worker dùng durable reconciliation hold trong `error_code`, giữ nguyên status `PROCESSING`, execution identity và `next_action_at`; không gọi `fail_confirmed`, không đổi retry key/thời gian để tạo hold. Query claim loại trừ hold bằng so sánh null-safe. | `test_ai_idempotency_conflict_enters_durable_hold_and_keeps_execution_identity` và các test store-level; xem chi tiết DOC-RV-409 bên dưới. |
 | Document exponential backoff | Giới hạn exponent trước phép lũy thừa; giới hạn cấu hình backoff/poll cũng có upper bound. | `test_exponential_delay_is_bounded_for_extremely_large_attempt_numbers` chạy với attempt number rất lớn và xác nhận delay nằm trong cap. |
 
 ## Trạng thái năng lực MVP
@@ -38,10 +39,19 @@ Các trạng thái này không thay thế quyết định về workload, retenti
 
 ## Kiểm tra đã chạy
 
-- Targeted pytest: **23 passed** — Learning D6/API security và Document ingestion worker.
-- Ruff check trên các file Learning/Document liên quan: **passed**.
-- `git diff --check`: **passed**.
-- Python 3.12 và PostgreSQL runtime/integration: **chưa chạy**.
+- Lượt trước: targeted pytest 23 passed cho Learning D6/API security và Document worker trước remediation DOC-RV-409.
+- Lượt DOC-RV-409: targeted Document tests **19 passed**; Ruff **passed**; `git diff --check` **passed**. Không chạy Learning suite.
+- PostgreSQL integration: **chưa chạy** vì `DOCUMENT_TEST_DATABASE_URL` không được cấu hình; unit/store-mock evidence không chứng minh PostgreSQL persistence.
+- Python 3.12 verification: **chưa chạy**; targeted tests dùng Python 3.11.9.
+
+## DOC-RV-409 — Closeout
+
+- **Finding:** HTTP 409 khi gửi lại cùng idempotency key bị xử lý qua retry/defer với `next_action_at` hữu hạn. Lịch retry biểu diễn trạng thái chờ tạm thời, không phải hold bền vững; do đó không đủ bảo đảm không tái claim sau khi hết delay hoặc qua worker restart.
+- **Root cause:** reconciliation hold không có thao tác lưu trạng thái chuyên biệt; worker dùng chung đường `defer` và timer với lỗi dependency có thể retry.
+- **Implementation:** thêm `hold_for_reconciliation` cho `SqlAlchemyIngestionStore`. Thao tác giữ nguyên `idempotency_key`, `ai_job_id` nếu có, status `PROCESSING` và `next_action_at`; ghi marker `AI_IDEMPOTENCY_CONFLICT_REVIEW`, cập nhật timestamp và xóa lease đang giữ. Không gọi `fail_confirmed`, không tạo execution mới, không đặt timer rất lớn. Claim query dùng `error_code IS DISTINCT FROM marker`, nên job hold bị loại trừ bất kể `next_action_at` hay lease.
+- **Release semantics:** repository hiện chưa có API reconciliation đã xác minh. Hold không tự hết hạn/không tự release; log nêu operator intervention required. Chỉ một quy trình reconciliation xác minh được remote execution state mới được phép sửa marker/tiếp tục. Không có fake success hoặc cơ chế release tự động.
+- **Regression evidence:** `test_ai_idempotency_conflict_enters_durable_hold_and_keeps_execution_identity`, `test_sqlalchemy_claim_query_excludes_persisted_reconciliation_marker`, `test_sqlalchemy_hold_commits_marker_and_preserves_job_identities`, `test_reconciliation_hold_preserves_known_remote_identity` và `test_normal_dependency_failure_remains_claimable_after_its_retry_time` xác minh hold sau 409, không claim tức thời/sau `worker_backoff_max_seconds`, worker instance mới không gửi lại submission, key/remote ID không đổi, query null-safe loại trừ marker và retry bình thường vẫn tiếp tục. Đây là unit/store-mock evidence, **không phải PostgreSQL persistence/integration evidence**.
+- **Schema:** không cần migration; tái sử dụng cột `error_code` và public status lifecycle hiện có. PostgreSQL integration gate vẫn mở.
 
 ## Tài liệu nguồn đã tổng hợp
 

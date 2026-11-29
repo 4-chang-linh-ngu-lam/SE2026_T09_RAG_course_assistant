@@ -1,7 +1,10 @@
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
+from types import SimpleNamespace
 from uuid import uuid4
+
+from sqlalchemy.dialects import postgresql
 
 from document_service.ai_client import (
     AIIdempotencyConflict,
@@ -15,6 +18,7 @@ from document_service.ingestion_worker import (
     ClaimedIngestion,
     IngestionWorker,
     RecoverableUpload,
+    SqlAlchemyIngestionStore,
 )
 from document_service.storage.local import LocalFileStorage
 from document_service.upload_security import MalwareDetected
@@ -28,9 +32,11 @@ class _Store:
         self.idempotency_key = f"document-ingestion:{self.version_id}:initial"
         self.ai_job_id = None
         self.error_code = None
+        self.next_action_at = datetime.now(UTC)
         self.attempt = 0
         self.claim_calls = 0
         self.defer_calls = []
+        self.hold_calls = []
         self.finished = []
         self.failed = []
         self.uploads = []
@@ -55,7 +61,15 @@ class _Store:
     def defer(self, item, *, next_action_at, error_code, ai_job_id=None):
         self.ai_job_id = ai_job_id or self.ai_job_id
         self.error_code = error_code
+        self.next_action_at = next_action_at
         self.defer_calls.append((next_action_at, error_code, ai_job_id))
+        return True
+
+    def hold_for_reconciliation(self, item, *, ai_job_id, now):
+        if ai_job_id is not None:
+            self.ai_job_id = ai_job_id
+        self.error_code = "AI_IDEMPOTENCY_CONFLICT_REVIEW"
+        self.hold_calls.append((item.idempotency_key, self.ai_job_id, now))
         return True
 
     def finish(self, item, result, *, now):
@@ -76,6 +90,13 @@ class _Store:
     def fail_recovered_upload(self, upload):
         self.upload_failures.append(upload)
         return True
+
+
+class _ScheduledStore(_Store):
+    def claim_next(self, now, lease_seconds):
+        if now < self.next_action_at:
+            return None
+        return super().claim_next(now, lease_seconds)
 
 
 def _settings(**updates):
@@ -131,19 +152,162 @@ def test_network_timeout_is_deferred_and_never_marks_job_failed():
     assert store.defer_calls[0][0] > datetime.now(UTC)
 
 
-def test_ai_idempotency_conflict_requires_reconciliation_and_keeps_execution_identity():
+class _CountingAIClient(MockAIClient):
+    def __init__(self):
+        super().__init__()
+        self.submit_requests = []
+
+    async def submit_ingestion(self, request):
+        self.submit_requests.append(request)
+        return await super().submit_ingestion(request)
+
+
+class _FakeSession:
+    def __init__(self, job=None):
+        self.job = job
+        self.statements = []
+        self.commits = 0
+        self.rollbacks = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def scalar(self, statement):
+        self.statements.append(statement)
+        return self.job
+
+    def commit(self):
+        self.commits += 1
+
+    def rollback(self):
+        self.rollbacks += 1
+
+
+class _FakeDatabase:
+    def __init__(self, session):
+        self.session = session
+
+    def session_factory(self):
+        return lambda: self.session
+
+
+def test_sqlalchemy_claim_query_excludes_persisted_reconciliation_marker():
+    session = _FakeSession()
+    store = SqlAlchemyIngestionStore(_FakeDatabase(session))
+
+    assert store.claim_next(datetime.now(UTC), lease_seconds=60) is None
+
+    statement = session.statements[0].compile(dialect=postgresql.dialect())
+    assert "IS DISTINCT FROM" in str(statement)
+    assert "AI_IDEMPOTENCY_CONFLICT_REVIEW" in statement.params.values()
+
+
+def test_sqlalchemy_hold_commits_marker_and_preserves_job_identities():
+    now = datetime.now(UTC)
+    original_schedule = now - timedelta(days=1)
+    job = SimpleNamespace(
+        id=uuid4(),
+        version_id=uuid4(),
+        document_id=uuid4(),
+        idempotency_key="stable-idempotency-key",
+        ai_job_id="remote-execution-17",
+        status="PROCESSING",
+        error_code=None,
+        next_action_at=original_schedule,
+        updated_at=now - timedelta(minutes=1),
+        lease_token=uuid4(),
+        lease_until=now + timedelta(minutes=1),
+    )
+    session = _FakeSession(job)
+    store = SqlAlchemyIngestionStore(_FakeDatabase(session))
+    item = ClaimedIngestion(
+        job_id=job.id,
+        version_id=job.version_id,
+        document_id=job.document_id,
+        idempotency_key=job.idempotency_key,
+        ai_job_id=job.ai_job_id,
+        lease_token=job.lease_token,
+        attempt_number=2,
+    )
+
+    assert store.hold_for_reconciliation(item, ai_job_id=item.ai_job_id, now=now)
+
+    assert job.status == "PROCESSING"
+    assert job.error_code == "AI_IDEMPOTENCY_CONFLICT_REVIEW"
+    assert job.idempotency_key == item.idempotency_key
+    assert job.ai_job_id == item.ai_job_id
+    assert job.next_action_at == original_schedule
+    assert job.lease_token is None
+    assert job.lease_until is None
+    assert session.commits == 1
+
+
+def test_ai_idempotency_conflict_enters_durable_hold_and_keeps_execution_identity():
     store = _Store()
-    ai = MockAIClient()
+    ai = _CountingAIClient()
     ai.submit_behaviors.append(AIIdempotencyConflict("payload conflict"))
-    worker = IngestionWorker(store, ai, _settings())
+    config = _settings()
+    worker = IngestionWorker(store, ai, config)
+    original_next_action_at = store.next_action_at
 
     asyncio.run(worker.run_once())
-    asyncio.run(worker.run_once())
     assert store.failed == []
-    assert store.defer_calls[0][1] == "AI_IDEMPOTENCY_CONFLICT_REVIEW"
-    assert store.defer_calls[0][2] is None
+    assert store.defer_calls == []
+    assert len(store.hold_calls) == 1
+    assert store.hold_calls[0][1] is None
     assert store.idempotency_key == "document-ingestion:" + str(store.version_id) + ":initial"
+    assert store.next_action_at == original_next_action_at
+    assert [request.idempotency_key for request in ai.submit_requests] == [store.idempotency_key]
+
+    later = datetime.now(UTC) + timedelta(seconds=config.worker_backoff_max_seconds + 1)
+    assert store.claim_next(later, config.worker_lease_seconds) is None
+
+    restarted_worker = IngestionWorker(store, ai, config)
+    assert asyncio.run(restarted_worker.run_once()) is False
     assert store.claim_calls == 1
+    assert [request.idempotency_key for request in ai.submit_requests] == [store.idempotency_key]
+
+
+def test_reconciliation_hold_preserves_known_remote_identity():
+    store = _Store()
+    store.ai_job_id = "remote-execution-17"
+    item = ClaimedIngestion(
+        job_id=store.job_id,
+        version_id=store.version_id,
+        document_id=store.document_id,
+        idempotency_key=store.idempotency_key,
+        ai_job_id=store.ai_job_id,
+        lease_token=uuid4(),
+        attempt_number=2,
+    )
+
+    store.hold_for_reconciliation(item, ai_job_id=item.ai_job_id, now=datetime.now(UTC))
+
+    assert store.ai_job_id == "remote-execution-17"
+    assert store.hold_calls[0][0] == store.idempotency_key
+
+
+def test_normal_dependency_failure_remains_claimable_after_its_retry_time():
+    store = _ScheduledStore()
+    now = datetime.now(UTC)
+    item = store.claim_next(now, lease_seconds=60)
+    assert item is not None
+    retry_at = now + timedelta(seconds=5)
+    store.defer(
+        item,
+        next_action_at=retry_at,
+        error_code="AI_DEPENDENCY_UNAVAILABLE",
+    )
+
+    assert store.claim_next(retry_at - timedelta(seconds=1), lease_seconds=60) is None
+    retry = store.claim_next(retry_at + timedelta(seconds=1), lease_seconds=60)
+
+    assert retry is not None
+    assert retry.idempotency_key == item.idempotency_key
+    assert store.error_code != "AI_IDEMPOTENCY_CONFLICT_REVIEW"
 
 
 def test_mismatched_ai_identity_is_never_activated():

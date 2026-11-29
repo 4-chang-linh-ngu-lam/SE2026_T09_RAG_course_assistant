@@ -67,6 +67,10 @@ class RecoverableUpload:
 class IngestionStore(Protocol):
     def claim_next(self, now: datetime, lease_seconds: int) -> ClaimedIngestion | None: ...
 
+    def hold_for_reconciliation(
+        self, item: ClaimedIngestion, *, ai_job_id: str | None, now: datetime
+    ) -> bool: ...
+
     def defer(
         self,
         item: ClaimedIngestion,
@@ -122,11 +126,8 @@ class SqlAlchemyIngestionStore:
                                 IngestionJob.lease_until <= now,
                             ),
                         ),
-                        or_(
-                            IngestionJob.error_code.is_(None),
-                            IngestionJob.error_code != _IDEMPOTENCY_REVIEW_REQUIRED,
-                        ),
                     ),
+                    IngestionJob.error_code.is_distinct_from(_IDEMPOTENCY_REVIEW_REQUIRED),
                 )
                 .order_by(
                     IngestionJob.next_action_at,
@@ -275,6 +276,24 @@ class SqlAlchemyIngestionStore:
             job.lease_until = None
             return True
 
+    def hold_for_reconciliation(
+        self, item: ClaimedIngestion, *, ai_job_id: str | None, now: datetime
+    ) -> bool:
+        with self._database.session_factory()() as session, transaction(session):
+            job = self._locked_job(session, item)
+            if job is None:
+                return False
+            if ai_job_id is not None:
+                job.ai_job_id = ai_job_id
+            job.status = IngestionStatus.PROCESSING.value
+            job.error_code = _IDEMPOTENCY_REVIEW_REQUIRED
+            job.updated_at = now
+            job.lease_token = None
+            job.lease_until = None
+            # Keep next_action_at as historical scheduling data; the hold marker, not a timer,
+            # is what excludes this job from every automatic claim.
+            return True
+
     def finish(self, item: ClaimedIngestion, result: AIJobResult, *, now: datetime) -> bool:
         with self._database.session_factory()() as session, transaction(session):
             job = self._locked_job(session, item)
@@ -407,12 +426,10 @@ class IngestionWorker:
                 item.job_id,
                 _IDEMPOTENCY_REVIEW_REQUIRED,
             )
-            self._store.defer(
+            self._store.hold_for_reconciliation(
                 item,
-                next_action_at=datetime.now(UTC)
-                + timedelta(seconds=self._configuration.worker_backoff_max_seconds),
-                error_code=_IDEMPOTENCY_REVIEW_REQUIRED,
                 ai_job_id=item.ai_job_id,
+                now=datetime.now(UTC),
             )
             self._record_success()
             return True
