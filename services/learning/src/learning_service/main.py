@@ -12,6 +12,7 @@ from learning_service.config import settings
 from learning_service.core_clients import CoreAuthorizationClient, CoreIdentityClient
 from learning_service.db import database, get_db
 from learning_service.errors import register_error_handlers
+from learning_service.notification_internal import router as notification_internal_router
 
 
 class Liveness(BaseModel):
@@ -51,6 +52,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(learning_router)
     app.include_router(learning_internal_router)
+    app.include_router(notification_internal_router)
     register_error_handlers(app)
 
     def app_database_session():

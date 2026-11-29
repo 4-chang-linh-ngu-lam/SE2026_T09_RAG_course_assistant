@@ -16,7 +16,7 @@ Các thiết lập Core/Service JWT dùng prefix `LEARNING_`: `CORE_API_URL`, `C
 
 `LEARNING_AI_MODE=mock` chỉ được bật với `LEARNING_ENVIRONMENT=testing`. Mock trả nội dung đánh dấu Testing và không tự công bố câu hỏi hay điểm. HTTP AI cần hợp đồng vận chuyển/Service JWT hoàn tất trước khi bật; chế độ mặc định là `disabled`.
 
-Chạy tác vụ nền bằng `python -m learning_service.worker_main`. Worker khôi phục AI lease hết hạn và tự nộp attempt đã hết thời gian. Notification event được ghi bền vững trong outbox; dispatcher phải được nối với hợp đồng Notification đã xác nhận trước khi triển khai gửi.
+Chạy tác vụ nền bằng `python -m learning_service.worker_main`. Worker khôi phục AI lease hết hạn, tự nộp attempt đã hết thời gian và gửi Learning outbox tới Notification bằng Service JWT. Mỗi lần gửi dùng nguyên event ID, request ID ổn định, timeout hữu hạn và trạng thái delivery/attempt generation trong cùng DB riêng; Notification downtime không rollback mutation bài tập, submission hoặc điểm. Bật `LEARNING_NOTIFICATION_API_URL` và provision Service JWT trust entry trước khi bật worker ngoài Testing.
 
 ## Luồng nghiệp vụ đã triển khai
 
@@ -26,4 +26,4 @@ Chạy tác vụ nền bằng `python -m learning_service.worker_main`. Worker k
 - Câu khách quan chấm exact match; essay chờ giáo viên xác nhận. Kết quả chính thức chỉ hiện sau publish; sửa điểm đã công bố cần lý do và `GRADE_CORRECTION_APPROVE` cho Assessment.
 - D6 kiểm tra Service JWT caller AI, membership hiện hành và attempt Assessment đang làm; không xác minh được thì trả `BLOCK`.
 
-Các acceptance cần hợp đồng roster snapshot/late policy, AI HTTP và Notification transport đầy đủ chưa được chứng nhận bằng integration test.
+Các acceptance cần hợp đồng roster snapshot/late policy, AI HTTP, due-soon scheduling và cross-service Notification transport đầy đủ chưa được chứng nhận bằng PostgreSQL integration test.

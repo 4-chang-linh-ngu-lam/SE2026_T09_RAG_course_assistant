@@ -9,6 +9,11 @@ from sqlalchemy.engine import make_url
 
 class Settings(BaseSettings):
     database_url: SecretStr | None = None
+    database_admin_url: SecretStr | None = None
+    database_name: str = "lumi_learning"
+    database_user: str = "lumi_learning"
+    database_password: SecretStr | None = None
+    allow_local_database_provisioning: bool = False
     core_api_url: str = "http://core:8000"
     core_timeout_seconds: float = Field(default=2.0, gt=0)
     service_jwt_identity: str = "learning"
@@ -17,10 +22,18 @@ class Settings(BaseSettings):
     service_jwt_private_key_file: str | None = None
     service_jwt_trusted_keys_json: str | None = None
     service_jwt_expected_audience: str = "learning"
-    service_jwt_issued_audiences: list[str] = Field(default_factory=lambda: ["core"])
-    service_jwt_issued_scopes: list[str] = Field(
-        default_factory=lambda: ["core:auth:introspect", "core:check_access"]
+    service_jwt_issued_audiences: list[str] = Field(
+        default_factory=lambda: ["core", "notification"]
     )
+    service_jwt_issued_scopes: list[str] = Field(
+        default_factory=lambda: [
+            "core:auth:introspect",
+            "core:check_access",
+            "notification:events:write",
+        ]
+    )
+    notification_api_url: str = "http://notification:8300"
+    notification_timeout_seconds: float = Field(default=3, gt=0, le=30)
     service_jwt_ttl_seconds: int = Field(default=300, gt=0, le=300)
     service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
     environment: Literal["development", "testing", "production"] = "production"
@@ -31,24 +44,24 @@ class Settings(BaseSettings):
     worker_poll_seconds: float = Field(default=2, gt=0)
     model_config = SettingsConfigDict(env_prefix="LEARNING_", env_file=".env", extra="ignore")
 
-    @field_validator("database_url")
+    @field_validator("database_url", "database_admin_url")
     @classmethod
     def validate_database_url(cls, value: SecretStr | None) -> SecretStr | None:
         if (
             value is not None
             and make_url(value.get_secret_value()).drivername != "postgresql+psycopg"
         ):
-            raise ValueError("Learning database URL must use postgresql+psycopg")
+            raise ValueError("Learning database URLs must use postgresql+psycopg")
         return value
 
-    @field_validator("core_api_url")
+    @field_validator("core_api_url", "notification_api_url")
     @classmethod
     def validate_core_origin(cls, value: str) -> str:
         try:
             parsed = urlsplit(value)
             port = parsed.port
         except ValueError:
-            raise ValueError("LEARNING_CORE_API_URL must be an HTTP origin") from None
+            raise ValueError("Learning dependency URLs must be HTTP origins") from None
         if (
             parsed.scheme not in {"http", "https"}
             or not parsed.hostname
@@ -59,7 +72,7 @@ class Settings(BaseSettings):
             or parsed.query
             or parsed.fragment
         ):
-            raise ValueError("LEARNING_CORE_API_URL must be an HTTP origin")
+            raise ValueError("Learning dependency URLs must be HTTP origins")
         return f"{parsed.scheme}://{parsed.netloc}"
 
     @model_validator(mode="after")
@@ -70,8 +83,10 @@ class Settings(BaseSettings):
             raise ValueError("HTTP AI mode requires LEARNING_AI_API_URL")
         if not isfinite(self.core_timeout_seconds) or not isfinite(self.ai_timeout_seconds):
             raise ValueError("Service timeouts must be finite")
-        if self.worker_lease_seconds <= self.ai_timeout_seconds:
-            raise ValueError("AI worker lease must exceed the AI timeout")
+        if self.worker_lease_seconds <= max(
+            self.ai_timeout_seconds, self.notification_timeout_seconds
+        ):
+            raise ValueError("Learning worker lease must exceed dependency request timeouts")
         return self
 
 

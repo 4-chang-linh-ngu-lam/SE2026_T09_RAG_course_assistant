@@ -5,20 +5,22 @@ from typing import Protocol
 from uuid import uuid4
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from learning_service.config import Settings, settings
 from learning_service.db import transaction
 from learning_service.models import AIJob, Assignment, Attempt, OutboxEvent
+from learning_service.notification_client import (
+    NotificationDeliveryError,
+    NotificationEventRejected,
+)
 
 
 class EventDispatcher(Protocol):
-    def __call__(self, event_type: str, event_id: str, payload: dict) -> None: ...
-
-
-class NotificationDeliveryError(Exception):
-    """A retryable Notification transport failure."""
+    def __call__(
+        self, event_type: str, event_id: str, payload: dict, occurred_at: datetime
+    ) -> None: ...
 
 
 class AiProcessingRejected(Exception):
@@ -30,7 +32,15 @@ def dispatch_outbox_once(session: Session, dispatch: EventDispatcher, *, now=Non
     with transaction(session):
         event = session.scalar(
             select(OutboxEvent)
-            .where(OutboxEvent.status == "PENDING", OutboxEvent.next_action_at <= now)
+            .where(
+                or_(
+                    and_(OutboxEvent.status == "PENDING", OutboxEvent.next_action_at <= now),
+                    and_(
+                        OutboxEvent.status == "PROCESSING",
+                        OutboxEvent.next_action_at <= now,
+                    ),
+                )
+            )
             .order_by(OutboxEvent.next_action_at)
             .with_for_update(skip_locked=True)
             .limit(1)
@@ -39,26 +49,63 @@ def dispatch_outbox_once(session: Session, dispatch: EventDispatcher, *, now=Non
             return False
         event.status = "PROCESSING"
         event.attempts += 1
+        generation = event.attempts
         event.next_action_at = now + timedelta(seconds=60)
-        event_id, event_type, payload = event.event_id, event.event_type, event.payload
+        event_id, event_type, payload, occurred_at = (
+            event.event_id,
+            event.event_type,
+            event.payload,
+            event.created_at,
+        )
+        if occurred_at.tzinfo is None:
+            occurred_at = occurred_at.replace(tzinfo=UTC)
     try:
-        dispatch(event_type, str(event_id), payload)
-    except NotificationDeliveryError:
+        dispatch(event_type, str(event_id), payload, occurred_at)
+    except NotificationEventRejected:
         with transaction(session):
             current = session.scalar(
-                select(OutboxEvent).where(OutboxEvent.event_id == event_id).with_for_update()
-            )
-            if current and current.status == "PROCESSING":
-                current.status = "PENDING"
-                current.next_action_at = now + timedelta(
-                    seconds=min(300, 2 ** min(current.attempts, 8))
+                select(OutboxEvent)
+                .where(
+                    OutboxEvent.event_id == event_id,
+                    OutboxEvent.status == "PROCESSING",
+                    OutboxEvent.attempts == generation,
                 )
+                .with_for_update()
+            )
+            if current is not None:
+                current.status = "FAILED"
+        return True
+    except NotificationDeliveryError as error:
+        with transaction(session):
+            current = session.scalar(
+                select(OutboxEvent)
+                .where(
+                    OutboxEvent.event_id == event_id,
+                    OutboxEvent.status == "PROCESSING",
+                    OutboxEvent.attempts == generation,
+                )
+                .with_for_update()
+            )
+            if current is not None:
+                if error.retry_after_seconds is not None:
+                    delay = min(error.retry_after_seconds, 300)
+                else:
+                    exponent = min(max(current.attempts - 1, 0), 9)
+                    delay = min(2**exponent, 300)
+                current.status = "PENDING"
+                current.next_action_at = now + timedelta(seconds=delay)
         return True
     with transaction(session):
         current = session.scalar(
-            select(OutboxEvent).where(OutboxEvent.event_id == event_id).with_for_update()
+            select(OutboxEvent)
+            .where(
+                OutboxEvent.event_id == event_id,
+                OutboxEvent.status == "PROCESSING",
+                OutboxEvent.attempts == generation,
+            )
+            .with_for_update()
         )
-        if current and current.status == "PROCESSING":
+        if current is not None and current.status == "PROCESSING":
             current.status = "DELIVERED"
     return True
 
@@ -169,20 +216,6 @@ def recover_expired_leases(session: Session, *, now=None) -> int:
             job.lease_token = None
             job.lease_until = None
             job.next_action_at = now
-    return len(rows)
-
-
-def recover_outbox_leases(session: Session, *, now=None) -> int:
-    now = now or datetime.now(UTC)
-    with transaction(session):
-        rows = session.scalars(
-            select(OutboxEvent)
-            .where(OutboxEvent.status == "PROCESSING", OutboxEvent.next_action_at <= now)
-            .with_for_update(skip_locked=True)
-        ).all()
-        for event in rows:
-            event.status = "PENDING"
-            event.next_action_at = now
     return len(rows)
 
 
