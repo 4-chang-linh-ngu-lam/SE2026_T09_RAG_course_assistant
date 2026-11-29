@@ -1,16 +1,16 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Lumi Document planned API contract",
+    "title": "Lumi Document API contract",
     "version": "0.1.0",
-    "description": "Contract-only artifact. It describes accepted/planned operations and does not represent routes implemented or exposed by the runtime service."
+    "description": "Per-operation runtime status distinguishes implemented handlers, security-gated uploads, limited soft deletion, and AI integrations pending compatibility confirmation."
   },
   "paths": {
     "/api/v1/documents": {
       "post": {
         "operationId": "createDocument",
         "summary": "Tải tài liệu đầu tiên",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -39,7 +39,7 @@
         ],
         "responses": {
           "201": {
-            "description": "201 only after the file and initial version/job are durable; planned, not implemented.",
+            "description": "201 after file, version and ingestion job are durable; uploads are gated until a malware scanner is configured.",
             "content": {
               "application/json": {
                 "schema": {
@@ -86,6 +86,8 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented-gated",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": [],
         "requestBody": {
@@ -131,15 +133,15 @@
             ".md",
             ".markdown"
           ],
-          "x-content-signature-validation": "required before persistence; not implemented by DOC-04",
-          "x-ooxml-archive-and-quarantine-gate": "DOC-05",
-          "x-malware-scan-and-quarantine": "pending-DOC-05-security-gate"
+          "x-content-signature-validation": "implemented: PDF signature/EOF, UTF-8 text, OOXML manifest and package bounds",
+          "x-ooxml-archive-and-quarantine-gate": "metadata bounds implemented; no extraction; malware quarantine remains external",
+          "x-malware-scan-and-quarantine": "mandatory scanner adapter; no scanner is configured, so uploads return 503"
         }
       },
       "get": {
         "operationId": "listDocuments",
         "summary": "Danh sách thư viện tài liệu",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -171,7 +173,8 @@
             "required": false,
             "description": "Opaque continuation cursor.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 512
             }
           },
           {
@@ -189,7 +192,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Planned success status 200.",
+            "description": "Runtime state 200; see x-runtime-status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -236,6 +239,8 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": []
       }
@@ -244,7 +249,7 @@
       "get": {
         "operationId": "getDocument",
         "summary": "Chi tiết tài liệu",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -282,7 +287,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Planned success status 200.",
+            "description": "Runtime state 200; see x-runtime-status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -329,13 +334,15 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": []
       },
       "patch": {
         "operationId": "updateDocument",
         "summary": "Cập nhật thông tin tài liệu",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: proposed.",
+        "description": "Contract state: proposed.",
         "security": [
           {
             "UserJWT": []
@@ -373,7 +380,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Planned success status 200.",
+            "description": "Runtime state 200; see x-runtime-status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -420,6 +427,8 @@
           }
         },
         "x-contract-status": "proposed",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": [],
         "requestBody": {
@@ -437,7 +446,7 @@
       "delete": {
         "operationId": "requestDocumentDeletion",
         "summary": "Yêu cầu xóa tài liệu",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -475,7 +484,7 @@
         ],
         "responses": {
           "202": {
-            "description": "202 acknowledges a request; it does not mean physical deletion or retention cleanup is complete."
+            "description": "202 records DELETING and revokes grants; it does not mean physical deletion or retention cleanup is complete."
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -515,6 +524,8 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented-limited",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": [
           "deletion-job response"
@@ -525,7 +536,7 @@
       "post": {
         "operationId": "uploadDocumentVersion",
         "summary": "Tải phiên bản tài liệu",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -563,7 +574,7 @@
         ],
         "responses": {
           "201": {
-            "description": "201 only after the file and version are durable; planned, not implemented.",
+            "description": "201 after file and version are durable; uploads are gated until a malware scanner is configured.",
             "content": {
               "application/json": {
                 "schema": {
@@ -610,6 +621,8 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented-gated",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": [
           "content signature validation, OOXML archive checks and quarantine policy"
@@ -653,15 +666,15 @@
             ".md",
             ".markdown"
           ],
-          "x-content-signature-validation": "required before persistence; not implemented by DOC-04",
-          "x-ooxml-archive-and-quarantine-gate": "DOC-05",
-          "x-malware-scan-and-quarantine": "pending-DOC-05-security-gate"
+          "x-content-signature-validation": "implemented: PDF signature/EOF, UTF-8 text, OOXML manifest and package bounds",
+          "x-ooxml-archive-and-quarantine-gate": "metadata bounds implemented; no extraction; malware quarantine remains external",
+          "x-malware-scan-and-quarantine": "mandatory scanner adapter; no scanner is configured, so uploads return 503"
         }
       },
       "get": {
         "operationId": "listDocumentVersions",
         "summary": "Lịch sử phiên bản",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -702,7 +715,8 @@
             "required": false,
             "description": "Opaque continuation cursor.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 512
             }
           },
           {
@@ -720,7 +734,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Planned success status 200.",
+            "description": "Runtime state 200; see x-runtime-status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -767,6 +781,8 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": []
       }
@@ -775,7 +791,7 @@
       "get": {
         "operationId": "getDocumentVersion",
         "summary": "Chi tiết phiên bản",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -822,7 +838,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Planned success status 200.",
+            "description": "Runtime state 200; see x-runtime-status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -869,6 +885,8 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": []
       }
@@ -877,7 +895,7 @@
       "get": {
         "operationId": "downloadDocumentVersion",
         "summary": "Tải tệp nguồn",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -924,7 +942,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Planned success status 200.",
+            "description": "Runtime state 200; see x-runtime-status.",
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -972,6 +990,8 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": []
       }
@@ -980,7 +1000,7 @@
       "post": {
         "operationId": "createDocumentGrant",
         "summary": "Chia sẻ tài liệu vào lớp",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted-body-proposed-status.",
+        "description": "Contract state: accepted-body-proposed-status.",
         "security": [
           {
             "UserJWT": []
@@ -1018,7 +1038,7 @@
         ],
         "responses": {
           "201": {
-            "description": "Planned success status 201.",
+            "description": "Runtime state 201; see x-runtime-status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1062,9 +1082,21 @@
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "200": {
+            "description": "The active grant already exists for this document and classroom.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantRead"
+                }
+              }
+            }
           }
         },
         "x-contract-status": "accepted-body-proposed-status",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": [
           "grant creation success status"
@@ -1084,7 +1116,7 @@
       "get": {
         "operationId": "listDocumentGrants",
         "summary": "Danh sách quyền chia sẻ",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -1125,7 +1157,8 @@
             "required": false,
             "description": "Opaque continuation cursor.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 512
             }
           },
           {
@@ -1143,7 +1176,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Planned success status 200.",
+            "description": "Runtime state 200; see x-runtime-status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1190,6 +1223,8 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": []
       }
@@ -1198,7 +1233,7 @@
       "delete": {
         "operationId": "revokeDocumentGrant",
         "summary": "Thu hồi quyền chia sẻ",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -1285,6 +1320,8 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": []
       }
@@ -1293,7 +1330,7 @@
       "get": {
         "operationId": "listClassroomDocuments",
         "summary": "Tài liệu trong lớp",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -1334,7 +1371,8 @@
             "required": false,
             "description": "Opaque continuation cursor.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 512
             }
           },
           {
@@ -1352,7 +1390,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Planned success status 200.",
+            "description": "Runtime state 200; see x-runtime-status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1399,6 +1437,8 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": []
       }
@@ -1407,7 +1447,7 @@
       "get": {
         "operationId": "listVersionJobs",
         "summary": "Danh sách lượt xử lý",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -1457,7 +1497,8 @@
             "required": false,
             "description": "Opaque continuation cursor.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 512
             }
           },
           {
@@ -1475,7 +1516,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Planned success status 200.",
+            "description": "Runtime state 200; see x-runtime-status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1522,13 +1563,15 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": []
       },
       "post": {
         "operationId": "retryVersionIngestion",
         "summary": "Yêu cầu thử xử lý lại",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -1570,6 +1613,16 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
             }
           }
         ],
@@ -1622,6 +1675,8 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": [
           "retry request/idempotency payload"
@@ -1632,7 +1687,7 @@
       "get": {
         "operationId": "getIngestionJob",
         "summary": "Trạng thái lượt xử lý",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "UserJWT": []
@@ -1688,7 +1743,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Planned success status 200.",
+            "description": "Runtime state 200; see x-runtime-status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1735,6 +1790,8 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": []
       }
@@ -1743,7 +1800,7 @@
       "get": {
         "operationId": "streamIngestionFile",
         "summary": "Tệp phiên bản theo job",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted.",
+        "description": "Contract state: accepted.",
         "security": [
           {
             "ServiceJWT": []
@@ -1790,7 +1847,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Planned success status 200.",
+            "description": "Runtime state 200; see x-runtime-status.",
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -1857,46 +1914,68 @@
           }
         },
         "x-contract-status": "accepted",
+        "x-runtime-status": "implemented-pending-integration",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": [
           "A",
           "I",
           " ",
-          "j",
-          "o",
-          "b",
+          "H",
+          "T",
+          "T",
+          "P",
           " ",
           "c",
-          "l",
           "a",
-          "i",
-          "m",
-          " ",
-          "d",
+          "l",
+          "l",
           "e",
-          "t",
+          "r",
+          " ",
+          "c",
+          "o",
+          "m",
+          "p",
           "a",
+          "t",
+          "i",
+          "b",
           "i",
           "l",
-          "s",
-          ",",
-          " ",
-          "s",
+          "i",
           "t",
+          "y",
+          " ",
+          "a",
+          "n",
+          "d",
+          " ",
+          "e",
+          "n",
+          "d",
+          "-",
+          "t",
+          "o",
+          "-",
+          "e",
+          "n",
+          "d",
+          " ",
+          "f",
+          "i",
+          "l",
+          "e",
+          " ",
           "r",
           "e",
-          "a",
-          "m",
-          "i",
-          "n",
-          "g",
-          " ",
-          "l",
-          "i",
-          "m",
-          "i",
           "t",
-          "s"
+          "r",
+          "i",
+          "e",
+          "v",
+          "a",
+          "l"
         ],
         "x-approved-caller": "ai",
         "x-required-service-audience": "document",
@@ -1907,7 +1986,7 @@
       "get": {
         "operationId": "getClassroomRagScope",
         "summary": "Phạm vi RAG hiện hành của lớp",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted-path-proposed-dto.",
+        "description": "Contract state: accepted-path-proposed-dto.",
         "security": [
           {
             "ServiceJWT": []
@@ -1945,7 +2024,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Planned success status 200.",
+            "description": "Runtime state 200; see x-runtime-status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1992,6 +2071,8 @@
           }
         },
         "x-contract-status": "accepted-path-proposed-dto",
+        "x-runtime-status": "implemented-pending-integration",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": [
           "AI-facing DTO"
@@ -2005,7 +2086,7 @@
       "post": {
         "operationId": "validateRagScope",
         "summary": "Kiểm tra phạm vi tài liệu đã dùng",
-        "description": "Planned API contract only. No runtime business route is registered. Contract state: accepted-path-proposed-dto.",
+        "description": "Contract state: accepted-path-proposed-dto.",
         "security": [
           {
             "ServiceJWT": []
@@ -2034,7 +2115,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Planned success status 200.",
+            "description": "Runtime state 200; see x-runtime-status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2081,6 +2162,8 @@
           }
         },
         "x-contract-status": "accepted-path-proposed-dto",
+        "x-runtime-status": "implemented-pending-integration",
+        "x-runtime-implemented": true,
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": [
           "AI-facing DTO"
@@ -2475,7 +2558,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "Planned public user authentication; live session validation is unresolved."
+        "description": "User access tokens are validated live by Core Identity introspection."
       },
       "ServiceJWT": {
         "type": "http",
@@ -3266,8 +3349,8 @@
       }
     }
   },
-  "x-runtime-implemented": false,
-  "x-contract-status": "planned; unresolved fields are identified per operation",
+  "x-runtime-status": "partial",
+  "x-contract-status": "mixed implementation states; unresolved fields are identified per operation",
   "x-error-correlation-decision": "DOC04-D01-B-ACCEPTED",
   "x-inbound-document-audience": "document",
   "x-inbound-document-scopes": {

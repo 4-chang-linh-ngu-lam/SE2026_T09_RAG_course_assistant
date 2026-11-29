@@ -1,12 +1,19 @@
 import math
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
-from document_service.upload_policy import DEFAULT_UPLOAD_MAX_SIZE_BYTES
+from document_service.upload_policy import (
+    DEFAULT_OOXML_MAX_COMPRESSION_RATIO,
+    DEFAULT_OOXML_MAX_ENTRIES,
+    DEFAULT_OOXML_MAX_ENTRY_BYTES,
+    DEFAULT_OOXML_MAX_UNCOMPRESSED_BYTES,
+    DEFAULT_UPLOAD_MAX_SIZE_BYTES,
+)
 
 
 class Settings(BaseSettings):
@@ -28,13 +35,47 @@ class Settings(BaseSettings):
     service_jwt_private_key_file: Path | None = None
     service_jwt_trusted_keys_json: str | None = None
     service_jwt_expected_audience: str | None = "document"
-    service_jwt_issued_audiences: list[str] = Field(default_factory=lambda: ["core"])
-    service_jwt_issued_scopes: list[str] = Field(default_factory=lambda: ["core:check_access"])
+    service_jwt_issued_audiences: list[str] = Field(default_factory=lambda: ["core", "ai"])
+    service_jwt_issued_scopes: list[str] = Field(
+        default_factory=lambda: [
+            "core:check_access",
+            "core:auth:introspect",
+            "ai:ingestion:submit",
+            "ai:ingestion:status",
+        ]
+    )
     service_jwt_ttl_seconds: int = Field(default=300, gt=0, le=300)
     service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
     core_api_url: str | None = None
     core_authorization_timeout_seconds: float | None = Field(default=None, gt=0)
     max_upload_size_bytes: int = Field(default=DEFAULT_UPLOAD_MAX_SIZE_BYTES, gt=0)
+    max_upload_request_overhead_bytes: int = Field(default=1_048_576, gt=0)
+    max_ooxml_entries: int = Field(default=DEFAULT_OOXML_MAX_ENTRIES, gt=0)
+    max_ooxml_uncompressed_bytes: int = Field(default=DEFAULT_OOXML_MAX_UNCOMPRESSED_BYTES, gt=0)
+    max_ooxml_entry_bytes: int = Field(default=DEFAULT_OOXML_MAX_ENTRY_BYTES, gt=0)
+    max_ooxml_compression_ratio: int = Field(default=DEFAULT_OOXML_MAX_COMPRESSION_RATIO, gt=0)
+    environment: Literal["development", "testing", "production"] = "production"
+    ai_mode: Literal["disabled", "http", "mock"] = "disabled"
+    ai_api_url: str | None = None
+    document_internal_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "DOCUMENT_INTERNAL_URL",
+            "DOCUMENT_DOCUMENT_INTERNAL_URL",
+        ),
+    )
+    ai_timeout_seconds: float = Field(default=10, gt=0)
+    worker_lease_seconds: int = Field(default=180, gt=0)
+    worker_max_concurrency: int = Field(default=1, ge=1, le=8)
+    worker_poll_min_seconds: int = Field(default=3, gt=0)
+    worker_poll_max_seconds: int = Field(default=30, gt=0)
+    worker_backoff_min_seconds: int = Field(default=5, gt=0)
+    worker_backoff_max_seconds: int = Field(default=300, gt=0)
+    worker_circuit_failure_threshold: int = Field(default=5, gt=0)
+    worker_circuit_window_seconds: int = Field(default=30, gt=0)
+    worker_circuit_cooldown_seconds: int = Field(default=30, gt=0)
+    worker_upload_recovery_interval_seconds: int = Field(default=30, gt=0)
+    worker_upload_recovery_grace_seconds: int = Field(default=300, gt=0)
 
     model_config = SettingsConfigDict(
         env_prefix="DOCUMENT_",
@@ -75,6 +116,29 @@ class Settings(BaseSettings):
             raise ValueError("DOCUMENT_CORE_API_URL must be an HTTP origin")
         return f"{parsed.scheme}://{parsed.netloc}"
 
+    @field_validator("ai_api_url", "document_internal_url")
+    @classmethod
+    def require_ai_origins(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        parsed = urlsplit(value.strip())
+        try:
+            port = parsed.port
+        except ValueError as error:
+            raise ValueError("AI service URLs must be HTTP origins") from error
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or (port is not None and not 1 <= port <= 65535)
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("AI service URLs must be HTTP origins")
+        return f"{parsed.scheme}://{parsed.netloc}"
+
     @field_validator(
         "service_jwt_issuer",
         "service_jwt_key_id",
@@ -82,6 +146,7 @@ class Settings(BaseSettings):
         "service_jwt_trusted_keys_json",
         "service_jwt_expected_audience",
         "core_authorization_timeout_seconds",
+        "ai_timeout_seconds",
         mode="before",
     )
     @classmethod
@@ -94,6 +159,24 @@ class Settings(BaseSettings):
         if value is not None and (not math.isfinite(value) or value <= 0):
             raise ValueError("Core authorization timeout must be a finite positive number")
         return value
+
+    @model_validator(mode="after")
+    def validate_runtime_mode(self):
+        if not math.isfinite(self.ai_timeout_seconds) or self.ai_timeout_seconds <= 0:
+            raise ValueError("AI timeout must be a finite positive number")
+        if self.ai_mode == "mock" and self.environment == "production":
+            raise ValueError("Mock AI is not allowed in Production")
+        if self.ai_mode == "http" and (
+            self.ai_api_url is None or self.document_internal_url is None
+        ):
+            raise ValueError("HTTP AI mode requires both AI and Document internal service URLs")
+        if self.worker_poll_min_seconds > self.worker_poll_max_seconds:
+            raise ValueError("Worker polling minimum must not exceed its maximum")
+        if self.worker_backoff_min_seconds > self.worker_backoff_max_seconds:
+            raise ValueError("Worker backoff minimum must not exceed its maximum")
+        if self.worker_lease_seconds <= self.ai_timeout_seconds:
+            raise ValueError("Worker lease must exceed the AI request timeout")
+        return self
 
 
 settings = Settings()

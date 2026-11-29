@@ -1,0 +1,49 @@
+from typing import Annotated
+
+import httpx
+from fastapi import Depends, HTTPException, Request
+
+from document_service.config import settings
+from document_service.core_authorization import CoreAuthorizationClient
+from document_service.core_identity import CoreIdentityClient
+from document_service.storage.interface import StorageBackend, StorageError
+from document_service.storage.local import LocalFileStorage
+from document_service.upload_security import MalwareScanner
+
+
+def get_core_http_client(request: Request) -> httpx.AsyncClient:
+    client = getattr(request.app.state, "core_http_client", None)
+    if not isinstance(client, httpx.AsyncClient):
+        raise HTTPException(status_code=503, detail="IDENTITY_UNAVAILABLE")
+    return client
+
+
+def get_core_authorization_client(
+    client: Annotated[httpx.AsyncClient, Depends(get_core_http_client)],
+) -> CoreAuthorizationClient:
+    return CoreAuthorizationClient(settings, client=client)
+
+
+def get_core_identity_client(
+    client: Annotated[httpx.AsyncClient, Depends(get_core_http_client)],
+) -> CoreIdentityClient:
+    return CoreIdentityClient(settings, client=client)
+
+
+def get_storage_backend(request: Request) -> StorageBackend:
+    backend = getattr(request.app.state, "storage_backend", None)
+    if backend is not None:
+        return backend
+    try:
+        backend = LocalFileStorage(settings.storage_root)
+    except StorageError:
+        raise HTTPException(status_code=503, detail="STORAGE_UNAVAILABLE") from None
+    request.app.state.storage_backend = backend
+    return backend
+
+
+def get_upload_scanner(request: Request) -> MalwareScanner:
+    scanner = getattr(request.app.state, "upload_scanner", None)
+    if scanner is None:
+        raise HTTPException(status_code=503, detail="UPLOAD_SECURITY_UNAVAILABLE")
+    return scanner

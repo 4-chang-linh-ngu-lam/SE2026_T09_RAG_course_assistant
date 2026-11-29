@@ -230,7 +230,7 @@ INTERNAL_OPERATIONS = (
         200,
         "accepted",
         binary_response=True,
-        pending_fields=("AI job claim details, streaming limits"),
+        pending_fields=("AI HTTP caller compatibility and end-to-end file retrieval"),
         service_scope="document:file:read",
     ),
     Operation(
@@ -259,6 +259,14 @@ INTERNAL_OPERATIONS = (
         service_scope="document:rag_scope:validate",
     ),
 )
+
+_IMPLEMENTED_GATED_OPERATIONS = {"createDocument", "uploadDocumentVersion"}
+_IMPLEMENTED_LIMITED_OPERATIONS = {"requestDocumentDeletion"}
+_IMPLEMENTED_PENDING_INTEGRATION_OPERATIONS = {
+    "streamIngestionFile",
+    "getClassroomRagScope",
+    "validateRagScope",
+}
 
 _ERROR_RESPONSE_COMPONENTS = {
     "400": "BadRequest",
@@ -417,9 +425,9 @@ def _request_body(operation: Operation) -> dict[str, Any] | None:
             "x-size-limit-source": "actual streamed bytes; do not trust Content-Length",
             "x-accepted-upload-formats": accepted_formats,
             "x-accepted-upload-extensions": list(UPLOAD_EXTENSION_FORMAT),
-            "x-content-signature-validation": "required before persistence; not implemented by DOC-04",
-            "x-ooxml-archive-and-quarantine-gate": "DOC-05",
-            "x-malware-scan-and-quarantine": "pending-DOC-05-security-gate",
+            "x-content-signature-validation": "implemented: PDF signature/EOF, UTF-8 text, OOXML manifest and package bounds",
+            "x-ooxml-archive-and-quarantine-gate": "metadata bounds implemented; no extraction; malware quarantine remains external",
+            "x-malware-scan-and-quarantine": "mandatory scanner adapter; no scanner is configured, so uploads return 503",
         }
     if operation.request_model is not None:
         return {
@@ -432,16 +440,16 @@ def _request_body(operation: Operation) -> dict[str, Any] | None:
 
 def _operation(operation: Operation) -> dict[str, Any]:
     success_descriptions = {
-        "createDocument": "201 only after the file and initial version/job are durable; planned, not implemented.",
-        "uploadDocumentVersion": "201 only after the file and version are durable; planned, not implemented.",
-        "requestDocumentDeletion": "202 acknowledges a request; it does not mean physical deletion or retention cleanup is complete.",
+        "createDocument": "201 after file, version and ingestion job are durable; uploads are gated until a malware scanner is configured.",
+        "uploadDocumentVersion": "201 after file and version are durable; uploads are gated until a malware scanner is configured.",
+        "requestDocumentDeletion": "202 records DELETING and revokes grants; it does not mean physical deletion or retention cleanup is complete.",
         "retryVersionIngestion": "202 acknowledges a retry request; it does not mean ingestion succeeded.",
         "revokeDocumentGrant": "204 acknowledges grant revocation; it does not mean derived index cleanup is complete.",
     }
     response: dict[str, Any] = {
         "description": success_descriptions.get(
             operation.operation_id,
-            f"Planned success status {operation.success_status}.",
+            f"Runtime state {operation.success_status}; see x-runtime-status.",
         )
     }
     if operation.binary_response:
@@ -460,10 +468,7 @@ def _operation(operation: Operation) -> dict[str, Any]:
     result: dict[str, Any] = {
         "operationId": operation.operation_id,
         "summary": operation.summary,
-        "description": (
-            "Planned API contract only. No runtime business route is registered. "
-            f"Contract state: {operation.status_state}."
-        ),
+        "description": f"Contract state: {operation.status_state}.",
         "security": [{operation.authentication: []}],
         "parameters": _path_parameters(operation.path)
         + [
@@ -489,6 +494,8 @@ def _operation(operation: Operation) -> dict[str, Any]:
             },
         },
         "x-contract-status": operation.status_state,
+        "x-runtime-status": _runtime_status(operation.operation_id),
+        "x-runtime-implemented": _runtime_status(operation.operation_id) != "planned",
         "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
         "x-pending-contract-fields": list(operation.pending_fields),
     }
@@ -499,6 +506,15 @@ def _operation(operation: Operation) -> dict[str, Any]:
                 "in": "header",
                 "required": True,
                 "schema": {"type": "string", "format": "uuid"},
+            }
+        )
+    if operation.operation_id == "retryVersionIngestion":
+        result["parameters"].append(
+            {
+                "name": "Idempotency-Key",
+                "in": "header",
+                "required": False,
+                "schema": {"type": "string", "minLength": 1, "maxLength": 128},
             }
         )
     if operation.method == "get" and operation.response_model in {
@@ -514,7 +530,7 @@ def _operation(operation: Operation) -> dict[str, Any]:
                     "in": "query",
                     "required": False,
                     "description": "Opaque continuation cursor.",
-                    "schema": {"type": "string"},
+                    "schema": {"type": "string", "maxLength": 512},
                 },
                 {
                     "name": "limit",
@@ -531,7 +547,22 @@ def _operation(operation: Operation) -> dict[str, Any]:
         result["x-approved-caller"] = "ai"
         result["x-required-service-audience"] = "document"
         result["x-required-service-scope"] = operation.service_scope
+    if operation.operation_id == "createDocumentGrant":
+        result["responses"]["200"] = {
+            "description": "The active grant already exists for this document and classroom.",
+            "content": {"application/json": {"schema": _reference(GrantRead)}},
+        }
     return result
+
+
+def _runtime_status(operation_id: str) -> str:
+    if operation_id in _IMPLEMENTED_GATED_OPERATIONS:
+        return "implemented-gated"
+    if operation_id in _IMPLEMENTED_LIMITED_OPERATIONS:
+        return "implemented-limited"
+    if operation_id in _IMPLEMENTED_PENDING_INTEGRATION_OPERATIONS:
+        return "implemented-pending-integration"
+    return "implemented"
 
 
 def build_openapi_document_contract() -> dict[str, Any]:
@@ -541,11 +572,11 @@ def build_openapi_document_contract() -> dict[str, Any]:
     return {
         "openapi": "3.1.0",
         "info": {
-            "title": "Lumi Document planned API contract",
+            "title": "Lumi Document API contract",
             "version": "0.1.0",
             "description": (
-                "Contract-only artifact. It describes accepted/planned operations and "
-                "does not represent routes implemented or exposed by the runtime service."
+                "Per-operation runtime status distinguishes implemented handlers, security-gated uploads, "
+                "limited soft deletion, and AI integrations pending compatibility confirmation."
             ),
         },
         "paths": paths,
@@ -556,7 +587,7 @@ def build_openapi_document_contract() -> dict[str, Any]:
                     "type": "http",
                     "scheme": "bearer",
                     "bearerFormat": "JWT",
-                    "description": "Planned public user authentication; live session validation is unresolved.",
+                    "description": "User access tokens are validated live by Core Identity introspection.",
                 },
                 "ServiceJWT": {
                     "type": "http",
@@ -567,8 +598,8 @@ def build_openapi_document_contract() -> dict[str, Any]:
             },
             "schemas": _component_schemas(),
         },
-        "x-runtime-implemented": False,
-        "x-contract-status": "planned; unresolved fields are identified per operation",
+        "x-runtime-status": "partial",
+        "x-contract-status": "mixed implementation states; unresolved fields are identified per operation",
         "x-error-correlation-decision": "DOC04-D01-B-ACCEPTED",
         "x-inbound-document-audience": "document",
         "x-inbound-document-scopes": {

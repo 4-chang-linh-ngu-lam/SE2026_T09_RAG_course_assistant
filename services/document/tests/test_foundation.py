@@ -677,7 +677,7 @@ def test_bootstrap_plan_is_idempotent_for_existing_valid_resources():
     )
 
 
-def test_health_only_app_reports_liveness_and_fails_readiness_without_database():
+def test_app_routes_are_protected_and_readiness_fails_without_database():
     app = create_app(Database(Settings(_env_file=None)))
 
     with TestClient(app) as client:
@@ -687,7 +687,7 @@ def test_health_only_app_reports_liveness_and_fails_readiness_without_database()
         assert ready.status_code == 503
         assert ready.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
         assert ready.headers["X-Correlation-ID"] == ready.json()["error"]["correlation_id"]
-        assert client.get("/api/v1/documents").status_code == 404
+        assert client.get("/api/v1/documents").status_code == 401
         assert client.get("/docs").status_code == 404
 
 

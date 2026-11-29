@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from enum import StrEnum
 from typing import Annotated
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from lumi_service_auth import (
     InsufficientServiceScope,
@@ -15,6 +15,7 @@ from lumi_service_auth import (
 )
 
 from document_service.config import Settings, settings
+from document_service.core_identity import CoreIdentityClient, CoreIdentityError
 from document_service.service_auth import service_auth_config
 
 service_bearer = HTTPBearer(auto_error=False, scheme_name="ServiceJWT")
@@ -101,3 +102,40 @@ def require_document_ai_scope(scope: DocumentAiScope, *, configuration: Settings
         allowed_callers={DOCUMENT_AI_CALLER},
         configuration=configuration,
     )
+
+
+user_bearer = HTTPBearer(auto_error=False, scheme_name="UserJWT")
+
+
+async def require_document_user(
+    request: Request,
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None,
+        Depends(user_bearer),
+    ],
+):
+    if credentials is None:
+        raise HTTPException(
+            status_code=401,
+            detail="UNAUTHENTICATED",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    correlation_id = getattr(request.state, "correlation_id", None)
+    try:
+        http_client = getattr(request.app.state, "core_http_client", None)
+        if http_client is None:
+            raise CoreIdentityError("Core identity client is unavailable")
+        identity_client = CoreIdentityClient(client=http_client)
+        principal = await identity_client.introspect(
+            credentials.credentials,
+            correlation_id=correlation_id,
+        )
+    except CoreIdentityError:
+        raise HTTPException(status_code=503, detail="IDENTITY_UNAVAILABLE") from None
+    if principal is None:
+        raise HTTPException(
+            status_code=401,
+            detail="UNAUTHENTICATED",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return principal

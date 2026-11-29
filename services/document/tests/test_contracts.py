@@ -31,13 +31,13 @@ from document_service.main import create_app
 from document_service.upload_policy import DEFAULT_UPLOAD_MAX_SIZE_BYTES, UPLOAD_EXTENSION_FORMAT
 
 
-def test_openapi_snapshot_matches_contract_builder_and_is_planned_only():
+def test_openapi_snapshot_matches_builder_and_marks_runtime_state_per_operation():
     snapshot_path = Path(__file__).parents[1] / "contracts" / "openapi.json"
     snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
 
     assert snapshot == build_openapi_document_contract()
-    assert snapshot["x-runtime-implemented"] is False
-    assert snapshot["x-contract-status"].startswith("planned")
+    assert snapshot["x-runtime-status"] == "partial"
+    assert snapshot["x-contract-status"].startswith("mixed")
     assert len(PUBLIC_OPERATIONS) == 16
     assert len(INTERNAL_OPERATIONS) == 3
     assert (
@@ -48,6 +48,14 @@ def test_openapi_snapshot_matches_contract_builder_and_is_planned_only():
             }
         )
         == 19
+    )
+    operations = {
+        item["operationId"]: item for path in snapshot["paths"].values() for item in path.values()
+    }
+    assert operations["createDocument"]["x-runtime-status"] == "implemented-gated"
+    assert operations["requestDocumentDeletion"]["x-runtime-status"] == "implemented-limited"
+    assert (
+        operations["getClassroomRagScope"]["x-runtime-status"] == "implemented-pending-integration"
     )
 
 
@@ -179,16 +187,20 @@ def test_upload_contract_uses_shared_byte_default_and_exact_accepted_formats():
     assert version_upload["requestBody"]["x-max-file-size-bytes"] == 50_000_000
 
 
-def test_runtime_application_does_not_mount_planned_business_routes():
+def test_runtime_routes_are_registered_and_require_their_authentication_scheme():
     app = create_app(Database(Settings(_env_file=None)))
-    runtime_paths = {route.path for route in app.routes if hasattr(route, "path")}
+    from document_service.internal_api import router as internal_router
+    from document_service.public_api import router as public_router
 
-    assert runtime_paths == {"/health/live", "/health/ready"}
+    public_paths = {route.path for route in public_router.routes}
+    internal_paths = {route.path for route in internal_router.routes}
+    assert public_paths == {operation.path for operation in PUBLIC_OPERATIONS}
+    assert internal_paths == {operation.path for operation in INTERNAL_OPERATIONS}
     assert app.openapi_url is None
-    assert all(
-        operation.path not in runtime_paths
-        for operation in (*PUBLIC_OPERATIONS, *INTERNAL_OPERATIONS)
-    )
+    assert app.openapi() is not None
+    with TestClient(app) as client:
+        assert client.get("/api/v1/documents").status_code == 401
+        assert client.get(f"/internal/v1/classrooms/{uuid4()}/rag-scope").status_code == 401
 
 
 def test_public_dtos_reject_extra_fields_and_naive_timestamps():

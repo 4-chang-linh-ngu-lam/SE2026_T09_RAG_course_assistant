@@ -1,4 +1,5 @@
 from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
@@ -6,11 +7,13 @@ from document_service.config import Settings
 from document_service.upload_policy import (
     DEFAULT_UPLOAD_MAX_SIZE_BYTES,
     DocumentUploadFormat,
+    InvalidUploadContent,
     InvalidUploadFilename,
     UnsupportedUploadFormat,
     UploadStreamNotRewindable,
     UploadTooLarge,
     format_for_original_filename,
+    inspect_upload_content,
     validate_actual_upload_size,
 )
 
@@ -86,3 +89,50 @@ def test_upload_size_preflight_fails_closed_for_nonrewindable_streams():
 
     with pytest.raises(UploadStreamNotRewindable):
         validate_actual_upload_size(NonRewindable(), maximum_size_bytes=50)
+
+
+def test_content_inspection_checks_pdf_signature_and_uses_canonical_mime():
+    source = BytesIO(b"%PDF-1.7\nexample\n%%EOF")
+    inspected = inspect_upload_content("lesson.pdf", source, maximum_size_bytes=64)
+    assert inspected.mime_type == "application/pdf"
+    assert inspected.size_bytes == len(source.getvalue())
+    with pytest.raises(InvalidUploadContent):
+        inspect_upload_content("lesson.pdf", BytesIO(b"not a pdf"), maximum_size_bytes=64)
+
+
+def test_content_inspection_accepts_utf8_markdown_and_rejects_binary_text():
+    inspected = inspect_upload_content(
+        "bài học.md", BytesIO("Tiêu đề\n".encode()), maximum_size_bytes=128
+    )
+    assert inspected.mime_type == "text/markdown"
+    assert inspected.format.value == "Markdown"
+    with pytest.raises(InvalidUploadContent):
+        inspect_upload_content("notes.txt", BytesIO(b"text\x00binary"), maximum_size_bytes=128)
+    with pytest.raises(InvalidUploadContent):
+        inspect_upload_content("notes.txt", BytesIO(b"\xff"), maximum_size_bytes=128)
+
+
+def test_ooxml_content_inspection_requires_expected_main_part_and_safe_entries():
+    good = BytesIO()
+    with ZipFile(good, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>',
+        )
+        archive.writestr("word/document.xml", "<document />")
+    inspected = inspect_upload_content("lesson.docx", good, maximum_size_bytes=4096)
+    assert inspected.mime_type.endswith("wordprocessingml.document")
+
+    traversal = BytesIO()
+    with ZipFile(traversal, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types />")
+        archive.writestr("../word/document.xml", "<document />")
+    with pytest.raises(InvalidUploadContent):
+        inspect_upload_content("lesson.docx", traversal, maximum_size_bytes=4096)
+
+
+def test_ooxml_content_inspection_rejects_non_archive_content():
+    with pytest.raises(InvalidUploadContent):
+        inspect_upload_content(
+            "lesson.pptx", BytesIO(b"not an OOXML archive"), maximum_size_bytes=4096
+        )

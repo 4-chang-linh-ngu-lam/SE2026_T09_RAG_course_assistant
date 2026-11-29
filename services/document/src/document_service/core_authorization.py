@@ -62,9 +62,13 @@ class CoreAuthorizationClient:
         self,
         configuration: Settings = settings,
         *,
+        client: httpx.AsyncClient | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
+        if client is not None and transport is not None:
+            raise ValueError("Provide an HTTP client or a test transport, not both")
         self._configuration = configuration
+        self._client = client
         self._transport = transport
 
     async def check_class_action(
@@ -119,18 +123,26 @@ class CoreAuthorizationClient:
             "X-Request-ID": str(correlation_id),
         }
         try:
-            async with httpx.AsyncClient(
-                base_url=origin,
-                timeout=httpx.Timeout(timeout_seconds),
-                transport=self._transport,
-                follow_redirects=False,
-                trust_env=False,
-            ) as client:
-                response = await client.post(
-                    "/internal/v1/authorization/check",
+            if self._client is not None:
+                response = await self._client.post(
+                    f"{origin}/internal/v1/authorization/check",
                     json=body,
                     headers=headers,
+                    timeout=httpx.Timeout(timeout_seconds),
+                    follow_redirects=False,
                 )
+            else:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(timeout_seconds),
+                    transport=self._transport,
+                    follow_redirects=False,
+                    trust_env=False,
+                ) as client:
+                    response = await client.post(
+                        f"{origin}/internal/v1/authorization/check",
+                        json=body,
+                        headers=headers,
+                    )
         except httpx.RequestError:
             raise CoreAuthorizationUnavailable("Core authorization could not be verified") from None
 

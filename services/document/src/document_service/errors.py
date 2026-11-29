@@ -6,9 +6,11 @@ from uuid import UUID, uuid4
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 
 from document_service.contracts.dto import DocumentErrorDetail, DocumentErrorEnvelope
+from document_service.db import DatabaseConfigurationError
 
 _ERROR_CODES = {
     400: "BAD_REQUEST",
@@ -142,6 +144,14 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, _exc: RequestValidationError):
         return _error_response(request, 422)
+
+    @app.exception_handler(SQLAlchemyError)
+    async def database_error(request: Request, _exc: SQLAlchemyError):
+        return _error_response(request, 503)
+
+    @app.exception_handler(DatabaseConfigurationError)
+    async def database_configuration_error(request: Request, _exc: DatabaseConfigurationError):
+        return _error_response(request, 503)
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, _exc: Exception):
