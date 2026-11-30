@@ -1,3 +1,5 @@
+import { findServiceRoute } from './service-routes';
+
 // This allowlist contains only Core operations documented in the current API contract.
 export const operations = {
   login: ['POST', '/auth/login'], refresh: ['POST', '/auth/refresh'], logout: ['POST', '/auth/logout'], logoutAll: ['POST', '/auth/logout-all'],
@@ -87,7 +89,7 @@ function matchTemplate(template: string, path: string): boolean {
 }
 
 export function isImplementedOperation(method: string, path: string) {
-  return findOperation(method, path) !== undefined;
+  return findOperation(method, path) !== undefined || findServiceRoute(method, path) !== undefined;
 }
 
 export function findOperation(method: string, path: string): OperationId | undefined {
@@ -96,3 +98,4 @@ export function findOperation(method: string, path: string): OperationId | undef
     return method === verb && matchTemplate(template, path);
   });
 }
+

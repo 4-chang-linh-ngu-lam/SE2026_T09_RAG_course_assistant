@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertDataSource, resolveDataMode } from '../config/data-mode.mjs';
@@ -12,6 +12,7 @@ import { createCoreProxy } from '../src/lib/api/proxy';
 import { ApiError } from '../src/lib/api/errors';
 import { decodeMutation, decodeUser } from '../src/lib/api/decoders';
 import { isImplementedOperation } from '../src/lib/api/operations';
+import { findServiceRoute } from '../src/lib/api/service-routes';
 import { safeReturnTo } from '../src/lib/navigation';
 
 test('production rejects mock, including actual Next config', () => {
@@ -107,6 +108,52 @@ test('missing configuration, cross-origin mutation and uncontracted paths are cl
   assert.equal((await createCoreProxy(() => undefined, fetcher)(new Request('http://local/api/v1/users/me'), ['users','me'])).status, 503);
   assert.equal((await createCoreProxy(() => 'http://core', fetcher)(new Request('http://local/api/v1/auth/login', { method: 'POST', headers: { Origin: 'http://evil' } }), ['auth','login'])).status, 403);
   assert.equal((await createCoreProxy(() => 'http://core', fetcher)(new Request('http://local/api/v1/internal/v1/classes/x/access'), ['internal','v1','classes','x','access'])).status, 404); assert.equal(calls, 0);
+});
+
+test('service routing keeps classroom ownership explicit and rejects internal or unknown endpoints', () => {
+  const id = '00000000-0000-4000-8000-000000000101';
+  assert.equal(findServiceRoute('GET', `/classrooms/${id}/documents`)?.service, 'document');
+  assert.equal(findServiceRoute('GET', `/classrooms/${id}/assignments`)?.service, 'learning');
+  assert.equal(findServiceRoute('GET', '/notifications')?.service, 'notification');
+  assert.equal(findServiceRoute('GET', `/classrooms/${id}/posts`), undefined);
+  assert.equal(findServiceRoute('GET', '/internal/v1/versions/not-a-uuid/file'), undefined);
+  assert.equal(findServiceRoute('POST', `/documents/${id}/versions/${id}/jobs` )?.service, 'document');
+});
+
+test('Nginx Gateway forwards only to the BFF and rejects internal and encoded path separators', async () => {
+  const config = await readFile(join(process.cwd(), '../../gateway/nginx.conf'), 'utf8');
+  assert.ok(config.includes('location ~* ^/(internal|_internal)(/|$)'));
+  assert.ok(config.includes('request_uri ~* "%(2f|5c|2e)"'));
+  assert.match(config, /proxy_pass\s+http:\/\/web:3000/);
+  assert.doesNotMatch(config, /proxy_pass\s+http:\/\/(core|document|learning|notification):/);
+  assert.match(config, /client_max_body_size\s+52m/);
+});
+
+test('BFF routes Document multipart bytes without text conversion and preserves safe download headers', async () => {
+  const id = '00000000-0000-4000-8000-000000000101';
+  const bytes = new Uint8Array([0, 255, 12, 128]);
+  let requestBody: ArrayBuffer | null = null;
+  let destination = '';
+  const proxy = createCoreProxy(() => 'http://core:8000', (async (url, init) => {
+    destination = String(url);
+    requestBody = init?.body as ArrayBuffer;
+    return new Response(bytes, { status: 200, headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="lesson.pdf"' } });
+  }) as typeof fetch, () => 'https://school.example', service => service === 'document' ? 'http://document:8100' : undefined);
+  const response = await proxy(new Request('https://school.example/api/v1/documents', {
+    method: 'POST', headers: { Origin: 'https://school.example', 'Content-Type': 'multipart/form-data; boundary=unit' }, body: bytes,
+  }), ['documents']);
+  assert.equal(destination, 'http://document:8100/api/v1/documents');
+  assert.deepEqual([...new Uint8Array(requestBody!)], [...bytes]);
+  assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="lesson.pdf"');
+});
+
+test('Notification public endpoints no longer fall through the legacy Core operation map', async () => {
+  let target = '';
+  const proxy = createCoreProxy(() => 'http://core:8000', (async url => { target = String(url); return Response.json({ items: [] }); }) as typeof fetch,
+    () => 'https://school.example', service => service === 'notification' ? 'http://notification:8300' : undefined);
+  const response = await proxy(new Request('https://school.example/api/v1/notifications'), ['notifications']);
+  assert.equal(response.status, 200);
+  assert.equal(target, 'http://notification:8300/api/v1/notifications');
 });
 
 test('proxy forwards only documented query parameters and Admin mutation headers', async () => {

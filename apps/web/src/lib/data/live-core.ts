@@ -139,10 +139,18 @@ const notificationCopy: Record<string, { title: string; content: string; categor
 };
 
 function decodeNotification(value: unknown, actor: User, classNames: Map<string, string>): NotificationItem {
-  const source = record(value), type = string(source.type), payload = record(source.payload_json);
-  if (typeof source.read !== 'boolean') return invalid();
+  const source = record(value);
+  const type = optionalString(source.event_type) ?? string(source.type);
+  const payload = source.payload_json == null ? {} : record(source.payload_json);
+  const isRead = typeof source.read === 'boolean'
+    ? source.read
+    : source.read_at === null ? false
+      : source.read_at === undefined ? invalid()
+        : (validDate(source.read_at), true);
   const spec = notificationCopy[type] ?? { title: 'Thông báo mới', content: 'Bạn có một thông báo mới.', category: 'SYSTEM' as const, target: null };
-  const classId = uuidOrUndefined(payload.class_id);
+  const resourceType = optionalString(source.resource_type);
+  const resourceId = uuidOrUndefined(source.resource_id);
+  const classId = uuidOrUndefined(payload.class_id) ?? (resourceType === 'CLASSROOM' || resourceType === 'CLASS' ? resourceId : undefined);
   const className = classId ? classNames.get(classId) : undefined;
   const rolePrefix = actor.roles.includes('LECTURER') ? '/teacher' : actor.roles.includes('STUDENT') ? '/student' : null;
   let targetHref: string | undefined;
@@ -152,11 +160,11 @@ function decodeNotification(value: unknown, actor: User, classNames: Map<string,
   return {
     id: string(source.id),
     userId: actor.id,
-    title: spec.title,
-    content: className ? `${spec.content} (${className})` : spec.content,
+    title: optionalString(source.title) ?? spec.title,
+    content: optionalString(source.body) ?? (className ? `${spec.content} (${className})` : spec.content),
     category: spec.category,
     createdAt: string(source.created_at),
-    isRead: source.read,
+    isRead,
     ...(classId ? { classId } : {}),
     ...(className ? { className } : {}),
     ...(targetHref ? { targetHref, targetLabel: spec.target === 'feed' ? 'Mở bảng tin' : spec.target === 'calendar' ? 'Mở lịch' : 'Mở danh sách lớp' } : {}),

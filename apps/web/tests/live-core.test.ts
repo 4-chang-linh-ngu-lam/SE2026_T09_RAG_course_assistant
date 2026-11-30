@@ -113,7 +113,7 @@ test('live notification workspace preserves Core unread count and read-all uses 
   assert.ok(calls.some(call => call.path.startsWith('/api/v1/notifications/read-all') && call.method === 'POST'));
 });
 
-test('live notification workspace consumes all Core pages and retains the total unread count', async () => {
+test('live notification workspace consumes Notification DTO pages and preserves privacy-safe content/read state', async () => {
   const pages: string[] = [];
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'https://web.example');
@@ -125,7 +125,7 @@ test('live notification workspace consumes all Core pages and retains the total 
     if (url.pathname === '/api/v1/notifications') {
       const cursor = url.searchParams.get('cursor') ?? '';
       pages.push(cursor);
-      const item = (id: string) => ({ id, type: 'UNKNOWN_EVENT', payload_json: {}, read: false, created_at: '2026-10-29T10:00:00Z' });
+      const item = (id: string) => ({ id, event_type: 'UNKNOWN_EVENT', title: 'Thông báo kiểm thử', body: 'Nội dung ngắn đã biên tập.', resource_type: 'CLASSROOM', resource_id: actorId, read_at: null, created_at: '2026-10-29T10:00:00Z' });
       return cursor
         ? Response.json({ items: [item('00000000-0000-4000-8000-000000000013')], unread_count: 3, next_cursor: null })
         : Response.json({ items: [item('00000000-0000-4000-8000-000000000014')], unread_count: 3, next_cursor: 'cursor-2' });
@@ -140,6 +140,10 @@ test('live notification workspace consumes all Core pages and retains the total 
   assert.equal(result.kind, 'ready');
   if (result.kind !== 'ready') return;
   assert.equal(result.notifications?.length, 2);
+  assert.equal(result.notifications?.[0].title, 'Thông báo kiểm thử');
+  assert.equal(result.notifications?.[0].content, 'Nội dung ngắn đã biên tập.');
+  assert.equal(result.notifications?.[0].isRead, false);
+  assert.equal(result.notifications?.[0].classId, actorId);
   assert.equal(result.notificationUnreadCount, 3);
   assert.deepEqual(pages, ['', 'cursor-2']);
 });
