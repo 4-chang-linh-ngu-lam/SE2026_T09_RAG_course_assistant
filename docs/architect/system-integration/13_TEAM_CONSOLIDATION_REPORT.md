@@ -84,4 +84,4 @@ Phase 5 hiện chỉ là chuẩn bị runtime acceptance cho tới khi Phase 4 e
 
 ## Git checkpoint
 
-Merge checkpoint là `66188b4340384d5fc57fade8e79e9f9a8e58090c`; implementation/report candidate được checkpoint bằng một commit local sau kiểm tra. Remote `codex/rag-technical-discovery` vẫn tại baseline lịch sử và không có `integration/team-consolidation` remote branch. Không có push, PR, merge vào main hoặc deploy.
+Merge checkpoint là `66188b4340384d5fc57fade8e79e9f9a8e58090c`; implementation/report candidate được checkpoint local tại `cd8b9c58a95075cd5f87a24e8a7533c2e5a52a2f`. Remote `codex/rag-technical-discovery` vẫn tại baseline lịch sử và không có `integration/team-consolidation` remote branch. Không có push, PR, merge vào main hoặc deploy.
