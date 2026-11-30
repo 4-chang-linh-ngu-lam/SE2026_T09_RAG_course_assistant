@@ -1,99 +1,85 @@
-# RAG subsystem
+# Local text RAG & Adaptive Hybrid IDP
 
-## Verify the current RAG branch
+`build_corpus` creates a versioned bundle of source text, validated chunks and embeddings. `load_retriever` loads that bundle. `TextRetriever.retrieve` builds its candidate set from a required callback supplying current authorized child IDs, checks the set again before returning and packs source-bound context under a token budget. The caller owns permission checks for the actor and documents.
 
-From the repository root, install the lightweight test dependencies and run the
-offline regression suite:
+Run the test suite from `services/rag` on Windows:
 
-```sh
-python -m pip install -r services/rag/requirements-test.txt
-python -m pytest services/rag/tests -q -p no:cacheprovider
+```powershell
+.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
 ```
 
-The suite covers multi-hop orchestration, the offline generation tasks imported
-from PR #46, and `retrieval.text_pipeline.TextRagPipeline`, which connects PR #47
-retrieval to that generation engine with source quotes and current-access checks.
-One integration test builds an index from two sample documents, loads the real
-retriever, and checks that the new generation bridge cites only an authorized
-source. Encoder and generator are deterministic fixtures. The suite does not
-yet exercise PDF ingestion, real model artifacts, or an AI Service endpoint;
-those need separate integration and quality gates.
+Use `rag.*` imports for the text RAG library with `services` on `PYTHONPATH`. Existing IDP scripts and downstream services use Canonical v1 (`idp-canonical-1`) via `idp.ingest.ingest_file` and `retrieval.canonical_harness` from `services/rag`.
 
-`services/rag/` is the bounded RAG codebase. The packages below it are stages of
-one pipeline; they are not separate microservices.
+## Unified Adaptive Hybrid IDP
 
-```text
-idp -> chunking -> embedding/indexing -> search -> retrieval/fusion
-    -> rerank -> packing -> generation -> citations
+`idp` runs a single unified **Native-first, CPU-first, GPU-on-demand** parsing pipeline coordinated by `AdaptiveHybridOrchestrator` behind the public entry point `idp.ingest.ingest_file()`:
+
+| Level | Stage | Technology | Device |
+|---|---|---|---|
+| L0 | Profiling & Native Parsing | PyMuPDF (`PDF`), Pandoc (`DOCX`/OMML), Python/openpyxl/python-pptx (`Office`/`TXT`) | CPU |
+| L1 | Fast Text OCR | Tesseract + OpenCV preprocessing (`deskew`/`CLAHE`) | CPU |
+| L2 | Layout & Grid Structure | `PP-DocLayoutV3` (`paddleocr.LayoutDetection`), OpenCV ruled-table/panel detection | CPU/GPU |
+| L3 | Selective VLM Recognition | `PaddleOCR-VL 1.6 GGUF` via loopback `llama.cpp` server | GPU (on-demand) |
+| L4 | Verification & Publish Gate | Cross-read agreement (`cross_read.py`), Canonical v1 builder, fail-closed `audit_canonical` | CPU |
+
+### Routing & Optimization
+
+- **Page-level router (`idp/pipeline/page_router.py`)**: Profiles PDF pages before rendering (`idp/input/profiler.py`) into `SKIP_BLANK`, `NATIVE_PURE`, `NATIVE_ADAPTIVE`, `SCAN_FAST_OCR`, or `SCAN_LAYOUT_HYBRID`.
+- **Region-level router (`idp/pipeline/region_router.py`)**: Exits early on CPU for clean native/high-confidence blocks (`>= 0.85`), tries OpenCV+Tesseract (`GridTableReader`) on ruled tables first, and escalates only formulas, irregular tables, garbled spans, and low-confidence text regions to the bounded GPU queue (`idp/pipeline/scheduler.py`).
+- **Render-once & streaming**: `PageRenderCache` renders PDF pages lazily on demand, shares crops across steps, and evicts per-batch PIL images between streaming batches. Warm models (`ModelPool`) and SQLite fingerprint caching (`DocumentRegistry`) avoid repeated loads.
+
+### Directory Layout
+
+```
+idp/
+├── ingest.py              # Single public entry point (ingest_file & CLI)
+├── config.py              # PIPELINE_VERSION, profiles (general/math_vi/auto), budgets
+├── input/                 # validation.py, profiler.py, filetypes.py (shim)
+├── pipeline/              # orchestrator.py, page_router.py, region_router.py, scheduler.py, cache.py
+├── backends/              # native/{pdf,docx,office}.py, text_ocr.py, layout.py, vision_ocr.py
+├── processing/            # render.py, preprocess.py, reading_order.py, formula.py, table.py, figure.py
+├── evidence/              # cross_read.py, recovery.py, fusion.py
+├── canonical/             # schema.py, builder.py, questions.py
+└── validation/            # quality_gate.py, review.py
 ```
 
-`idp/` owns only file ingestion, OCR, layout/structure extraction, normalization,
-quality checks and canonical source export. It must not import or own embedding,
-BM25, vector search, reranking, context packing or generation.
+### CLI & Benchmark
 
-All RAG phase packages now exist under this root. They are extracted from the
-prototype without algorithm changes, and each phase has an explicit ownership
-boundary. The current prototype in `tools/idp` is a reference/evaluation
-implementation; it is not a runtime dependency. Parity tests remain in place
-until each extracted phase is reviewed and promoted.
+Ingest a document:
 
-The top-level `pipeline.py` is an orchestration composition only. It does not
-turn the phases into separate microservices or introduce a new endpoint.
+```powershell
+.venv\Scripts\python.exe -m idp.ingest source.pdf -o out_dir --profile auto --vlm-mode selective
+```
 
-The runtime boundaries are explicit:
+With local or SSH-tunneled `PP-DocLayoutV3` (`127.0.0.1:8112`) and loopback `llama-server` (`paddleocr-vl-1.6` on `127.0.0.1:8111`):
 
-- `indexing.load_index_bundle()` validates and returns immutable corpus artifacts.
-- `retrieval.corpus.load_retriever()` composes those artifacts into query serving.
-- `packing.fit_evidence()` owns final whole-record prompt-budget fitting through
-  callbacks; it does not import generation schemas.
-- `generation` validates model output, while `citations` owns source quote/span
-  mapping and review.
+```powershell
+.venv\Scripts\python.exe -m idp.ingest source.pdf -o out_dir --layout-url http://127.0.0.1:8112 --layout-revision pp-doclayoutv3-1 --vl-ocr-url http://127.0.0.1:8111 --vl-ocr-revision r1
+```
 
-## Optional Vietnamese MRC reader
+Verify remote GPU tunnel health, token `logprobs`, layout boxes, and `paddleocr_vl_gguf` Canonical output:
 
-The default answer policies remain local-generator based.  A non-commercial,
-opt-in `answer_policy="vi_mrc"` is available through
-`services.rag.generation.vi_mrc_reader.ViMrcReader`.  It loads a caller-provided
-local `nguyenvulebinh/vi-mrc-large` checkpoint and optional adapted QA head,
-using the pinned reader settings `top_passages=3`, `max_length=384`,
-`stride=128`, `max_answer_tokens=64` and null-margin threshold `-2`.
-Use `vi_mrc_config()` from `services.rag.pipeline` for the matching Vietnamese
-retrieval profile.
+```powershell
+.venv\Scripts\python.exe -m idp.verify_remote
+```
 
-The model directory and QA-head file are external artifacts: they are not
-downloaded or committed here.  Callers must provide artifact provenance and
-should provide a per-file SHA-256 manifest.  The reader returns exact evidence
-offsets and the pipeline maps them into the normal citation contract.  When
-enabled, an abstention may run bounded lexical/date recovery over still-
-authorized source texts and re-read at most three recovered passages; a
-recovered answer is accepted only with a positive reader margin or the checked
-relative-year rule.  This is an experimental non-commercial path; it is not
-the default policy or a production quality claim.
+Run the local benchmark across `tests/fixtures/generated/`:
 
-## Optional bounded multi-hop planner
+```powershell
+.venv\Scripts\python.exe -m tools.benchmark_idp
+```
 
-`RagPipeline` accepts an opt-in `multihop_planner`. The planner may return a
-validated `MultiHopDecision` in `services.rag.retrieval.multihop`: `direct`
-keeps the raw request, `rewrite` replaces it with one standalone query, and
-`decompose` keeps the raw request plus at most two bounded subqueries. Each
-retrieval still runs through the caller's fresh authorization callback; only
-authorized evidence is merged before normal packing and generation. The
-planner never supplies evidence or answer text. `GeneratorMultiHopPlanner`
-uses the injected generator and is gated by follow-up/composite/context cues;
-callers needing deterministic routing can use `CallableMultiHopPlanner`.
+## Retrieval, Orthography, Quotes & Performance
 
-The default remains planner-off for backward-compatible latency and budget
-behavior. Evaluation harnesses enable it explicitly with `--multi-hop`, and
-record the planner identity and decision under `trace.multi_hop`.
-
-The older `indexing.load_corpus()` entry point remains a compatibility wrapper
-for prototype callers. New pipeline composition uses the retrieval boundary.
-
-The AI Service described by TASK-018 owns the deployable conversation/Tutor
-boundary and consumes this subsystem. Core and Document remain the authorities
-for class access and active source grants; retrieval must fail closed when either
-dependency cannot verify access.
-
-See [the proposed pipeline and ownership](../../docs/architect/ai/RAG_PIPELINE_PROPOSAL.md)
-for offline indexing, online query flow, contracts, stage metrics and migration
-order.
+- `LocalRagIndex.index(canonical, trusted_parsers=NATIVE_TRUSTED_PARSERS)` indexes approved non-held Canonical v1 blocks while preserving source provenance and access checks (`retrieve(..., actor=..., access_check=...)`).
+- Publish decisions are stamped into `canonical.json` (`publish_decision`, per-block `held` and `hold_reasons`) so retrieval holds unverified regions while preserving them for human review in `review_queue.jsonl`.
+- **Vietnamese orthography & lexical search**:
+  - `FieldedBM25` (`search/retrieval_lexical.py`) indexes body bigrams alongside title/path fields and applies collision-free **Layer A** normalization (`normalize_vi_orthography`: NFD syllable tone canonicalization + `_IY_MAP`, `@lru_cache(8192)`) to lexical and section terms without altering `retrieval_plan.terms()` or `accent_fold()`.
+  - **Layer B** (`RetrievalConfig(lexical_folded_boost=...)`) is opt-in and defaults to `0.0` (validated in `[0, 1]`). `RetrievalConfig(accent_fallback=True)` continues to support accent-folded queries while preserving accented quotes and offsets.
+  - A dotted label such as `1.2.` starts a unit in a recognized practice section; reranker `max_tokens` scales up to `8192`.
+- **Chunking (`idp-text-chunking-10`)**: keeps display formulas and code inside their logical parent (one atom per formula), makes `Định nghĩa`/`Định lý`/`Chú ý`/`Bảng N.`… units (numbered ones are query anchors), isolates unclosed formulas and unclosed code fences, avoids tiny paragraph-snap fragmentation, and packs oversized formulas/tables beside their seed (`context_eligible`). Older corpora must be rebuilt; see [chunking](chunking/README.md).
+- **Quote extraction & generation**:
+  - `citations/source_quotes.py` preserves semicolons inside parentheses (`skip_paren_semicolon=True`) so math coordinates such as `(x; y)` are not split mid-sentence, validates record spans once per item (`_validate_record_spans`), and resolves snippet spans in O(1) via `_span_covers_range`.
+  - `generation/openai_compatible.py` provides `OpenAICompatibleGenerator` with persistent `httpx.Client` keep-alive connection pooling (`follow_redirects=False`, `close()`) and safe multiline quote snapping (`len(q_norm) >= 16` with `>= 75%` snippet coverage).
+  - `TextRagPipeline(retriever, GroundedTaskPipeline(generator))` composes retrieval, prompt budgeting, source quote validation, and provenance.
+- **Performance & Update Comparison**: `TextRetriever` caches per-child `_search_text_tokens` at load time so `packing/neighbor_context.py` uses exact-safe additive token bounds for `local_huggingface_tokenizer`, eliminating redundant 2048-token BPE passes without changing `items` or `budget_count`. See [docs/deepdoc/rag-update-comparison.md](../../docs/deepdoc/rag-update-comparison.md) for measured before/after benchmarks.
