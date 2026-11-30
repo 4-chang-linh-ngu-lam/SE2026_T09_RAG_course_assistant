@@ -35,12 +35,19 @@ export const operations = {
   learningPracticeQuestions: ['GET', '/classrooms/:classId/practice-questions'], learningPracticeHistory: ['GET', '/classrooms/:classId/practice-sessions/history'], learningPracticeStart: ['POST', '/classrooms/:classId/practice-sessions'], learningAttemptRead: ['GET', '/attempts/:attemptId'], learningPracticeFeedback: ['GET', '/attempts/:attemptId/practice-feedback'], learningAnswerSave: ['PUT', '/attempts/:attemptId/answers/:itemId'], learningAttemptSubmit: ['POST', '/attempts/:attemptId/submit'],
   learningStudentAnalytics: ['GET', '/classrooms/:classId/analytics/me'],
   learningAssignments: ['GET', '/classrooms/:classId/assignments'], learningAssignmentRead: ['GET', '/assignments/:assignmentId'], learningMineAttempts: ['GET', '/assignments/:assignmentId/attempts/mine'], learningAssessmentList: ['GET', '/classrooms/:classId/assessments'], learningAssessmentRead: ['GET', '/assessments/:assessmentId'], learningAssignmentSubmissions: ['GET', '/assignments/:assignmentId/submissions'], learningAttemptGrading: ['GET', '/attempts/:attemptId/grading'], learningAttemptGradeHistory: ['GET', '/attempts/:attemptId/grade-history'],
+  learningOwnActiveAssessmentAttempts: ['GET', '/classrooms/:classId/active-assessment-attempts/mine'],
   learningQuestionList: ['GET', '/classrooms/:classId/questions'], learningQuestionCreate: ['POST', '/classrooms/:classId/questions'], learningQuestionRead: ['GET', '/questions/:questionId'], learningQuestionVersions: ['GET', '/questions/:questionId/versions'], learningQuestionVersionCreate: ['POST', '/questions/:questionId/versions'],
   learningAssignmentCreate: ['POST', '/classrooms/:classId/assignments'], learningAssignmentPublish: ['POST', '/assignments/:assignmentId/publish'],
   learningAssessmentDraftCreate: ['POST', '/classrooms/:classId/assessments/drafts'], learningAssessmentDraftSave: ['PUT', '/assessments/:assessmentId/draft'], learningAssessmentQuestionReview: ['POST', '/assessments/:assessmentId/questions/:questionId/review'], learningAssessmentSubmitReview: ['POST', '/assessments/:assessmentId/submit-for-approval'], learningAssessmentReview: ['POST', '/assessments/:assessmentId/review'], learningAssessmentNewVersion: ['POST', '/assessments/:assessmentId/versions'],
   learningAttemptGrade: ['POST', '/attempts/:attemptId/grade'], learningResultPublish: ['POST', '/attempts/:attemptId/publish-result'], learningAttemptResult: ['GET', '/attempts/:attemptId/result'], learningGradeAmend: ['PATCH', '/grades/:gradeId'],
   learningOfficialAttemptStart: ['POST', '/assignments/:assignmentId/attempts'],
   learningAssignmentPublishCreate: ['POST', '/classrooms/:classId/assignments/publish'],
+  aiTutorConversationList: ['GET', '/classes/:classId/tutor/conversations'],
+  aiTutorConversationCreate: ['POST', '/classes/:classId/tutor/conversations'],
+  aiTutorMessages: ['GET', '/tutor/conversations/:conversationId/messages'],
+  aiTutorMessageStream: ['POST', '/tutor/conversations/:conversationId/messages'],
+  aiTutorStop: ['POST', '/tutor/conversations/:conversationId/messages/:messageId/stop'],
+  aiTutorConfigRead: ['GET', '/classes/:classId/tutor/config'],
 } as const;
 
 export type OperationId = keyof typeof operations;
@@ -68,11 +75,14 @@ export const successStatus: Record<OperationId, number> = {
   learningPracticeQuestions: 200, learningPracticeHistory: 200, learningPracticeStart: 201, learningAttemptRead: 200, learningPracticeFeedback: 200, learningAnswerSave: 200, learningAttemptSubmit: 200,
   learningStudentAnalytics: 200,
   learningAssignments: 200, learningAssignmentRead: 200, learningMineAttempts: 200, learningAssessmentList: 200, learningAssessmentRead: 200, learningAssignmentSubmissions: 200, learningAttemptGrading: 200, learningAttemptGradeHistory: 200,
+  learningOwnActiveAssessmentAttempts: 200,
   learningQuestionList: 200, learningQuestionCreate: 201, learningQuestionRead: 200, learningQuestionVersions: 200, learningQuestionVersionCreate: 201, learningAssignmentCreate: 201, learningAssignmentPublish: 200,
   learningAssessmentDraftCreate: 201, learningAssessmentDraftSave: 200, learningAssessmentQuestionReview: 200, learningAssessmentSubmitReview: 200, learningAssessmentReview: 200, learningAssessmentNewVersion: 200,
   learningAttemptGrade: 200, learningResultPublish: 200, learningAttemptResult: 200, learningGradeAmend: 200,
   learningOfficialAttemptStart: 201,
   learningAssignmentPublishCreate: 201,
+  aiTutorConversationList: 200, aiTutorConversationCreate: 201, aiTutorMessages: 200,
+  aiTutorMessageStream: 200, aiTutorStop: 200, aiTutorConfigRead: 200,
 };
 
 export const additionalSuccessStatuses: Partial<Record<OperationId, readonly number[]>> = {
@@ -87,6 +97,7 @@ export const operationQueryParameters: Partial<Record<OperationId, readonly stri
   adminDataRequests: ['cursor', 'limit'], adminUsers: ['cursor', 'limit', 'user_id', 'account_type', 'role', 'status', 'search', 'username_missing'],
   documentList: ['cursor', 'limit'], documentVersions: ['cursor', 'limit'], documentGrants: ['cursor', 'limit'], classroomDocuments: ['cursor', 'limit'], documentJobs: ['cursor', 'limit'],
   learningStudentAnalytics: ['from_at', 'as_of'],
+  aiTutorConversationList: ['limit'], aiTutorMessages: ['limit'],
 };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

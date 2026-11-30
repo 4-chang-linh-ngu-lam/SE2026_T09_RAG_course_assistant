@@ -343,7 +343,45 @@
 .note-card-footer{display:flex;align-items:center;justify-content:space-between;padding-top:12px;border-top:1px solid var(--border)}
 .note-actions{display:flex;gap:8px}
 
-/* Student Tutor Workspace styles live in src/features/tutor/tutor.css. */
+/* Student Tutor Workspace */
+.tutor-workspace-root{display:flex;flex-direction:column;height:calc(100dvh - 120px);min-height:560px}
+.tutor-mobile-controls{display:none}
+.tutor-workspace-grid{display:grid;grid-template-columns:260px 1fr 300px;gap:16px;flex:1;min-height:0}
+.tutor-history-col,.tutor-citations-col{display:flex;flex-direction:column;padding:16px;overflow-y:auto}
+.history-col-header,.citations-section-header{display:flex;align-items:center;justify-content:space-between;padding-bottom:12px;border-bottom:1px solid var(--border);margin-bottom:12px}
+.history-col-header h3,.citations-section-header h3{margin:0;font-size:14px;font-weight:700}
+.history-conv-list{display:flex;flex-direction:column;gap:6px}
+.history-conv-item{padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:white;text-align:left;cursor:pointer;transition:border-color .15s,background .15s}
+.history-conv-item:hover{background:#f8fafc}
+.history-conv-item.active{border-color:var(--primary);background:#eff6ff}
+.conv-item-top{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:2px}
+.conv-title{font-size:13px}
+.tutor-chat-col{display:flex;flex-direction:column;padding:20px;min-height:0;overflow:hidden}
+.tutor-lock-banner{background:#fffbeb;border:1px solid #fde68a;color:#92400e}
+.lock-banner-header{display:flex;align-items:center;gap:8px;font-size:14px}
+.tutor-messages-stream{flex:1;overflow-y:auto;padding-right:8px;display:flex;flex-direction:column;gap:18px;margin-bottom:16px}
+.tutor-empty-splash{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;text-align:center;padding:32px 16px}
+.tutor-sparkle-icon{font-size:40px;margin-bottom:12px}
+.tutor-msg-wrapper{display:flex;flex-direction:column;max-width:85%}
+.tutor-msg-wrapper.student{align-self:flex-end}
+.tutor-msg-wrapper.student .msg-bubble{background:#eff6ff;color:#1e3a8a;border:1px solid #bfdbfe;border-bottom-right-radius:2px}
+.tutor-msg-wrapper.assistant{align-self:flex-start}
+.tutor-msg-wrapper.assistant .msg-bubble{background:#f8fafc;color:var(--ink);border:1px solid var(--border);border-bottom-left-radius:2px}
+.msg-header{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:4px;font-size:11px}
+.msg-bubble{padding:14px 18px;border-radius:12px;font-size:13px;line-height:1.6}
+.step-badge{display:inline-block;background:#f0fdf4;color:#166534;border:1px solid #bbf7d0;font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;margin-bottom:8px}
+.msg-content-text{white-space:pre-line}
+.pedagogical-hint-box{display:flex;align-items:flex-start;gap:8px;background:#f0fdfa;border:1px solid #99f6e4;color:#115e59;padding:10px 12px;border-radius:8px;margin-top:10px;font-size:12px}
+.citation-pill-link{display:inline-flex;align-items:center;gap:6px;background:white;border:1px solid #cbd5e1;padding:4px 8px;border-radius:6px;font-size:11px;color:var(--primary);margin:2px 4px 2px 0}
+.citation-pill-link:hover{background:#eff6ff;text-decoration:none}
+.tutor-composer-area{border-top:1px solid var(--border);padding-top:12px}
+.composer-mode-bar{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.composer-textarea{resize:none}
+.composer-action-bar{display:flex;justify-content:space-between;align-items:center;margin-top:8px}
+.citation-card{font-size:12px}
+.citation-card-top{display:flex;justify-content:space-between;align-items:center}
+.citation-quote{margin:0;padding-left:8px;border-left:2px solid var(--primary);font-style:italic}
+.quick-note-item{font-size:12px}
 
 /* Teacher Tutor Config (D08) */
 .teacher-tutor-config-container{max-width:800px;margin:0 auto}
@@ -352,6 +390,9 @@
   .reader-columns-container{grid-template-columns:1fr}
   .reader-outline-sidebar,.reader-notes-sidebar{display:none}
   .mobile-only{display:inline-flex}
+  .tutor-workspace-grid{grid-template-columns:1fr}
+  .tutor-history-col,.tutor-citations-col{display:none}
+  .tutor-mobile-controls{display:flex;gap:10px;margin-bottom:12px}
 }
 
 /* Stage 3a Student Practice Attempt Responsive Layout */

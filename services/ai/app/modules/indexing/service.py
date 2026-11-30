@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.common.db import Database
 from app.common.errors import AppError
+from app.modules.indexing.ingestion_models import IngestionJob, IngestionJobStatus
 from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
 from app.runtime.rag_runtime import RagRuntime
 
@@ -77,6 +78,7 @@ def publish_generation(
     expected_generation_id: UUID | None,
     encoder,
     reranker=None,
+    ingestion_fence: tuple[UUID, UUID] | None = None,
 ) -> TextRetriever:
     """Verify the immutable artifacts, then atomically replace the active pointer."""
     path, retriever = validate_and_load_generation(
@@ -124,7 +126,46 @@ def publish_generation(
     published = session.scalar(statement.returning(model.document_version_id))
     if published is None:
         raise AppError(409)
+    if ingestion_fence is not None:
+        job_id, run_id = ingestion_fence
+        job = session.scalar(
+            select(IngestionJob).where(IngestionJob.id == job_id).with_for_update()
+        )
+        if (
+            job is None
+            or job.status != IngestionJobStatus.PROCESSING
+            or job.run_id != run_id
+        ):
+            raise AppError(409)
+        job.status = IngestionJobStatus.SUCCEEDED
+        job.run_id = None
+        job.index_ref = str(generation_id)
+        job.error_code = None
+        job.next_action_at = datetime.now(UTC)
+        job.heartbeat_at = job.next_action_at
     return retriever
+
+
+def complete_existing_ingestion_job(
+    session: Session,
+    *,
+    job_id: UUID,
+    run_id: UUID,
+    index_ref: str,
+) -> None:
+    job = session.scalar(select(IngestionJob).where(IngestionJob.id == job_id).with_for_update())
+    if (
+        job is None
+        or job.status != IngestionJobStatus.PROCESSING
+        or job.run_id != run_id
+    ):
+        raise AppError(409)
+    job.status = IngestionJobStatus.SUCCEEDED
+    job.run_id = None
+    job.index_ref = index_ref
+    job.error_code = None
+    job.next_action_at = datetime.now(UTC)
+    job.heartbeat_at = job.next_action_at
 
 
 REBUILD_NEEDED_ERROR_CODES = ("INDEX_UNCONFIGURED", "INDEX_NEEDS_REBUILD")

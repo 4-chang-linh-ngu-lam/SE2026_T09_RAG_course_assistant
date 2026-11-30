@@ -1,16 +1,11 @@
 import { ApiError } from '../../src/lib/api/errors';
 import type { DataAdapter } from '../../src/lib/data/port';
-import type { PracticeQuestion, QuestionType, TeacherPracticeEditorModel } from '../../src/lib/domain';
-import type { PracticeAiProposal, PracticeAuthoringPort, PracticeAuthoringScope, PracticeEditorSnapshot } from '../../src/lib/practice-authoring';
+import type { PracticeQuestion, TeacherPracticeEditorModel } from '../../src/lib/domain';
+import type { PracticeAuthoringPort, PracticeAuthoringScope, PracticeEditorSnapshot } from '../../src/lib/practice-authoring';
 import type { PreviewContext } from './context';
 import { initialTeacherPracticeEditors } from './fixtures';
 
-type Dependencies = {
-  context: PreviewContext;
-  learning(): DataAdapter['learning'];
-  read(scope: PracticeAuthoringScope): Promise<TeacherPracticeEditorModel>;
-  createNewVersion?(scope: PracticeAuthoringScope): Promise<void>;
-};
+type Dependencies = { context: PreviewContext; learning(): DataAdapter['learning']; read(scope: PracticeAuthoringScope): Promise<TeacherPracticeEditorModel> };
 function revision(editor: TeacherPracticeEditorModel): string {
   // Exact opaque snapshot equality, kept in memory; no hash collisions or wire headers.
   return JSON.stringify([editor.classId, editor.practiceId, editor.currentVersionNumber, editor.isDraft, editor.title, editor.topic, editor.questions]);
@@ -76,36 +71,19 @@ export function createPracticeAuthoringPort(deps: Dependencies): PracticeAuthori
       assertActor(input, actorId, true);
       return { publishedVersionId: result.publishedVersionId };
     },
-    async newVersion(scope) {
-      const actorId = authorize(scope).id;
-      await deps.createNewVersion?.(scope);
-      assertActor(scope, actorId, true);
-      return load(scope);
-    },
     async propose(input) {
-      const [first] = await proposeCandidates({ ...input, count: 1 });
-      return first;
-    },
-    proposeBatch: proposeCandidates,
-  };
-  async function proposeCandidates(input: PracticeAuthoringScope & {
-    expectedRevision: string; sourceId: string; sourceVersion: number; type: QuestionType; count: number;
-  }): Promise<PracticeAiProposal[]> {
-    const actor = authorize(input);
-    await match(input, input.expectedRevision);
-    assertActor(input, actor.id);
-    const source = deps.context.sources(input.classId).find(s => s.id === input.sourceId && s.version === input.sourceVersion && s.isReady);
-    if (!source || !deps.context.sourceAccessible(actor.id, input.classId, source.id, source.version)) throw new ApiError('FORBIDDEN', 'Nguồn tài liệu này chưa sẵn sàng hoặc không còn được chia sẻ.', 403);
-    // Curated preview candidates are held only in this development module.
-    const authored = Object.values(initialTeacherPracticeEditors).filter(e => e.classId === input.classId).flatMap(e => e.questions);
-    const templates = authored.filter(q => q.type === input.type && q.sourceRef?.documentId === source.id && q.sourceRef.versionNumber === source.version);
-    if (!templates.length) throw new ApiError('UNAVAILABLE', 'Chưa có gợi ý phù hợp với nguồn và loại câu hỏi này. Bạn có thể tự soạn câu hỏi.', 503);
-    const count = Math.min(20, Math.max(1, input.count));
-    return Array.from({ length: count }, (_, index) => {
-      const template = templates[index % templates.length];
+      const actor = authorize(input);
+      await match(input, input.expectedRevision);
+      assertActor(input, actor.id);
+      const source = deps.context.sources(input.classId).find(s => s.id === input.sourceId && s.version === input.sourceVersion && s.isReady);
+      if (!source || !deps.context.sourceAccessible(actor.id, input.classId, source.id, source.version)) throw new ApiError('FORBIDDEN', 'Nguồn tài liệu này chưa sẵn sàng hoặc không còn được chia sẻ.', 403);
+      // Curated preview candidates are held only in this development module.
+      const authored = Object.values(initialTeacherPracticeEditors).filter(e => e.classId === input.classId).flatMap(e => e.questions);
+      const template = authored.find(q => q.type === input.type && q.sourceRef?.documentId === source.id && q.sourceRef.versionNumber === source.version);
+      if (!template) throw new ApiError('UNAVAILABLE', 'Chưa có gợi ý phù hợp với nguồn và loại câu hỏi này. Bạn có thể tự soạn câu hỏi.', 503);
       const id = crypto.randomUUID();
       const question = { ...structuredClone(template), id: crypto.randomUUID(), isReviewed: false };
       return { id, question, sourceId: source.id, sourceVersion: source.version };
-    });
-  }
+    },
+  };
 }

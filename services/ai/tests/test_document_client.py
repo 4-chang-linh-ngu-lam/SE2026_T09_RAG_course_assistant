@@ -1,70 +1,67 @@
 import asyncio
+import json
 from uuid import uuid4
 
 import httpx
 import pytest
 
 from app.common.errors import AppError
-from app.config import Settings
-from app.integrations.document_client import ActiveGrant, GrantSnapshot, HttpDocumentClient
+from app.integrations.document_client import (
+    ActiveGrant,
+    GrantSnapshot,
+    HttpDocumentClient,
+)
 
 
-def _settings(**overrides) -> Settings:
-    defaults = {
-        "ai_database_url": None,
-        "document_mode": "http",
-        "document_api_url": "http://document.test",
-        "document_service_key": "doc-secret-key",
-    }
-    defaults.update(overrides)
-    return Settings(**defaults)
+def _jwt_claims(token: str) -> dict:
+    import jwt
+
+    return jwt.decode(token, options={"verify_signature": False}, algorithms=["RS256"])
 
 
-def test_http_document_client_parses_document_active_grants_items():
+def test_document_scope_uses_service_jwt_and_maps_version_index_refs(service_auth):
     class_id, school_id = uuid4(), uuid4()
     doc_id, version_id = uuid4(), uuid4()
     correlation_id = str(uuid4())
-    captured = {}
+    seen = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        captured["path"] = request.url.path
-        captured["params"] = dict(request.url.params)
-        captured["key"] = request.headers.get("x-service-key")
-        captured["correlation"] = request.headers.get("x-correlation-id")
+        seen["path"] = request.url.path
+        seen["method"] = request.method
+        seen["correlation"] = request.headers["X-Correlation-ID"]
+        seen["claims"] = _jwt_claims(request.headers["Authorization"].removeprefix("Bearer "))
         return httpx.Response(
             200,
             json={
-                "class_id": str(class_id),
-                "items": [
+                "classroom_id": str(class_id),
+                "documents": [
                     {
                         "document_id": str(doc_id),
-                        "school_id": str(school_id),
-                        "title": "Bài giảng Hình học",
-                        "format": "PDF",
-                        "serving_version_id": str(version_id),
-                        "serving_version_number": 2,
-                        "canonical_schema_version": "v1",
-                        "canonical_sha256": "abc123",
+                        "version_id": str(version_id),
+                        "index_ref": "index-v7",
                     }
                 ],
             },
         )
 
+    settings = service_auth.settings(
+        document_mode="http",
+        document_api_url="http://document.test",
+    )
+
     async def run():
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(handler), base_url="http://document.test"
-        ) as client:
-            return await HttpDocumentClient(client, _settings()).active_grants(
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await HttpDocumentClient(client, settings).active_grants(
                 class_id, school_id, correlation_id
             )
 
     snapshot = asyncio.run(run())
-    assert captured == {
-        "path": f"/internal/v1/classes/{class_id}/documents/active-grants",
-        "params": {"school_id": str(school_id)},
-        "key": "doc-secret-key",
-        "correlation": correlation_id,
-    }
+    assert seen["path"] == f"/internal/v1/classrooms/{class_id}/rag-scope"
+    assert seen["method"] == "GET"
+    assert seen["correlation"] == correlation_id
+    assert seen["claims"]["aud"] == "document"
+    assert seen["claims"]["sub"] == "ai"
+    assert seen["claims"]["scope"] == ["document:rag_scope:read"]
     assert snapshot == GrantSnapshot(
         class_id=class_id,
         school_id=school_id,
@@ -73,135 +70,161 @@ def test_http_document_client_parses_document_active_grants_items():
                 document_id=doc_id,
                 document_version_id=version_id,
                 source_id=str(version_id),
+                index_ref="index-v7",
             ),
         ),
     )
 
 
-def test_http_document_client_preserves_legacy_grant_snapshot_payload():
+def test_document_scope_rejects_cross_class_or_duplicate_versions(service_auth):
     class_id, school_id = uuid4(), uuid4()
-    doc_id, version_id = uuid4(), uuid4()
+    version_id = uuid4()
 
-    def handler(_: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "class_id": str(class_id),
-                "school_id": str(school_id),
-                "grants": [
-                    {
-                        "document_id": str(doc_id),
-                        "document_version_id": str(version_id),
-                        "source_id": "content-hash-1",
-                    }
-                ],
-            },
-        )
+    payloads = [
+        {"classroom_id": str(uuid4()), "documents": []},
+        {
+            "classroom_id": str(class_id),
+            "documents": [
+                {"document_id": str(uuid4()), "version_id": str(version_id), "index_ref": "i1"},
+                {"document_id": str(uuid4()), "version_id": str(version_id), "index_ref": "i2"},
+            ],
+        },
+        {"classroom_id": str(class_id), "documents": [], "school_id": str(school_id)},
+    ]
+    for payload in payloads:
+        def handler(_request: httpx.Request, response=payload) -> httpx.Response:
+            return httpx.Response(200, json=response)
 
-    async def run():
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(handler), base_url="http://document.test"
-        ) as client:
-            return await HttpDocumentClient(client, _settings()).active_grants(
-                class_id, school_id, str(uuid4())
-            )
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                return await HttpDocumentClient(
+                    client,
+                    service_auth.settings(
+                        document_mode="http", document_api_url="http://document.test"
+                    ),
+                ).active_grants(class_id, school_id, str(uuid4()))
 
-    snapshot = asyncio.run(run())
-    assert snapshot.source_ids == frozenset({"content-hash-1"})
+        with pytest.raises(AppError) as error:
+            asyncio.run(run())
+        assert error.value.status_code == 503
 
 
-@pytest.mark.parametrize("case", ["cross_school", "wrong_class", "duplicate_version", "empty"])
-def test_http_document_client_fails_closed_on_invalid_active_grants(case: str):
-    class_id, school_id = uuid4(), uuid4()
-    doc_id, version_id = uuid4(), uuid4()
-    if case == "cross_school":
-        payload = {
-            "class_id": str(class_id),
-            "items": [
+def test_document_scope_validation_rechecks_exact_reference_before_citation(service_auth):
+    class_id, school_id, doc_id, version_id = (uuid4() for _ in range(4))
+    correlation_id = str(uuid4())
+    grant = ActiveGrant(
+        document_id=doc_id,
+        document_version_id=version_id,
+        source_id=str(version_id),
+        index_ref="index-v9",
+    )
+    snapshot = GrantSnapshot(class_id=class_id, school_id=school_id, grants=(grant,))
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        assert request.url.path == "/internal/v1/rag-scope/validate"
+        assert request.method == "POST"
+        assert _jwt_claims(request.headers["Authorization"].removeprefix("Bearer "))["scope"] == [
+            "document:rag_scope:validate"
+        ]
+        body = json.loads(request.content)
+        assert body == {
+            "classroom_id": str(class_id),
+            "documents": [
                 {
                     "document_id": str(doc_id),
-                    "school_id": str(uuid4()),
-                    "serving_version_id": str(version_id),
+                    "version_id": str(version_id),
+                    "index_ref": "index-v9",
                 }
             ],
         }
-    elif case == "wrong_class":
-        payload = {"class_id": str(uuid4()), "items": []}
-    elif case == "duplicate_version":
-        payload = {
-            "class_id": str(class_id),
-            "items": [
-                {
-                    "document_id": str(doc_id),
-                    "school_id": str(school_id),
-                    "serving_version_id": str(version_id),
-                },
-                {
-                    "document_id": str(uuid4()),
-                    "school_id": str(school_id),
-                    "serving_version_id": str(version_id),
-                },
-            ],
-        }
-    else:
-        payload = {"class_id": str(class_id)}
+        return httpx.Response(200, json={"valid": True, "invalid_documents": []})
 
-    def handler(_: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=payload)
+    settings = service_auth.settings(
+        document_mode="http", document_api_url="http://document.test"
+    )
 
     async def run():
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(handler), base_url="http://document.test"
-        ) as client:
-            await HttpDocumentClient(client, _settings()).active_grants(
-                class_id, school_id, str(uuid4())
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await HttpDocumentClient(client, settings).locate(
+                class_id,
+                school_id,
+                grant,
+                ((10, 20),),
+                correlation_id,
+                verified_snapshot=snapshot,
             )
 
-    with pytest.raises(AppError) as exc:
+    location = asyncio.run(run())
+    assert location.document_name == "Tài liệu lớp học"
+    assert location.page is None
+    assert len(requests) == 1
+
+
+def test_revoked_document_scope_blocks_citation_and_canonical_endpoint_is_not_guessed(service_auth):
+    class_id, school_id, doc_id, version_id = (uuid4() for _ in range(4))
+    grant = ActiveGrant(
+        document_id=doc_id,
+        document_version_id=version_id,
+        source_id=str(version_id),
+        index_ref="index-v1",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "classroom_id": str(class_id),
+                    "documents": [
+                        {
+                            "document_id": str(doc_id),
+                            "version_id": str(version_id),
+                            "index_ref": "index-v1",
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(200, json={"valid": False, "invalid_documents": []})
+
+    settings = service_auth.settings(
+        document_mode="http", document_api_url="http://document.test"
+    )
+
+    async def validate():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            await HttpDocumentClient(client, settings).locate(
+                class_id,
+                school_id,
+                grant,
+                ((0, 10),),
+                str(uuid4()),
+            )
+
+    with pytest.raises(AppError) as denied:
+        asyncio.run(validate())
+    assert denied.value.status_code == 404
+
+    async def canonical():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            await HttpDocumentClient(client, settings).canonical_artifact(grant, str(uuid4()))
+
+    with pytest.raises(AppError) as unavailable:
+        asyncio.run(canonical())
+    assert unavailable.value.status_code == 503
+
+
+def test_private_teacher_library_scope_fails_closed_until_document_contract_exists(service_auth):
+    async def run():
+        async with httpx.AsyncClient() as client:
+            await HttpDocumentClient(
+                client,
+                service_auth.settings(
+                    document_mode="http", document_api_url="http://document.test"
+                ),
+            ).active_grants(uuid4(), uuid4(), str(uuid4()), owner_user_id=uuid4())
+
+    with pytest.raises(AppError) as error:
         asyncio.run(run())
-    assert exc.value.status_code == 503
-
-
-@pytest.mark.parametrize("legacy", [False, True])
-def test_class_only_snapshot_rejects_private_library_grants(legacy):
-    school, klass, doc, version = (uuid4() for _ in range(4))
-    if legacy:
-        payload = {
-            "school_id": str(school),
-            "class_id": str(klass),
-            "grants": [
-                {
-                    "document_id": str(doc),
-                    "document_version_id": str(version),
-                    "source_id": str(version),
-                    "access_scope": "TEACHER_LIBRARY",
-                }
-            ],
-        }
-    else:
-        payload = {
-            "class_id": str(klass),
-            "items": [
-                {
-                    "school_id": str(school),
-                    "document_id": str(doc),
-                    "serving_version_id": str(version),
-                    "access_scope": "TEACHER_LIBRARY",
-                    "title": "Private fixture",
-                }
-            ],
-        }
-
-    async def check():
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
-        ) as http:
-            client = HttpDocumentClient(http, _settings())
-            with pytest.raises(AppError) as invalid:
-                await client.active_grants(klass, school, "class-only")
-            assert invalid.value.status_code == 503
-            assert client.document_name(version) is None
-            owned = await client.active_grants(klass, school, "teacher", owner_user_id=uuid4())
-            assert owned.grants[0].document_version_id == version
-
-    asyncio.run(check())
+    assert error.value.status_code == 503

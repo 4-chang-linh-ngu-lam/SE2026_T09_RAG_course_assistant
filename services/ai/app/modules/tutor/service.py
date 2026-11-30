@@ -123,9 +123,9 @@ async def authorize_new_turn(
     if "STUDENT" not in user.roles or user.school_id is None:
         raise AppError(403)
     access = await core.check_access(class_id, user, ClassAction.USE_AI_TUTOR, correlation_id)
-    if not access.allowed or access.class_status != "ACTIVE":
+    if not access.allowed:
         raise AppError(403)
-    await learning.require_tutor_available(user.id, user.school_id, correlation_id)
+    await learning.require_tutor_available(user.id, class_id, correlation_id)
     return await document.active_grants(class_id, user.school_id, correlation_id)
 
 
@@ -354,14 +354,16 @@ async def update_tutor_config(
     expected_version: int | None,
     correlation_id: str,
 ) -> int:
-    access = await require_active_teacher(core, user, class_id, correlation_id)
+    await require_active_teacher(core, user, class_id, correlation_id)
 
     def persist() -> int:
+        if user.school_id is None:
+            raise AppError(403)
         with database.SessionLocal.begin() as session:
             return store_tutor_config(
                 session,
                 class_id=class_id,
-                school_id=access.school_id,
+                school_id=user.school_id,
                 editor_id=user.id,
                 config=config,
                 expected_version=expected_version,

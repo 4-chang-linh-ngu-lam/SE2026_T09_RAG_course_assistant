@@ -1,20 +1,16 @@
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
-from typing import Annotated
 from uuid import UUID, uuid4
 
 import httpx
-import jwt
 import pytest
 from fastapi import Depends
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.common.auth import get_current_user, verify_internal_service_key
+from app.common.auth import require_service_callers
 from app.common.logging import RedactionFilter
 from app.config import Settings
-from app.integrations.core_client import CoreClient, CurrentUser
 from app.main import create_app
 from app.runtime.rag_runtime import RagRuntime
 
@@ -64,7 +60,10 @@ def test_errors_omit_private_input_and_keep_cors():
     async def unexpected():
         raise RuntimeError("private content")
 
-    @app.get("/internal-key", dependencies=[Depends(verify_internal_service_key)])
+    @app.get(
+        "/internal-key",
+        dependencies=[Depends(require_service_callers("ai:ingestion:submit", {"document"}))],
+    )
     async def internal_key():
         return {"ok": True}
 
@@ -73,7 +72,7 @@ def test_errors_omit_private_input_and_keep_cors():
             ("/validation?id=private%20content", 422, "VALIDATION_ERROR"),
             ("/unexpected", 500, "INTERNAL_ERROR"),
             ("/missing", 404, "NOT_FOUND"),
-            ("/internal-key", 503, "SERVICE_UNAVAILABLE"),
+            ("/internal-key", 401, "UNAUTHENTICATED"),
         ]:
             response = client.get(
                 path,
@@ -106,13 +105,8 @@ def test_log_filter_discards_chat_and_erases_exception_data():
     assert allowed.exc_info is None
 
 
-def test_internal_summary_checks_its_key_and_suppresses_small_topics():
-    app = create_app(
-        Settings(
-            ai_internal_service_secret="index-test-key",
-            ai_analytics_service_secret="analytics-test-key",
-        )
-    )
+def test_internal_summary_checks_service_jwt_and_suppresses_small_topics(service_auth):
+    app = create_app(service_auth.settings())
     school, klass, large, small = (str(uuid4()) for _ in range(4))
     rows = [
         {"class_id": klass, "school_id": school, "student_id": str(uuid4()), "topic_id": topic}
@@ -122,15 +116,9 @@ def test_internal_summary_checks_its_key_and_suppresses_small_topics():
     with TestClient(app) as client:
         body = {"school_id": school, "rows": rows}
         assert client.post(path, json=body).status_code == 401
-        assert (
-            client.post(
-                path,
-                json=body,
-                headers={"X-Service-Key": "index-test-key"},
-            ).status_code
-            == 401
-        )
-        headers = {"X-Service-Key": "analytics-test-key"}
+        headers = {
+            "Authorization": f"Bearer {service_auth.token('learning', {'ai:analytics:export'})}"
+        }
         response = client.post(path, json=body, headers=headers)
         assert response.status_code == 200
         assert response.json() == [{"topic_id": large, "students": 5}]
@@ -144,75 +132,6 @@ def test_internal_summary_checks_its_key_and_suppresses_small_topics():
                 "200"
             ]["content"]
         )
-
-
-def test_jwt_requires_live_core_session_and_uses_current_roles(monkeypatch):
-    secret = "test-secret-value-32-characters-only"
-    settings = Settings(core_jwt_secret=secret, ai_internal_service_secret="internal-test-key")
-    app = create_app(settings)
-    user_id, school_id = uuid4(), uuid4()
-    now = int(datetime.now(UTC).timestamp())
-    token = jwt.encode(
-        {
-            "sub": str(user_id),
-            "roles": ["ADMIN"],
-            "session_version": 1,
-            "iat": now,
-            "exp": now + int(timedelta(minutes=5).total_seconds()),
-        },
-        secret,
-        algorithm="HS256",
-    )
-    core_calls = []
-
-    def core(request):
-        core_calls.append(request)
-        assert request.url.path == "/api/v1/users/me"
-        assert request.headers["Authorization"] == f"Bearer {token}"
-        if len(core_calls) == 1:
-            return httpx.Response(
-                200,
-                json={
-                    "id": str(user_id),
-                    "school_id": str(school_id),
-                    "status": "ACTIVE",
-                    "roles": ["STUDENT"],
-                },
-            )
-        return httpx.Response(401, text="revoked")
-
-    @app.get("/actor")
-    async def actor(user: Annotated[CurrentUser, Depends(get_current_user)]):
-        return user
-
-    @app.get("/internal-key", dependencies=[Depends(verify_internal_service_key)])
-    async def internal_key():
-        return {"ok": True}
-
-    with TestClient(app) as client:
-        upstream = httpx.AsyncClient(transport=httpx.MockTransport(core))
-        monkeypatch.setattr(app.state, "core", CoreClient(upstream, settings))
-        try:
-            assert client.get("/actor").status_code == 401
-            assert (
-                client.get("/actor", headers={"Authorization": "Bearer malformed"}).status_code
-                == 401
-            )
-            assert not core_calls
-            headers = {"Authorization": f"Bearer {token}"}
-            assert client.get("/actor", headers=headers).json()["roles"] == ["STUDENT"]
-            assert client.get("/actor", headers=headers).status_code == 401
-            assert (
-                client.get("/internal-key", headers={"X-Service-Key": "wrong"}).status_code == 401
-            )
-            assert (
-                client.get(
-                    "/internal-key", headers={"X-Service-Key": "internal-test-key"}
-                ).status_code
-                == 200
-            )
-        finally:
-            client.portal.call(upstream.aclose)
 
 
 @pytest.mark.parametrize(

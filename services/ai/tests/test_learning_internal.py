@@ -9,7 +9,6 @@ from rag.generation.pipeline import GenerationUnavailable, GroundedTaskPipeline,
 from sqlalchemy import select
 
 from app.common.errors import AppError
-from app.config import Settings
 from app.integrations.document_client import ActiveGrant, GrantSnapshot
 from app.main import create_app
 from app.modules.indexing import corpora
@@ -18,7 +17,6 @@ from app.runtime.models import GenerationProvenance
 
 EXPLAIN = "/internal/v1/explain-mistake"
 GRADE_HINT = "/internal/v1/assignment/grade-hint"
-HEADERS = {"X-Service-Key": "learning-test-key"}
 QUOTE = "A square has four equal sides."
 
 
@@ -69,10 +67,9 @@ def assignment(scope):
 
 
 @pytest.fixture
-def local_app(monkeypatch, tmp_path, scope):
+def local_app(monkeypatch, tmp_path, scope, service_auth):
     app = create_app(
-        Settings(
-            ai_internal_service_secret=HEADERS["X-Service-Key"],
+        service_auth.settings(
             llama_mode="local",
             llama_model_path="test.gguf",
             llama_server_path="llama-server",
@@ -83,6 +80,9 @@ def local_app(monkeypatch, tmp_path, scope):
         )
     )
     with TestClient(app) as client:
+        headers = {
+            "Authorization": f"Bearer {service_auth.token('learning', {'ai:grading:submit'})}"
+        }
         monkeypatch.setattr(app.state, "database", object())
         monkeypatch.setattr(app.state.document, "active_grants", AsyncMock(return_value=scope))
 
@@ -96,39 +96,53 @@ def local_app(monkeypatch, tmp_path, scope):
             "load_index_bundle",
             lambda _directory: {"sources": {"geometry": f"1.  {QUOTE} Another sentence."}},
         )
-        yield app, client
+        yield app, client, headers
 
 
-def test_learning_routes_require_service_key_and_reject_extra_fields(mistake, assignment):
-    app = create_app(Settings(ai_internal_service_secret=HEADERS["X-Service-Key"]))
+def test_learning_routes_require_service_jwt_and_reject_extra_fields(mistake, assignment, service_auth):
+    app = create_app(service_auth.settings())
+    headers = {
+        "Authorization": f"Bearer {service_auth.token('learning', {'ai:grading:submit'})}"
+    }
     with TestClient(app) as client:
         for path, body in ((EXPLAIN, mistake), (GRADE_HINT, assignment)):
             assert client.post(path, json=body).status_code == 401
+            wrong_scope = service_auth.token("learning", {"ai:question-generation:submit"})
             assert (
-                client.post(path, json=body, headers={"X-Service-Key": "wrong"}).status_code == 401
+                client.post(
+                    path,
+                    json=body,
+                    headers={"Authorization": f"Bearer {wrong_scope}"},
+                ).status_code
+                == 403
             )
-            response = client.post(path, json=body | {"student_id": str(uuid4())}, headers=HEADERS)
+            response = client.post(path, json=body | {"student_id": str(uuid4())}, headers=headers)
             assert response.status_code == 422
 
 
-def test_disabled_generation_uses_approved_explanation_and_disables_grade_hint(mistake, assignment):
-    app = create_app(Settings(ai_internal_service_secret=HEADERS["X-Service-Key"]))
+def test_disabled_generation_uses_approved_explanation_and_disables_grade_hint(
+    mistake, assignment, service_auth
+):
+    app = create_app(service_auth.settings())
+    headers = {
+        "Authorization": f"Bearer {service_auth.token('learning', {'ai:grading:submit'})}"
+    }
     with TestClient(app) as client:
-        response = client.post(EXPLAIN, json=mistake, headers=HEADERS)
+        response = client.post(EXPLAIN, json=mistake, headers=headers)
         assert response.status_code == 200
         assert response.json() == {
             "explanation": mistake["approved_explanation"],
             "evidence": [],
             "fallback": True,
         }
-        assert client.post(GRADE_HINT, json=assignment, headers=HEADERS).status_code == 503
+        assert client.post(GRADE_HINT, json=assignment, headers=headers).status_code == 503
 
 
 @pytest.mark.parametrize("grant_revoked", [False, True])
 def test_explain_mistake_runs_grounded_task_on_executor(
     local_app, monkeypatch, scope, mistake, grant_revoked
 ):
-    app, client = local_app
+    app, client, headers = local_app
 
     class Generator:
         context_tokens = 4096
@@ -162,7 +176,7 @@ def test_explain_mistake_runs_grounded_task_on_executor(
             scope,
             scope.model_copy(update={"grants": ()}),
         ]
-    response = client.post(EXPLAIN, json=mistake, headers=HEADERS)
+    response = client.post(EXPLAIN, json=mistake, headers=headers)
     assert response.status_code == 200
     assert app.state.document.active_grants.await_count == 2
     if grant_revoked:
@@ -190,13 +204,13 @@ def test_explain_mistake_runs_grounded_task_on_executor(
 def test_explain_mistake_falls_back_when_generation_unavailable(
     local_app, monkeypatch, mistake, error
 ):
-    app, client = local_app
+    app, client, headers = local_app
 
     def unavailable():
         raise error
 
     monkeypatch.setattr(app.state.runtime, "pipeline", unavailable)
-    response = client.post(EXPLAIN, json=mistake, headers=HEADERS)
+    response = client.post(EXPLAIN, json=mistake, headers=headers)
     assert response.status_code == 200
     assert response.json() == {
         "explanation": mistake["approved_explanation"],
@@ -206,7 +220,7 @@ def test_explain_mistake_falls_back_when_generation_unavailable(
 
 
 def test_explain_mistake_falls_back_when_llama_tokenization_fails(local_app, monkeypatch, mistake):
-    app, client = local_app
+    app, client, headers = local_app
 
     class Generator:
         context_tokens = 4096
@@ -216,7 +230,7 @@ def test_explain_mistake_falls_back_when_llama_tokenization_fails(local_app, mon
 
     pipeline = GroundedTaskPipeline(Generator())
     monkeypatch.setattr(app.state.runtime, "pipeline", lambda: pipeline)
-    response = client.post(EXPLAIN, json=mistake, headers=HEADERS)
+    response = client.post(EXPLAIN, json=mistake, headers=headers)
     assert response.status_code == 200
     assert response.json() == {
         "explanation": mistake["approved_explanation"],
@@ -226,14 +240,14 @@ def test_explain_mistake_falls_back_when_llama_tokenization_fails(local_app, mon
 
 
 def test_missing_or_ungranted_evidence_skips_generation(local_app, scope, mistake):
-    app, client = local_app
+    app, client, headers = local_app
     response = client.post(
-        EXPLAIN, json=mistake | {"pinned_evidence": [], "approved_explanation": ""}, headers=HEADERS
+        EXPLAIN, json=mistake | {"pinned_evidence": [], "approved_explanation": ""}, headers=headers
     )
     assert response.json() == {"explanation": None, "evidence": [], "fallback": True}
     app.state.document.active_grants.assert_not_awaited()
     app.state.document.active_grants.return_value = scope.model_copy(update={"grants": ()})
-    response = client.post(EXPLAIN, json=mistake, headers=HEADERS)
+    response = client.post(EXPLAIN, json=mistake, headers=headers)
     assert response.status_code == 200
     assert response.json() == {
         "explanation": mistake["approved_explanation"],
@@ -245,7 +259,7 @@ def test_missing_or_ungranted_evidence_skips_generation(local_app, scope, mistak
 def test_grade_hint_only_returns_advisory_text_and_reports_unavailability(
     local_app, sqlite_db, monkeypatch, assignment
 ):
-    app, client = local_app
+    app, client, headers = local_app
     probe = AsyncMock(return_value="connected")
     monkeypatch.setattr(app.state.runtime, "probe_llama", probe)
     app.state.database = sqlite_db
@@ -273,7 +287,7 @@ def test_grade_hint_only_returns_advisory_text_and_reports_unavailability(
 
     pipeline = GroundedTaskPipeline(AdvisoryGenerator())
     monkeypatch.setattr(app.state.runtime, "pipeline", lambda: pipeline)
-    response = client.post(GRADE_HINT, json=assignment, headers=HEADERS)
+    response = client.post(GRADE_HINT, json=assignment, headers=headers)
     assert response.status_code == 200
     assert set(response.json()) == {"feedback", "limitations"}
     assert "lập luận" in response.json()["feedback"]
@@ -302,7 +316,7 @@ def test_grade_hint_only_returns_advisory_text_and_reports_unavailability(
     monkeypatch.setattr(
         app.state.runtime, "pipeline", lambda: GroundedTaskPipeline(ScoreLeakGenerator())
     )
-    assert client.post(GRADE_HINT, json=assignment, headers=HEADERS).status_code == 503
+    assert client.post(GRADE_HINT, json=assignment, headers=headers).status_code == 503
 
     # SchedulerBusy / GenerationUnavailable returns 503
     class BusyPipeline:
@@ -310,21 +324,20 @@ def test_grade_hint_only_returns_advisory_text_and_reports_unavailability(
             raise SchedulerBusy("busy")
 
     monkeypatch.setattr(app.state.runtime, "pipeline", lambda: BusyPipeline())
-    assert client.post(GRADE_HINT, json=assignment, headers=HEADERS).status_code == 503
+    assert client.post(GRADE_HINT, json=assignment, headers=headers).status_code == 503
 
     probe.side_effect = AppError(503)
-    assert client.post(GRADE_HINT, json=assignment, headers=HEADERS).status_code == 503
+    assert client.post(GRADE_HINT, json=assignment, headers=headers).status_code == 503
 
 
 def test_explain_mistake_canonical_out_of_bounds_fails_closed_and_multi_window_exact(
-    monkeypatch, scope, mistake
+    monkeypatch, scope, mistake, service_auth
 ):
     from app.integrations.document_client import LocalDevDocumentClient
     from app.modules.tutor.canonical_fallback import parse_canonical_records
 
     app = create_app(
-        Settings(
-            ai_internal_service_secret=HEADERS["X-Service-Key"],
+        service_auth.settings(
             document_mode="local_dev",
             ai_environment="local_dev",
             llama_mode="local",
@@ -336,6 +349,9 @@ def test_explain_mistake_canonical_out_of_bounds_fails_closed_and_multi_window_e
             llama_model_sha256="a" * 64,
         )
     )
+    headers = {
+        "Authorization": f"Bearer {service_auth.token('learning', {'ai:grading:submit'})}"
+    }
     grant = scope.grants[0]
     prefix_text = " ".join(f"Đoạn mở đầu {i}." for i in range(95))
     target_quote = "Hình vuông có bốn cạnh bằng nhau và bốn góc vuông."
@@ -400,7 +416,7 @@ def test_explain_mistake_canonical_out_of_bounds_fails_closed_and_multi_window_e
                 }
             ],
         }
-        bad_resp = client.post(EXPLAIN, json=bad_mistake, headers=HEADERS)
+        bad_resp = client.post(EXPLAIN, json=bad_mistake, headers=headers)
         assert bad_resp.status_code == 200
         assert bad_resp.json() == {
             "explanation": mistake["approved_explanation"],
@@ -431,10 +447,10 @@ def test_explain_mistake_canonical_out_of_bounds_fails_closed_and_multi_window_e
                 }
             ],
         }
-        good_resp = client.post(EXPLAIN, json=good_mistake, headers=HEADERS)
+        good_resp = client.post(EXPLAIN, json=good_mistake, headers=headers)
         assert good_resp.status_code == 200
         assert good_resp.json()["fallback"] is False
         assert good_resp.json()["evidence"][0]["quote"] == target_quote
         good_mistake["pinned_evidence"][0]["source_spans"] = [[start, start + len(target_quote)]]
-        no_page = client.post(EXPLAIN, json=good_mistake, headers=HEADERS)
+        no_page = client.post(EXPLAIN, json=good_mistake, headers=headers)
         assert no_page.json()["evidence"][0]["quote"] == target_quote

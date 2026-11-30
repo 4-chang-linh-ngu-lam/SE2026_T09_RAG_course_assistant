@@ -8,6 +8,7 @@ def test_public_learning_read_models_are_in_the_generated_openapi_contract():
         ("/api/v1/classrooms/{classroom_id}/assessments", "get"),
         ("/api/v1/assessments/{assessment_id}", "get"),
         ("/api/v1/assignments/{assignment_id}/attempts/mine", "get"),
+        ("/api/v1/classrooms/{classroom_id}/active-assessment-attempts/mine", "get"),
         ("/api/v1/assignments/{assignment_id}/submissions", "get"),
         ("/api/v1/attempts/{attempt_id}/grading", "get"),
         ("/api/v1/attempts/{attempt_id}/grade-history", "get"),

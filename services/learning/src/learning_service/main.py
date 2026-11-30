@@ -11,6 +11,7 @@ from learning_service.api import router as learning_router
 from learning_service.config import settings
 from learning_service.core_clients import CoreAuthorizationClient, CoreIdentityClient
 from learning_service.db import database, get_db
+from learning_service.document_source_client import LearningDocumentSourceClient
 from learning_service.errors import register_error_handlers
 from learning_service.notification_internal import router as notification_internal_router
 
@@ -34,6 +35,7 @@ def create_app() -> FastAPI:
         )
         app.state.core_http_client = client
         app.state.configuration = settings
+        app.state.document_source_client = LearningDocumentSourceClient(settings, client=client)
         app.state.core_identity_client = CoreIdentityClient(client=client)
         app.state.core_authorization_client = CoreAuthorizationClient(client=client)
         try:

@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from lumi_service_auth import ServiceJwtConfigurationError, issue_service_jwt
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, ValidationError
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError
 
 from learning_service.config import Settings, settings
 from learning_service.service_auth import service_auth_config
@@ -34,6 +34,14 @@ class _IdentityResponse(BaseModel):
     sub: UUID | None = None
     roles: list[StrictStr] | None = None
     school_id: UUID | None = None
+
+
+class _ClassGradeResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: UUID
+    school_id: UUID
+    grade_level: StrictInt
 
 
 class CoreIdentityClient:
@@ -115,6 +123,65 @@ class CoreIdentityClient:
 
 
 class CoreAuthorizationClient(CoreIdentityClient):
+    async def classroom_grade(
+        self,
+        classroom_id: UUID,
+        user: CorePrincipal,
+        access_token: str,
+        correlation_id: UUID | None = None,
+    ) -> int:
+        value = self.configuration.core_api_url
+        parsed = urlsplit(value or "")
+        timeout = self.configuration.core_timeout_seconds
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or not isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise CoreClientUnavailable("Core class lookup is not configured")
+        cid = correlation_id or uuid4()
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json",
+            "X-Correlation-ID": str(cid),
+            "X-Request-ID": str(cid),
+        }
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        try:
+            if self.client:
+                response = await self.client.get(
+                    f"{origin}/api/v1/classes/{classroom_id}",
+                    headers=headers,
+                    timeout=httpx.Timeout(timeout),
+                    follow_redirects=False,
+                )
+            else:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(timeout), follow_redirects=False, trust_env=False
+                ) as client:
+                    response = await client.get(
+                        f"{origin}/api/v1/classes/{classroom_id}", headers=headers
+                    )
+        except httpx.RequestError:
+            raise CoreClientUnavailable("Core class information could not be verified") from None
+        if response.status_code != 200 or response.headers.get("X-Correlation-ID") != str(cid):
+            raise CoreClientUnavailable("Core class information could not be verified")
+        try:
+            result = _ClassGradeResponse.model_validate_json(response.content)
+        except (ValueError, TypeError, ValidationError):
+            raise CoreClientUnavailable("Core class information is invalid") from None
+        if result.id != classroom_id or (user.school_id is not None and result.school_id != user.school_id):
+            raise CoreClientUnavailable("Core class identity did not match")
+        if not 6 <= result.grade_level <= 12:
+            raise CoreClientUnavailable("Core class grade is not supported")
+        return result.grade_level
+
     async def check(
         self, user_id: UUID, classroom_id: UUID, action: str, correlation_id: UUID | None = None
     ) -> bool:

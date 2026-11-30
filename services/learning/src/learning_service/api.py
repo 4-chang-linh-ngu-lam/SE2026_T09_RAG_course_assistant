@@ -7,13 +7,19 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from learning_service.auth import authorize, require_user
 from learning_service.core_clients import CoreClientError, CorePrincipal
 from learning_service.db import get_db, transaction
+from learning_service.document_source_client import (
+    DocumentSourceReference,
+    DocumentSourceRejected,
+    DocumentSourceUnavailable,
+    LearningDocumentSourceClient,
+)
 from learning_service.internal_auth import require_service_jwt
 from learning_service.models import (
     AIJob,
@@ -233,6 +239,99 @@ def _require_testing_mock(request: Request):
         fail(503, "AI_UNAVAILABLE")
 
 
+def _require_ai_job_available(request: Request):
+    configuration = request.app.state.configuration
+    if configuration.ai_mode == "mock" and configuration.environment == "testing":
+        return
+    if configuration.ai_mode == "http" and configuration.ai_api_url:
+        return
+    fail(503, "AI_UNAVAILABLE")
+
+
+def _document_source_client(request: Request) -> LearningDocumentSourceClient:
+    client = getattr(request.app.state, "document_source_client", None)
+    if client is None or not callable(getattr(client, "validate_references", None)):
+        fail(503, "DOCUMENT_SOURCE_VALIDATION_UNAVAILABLE")
+    return client
+
+
+def _correlation_id(request: Request) -> UUID:
+    value = getattr(request.state, "correlation_id", None)
+    return value if isinstance(value, UUID) else uuid4()
+
+
+async def _validate_document_sources(
+    request: Request, classroom_id: UUID, raw_references: list[dict[str, Any]]
+) -> list[DocumentSourceReference]:
+    if not raw_references:
+        return []
+    try:
+        references = [
+            DocumentSourceReference.model_validate(
+                {
+                    "document_id": raw["document_id"],
+                    "version_id": raw["version_id"],
+                    "index_ref": raw["index_ref"],
+                }
+            )
+            for raw in raw_references
+        ]
+    except (KeyError, TypeError, ValidationError):
+        fail(422, "DOCUMENT_SOURCE_REFERENCE_INVALID")
+    if len({item.version_id for item in references}) != len(references):
+        fail(422, "DOCUMENT_SOURCE_REFERENCE_INVALID")
+    client = _document_source_client(request)
+    try:
+        valid = await client.validate_references(
+            classroom_id, references, _correlation_id(request)
+        )
+    except DocumentSourceRejected:
+        fail(403, "DOCUMENT_SOURCE_FORBIDDEN")
+    except DocumentSourceUnavailable:
+        fail(503, "DOCUMENT_SOURCE_VALIDATION_UNAVAILABLE")
+    if not valid:
+        fail(403, "DOCUMENT_SOURCE_REVOKED")
+    return references
+
+
+async def _core_class_grade(request: Request, user: CorePrincipal, classroom_id: UUID) -> int:
+    authorization = request.headers.get("Authorization", "")
+    scheme, separator, access_token = authorization.partition(" ")
+    if not separator or scheme.lower() != "bearer" or not access_token:
+        fail(401, "UNAUTHENTICATED")
+    try:
+        return await request.app.state.core_authorization_client.classroom_grade(
+            classroom_id,
+            user,
+            access_token,
+            _correlation_id(request),
+        )
+    except CoreClientError:
+        fail(503, "CORE_CLASS_INFORMATION_UNAVAILABLE")
+
+
+async def _resolve_requested_document_sources(
+    request: Request, classroom_id: UUID, document_version_ids: list[UUID]
+) -> list[dict[str, str]]:
+    if not document_version_ids:
+        return []
+    if len(document_version_ids) != len(set(document_version_ids)):
+        fail(422, "DOCUMENT_SOURCE_REFERENCE_INVALID")
+    client = _document_source_client(request)
+    try:
+        active = await client.active_scope(classroom_id, _correlation_id(request))
+        selected = [item for item in active if item.version_id in set(document_version_ids)]
+        if len(selected) != len(document_version_ids):
+            fail(403, "DOCUMENT_SOURCE_FORBIDDEN")
+        if not await client.validate_references(classroom_id, selected, _correlation_id(request)):
+            fail(403, "DOCUMENT_SOURCE_REVOKED")
+    except DocumentSourceRejected:
+        fail(403, "DOCUMENT_SOURCE_FORBIDDEN")
+    except DocumentSourceUnavailable:
+        fail(503, "DOCUMENT_SOURCE_VALIDATION_UNAVAILABLE")
+    return [item.model_dump(mode="json") for item in selected]
+
+
 @router.post("/classrooms/{classroom_id}/question-generation-jobs", status_code=202)
 async def create_question_generation_job(
     classroom_id: UUID,
@@ -242,20 +341,27 @@ async def create_question_generation_job(
     session: Session = DB,
     idempotency_key: str = Header(default="", alias="Idempotency-Key"),
 ):
-    _require_testing_mock(request)
+    _require_ai_job_available(request)
     await authorize(request, user, session, classroom_id, "ASSESSMENT_MANAGE")
+    if user.school_id is None:
+        fail(403, "FORBIDDEN")
     if not idempotency_key or len(idempotency_key) > 200:
         fail(400, "IDEMPOTENCY_KEY_REQUIRED")
-    if body.document_version_ids:
-        fail(503, "DOCUMENT_SOURCE_VALIDATION_UNAVAILABLE")
     if not set(body.question_types).issubset(
         {"SINGLE_CHOICE", "MULTIPLE_CHOICE", "TRUE_FALSE", "SHORT_ESSAY"}
     ):
         fail(422, "QUESTION_TYPE_INVALID")
+    document_sources = await _resolve_requested_document_sources(
+        request, classroom_id, body.document_version_ids
+    )
+    grade_level = await _core_class_grade(request, user, classroom_id)
     payload = {
         **body.model_dump(mode="json"),
         "classroom_id": str(classroom_id),
+        "school_id": str(user.school_id),
         "requested_by": str(user.sub),
+        "grade_level": grade_level,
+        "document_sources": document_sources,
     }
     with transaction(session):
         job, _ = _enqueue_ai(session, "QUESTION_GENERATION", idempotency_key, payload)
@@ -271,33 +377,64 @@ async def create_ai_grading_job(
     session: Session = DB,
     idempotency_key: str = Header(default="", alias="Idempotency-Key"),
 ):
-    _require_testing_mock(request)
+    _require_ai_job_available(request)
     attempt = session.get(Attempt, attempt_id)
     if attempt is None:
         fail(404, "NOT_FOUND")
     version = session.get(AssessmentVersion, attempt.assessment_version_id)
     assessment = session.get(Assessment, version.assessment_id)
     await authorize(request, user, session, assessment.classroom_id, "GRADE_MANAGE")
+    if user.school_id is None:
+        fail(403, "FORBIDDEN")
     if not idempotency_key or len(idempotency_key) > 200:
         fail(400, "IDEMPOTENCY_KEY_REQUIRED")
-    essay = [
-        i.id
-        for i, _, q in _item_rows(session, attempt.assessment_version_id)
-        if q.type == "SHORT_ESSAY"
+    all_essay_rows = [
+        (item, question_version, question)
+        for item, question_version, question in _item_rows(session, attempt.assessment_version_id)
+        if question.type == "SHORT_ESSAY"
     ]
-    answers = {
+    all_answers = {
         str(a.assessment_item_id): a.answer
         for a in session.scalars(
             select(AttemptAnswer).where(AttemptAnswer.attempt_id == attempt.id)
         )
     }
+    essay_rows = [
+        row for row in all_essay_rows if str(row[0].id) in all_answers
+    ]
+    if not essay_rows:
+        fail(422, "ESSAY_ANSWERS_REQUIRED")
+    essay = [item.id for item, _question_version, _question in essay_rows]
+    essay_ids = {str(item_id) for item_id in essay}
+    answers = {item_id: answer for item_id, answer in all_answers.items() if item_id in essay_ids}
+    raw_document_sources = [
+        source
+        for _item, question_version, _question in essay_rows
+        for source in question_version.source_refs or []
+    ]
+    source_refs = await _validate_document_sources(
+        request, assessment.classroom_id, raw_document_sources
+    ) if raw_document_sources else []
+    essay_items = [
+        {
+            "item_id": str(item.id),
+            "content": question_version.content,
+            "rubric": question_version.rubric or body.rubric,
+            "max_score": str(item.max_score),
+            "answer": answers.get(str(item.id)),
+        }
+        for item, question_version, _question in essay_rows
+    ]
     payload = {
         "attempt_id": str(attempt.id),
         "classroom_id": str(assessment.classroom_id),
+        "school_id": str(user.school_id),
         "requested_by": str(user.sub),
         "rubric": body.rubric,
         "essay_item_ids": [str(i) for i in essay],
         "answers": answers,
+        "essay_items": essay_items,
+        "document_sources": [item.model_dump(mode="json") for item in source_refs],
     }
     with transaction(session):
         job, _ = _enqueue_ai(session, "ESSAY_GRADING", idempotency_key, payload)
@@ -329,37 +466,50 @@ async def get_ai_job(
 async def approve_generated_questions(
     job_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
 ):
-    job = session.scalar(select(AIJob).where(AIJob.id == job_id).with_for_update())
+    job = session.get(AIJob, job_id)
     if job is None or job.type != "QUESTION_GENERATION":
         fail(404, "NOT_FOUND")
     classroom_id = UUID(job.request_payload["classroom_id"])
+    requested_by = job.request_payload.get("requested_by")
+    result_payload = dict(job.result_payload or {})
+    status = job.status
+    session.rollback()
     await authorize(request, user, session, classroom_id, "ASSESSMENT_MANAGE")
-    job = session.scalar(select(AIJob).where(AIJob.id == job_id).with_for_update())
-    if job is None:
-        fail(404, "NOT_FOUND")
-    if job.request_payload.get("requested_by") != str(user.sub):
+    if requested_by != str(user.sub):
         fail(403, "FORBIDDEN")
-    if job.status != "SUCCEEDED" or not job.result_payload:
+    if status != "SUCCEEDED" or not result_payload:
         fail(409, "AI_JOB_NOT_READY")
-    if job.result_payload.get("approved_question_ids"):
+    if result_payload.get("approved_question_ids"):
         return {
-            "question_ids": job.result_payload["approved_question_ids"],
+            "question_ids": result_payload["approved_question_ids"],
             "reviewed_by": str(user.sub),
         }
-    proposed = job.result_payload.get("questions")
+    proposed = result_payload.get("questions")
     if not isinstance(proposed, list) or not proposed:
         fail(422, "AI_RESULT_INVALID")
     validated = []
     try:
         for raw in proposed:
             item = QuestionInput.model_validate({**raw, "max_score": raw.get("max_score", "1")})
-            if item.source_refs:
-                fail(503, "DOCUMENT_SOURCE_VALIDATION_UNAVAILABLE")
             validated.append(item)
     except (ValueError, TypeError):
         fail(422, "AI_RESULT_INVALID")
+    for item in validated:
+        await _validate_document_sources(request, classroom_id, item.source_refs)
     created = []
     with transaction(session):
+        current = session.scalar(select(AIJob).where(AIJob.id == job_id).with_for_update())
+        if current is None or current.type != "QUESTION_GENERATION":
+            fail(404, "NOT_FOUND")
+        if current.request_payload.get("requested_by") != str(user.sub):
+            fail(403, "FORBIDDEN")
+        if current.status != "SUCCEEDED" or current.result_payload != result_payload:
+            fail(409, "AI_JOB_CHANGED")
+        if current.result_payload.get("approved_question_ids"):
+            return {
+                "question_ids": current.result_payload["approved_question_ids"],
+                "reviewed_by": str(user.sub),
+            }
         for item in validated:
             question = Question(
                 classroom_id=classroom_id, author_id=user.sub, type=item.type, status="ACTIVE"
@@ -379,10 +529,10 @@ async def approve_generated_questions(
             session.flush()
             question.current_version_id = version.id
             created.append(str(question.id))
-        result_payload = dict(job.result_payload)
-        result_payload["approved_question_ids"] = created
-        result_payload["reviewed_by"] = str(user.sub)
-        job.result_payload = result_payload
+        updated_result = dict(current.result_payload)
+        updated_result["approved_question_ids"] = created
+        updated_result["reviewed_by"] = str(user.sub)
+        current.result_payload = updated_result
     return {"question_ids": created, "reviewed_by": str(user.sub)}
 
 
@@ -422,8 +572,7 @@ async def create_question(
     session: Session = DB,
 ):
     await authorize(request, user, session, classroom_id, "ASSESSMENT_MANAGE")
-    if body.source_refs:
-        fail(503, "DOCUMENT_SOURCE_VALIDATION_UNAVAILABLE")
+    await _validate_document_sources(request, classroom_id, body.source_refs)
     with transaction(session):
         q = Question(classroom_id=classroom_id, author_id=user.sub, type=body.type, status="ACTIVE")
         session.add(q)
@@ -465,17 +614,22 @@ async def create_question_version(
     user: CorePrincipal = User,
     session: Session = DB,
 ):
-    q = session.scalar(select(Question).where(Question.id == question_id).with_for_update())
+    q = session.get(Question, question_id)
     if q is None:
         fail(404, "NOT_FOUND")
     await authorize(request, user, session, q.classroom_id, "ASSESSMENT_MANAGE")
-    q = session.scalar(select(Question).where(Question.id == question_id).with_for_update())
+    session.rollback()
+    q = session.get(Question, question_id)
     if q is None:
         fail(404, "NOT_FOUND")
     if q.type != body.type:
         fail(422, "QUESTION_TYPE_IMMUTABLE")
-    if body.source_refs:
-        fail(503, "DOCUMENT_SOURCE_VALIDATION_UNAVAILABLE")
+    await _validate_document_sources(request, q.classroom_id, body.source_refs)
+    q = session.scalar(select(Question).where(Question.id == question_id).with_for_update())
+    if q is None:
+        fail(404, "NOT_FOUND")
+    if q.type != body.type:
+        fail(409, "QUESTION_TYPE_CHANGED")
     latest = session.scalar(
         select(QuestionVersion)
         .where(QuestionVersion.question_id == q.id)
@@ -648,12 +802,13 @@ async def save_assessment_draft(
     assessment_id: UUID, body: AssessmentDraftSave, request: Request,
     user: CorePrincipal = User, session: Session = DB,
 ):
-    assessment = session.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+    assessment = session.get(Assessment, assessment_id)
     if assessment is None or assessment.status != "DRAFT":
         fail(404, "NOT_FOUND")
     await authorize(request, user, session, assessment.classroom_id, "ASSESSMENT_MANAGE")
-    assessment = session.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
-    version = session.scalar(select(AssessmentVersion).where(AssessmentVersion.id == assessment.current_version_id).with_for_update()) if assessment and assessment.current_version_id else None
+    session.rollback()
+    assessment = session.get(Assessment, assessment_id)
+    version = session.get(AssessmentVersion, assessment.current_version_id) if assessment and assessment.current_version_id else None
     if assessment is None or assessment.status != "DRAFT" or version is None or version.published_at is not None or version.policy.get("submitted_for_approval"):
         fail(409, "ASSESSMENT_DRAFT_LOCKED")
     if body.expected_revision != version.revision:
@@ -665,14 +820,38 @@ async def save_assessment_draft(
     ids = [item.id for item in body.questions]
     if len(set(ids)) != len(ids):
         fail(422, "DUPLICATE_QUESTION")
-    previous_reviewed = set(version.policy.get("reviewed_question_ids", []))
+    classroom_id = assessment.classroom_id
     reviewed: list[str] = []
     question_versions: list[tuple[Question, QuestionVersion, Decimal]] = []
     try:
+        session.rollback()
+        for item in body.questions:
+            await _validate_document_sources(request, classroom_id, item.source_refs)
         with transaction(session):
+            assessment = session.scalar(
+                select(Assessment).where(Assessment.id == assessment_id).with_for_update()
+            )
+            version = (
+                session.scalar(
+                    select(AssessmentVersion)
+                    .where(AssessmentVersion.id == assessment.current_version_id)
+                    .with_for_update()
+                )
+                if assessment and assessment.current_version_id
+                else None
+            )
+            if (
+                assessment is None
+                or assessment.status != "DRAFT"
+                or version is None
+                or version.published_at is not None
+                or version.policy.get("submitted_for_approval")
+            ):
+                fail(409, "ASSESSMENT_DRAFT_LOCKED")
+            if version.revision != body.expected_revision:
+                fail(409, "REVISION_CONFLICT")
+            previous_reviewed = set(version.policy.get("reviewed_question_ids", []))
             for item in body.questions:
-                if item.source_refs:
-                    fail(503, "DOCUMENT_SOURCE_VALIDATION_UNAVAILABLE")
                 question = session.scalar(select(Question).where(Question.id == item.id).with_for_update())
                 if question is None:
                     question = Question(id=item.id, classroom_id=assessment.classroom_id, author_id=user.sub, type=item.type, status="DRAFT" if item.ai_proposed else "ACTIVE")
@@ -706,7 +885,7 @@ async def save_assessment_draft(
             assessment.title = body.settings.title.strip()
             version.policy = _assessment_policy(body.settings, version.policy, reviewed)
             version.revision += 1
-    except HTTPException:
+    except HTTPException:  # noqa: TRY203 - preserve API exception flow across transaction.
         raise
     return await get_assessment(assessment_id, request, user, session)
 
@@ -1114,6 +1293,60 @@ async def list_assignments(
         statement = statement.where(Assignment.status == "PUBLISHED")
     rows = session.scalars(statement.order_by(Assignment.created_at.desc())).all()
     return {"server_now": datetime.now(UTC), "items": [assignment_read(assignment, session) for assignment in rows]}
+
+
+@router.get("/classrooms/{classroom_id}/active-assessment-attempts/mine")
+async def own_active_assessment_attempts(
+    classroom_id: UUID,
+    request: Request,
+    user: CorePrincipal = User,
+    session: Session = DB,
+):
+    if "STUDENT" not in user.roles:
+        fail(403, "FORBIDDEN")
+    await authorize(request, user, session, classroom_id, "ASSIGNMENT_SUBMIT")
+    now = datetime.now(UTC)
+    rows = session.execute(
+        select(Attempt, Assessment, Assignment)
+        .join(Assignment, Attempt.assignment_id == Assignment.id)
+        .join(AssessmentVersion, Assignment.assessment_version_id == AssessmentVersion.id)
+        .join(Assessment, AssessmentVersion.assessment_id == Assessment.id)
+        .where(
+            Attempt.user_id == user.sub,
+            Assignment.classroom_id == classroom_id,
+            Assessment.status == "PUBLISHED",
+            Assessment.type == "ASSESSMENT",
+            AssessmentVersion.published_at.is_not(None),
+            Attempt.status == "IN_PROGRESS",
+            Attempt.started_at <= now,
+            or_(Attempt.expires_at.is_(None), Attempt.expires_at > now),
+            or_(Assignment.opens_at.is_(None), Assignment.opens_at <= now),
+            or_(
+                Assignment.due_at.is_(None),
+                Assignment.due_at >= now,
+                Assignment.allow_late_submission.is_(True),
+            ),
+        )
+        .order_by(Attempt.started_at.desc(), Attempt.id.desc())
+        .limit(20)
+    ).all()
+    return {
+        "classroom_id": str(classroom_id),
+        "user_id": str(user.sub),
+        "server_now": now,
+        "items": [
+            {
+                "attempt_id": str(attempt.id),
+                "assignment_id": str(assignment.id),
+                "assessment_id": str(assessment.id),
+                "assessment_title": assessment.title,
+                "started_at": attempt.started_at,
+                "expires_at": attempt.expires_at,
+                "effective_deadline": _effective_deadline(assignment, attempt),
+            }
+            for attempt, assessment, assignment in rows
+        ],
+    }
 
 
 @router.get("/assignments/{assignment_id}")

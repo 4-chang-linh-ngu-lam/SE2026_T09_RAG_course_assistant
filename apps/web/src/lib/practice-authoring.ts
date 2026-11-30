@@ -1,6 +1,6 @@
 import type { ClassSummary, PracticeQuestion, QuestionType, TeacherPracticeEditorModel } from './domain';
 
-// Frontend authoring contract for practice drafts.
+// Frontend authoring contract; does not describe an unapproved HTTP API.
 export type PracticeDraftContent = Pick<TeacherPracticeEditorModel, 'title' | 'topic' | 'questions'>;
 export type PracticeEditorSnapshot = {
   editor: TeacherPracticeEditorModel;
@@ -16,7 +16,5 @@ export interface PracticeAuthoringPort {
   save(input: PracticeAuthoringScope & { expectedRevision: string; content: PracticeDraftContent }): Promise<PracticeEditorSnapshot>;
   review(input: PracticeAuthoringScope & { expectedRevision: string; questionId: string; approved: boolean }): Promise<PracticeEditorSnapshot>;
   publish(input: PracticeAuthoringScope & { expectedRevision: string }): Promise<{ publishedVersionId: string }>;
-  newVersion(scope: PracticeAuthoringScope): Promise<PracticeEditorSnapshot>;
   propose(input: PracticeAuthoringScope & { expectedRevision: string; sourceId: string; sourceVersion: number; type: QuestionType }): Promise<PracticeAiProposal>;
-  proposeBatch?(input: PracticeAuthoringScope & { expectedRevision: string; sourceId: string; sourceVersion: number; type: QuestionType; count: number }): Promise<PracticeAiProposal[]>;
 }

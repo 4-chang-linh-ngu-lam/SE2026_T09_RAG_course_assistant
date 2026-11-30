@@ -17,6 +17,7 @@ from app.integrations.document_client import ActiveGrant, DocumentPort
 from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
 from app.modules.indexing.service import (
     claim_rebuild,
+    complete_existing_ingestion_job,
     finish_unbuildable,
     publish_generation,
     published_directory,
@@ -61,6 +62,7 @@ async def build_and_publish_version(
     document_version_id: UUID,
     correlation_id: str,
     canonical_sha256: str | None = None,
+    ingestion_fence: tuple[UUID, UUID] | None = None,
 ) -> str:
     """Fetch Canonical artifact, build versioned embedding corpus, and publish READY pointer."""
     runtime.evict_canonical_records(document_version_id)
@@ -113,6 +115,21 @@ async def build_and_publish_version(
                 and corpus_is_compatible(directory, encoder=encoder)
             ):
                 runtime.clear_index_needs_rebuild(document_version_id)
+                if ingestion_fence is not None:
+                    with database.SessionLocal.begin() as session:
+                        current = session.get(IndexedDocumentVersion, document_version_id)
+                        if (
+                            current is None
+                            or current.status != IndexStatus.READY
+                            or current.corpus_generation_id is None
+                        ):
+                            raise AppError(409)
+                        complete_existing_ingestion_job(
+                            session,
+                            job_id=ingestion_fence[0],
+                            run_id=ingestion_fence[1],
+                            index_ref=str(current.corpus_generation_id),
+                        )
                 return "already_ready"
             expected_gen_id = (
                 existing.corpus_generation_id
@@ -144,6 +161,7 @@ async def build_and_publish_version(
                     expected_generation_id=expected_gen_id,
                     encoder=encoder,
                     reranker=runtime.reranker(),
+                    ingestion_fence=ingestion_fence,
                 )
         except AppError:
             shutil.rmtree(target_dir, ignore_errors=True)

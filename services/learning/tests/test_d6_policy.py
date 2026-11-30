@@ -7,8 +7,12 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from learning_service.api import PolicyCheck, assessment_policy_check
-from learning_service.core_clients import CoreClientUnavailable
+from learning_service.api import (
+    PolicyCheck,
+    assessment_policy_check,
+    own_active_assessment_attempts,
+)
+from learning_service.core_clients import CoreClientUnavailable, CorePrincipal
 from learning_service.db import Base
 from learning_service.models import Assessment, AssessmentVersion, Assignment, Attempt
 
@@ -175,3 +179,33 @@ def test_d6_blocks_from_learning_attempt_even_if_core_access_cannot_be_checked(s
 
     assert core.actions == []
     assert decision == {"policy": "BLOCK", "reason": "OFFICIAL_ASSESSMENT_IN_PROGRESS"}
+
+
+def test_public_active_assessment_read_model_is_owner_scoped_and_matches_d6_server_policy(session):
+    user_id, classroom_id = add_attempt(session, assignment_status="CLOSED")
+    # The route releases the DB read transaction before Core authorization; fixture data
+    # must already be committed so the rollback does not discard the simulated attempt.
+    session.commit()
+    core = _CoreAuthorization()
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(core_authorization_client=core)),
+        state=SimpleNamespace(),
+    )
+    owner = CorePrincipal(sub=user_id, roles=["STUDENT"], school_id=uuid4())
+
+    result = asyncio.run(own_active_assessment_attempts(classroom_id, request, owner, session))
+    peer_result = asyncio.run(
+        own_active_assessment_attempts(
+            classroom_id,
+            request,
+            CorePrincipal(sub=uuid4(), roles=["STUDENT"], school_id=uuid4()),
+            session,
+        )
+    )
+
+    assert len(result["items"]) == 1
+    assert result["items"][0]["attempt_id"]
+    assert result["items"][0]["assessment_title"] == "Assessment"
+    assert peer_result["items"] == []
+    assert core.actions == ["ASSIGNMENT_SUBMIT", "ASSIGNMENT_SUBMIT"]
+    assert "answer_key" not in result["items"][0]

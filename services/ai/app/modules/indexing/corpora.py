@@ -42,6 +42,10 @@ def _published_corpora(
         if grant.document_version_id not in published:
             continue
         generation, artifact_path = published[grant.document_version_id]
+        # Document's live scope pins the exact serving generation; a version-only
+        # grant must never select a different corpus generation in AI's database.
+        if grant.index_ref is not None and grant.index_ref != str(generation):
+            continue
         directory = published_directory(root, generation, artifact_path)
         if directory is None:
             _mark_incompatible(database, runtime, grant, generation)

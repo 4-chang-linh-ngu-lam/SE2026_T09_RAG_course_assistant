@@ -7,8 +7,10 @@ from app.common.auth_dependencies import require_service_scopes
 from app.common.db import get_db
 from app.common.errors import AppError
 from app.common.outbox import OUTBOX_SCHEMA_VERSION, OutboxEvent
-from app.modules.classroom.public import get_notification_audience
-from app.modules.classroom.repository import ClassroomRepository
+from app.modules.classroom.public import (
+    get_notification_audience,
+    get_notification_recipient_ids,
+)
 from app.modules.identity.public import get_users_summaries
 from app.modules.notification.events import InvalidEvent, prepare_delivery
 from app.modules.notification.schemas import (
@@ -67,13 +69,14 @@ def resolve_recipients(body: CoreRecipientResolutionRequest, caller: Service, se
     audience = get_notification_audience(body.classroom_id, session=session)
     if audience is None:
         raise AppError(404, "Classroom recipient scope is unavailable")
-    repository = ClassroomRepository(session)
-    if body.recipient_kind == "STUDENTS":
-        candidates = {row.student_id for row in repository.active_memberships(body.classroom_id)}
-    elif body.recipient_kind == "LECTURERS":
-        candidates = {row.lecturer_id for row in repository.active_teachers(body.classroom_id)}
-    else:
-        candidates = set(body.user_ids)
+    candidates = set(
+        get_notification_recipient_ids(
+            body.classroom_id,
+            body.recipient_kind,
+            body.user_ids,
+            session=session,
+        )
+    )
     candidates -= set(body.exclude_user_ids)
     users = get_users_summaries(sorted(candidates), session=session)
     recipients = sorted(

@@ -12,6 +12,6 @@ async def require_active_teacher(
     access = await core.check_access(
         class_id, user, ClassAction.PARTICIPATE_CURRENT_CLASS, correlation_id
     )
-    if not access.allowed or access.class_status != "ACTIVE" or access.teaching_role is None:
+    if not access.allowed:
         raise AppError(403)
     return access

@@ -4,14 +4,14 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.common.api import ERROR_RESPONSES
-from app.common.auth import verify_analytics_service_key
+from app.common.auth import require_service_callers
 from app.common.errors import AppError
 from app.modules.analytics_export.service import TopicCount, TopicParticipation, summarize_topics
 
 router = APIRouter(
     prefix="/internal/v1",
     tags=["Tutor analytics"],
-    dependencies=[Depends(verify_analytics_service_key)],
+    dependencies=[Depends(require_service_callers("ai:analytics:export", {"learning"}))],
     responses=ERROR_RESPONSES,
 )
 

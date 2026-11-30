@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx
-from sqlalchemy import func, select, update
+from sqlalchemy import func, update
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -13,16 +13,16 @@ from app.common.db import Database
 from app.common.errors import AppError
 from app.common.logging import logger, server_log_config
 from app.config import Settings
-from app.integrations.core_client import CoreClient, CurrentUser
+from app.integrations.core_client import CoreClient
 from app.integrations.document_client import (
     DocumentPort,
     HttpDocumentClient,
     LocalDevDocumentClient,
 )
 from app.integrations.learning_client import HttpLearningClient, LearningPort
-from app.modules.indexing.builder import retry_next_index
+from app.modules.indexing.ingestion import process_next_ingestion_job, recover_stale_ingestion_jobs
+from app.modules.learning_jobs.worker import process_next_learning_job, recover_stale_learning_jobs
 from app.modules.quiz.models import JobStatus, QuizJob
-from app.modules.quiz.service import retry_pending_exports, run_queued_job
 from app.modules.tutor.models import Message, MessageRole, MessageStatus
 from app.runtime.rag_runtime import RagRuntime
 
@@ -77,59 +77,33 @@ async def run_worker_cycle(
     *,
     stale_after_seconds: int = 300,
     export_limit: int = 20,
+    http: httpx.AsyncClient | None = None,
 ) -> dict[str, int]:
     recovered = await run_in_threadpool(recover_stale_state, database, stale_after_seconds)
-
-    def next_queued_job() -> QuizJob | None:
-        with database.SessionLocal() as session:
-            return session.scalar(
-                select(QuizJob)
-                .where(QuizJob.status == JobStatus.QUEUED)
-                .order_by(QuizJob.updated_at, QuizJob.id)
-                .limit(1)
-            )
-
-    jobs_completed = 0
-    jobs_failed = 0
-    job = await run_in_threadpool(next_queued_job)
-    if job is not None:
-        teacher = CurrentUser(
-            id=job.requested_by,
-            school_id=job.school_id,
-            roles=("LECTURER",),
-            status="ACTIVE",
-        )
-        try:
-            await run_queued_job(
-                runtime,
-                database,
-                core,
-                document,
-                teacher,
-                job.class_id,
-                job.id,
-                correlation_id,
-            )
-            jobs_completed += 1
-        except AppError as exc:
-            if exc.status_code != 409:
-                jobs_failed += 1
-                logger.error("worker_cycle_failed")
-        except (httpx.HTTPError, OSError, SQLAlchemyError, RuntimeError, ValueError, TypeError):
-            jobs_failed += 1
-            logger.error("worker_cycle_failed")
-
-    export_counts = await retry_pending_exports(
-        database, core, document, learning, correlation_id, limit=export_limit
+    ingestion_recovered = await run_in_threadpool(
+        recover_stale_ingestion_jobs, database, stale_after_seconds
     )
-    if export_counts["exports_sent"] or export_counts["exports_blocked"]:
-        logger.info("quiz_export_retried")
+    learning_jobs_recovered = await run_in_threadpool(
+        recover_stale_learning_jobs, database, stale_after_seconds
+    )
+    ingestion_counts = {"ingestion_completed": 0, "ingestion_failed": 0, "ingestion_retried": 0}
+    if http is not None and runtime.settings.document_mode == "http":
+        ingestion_counts = await process_next_ingestion_job(
+            database, runtime, runtime.settings, http, correlation_id
+        )
+    learning_job_counts = await process_next_learning_job(
+        database, runtime, core, document, correlation_id
+    )
 
-    await retry_next_index(database, runtime, document, correlation_id)
+    export_counts = {"exports_sent": 0, "exports_blocked": 0}
     return {
         **recovered,
-        "jobs_completed": jobs_completed,
-        "jobs_failed": jobs_failed,
+        "ingestion_recovered": ingestion_recovered,
+        "learning_jobs_recovered": learning_jobs_recovered,
+        **ingestion_counts,
+        **learning_job_counts,
+        "jobs_completed": learning_job_counts["learning_jobs_completed"],
+        "jobs_failed": learning_job_counts["learning_jobs_failed"],
         **export_counts,
     }
 
@@ -159,8 +133,9 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
                         core,
                         document,
                         learning,
-                        uuid4().hex,
+                        str(uuid4()),
                         stale_after_seconds=config.ai_stale_operation_seconds,
+                        http=http,
                     )
                     logger.info("worker_cycle_completed")
                 except asyncio.CancelledError:

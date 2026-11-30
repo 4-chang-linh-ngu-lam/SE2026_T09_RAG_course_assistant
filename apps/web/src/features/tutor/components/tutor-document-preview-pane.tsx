@@ -4,7 +4,7 @@ import { adapter } from '@/lib/data';
 import type { ClassSourcePreview } from '@/lib/document-preview';
 import type { DocumentFormat } from '@/lib/domain';
 import { Icon, StatePanel } from '@/components/ui';
-import { MathFormula, ReaderDiagram, RichReaderText } from '@/features/document/reader-content';
+import { MathFormula, ReaderDiagram } from '@/features/document/reader-content';
 import { buildCitationReaderHref, type GroupedCitation } from '../tutor-state';
 
 export type TutorPreviewTarget = {
@@ -19,6 +19,14 @@ export type TutorPreviewTarget = {
   format?: DocumentFormat;
   siblings?: GroupedCitation[];
 };
+
+function HighlightedText({ text, highlight }: { text: string; highlight?: string }) {
+  const query = highlight?.trim();
+  if (!query) return <>{text}</>;
+  const start = text.toLocaleLowerCase().indexOf(query.toLocaleLowerCase());
+  if (start < 0) return <>{text}</>;
+  return <>{text.slice(0, start)}<mark data-citation-highlight="true">{text.slice(start, start + query.length)}</mark>{text.slice(start + query.length)}</>;
+}
 
 type Props = {
   target: TutorPreviewTarget;
@@ -166,10 +174,17 @@ export function TutorDocumentPreviewPane({
     }
 
     let active = true;
+    const downloadClassDocument = adapter.document.downloadClassDocument;
+    if (!downloadClassDocument) {
+      setPdfState({
+        key: docIdentity,
+        error: 'Tải PDF xem trước chưa có endpoint Document được cấp quyền cho lớp này.',
+      });
+      return;
+    }
     setPdfState({ key: docIdentity, loading: true });
 
-    void adapter.document
-      .downloadClassDocument(target.classId, target.documentId, resolvedVersion)
+    void downloadClassDocument(target.classId, target.documentId, resolvedVersion)
       .then(({ blob }) => {
         const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
         if (!active) {
@@ -217,9 +232,14 @@ export function TutorDocumentPreviewPane({
 
   const handleDownloadOriginal = async () => {
     if (isDownloading) return;
+    const downloadClassDocument = adapter.document.downloadClassDocument;
+    if (!downloadClassDocument) {
+      setPdfFallbackNotice('Tải tệp qua Document chưa có endpoint được cấp quyền cho lớp này.');
+      return;
+    }
     setIsDownloading(true);
     try {
-      const { blob, filename } = await adapter.document.downloadClassDocument(
+      const { blob, filename } = await downloadClassDocument(
         target.classId,
         target.documentId,
         resolvedVersion,
@@ -528,7 +548,7 @@ export function TutorDocumentPreviewPane({
             <div className="tutor-preview-paragraphs">
               {pageObj.paragraphs.map((text, idx) => (
                 <p key={idx} className="tutor-preview-paragraph">
-                  <RichReaderText text={text} highlight={activeQuote} />
+                  <HighlightedText text={text} highlight={activeQuote} />
                 </p>
               ))}
             </div>

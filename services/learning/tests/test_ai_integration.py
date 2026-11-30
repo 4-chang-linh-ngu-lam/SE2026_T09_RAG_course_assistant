@@ -1,0 +1,298 @@
+import asyncio
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+
+from learning_service.ai_client import AIClientUnavailable, AIJobPoll, AIJobState
+from learning_service.api import QuestionGenerationInput, create_question_generation_job
+from learning_service.config import Settings
+from learning_service.core_clients import CorePrincipal
+from learning_service.db import Base
+from learning_service.document_source_client import DocumentSourceReference
+from learning_service.models import AIJob
+from learning_service.workers import AiJobWorker
+
+
+class CoreAuthorization:
+    async def check(self, **kwargs):
+        return True
+
+    async def classroom_grade(self, _classroom_id, _user, _access_token, _correlation_id):
+        return 8
+
+
+class DocumentSource:
+    def __init__(self, references, outcomes=None):
+        self.references = tuple(references)
+        self.outcomes = list(outcomes or [True])
+        self.validation_calls = []
+
+    async def active_scope(self, classroom_id, _correlation_id):
+        return self.references
+
+    async def validate_references(self, classroom_id, references, _correlation_id):
+        self.validation_calls.append((classroom_id, tuple(references)))
+        return self.outcomes.pop(0) if self.outcomes else True
+
+
+@pytest.fixture
+def session():
+    engine = create_engine("sqlite://", execution_options={"schema_translate_map": {"learning": None}})
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        yield db
+    engine.dispose()
+
+
+def request(configuration, document):
+    return SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                configuration=configuration,
+                core_authorization_client=CoreAuthorization(),
+                document_source_client=document,
+            )
+        ),
+        headers={"Authorization": "Bearer test-user-token"},
+        state=SimpleNamespace(correlation_id=uuid4()),
+    )
+
+
+def source_reference():
+    return DocumentSourceReference(document_id=uuid4(), version_id=uuid4(), index_ref="idx-v1")
+
+
+def generation_input(version_id):
+    return QuestionGenerationInput(
+        question_count=2,
+        question_types=["SINGLE_CHOICE"],
+        difficulty="easy",
+        topic="linear equations",
+        document_version_ids=[version_id],
+    )
+
+
+def test_question_generation_validates_document_scope_and_preserves_job_idempotency(session):
+    classroom_id, teacher_id = uuid4(), uuid4()
+    source = source_reference()
+    document = DocumentSource([source])
+    settings = Settings(environment="testing", ai_mode="mock")
+    req = request(settings, document)
+    body = generation_input(source.version_id)
+    teacher = CorePrincipal(sub=teacher_id, roles=["LECTURER"], school_id=uuid4())
+
+    first = asyncio.run(
+        create_question_generation_job(
+            classroom_id, body, req, teacher, session, idempotency_key="generation-op-1"
+        )
+    )
+    replay = asyncio.run(
+        create_question_generation_job(
+            classroom_id, body, req, teacher, session, idempotency_key="generation-op-1"
+        )
+    )
+    job = session.scalar(select(AIJob).where(AIJob.idempotency_key == "generation-op-1"))
+
+    assert first["id"] == replay["id"] == str(job.id)
+    assert job.request_payload["document_sources"] == [source.model_dump(mode="json")]
+    assert len(document.validation_calls) == 2
+
+
+def test_question_generation_rejects_revoked_source_without_creating_job(session):
+    classroom_id, teacher_id = uuid4(), uuid4()
+    source = source_reference()
+    document = DocumentSource([source], outcomes=[False])
+    settings = Settings(environment="testing", ai_mode="mock")
+    teacher = CorePrincipal(sub=teacher_id, roles=["LECTURER"], school_id=uuid4())
+
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(
+            create_question_generation_job(
+                classroom_id,
+                generation_input(source.version_id),
+                request(settings, document),
+                teacher,
+                session,
+                idempotency_key="generation-revoked",
+            )
+        )
+
+    assert denied.value.status_code == 403
+    assert session.scalar(select(AIJob.id)) is None
+
+
+def test_http_ai_mode_accepts_generation_job_only_after_live_document_source_validation(session):
+    classroom_id, teacher_id = uuid4(), uuid4()
+    source = source_reference()
+    document = DocumentSource([source])
+    settings = Settings(
+        environment="development",
+        ai_mode="http",
+        ai_api_url="http://ai:8400",
+    )
+    req = request(settings, document)
+    teacher = CorePrincipal(sub=teacher_id, roles=["LECTURER"], school_id=uuid4())
+
+    result = asyncio.run(
+        create_question_generation_job(
+            classroom_id,
+            generation_input(source.version_id),
+            req,
+            teacher,
+            session,
+            idempotency_key="generation-http-contract",
+        )
+    )
+
+    assert result["status"] == "PENDING"
+    assert session.get(AIJob, UUID(result["id"])).request_payload["document_sources"] == [
+        source.model_dump(mode="json")
+    ]
+
+
+@pytest.mark.parametrize("source_outcomes", [[True, True], [True, False]])
+def test_worker_revalidates_question_sources_before_dispatch_and_before_persisting_result(
+    session, source_outcomes
+):
+    classroom_id, teacher_id, job_id = uuid4(), uuid4(), uuid4()
+    source = source_reference()
+    document = DocumentSource([source], outcomes=source_outcomes)
+    job = AIJob(
+        id=job_id,
+        type="QUESTION_GENERATION",
+        status="PENDING",
+        idempotency_key=str(job_id),
+        request_payload={
+            "classroom_id": str(classroom_id),
+            "requested_by": str(teacher_id),
+            "question_count": 1,
+            "question_types": ["SINGLE_CHOICE"],
+            "difficulty": "easy",
+            "topic": "linear equations",
+            "document_version_ids": [str(source.version_id)],
+            "document_sources": [source.model_dump(mode="json")],
+        },
+        next_action_at=datetime.now(UTC),
+    )
+    session.add(job)
+    session.commit()
+    worker = AiJobWorker(
+        Settings(environment="testing", ai_mode="mock"),
+        document_client=document,
+    )
+
+    assert worker.execute_once(session)
+    session.refresh(job)
+
+    assert len(document.validation_calls) == 2
+    if source_outcomes[-1]:
+        assert job.status == "SUCCEEDED"
+        assert job.result_payload["review_required"] is True
+    else:
+        assert job.status == "FAILED"
+        assert job.error_code == "DOCUMENT_SOURCE_REVOKED"
+        assert job.result_payload is None
+
+
+def test_learning_worker_persists_remote_identity_and_polls_it_before_success(session):
+    class RemoteAI:
+        def __init__(self):
+            self.calls = []
+
+        def submit_or_poll(self, **kwargs):
+            self.calls.append(kwargs)
+            if kwargs["remote_job_id"] is None:
+                return AIJobPoll("remote-qgen-1", AIJobState.ACCEPTED)
+            return AIJobPoll(
+                "remote-qgen-1",
+                AIJobState.SUCCEEDED,
+                result={"questions": [{"type": "SINGLE_CHOICE"}], "review_required": True},
+            )
+
+        def close(self):
+            pass
+
+    now = datetime.now(UTC)
+    local_job_id = uuid4()
+    payload = {
+        "classroom_id": str(uuid4()),
+        "requested_by": str(uuid4()),
+        "question_count": 1,
+        "question_types": ["SINGLE_CHOICE"],
+        "document_sources": [],
+    }
+    job = AIJob(
+        id=local_job_id,
+        type="QUESTION_GENERATION",
+        status="PENDING",
+        idempotency_key=str(local_job_id),
+        request_payload=payload,
+        next_action_at=now,
+    )
+    session.add(job)
+    session.commit()
+    remote = RemoteAI()
+    worker = AiJobWorker(
+        Settings(environment="development", ai_mode="http", ai_api_url="http://ai:8400"),
+        ai_client=remote,
+    )
+
+    assert worker.execute_once(session, now=now)
+    session.refresh(job)
+    assert job.status == "PENDING"
+    assert job.ai_job_id == "remote-qgen-1"
+    assert worker.execute_once(session, now=job.next_action_at)
+    session.refresh(job)
+
+    assert job.status == "SUCCEEDED"
+    assert job.ai_job_id == "remote-qgen-1"
+    assert [call["remote_job_id"] for call in remote.calls] == [None, "remote-qgen-1"]
+    assert all(call["local_job_id"] == local_job_id for call in remote.calls)
+
+
+def test_worker_unknown_submit_outcome_retries_same_local_job_id(session):
+    class RemoteAI:
+        def __init__(self):
+            self.local_ids = []
+
+        def submit_or_poll(self, **kwargs):
+            self.local_ids.append(kwargs["local_job_id"])
+            if len(self.local_ids) == 1:
+                raise AIClientUnavailable("unknown submit outcome")
+            return AIJobPoll("remote-qgen-recovered", AIJobState.ACCEPTED)
+
+        def close(self):
+            pass
+
+    now = datetime.now(UTC)
+    local_job_id = uuid4()
+    job = AIJob(
+        id=local_job_id,
+        type="QUESTION_GENERATION",
+        status="PENDING",
+        idempotency_key=str(local_job_id),
+        request_payload={"classroom_id": str(uuid4()), "document_sources": []},
+        next_action_at=now,
+    )
+    session.add(job)
+    session.commit()
+    remote = RemoteAI()
+    worker = AiJobWorker(
+        Settings(environment="development", ai_mode="http", ai_api_url="http://ai:8400"),
+        ai_client=remote,
+    )
+
+    assert worker.execute_once(session, now=now)
+    session.refresh(job)
+    assert job.status == "PENDING" and job.ai_job_id is None
+    assert worker.execute_once(session, now=job.next_action_at)
+    session.refresh(job)
+
+    assert remote.local_ids == [local_job_id, local_job_id]
+    assert job.ai_job_id == "remote-qgen-recovered"
+    assert job.status == "PENDING"

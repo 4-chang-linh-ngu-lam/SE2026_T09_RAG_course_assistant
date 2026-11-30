@@ -116,6 +116,7 @@ test('service routing keeps classroom ownership explicit and rejects internal or
   assert.equal(findServiceRoute('GET', `/classrooms/${id}/assignments`)?.service, 'learning');
   assert.equal(findServiceRoute('GET', `/classrooms/${id}/practice-questions`)?.service, 'learning');
   assert.equal(findServiceRoute('GET', `/classrooms/${id}/practice-sessions/history`)?.service, 'learning');
+  assert.equal(findServiceRoute('GET', `/classrooms/${id}/active-assessment-attempts/mine`)?.service, 'learning');
   assert.equal(findServiceRoute('GET', `/questions/${id}/versions`)?.service, 'learning');
   assert.equal(findServiceRoute('GET', `/assignments/${id}/attempts/mine`)?.service, 'learning');
   assert.equal(findServiceRoute('GET', `/assignments/${id}/submissions`)?.service, 'learning');
@@ -127,9 +128,44 @@ test('service routing keeps classroom ownership explicit and rejects internal or
   assert.equal(findServiceRoute('PUT', `/assessments/${id}/draft`)?.service, 'learning');
   assert.equal(findServiceRoute('POST', `/assessments/${id}/questions/${id}/review`)?.service, 'learning');
   assert.equal(findServiceRoute('GET', '/notifications')?.service, 'notification');
+  assert.equal(findServiceRoute('GET', `/classes/${id}/tutor/conversations`)?.service, 'ai');
+  assert.equal(findServiceRoute('POST', `/tutor/conversations/${id}/messages`)?.service, 'ai');
+  assert.equal(findServiceRoute('GET', `/tutor/conversations/${id}/messages`)?.service, 'ai');
+  assert.equal(findServiceRoute('GET', `/internal/v1/classes/${id}/tutor/conversations`), undefined);
   assert.equal(findServiceRoute('GET', `/classrooms/${id}/posts`), undefined);
   assert.equal(findServiceRoute('GET', '/internal/v1/versions/not-a-uuid/file'), undefined);
   assert.equal(findServiceRoute('POST', `/documents/${id}/versions/${id}/jobs` )?.service, 'document');
+});
+
+test('BFF streams Tutor SSE to AI with user JWT and never forwards service keys', async () => {
+  const id = '00000000-0000-4000-8000-000000000101';
+  let target = '';
+  let upstreamHeaders: Headers | undefined;
+  const proxy = createCoreProxy(
+    () => 'http://core:8000',
+    (async (url, init) => {
+      target = String(url);
+      upstreamHeaders = new Headers(init?.headers);
+      return new Response('event: start\ndata: {"message_id":"test"}\n\n', {
+        headers: { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' },
+      });
+    }) as typeof fetch,
+    () => 'https://school.example',
+    service => service === 'ai' ? 'http://ai:8400' : undefined,
+  );
+  const response = await proxy(new Request(`https://school.example/api/v1/tutor/conversations/${id}/messages`, {
+    method: 'POST',
+    headers: { Origin: 'https://school.example', Authorization: 'Bearer user-jwt', Cookie: 'refresh_token=core-only', 'X-Service-Key': 'must-not-forward' },
+    body: JSON.stringify({ operation: 'ASK', text: 'Giải thích giúp em.' }),
+  }), ['tutor', 'conversations', id, 'messages']);
+
+  assert.equal(target, `http://ai:8400/api/v1/tutor/conversations/${id}/messages`);
+  assert.equal(upstreamHeaders?.get('Accept'), 'text/event-stream');
+  assert.equal(upstreamHeaders?.get('Authorization'), 'Bearer user-jwt');
+  assert.equal(upstreamHeaders?.has('Cookie'), false);
+  assert.equal(upstreamHeaders?.has('X-Service-Key'), false);
+  assert.equal(response.headers.get('Content-Type'), 'text/event-stream');
+  assert.match(await response.text(), /event: start/);
 });
 
 test('Nginx Gateway forwards only to the BFF and rejects internal and encoded path separators', async () => {

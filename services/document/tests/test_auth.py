@@ -218,6 +218,76 @@ def test_authenticated_but_unapproved_service_caller_is_forbidden(tmp_path):
     assert response.status_code == 403
 
 
+def test_learning_service_can_read_and_validate_rag_scope_but_cannot_fetch_files(tmp_path):
+    _private_key, private_path, settings = _fixture(tmp_path)
+    trusted = json.loads(settings.service_jwt_trusted_keys_json)
+    trusted["test-learning-key"] = {
+        "issuer": "urn:lumi:test:learning",
+        "subject": "learning",
+        "public_key_file": trusted[_AI_KEY_ID]["public_key_file"],
+        "audiences": [DOCUMENT_SERVICE_AUDIENCE],
+        "scopes": [_AI_SCOPE, _AI_OTHER_SCOPE, "document:rag_scope:validate"],
+    }
+    settings = settings.model_copy(update={"service_jwt_trusted_keys_json": json.dumps(trusted)})
+    learning_read_token = _token(
+        private_path,
+        subject="learning",
+        issuer="urn:lumi:test:learning",
+        kid="test-learning-key",
+        scope=_AI_OTHER_SCOPE,
+    )
+    read_client = TestClient(
+        _app(
+            settings,
+            dependency=require_document_ai_scope(
+                DocumentAiScope.RAG_SCOPE_READ, configuration=settings
+            ),
+        )
+    )
+    assert read_client.get(
+        "/test-only/internal-probe",
+        headers={"Authorization": f"Bearer {learning_read_token}"},
+    ).status_code == 200
+
+    validation_token = _token(
+        private_path,
+        subject="learning",
+        issuer="urn:lumi:test:learning",
+        kid="test-learning-key",
+        scope="document:rag_scope:validate",
+    )
+    validation_client = TestClient(
+        _app(
+            settings,
+            dependency=require_document_ai_scope(
+                DocumentAiScope.RAG_SCOPE_VALIDATE, configuration=settings
+            ),
+        )
+    )
+    assert validation_client.get(
+        "/test-only/internal-probe",
+        headers={"Authorization": f"Bearer {validation_token}"},
+    ).status_code == 200
+
+    file_client = TestClient(
+        _app(
+            settings,
+            dependency=require_document_ai_scope(DocumentAiScope.FILE_READ, configuration=settings),
+        )
+    )
+    file_token = _token(
+        private_path,
+        subject="learning",
+        issuer="urn:lumi:test:learning",
+        kid="test-learning-key",
+        scope=_AI_SCOPE,
+    )
+    assert file_client.get(
+        "/test-only/internal-probe",
+        headers={"Authorization": f"Bearer {file_token}"},
+    ).status_code == 403
+
+
 def test_missing_auth_configuration_returns_503(tmp_path):
     _private_key, private_path, settings = _fixture(tmp_path)
     unconfigured = settings.model_copy(update={"service_jwt_trusted_keys_json": None})

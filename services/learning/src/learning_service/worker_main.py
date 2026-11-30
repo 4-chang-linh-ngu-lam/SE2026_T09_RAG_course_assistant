@@ -33,6 +33,7 @@ def main() -> None:
     except KeyboardInterrupt:
         logger.info("Learning worker stopped")
     finally:
+        worker.close()
         notification.close()
         database.dispose()
 

@@ -10,8 +10,7 @@ from fastapi.testclient import TestClient
 from rag.generation.pipeline import TaskResult
 from sqlalchemy import select
 
-from app.config import Settings
-from app.integrations.core_client import ClassAction, CoreClient
+from app.integrations.core_client import CoreClient
 from app.integrations.document_client import HttpDocumentClient
 from app.integrations.learning_client import HttpLearningClient
 from app.main import create_app
@@ -20,9 +19,6 @@ from app.modules.tutor import generation
 from app.modules.tutor.models import Conversation, Message, MessageRole, TutorConfigRow
 
 JWT_SECRET = "tutor-advanced-test-jwt-secret-0001"
-CORE_KEY = "core-key"
-DOC_KEY = "doc-key"
-LEARN_KEY = "learn-key"
 
 
 def _token(user_id, roles):
@@ -51,7 +47,7 @@ def _sse_events(response) -> list[tuple[str, dict]]:
 
 
 @contextmanager
-def _make_harness(sqlite_db, monkeypatch, tmp_path):
+def _make_harness(sqlite_db, monkeypatch, tmp_path, service_auth):
     school_id = uuid4()
     class_id = uuid4()
     student_id = uuid4()
@@ -61,16 +57,15 @@ def _make_harness(sqlite_db, monkeypatch, tmp_path):
     second_version_id = uuid4()
     state = {"active_sources": ["textbook"], "allow_general": False}
     pipeline_calls: list[tuple[str, dict]] = []
-
     def upstream(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/users/me":
+        if request.url.path == "/internal/v1/auth/introspect":
             return httpx.Response(
                 200,
                 json={
-                    "id": str(student_id),
+                    "active": True,
+                    "sub": str(student_id),
                     "school_id": str(school_id),
                     "roles": ["STUDENT"],
-                    "status": "ACTIVE",
                 },
             )
         if request.url.path == f"/api/v1/classes/{class_id}":
@@ -84,82 +79,42 @@ def _make_harness(sqlite_db, monkeypatch, tmp_path):
                     "teaching_role": None,
                 },
             )
-        if request.url.path == f"/internal/v1/classes/{class_id}/access":
-            action = request.url.params["action"]
-            allowed = action in {
-                ClassAction.USE_AI_TUTOR.value,
-                ClassAction.READ_OWN_HISTORY.value,
-                ClassAction.READ_DOCUMENT_SOURCE.value,
-            }
+        if request.url.path == "/internal/v1/authorization/check":
+            return httpx.Response(200, json={"allowed": True})
+        if request.url.path == "/internal/v1/assessment-policy/check":
             return httpx.Response(
                 200,
-                json={
-                    "allowed": allowed,
-                    "class_id": str(class_id),
-                    "user_id": str(student_id),
-                    "action": action,
-                    "school_id": str(school_id),
-                    "class_status": "ACTIVE",
-                    "teaching_role": None,
-                },
+                json={"policy": "ALLOW", "reason": "NO_OFFICIAL_ASSESSMENT_IN_PROGRESS"},
             )
-        if request.url.path == f"/internal/v1/classes/{class_id}/documents/active-grants":
-            grants = []
+        if request.url.path == f"/internal/v1/classrooms/{class_id}/rag-scope":
+            documents = []
             if "textbook" in state["active_sources"]:
-                grants.append(
+                documents.append(
                     {
                         "document_id": str(doc_id),
-                        "document_version_id": str(version_id),
-                        "source_id": "textbook",
+                        "version_id": str(version_id),
+                        "index_ref": "index-textbook",
                     }
                 )
             if "notes" in state["active_sources"]:
-                grants.append(
+                documents.append(
                     {
                         "document_id": str(second_doc_id),
-                        "document_version_id": str(second_version_id),
-                        "source_id": "notes",
+                        "version_id": str(second_version_id),
+                        "index_ref": "index-notes",
                     }
                 )
-            return httpx.Response(
-                200,
-                json={"class_id": str(class_id), "school_id": str(school_id), "grants": grants},
-            )
-        if request.url.path == "/internal/test/locate":
-            body = json.loads(request.content)
-            return httpx.Response(
-                200,
-                json={
-                    "class_id": str(class_id),
-                    "school_id": str(school_id),
-                    "document_version_id": body["document_version_id"],
-                    "source_id": body["source_id"],
-                    "location": {"document_name": "Sinh học 8", "page": 12},
-                },
-            )
-        if request.url.path == "/internal/test/assessment":
-            return httpx.Response(
-                200,
-                json={
-                    "user_id": str(student_id),
-                    "school_id": str(school_id),
-                    "active_official_assessment": False,
-                },
-            )
+            return httpx.Response(200, json={"classroom_id": str(class_id), "documents": documents})
+        if request.url.path == "/internal/v1/rag-scope/validate":
+            return httpx.Response(200, json={"valid": True, "invalid_documents": []})
         return httpx.Response(404)
 
-    settings = Settings(
-        core_jwt_secret=JWT_SECRET,
-        core_service_key=CORE_KEY,
+    settings = service_auth.settings(
         core_api_url="http://core.test",
         document_mode="http",
         document_api_url="http://document.test",
-        document_service_key=DOC_KEY,
-        document_locate_path="/internal/test/locate",
         learning_mode="http",
         learning_api_url="http://learning.test",
-        learning_service_key=LEARN_KEY,
-        learning_active_assessment_path="/internal/test/assessment",
         ai_index_root=tmp_path,
     )
     app = create_app(settings)
@@ -195,8 +150,8 @@ def _make_harness(sqlite_db, monkeypatch, tmp_path):
             }
 
     texts = {
-        "textbook": "SECRET_REVOKED_QUOTE Quang hợp chuyển hóa ánh sáng thành năng lượng hóa học.",
-        "notes": "Ghi chú bổ sung về hô hấp tế bào tạo năng lượng ATP.",
+        str(version_id): "SECRET_REVOKED_QUOTE Quang hợp chuyển hóa ánh sáng thành năng lượng hóa học.",
+        str(second_version_id): "Ghi chú bổ sung về hô hấp tế bào tạo năng lượng ATP.",
     }
 
     def fake_corpora(_db, _rt, snapshot):
@@ -207,6 +162,9 @@ def _make_harness(sqlite_db, monkeypatch, tmp_path):
         )
 
     monkeypatch.setattr(corpora, "active_corpora", fake_corpora)
+    from app.modules.tutor import canonical_fallback
+
+    monkeypatch.setattr(canonical_fallback, "active_corpora", fake_corpora)
     monkeypatch.setattr(generation, "active_corpora", fake_corpora)
 
     with TestClient(app) as client:
@@ -230,9 +188,9 @@ def _make_harness(sqlite_db, monkeypatch, tmp_path):
 
 
 def test_multiturn_condense_masks_revoked_quotes_and_persists_metadata(
-    sqlite_db, monkeypatch, tmp_path
+    sqlite_db, monkeypatch, tmp_path, service_auth
 ):
-    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+    with _make_harness(sqlite_db, monkeypatch, tmp_path, service_auth) as h:
         intent_state = {"next": "DOC_QUESTION", "general_only": False}
 
         def run(spec, task, evidence, **_kwargs):
@@ -332,7 +290,7 @@ def test_multiturn_condense_masks_revoked_quotes_and_persists_metadata(
             headers=h.headers,
             json={"text": "Quang hợp là quá trình sinh học gì ở thực vật?"},
         )
-        assert r1.status_code == 200
+        assert r1.status_code == 200, h.wire_requests
         assert _sse_events(r1)[-1][1]["status"] == "COMPLETED"
         assert [name for name, _ in h.pipeline_calls] == ["qa.quick"]
 
@@ -440,9 +398,9 @@ def test_multiturn_condense_masks_revoked_quotes_and_persists_metadata(
 
 
 def test_retry_of_message_id_reuses_user_message_and_validates_target(
-    sqlite_db, monkeypatch, tmp_path
+    sqlite_db, monkeypatch, tmp_path, service_auth
 ):
-    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+    with _make_harness(sqlite_db, monkeypatch, tmp_path, service_auth) as h:
         seen_calls = []
 
         def run(spec, task, evidence, **_kwargs):
@@ -543,8 +501,10 @@ def test_retry_of_message_id_reuses_user_message_and_validates_target(
             assert retry_assistant.retry_of_message_id == u1_id
 
 
-def test_step_side_questions_hints_config_and_terminal_summaries(sqlite_db, monkeypatch, tmp_path):
-    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+def test_step_side_questions_hints_config_and_terminal_summaries(
+    sqlite_db, monkeypatch, tmp_path, service_auth
+):
+    with _make_harness(sqlite_db, monkeypatch, tmp_path, service_auth) as h:
 
         def run(spec, task, evidence, **_kwargs):
             h.pipeline_calls.append((spec.name, task))
@@ -558,6 +518,13 @@ def test_step_side_questions_hints_config_and_terminal_summaries(sqlite_db, monk
                         "intent": "DOC_QUESTION",
                         "needs_retrieval": True,
                     },
+                )
+            if spec.name == "qa.expand_query":
+                return TaskResult(
+                    spec.name,
+                    spec.version,
+                    ok=True,
+                    value={"queries": [task["question"]]},
                 )
             if spec.name == "qa.step_plan":
                 quote = evidence[0]["text"]
@@ -707,7 +674,7 @@ def test_step_side_questions_hints_config_and_terminal_summaries(sqlite_db, monk
 
         # 6) New session + REVEAL renders step breakdown and final answer
         monkeypatch.undo()
-        with _make_harness(sqlite_db, monkeypatch, tmp_path) as h2:
+        with _make_harness(sqlite_db, monkeypatch, tmp_path, service_auth) as h2:
             monkeypatch.setattr(h2.app.state.runtime, "pipeline", lambda: SimpleNamespace(run=run))
             c2 = h2.client.post(
                 f"/api/v1/classes/{h2.class_id}/tutor/conversations",
@@ -731,7 +698,7 @@ def test_step_side_questions_hints_config_and_terminal_summaries(sqlite_db, monk
 
 
 def test_revoked_step_session_never_leaks_to_ask_clarify_or_step_operations(
-    sqlite_db, monkeypatch, tmp_path
+    sqlite_db, monkeypatch, tmp_path, service_auth
 ):
     from threading import Event
 
@@ -741,7 +708,7 @@ def test_revoked_step_session_never_leaks_to_ask_clarify_or_step_operations(
     from app.integrations.document_client import ActiveGrant, GrantSnapshot
     from app.modules.tutor.models import TutorMode
 
-    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+    with _make_harness(sqlite_db, monkeypatch, tmp_path, service_auth) as h:
         secret_problem = "SECRET_REVOKED_PROBLEM_991 Giải phương trình f(x) = 0"
         secret_goal = "SECRET_REVOKED_GOAL_992 Tách nhân tử"
 
@@ -757,6 +724,13 @@ def test_revoked_step_session_never_leaks_to_ask_clarify_or_step_operations(
                         "intent": "DOC_QUESTION",
                         "needs_retrieval": True,
                     },
+                )
+            if spec.name == "qa.expand_query":
+                return TaskResult(
+                    spec.name,
+                    spec.version,
+                    ok=True,
+                    value={"queries": [task["question"]]},
                 )
             if spec.name == "qa.step_plan":
                 quote = evidence[0]["text"]
@@ -896,9 +870,9 @@ def test_revoked_step_session_never_leaks_to_ask_clarify_or_step_operations(
 
 
 def test_exercise_and_conceptual_routing_and_recent_history_context(
-    sqlite_db, monkeypatch, tmp_path
+    sqlite_db, monkeypatch, tmp_path, service_auth
 ):
-    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+    with _make_harness(sqlite_db, monkeypatch, tmp_path, service_auth) as h:
 
         def run(spec, task, evidence, **_kwargs):
             h.pipeline_calls.append((spec.name, task))
@@ -1027,7 +1001,7 @@ def test_exercise_and_conceptual_routing_and_recent_history_context(
 
 
 def test_p2_exercise_without_keyword_fallbacks_and_five_gate_soft_landing(
-    sqlite_db, monkeypatch, tmp_path
+    sqlite_db, monkeypatch, tmp_path, service_auth
 ):
     from threading import Event
 
@@ -1037,7 +1011,7 @@ def test_p2_exercise_without_keyword_fallbacks_and_five_gate_soft_landing(
     from app.modules.tutor.models import TutorMode
     from app.modules.tutor.streaming import TurnResult
 
-    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+    with _make_harness(sqlite_db, monkeypatch, tmp_path, service_auth) as h:
         scenarios = {
             "step_plan_fail": False,
             "quick_mode": "ok",  # "ok" | "incomplete" | "schema_fail" | "insufficient"

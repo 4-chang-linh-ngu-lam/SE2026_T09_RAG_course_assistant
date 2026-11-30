@@ -20,10 +20,33 @@ class Settings(BaseSettings):
     ai_environment: Literal["service", "local_dev"] = "service"
 
     core_api_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8000")
-    core_jwt_secret: SecretStr | None = Field(default=None, min_length=32)
-    core_service_key: SecretStr | None = Field(default=None, min_length=1)
-    ai_internal_service_secret: SecretStr | None = Field(default=None, min_length=1)
-    ai_analytics_service_secret: SecretStr | None = Field(default=None, min_length=1)
+    service_jwt_identity: str = "ai"
+    service_jwt_issuer: str | None = None
+    service_jwt_key_id: str | None = None
+    service_jwt_private_key_file: Path | None = None
+    service_jwt_trusted_keys_json: str | None = None
+    service_jwt_expected_audience: str = "ai"
+    service_jwt_issued_audiences: list[str] = Field(
+        default_factory=lambda: ["core", "document", "learning"]
+    )
+    service_jwt_issued_scopes: list[str] = Field(
+        default_factory=lambda: [
+            "core:auth:introspect",
+            "core:check_access",
+            "document:rag_scope:read",
+            "document:rag_scope:validate",
+            "document:file:read",
+            "learning:assessment-policy:check",
+            "ai:ingestion:submit",
+            "ai:ingestion:status",
+            "ai:question-generation:submit",
+            "ai:question-generation:status",
+            "ai:grading:submit",
+            "ai:grading:status",
+        ]
+    )
+    service_jwt_ttl_seconds: int = Field(default=300, gt=0, le=300)
+    service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
     ai_index_root: Path | None = None
     ai_embedding_model_path: Path | None = None
     ai_embedding_tokenizer_path: Path | None = None
@@ -43,13 +66,8 @@ class Settings(BaseSettings):
 
     document_mode: Literal["disabled", "http", "local_dev"] = "disabled"
     document_api_url: AnyHttpUrl | None = None
-    document_service_key: SecretStr | None = Field(default=None, min_length=1)
-    document_locate_path: str | None = None
     learning_mode: Literal["disabled", "http"] = "disabled"
     learning_api_url: AnyHttpUrl | None = None
-    learning_service_key: SecretStr | None = Field(default=None, min_length=1)
-    learning_active_assessment_path: str | None = None
-    learning_quiz_export_path: str | None = None
     ai_dependency_timeout_seconds: float = Field(default=3, gt=0, le=30)
 
     llama_mode: Literal["disabled", "local", "openai_compatible"] = "disabled"
@@ -83,6 +101,10 @@ class Settings(BaseSettings):
     ai_turn_deadline_seconds: float = Field(default=25.0, gt=3, le=120)
     ai_worker_poll_seconds: float = Field(default=2.0, gt=0, le=60)
     ai_stale_operation_seconds: int = Field(default=300, ge=30, le=3600)
+    ai_ingestion_max_file_bytes: int = Field(default=52_428_800, ge=1, le=104_857_600)
+    ai_ingestion_timeout_seconds: float = Field(default=120, gt=0, le=300)
+    ai_ingestion_backoff_min_seconds: int = Field(default=5, gt=0, le=300)
+    ai_ingestion_backoff_max_seconds: int = Field(default=300, gt=0, le=3600)
 
     @field_validator("ai_database_url")
     @classmethod
@@ -102,23 +124,6 @@ class Settings(BaseSettings):
         if url and (url.username or url.password or url.path != "/" or url.query or url.fragment):
             raise ValueError("Expected an HTTP origin without credentials")
         return url
-
-    @field_validator(
-        "document_locate_path", "learning_active_assessment_path", "learning_quiz_export_path"
-    )
-    @classmethod
-    def internal_path(cls, path: str | None) -> str | None:
-        if path is None:
-            return None
-        parsed = urlsplit(path)
-        if (
-            not path.startswith("/internal/")
-            or parsed.path != path
-            or any(part in {"", ".", ".."} for part in path[1:].split("/"))
-            or not all(c.isascii() and (c.isalnum() or c in "/_-") for c in path)
-        ):
-            raise ValueError("Expected a fixed /internal/... path")
-        return path
 
     @field_validator("ai_cors_origins")
     @classmethod
@@ -141,6 +146,8 @@ class Settings(BaseSettings):
             raise ValueError(
                 "LLM_API_BASE and LLM_API_KEY are required when LLAMA_MODE=openai_compatible"
             )
+        if self.ai_ingestion_backoff_min_seconds > self.ai_ingestion_backoff_max_seconds:
+            raise ValueError("AI ingestion backoff minimum must not exceed its maximum")
         if self.llama_mode == "local":
             if self.ai_llm_slots is not None and self.ai_llm_slots > 1:
                 raise ValueError("LLAMA_MODE=local supports only 1 slot")

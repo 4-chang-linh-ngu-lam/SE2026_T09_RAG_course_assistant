@@ -44,26 +44,57 @@ class AccessDecision(BaseModel):
     user_id: UUID
     action: ClassAction
     school_id: UUID | None = None
-    class_status: ClassStatus | None = None
-    teaching_role: TeachingRole | None = None
+
+
+class _AuthorizationResponse(BaseModel):
+    allowed: StrictBool
+
+
+class _IntrospectionResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    active: StrictBool
+    sub: UUID | None = None
+    roles: list[Role] | None = None
+    school_id: UUID | None = None
 
 
 class CoreClient:
     def __init__(self, client: httpx.AsyncClient, settings: Settings):
         self.client = client
+        self.settings = settings
         self.origin = settings.core_api_url
-        self.key = settings.core_service_key
 
-    async def verify_session(self, token: str, user_id: UUID, correlation_id: str) -> CurrentUser:
-        user = await request_model(
+    async def introspect_user(self, token: str, correlation_id: str) -> CurrentUser:
+        result = await request_model(
             self.client,
             self.origin,
-            "/api/v1/users/me",
-            CurrentUser,
-            headers={"Authorization": f"Bearer {token}", "X-Correlation-ID": correlation_id},
-            public_core=True,
+            "/internal/v1/auth/introspect",
+            _IntrospectionResponse,
+            method="POST",
+            payload={"access_token": token},
+            headers=service_headers(
+                self.settings,
+                correlation_id,
+                audience="core",
+                scope="core:auth:introspect",
+            ),
+            preserve_statuses=(401, 403),
         )
-        if user.id != user_id or user.status != "ACTIVE":
+        if not result.active:
+            raise AppError(401)
+        if result.sub is None or result.roles is None:
+            raise AppError(503)
+        return CurrentUser(
+            id=result.sub,
+            roles=tuple(result.roles),
+            school_id=result.school_id,
+            status="ACTIVE",
+        )
+
+    async def verify_session(self, token: str, user_id: UUID, correlation_id: str) -> CurrentUser:
+        user = await self.introspect_user(token, correlation_id)
+        if user.id != user_id:
             raise AppError(401)
         return user
 
@@ -87,18 +118,33 @@ class CoreClient:
     ) -> AccessDecision:
         if user.school_id is None or user.status != "ACTIVE":
             raise AppError(404)
-        decision = await request_model(
+        if action == ClassAction.PARTICIPATE_CURRENT_CLASS and "LECTURER" in user.roles:
+            # CORE-04 exposes AI_QUERY for this caller, which is intentionally student scoped.
+            raise AppError(403)
+        result = await request_model(
             self.client,
             self.origin,
-            f"/internal/v1/classes/{class_id}/access",
-            AccessDecision,
-            params={"user_id": str(user.id), "action": action.value},
-            headers=service_headers(self.key, correlation_id),
+            "/internal/v1/authorization/check",
+            _AuthorizationResponse,
+            method="POST",
+            payload={
+                "user_id": str(user.id),
+                "resource_type": "class",
+                "resource_id": str(class_id),
+                "action": "AI_QUERY",
+            },
+            headers=service_headers(
+                self.settings,
+                correlation_id,
+                audience="core",
+                scope="core:check_access",
+            ),
+            preserve_statuses=(401, 403),
         )
-        if (decision.class_id, decision.user_id, decision.action) != (class_id, user.id, action):
-            raise AppError(503)
-        if decision.allowed and (
-            decision.school_id != user.school_id or decision.class_status is None
-        ):
-            raise AppError(503)
-        return decision
+        return AccessDecision(
+            allowed=result.allowed,
+            class_id=class_id,
+            user_id=user.id,
+            action=action,
+            school_id=user.school_id,
+        )

@@ -34,6 +34,7 @@ __all__ = [
     "get_class_lecturer_ids",
 ]
 __all__ += ["NotificationAudienceDTO", "get_notification_audience"]
+__all__ += ["get_notification_recipient_ids"]
 __all__ += ["RosterImportSnapshot", "admin_append_roster", "admin_preview_roster"]
 __all__ += ["maintenance_provision_schools", "maintenance_schools", "seed_dev_classroom"]
 __all__ += ["maintenance_user_schools"]
@@ -230,6 +231,24 @@ def get_notification_audience(
                 | {row.lecturer_id for row in repository.active_teachers(class_id)}
             ),
         )
+
+
+def get_notification_recipient_ids(
+    class_id: UUID,
+    recipient_kind: str,
+    user_ids: list[UUID],
+    *,
+    session: Session,
+) -> list[UUID]:
+    """Return current class recipients through the Classroom module boundary."""
+    repository = ClassroomRepository(session)
+    if recipient_kind == "STUDENTS":
+        return sorted({row.student_id for row in repository.active_memberships(class_id)})
+    if recipient_kind == "LECTURERS":
+        return sorted({row.lecturer_id for row in repository.active_teachers(class_id)})
+    if recipient_kind == "USERS":
+        return sorted(set(user_ids))
+    raise AppError(422, "Unsupported notification recipient kind")
 
 
 def check_class_action(

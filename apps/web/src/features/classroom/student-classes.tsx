@@ -3,8 +3,6 @@ import { useState, useMemo } from 'react';
 import Link from '@/components/available-link';
 import type { RouteDefinition } from '@/config/routes';
 import { routeHref } from '@/config/routes';
-import { dataMode } from '@/lib/data';
-import { isRouteAvailable } from '@/lib/route-availability';
 import type { WorkspaceData } from '@/lib/domain';
 import { StatePanel, Icon } from '@/components/ui';
 
@@ -175,15 +173,6 @@ export function StudentClassesFeature({ route: _route, data, reload }: Props) {
                   >
                     {isHistorical ? 'Xem lịch sử lớp' : 'Vào lớp'} <Icon name="chevronRight" />
                   </Link>
-                  {!isHistorical && isRouteAvailable('s.tutor', dataMode) && (
-                    <Link
-                      className="button secondary small class-card-ai-btn"
-                      href={routeHref('s.tutor', { classId: cls.id }) ?? `/student/classes/${cls.id}/tutor`}
-                    >
-                      <Icon name="sparkles" />
-                      <span>Hỏi Lumi</span>
-                    </Link>
-                  )}
                 </div>
               </article>
             );

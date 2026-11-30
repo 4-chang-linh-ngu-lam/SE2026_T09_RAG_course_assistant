@@ -1,13 +1,31 @@
 import httpx
-from pydantic import AnyHttpUrl, BaseModel, SecretStr
+from lumi_service_auth import ServiceJwtConfigurationError, issue_service_jwt
+from pydantic import AnyHttpUrl, BaseModel
 
 from app.common.errors import AppError
+from app.config import Settings
+from app.service_auth import service_auth_config
 
 
-def service_headers(key: SecretStr | None, correlation_id: str) -> dict[str, str]:
-    if key is None:
+def service_headers(
+    settings: Settings,
+    correlation_id: str,
+    *,
+    audience: str,
+    scope: str,
+) -> dict[str, str]:
+    if settings.service_jwt_identity != "ai":
         raise AppError(503)
-    return {"X-Service-Key": key.get_secret_value(), "X-Correlation-ID": correlation_id}
+    try:
+        token = issue_service_jwt(
+            service_auth_config(settings), audience=audience, scopes={scope}
+        )
+    except ServiceJwtConfigurationError:
+        raise AppError(503) from None
+    return {
+        "Authorization": f"Bearer {token}",
+        "X-Correlation-ID": correlation_id,
+    }
 
 
 async def request_model[ResponseModel: BaseModel](

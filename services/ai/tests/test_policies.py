@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import UTC, datetime
 from threading import Event
 from uuid import uuid4
@@ -7,8 +8,7 @@ import httpx
 import pytest
 
 from app.common.errors import AppError
-from app.config import Settings
-from app.integrations.core_client import ClassAction, CoreClient, CurrentUser
+from app.integrations.core_client import CoreClient, CurrentUser
 from app.integrations.document_client import HttpDocumentClient, LocalDevDocumentClient
 from app.integrations.learning_client import HttpLearningClient
 from app.modules.analytics_export.service import TopicParticipation, summarize_topics
@@ -34,63 +34,55 @@ from app.runtime.rag_runtime import CancelRegistry
         ("archived", 403),
     ],
 )
-def test_new_tutor_turn_is_fail_closed(decision, expected):
+def test_new_tutor_turn_is_fail_closed(decision, expected, service_auth):
     user = CurrentUser(id=uuid4(), school_id=uuid4(), status="ACTIVE", roles=("STUDENT",))
     class_id, doc_id, version = uuid4(), uuid4(), uuid4()
     touched = []
-    settings = Settings(
-        core_service_key="core-key",
+    settings = service_auth.settings(
         document_mode="http",
         document_api_url="http://document.test",
-        document_service_key="doc-key",
         learning_mode="http",
         learning_api_url="http://learning.test",
-        learning_service_key="learn-key",
-        learning_active_assessment_path="/internal/test/assessment",
     )
 
     def upstream(request):
         touched.append(request)
-        assert request.headers.get("Authorization") is None
-        if request.url.path.endswith("/access"):
-            assert request.url.params["action"] == ClassAction.USE_AI_TUTOR
-            assert request.headers["X-Service-Key"] == "core-key"
+        assert request.headers["Authorization"].startswith("Bearer ")
+        if request.url.path == "/internal/v1/authorization/check":
+            assert json.loads(request.content)["action"] == "AI_QUERY"
             return httpx.Response(
                 200,
-                json={
-                    "allowed": decision != "archived",
-                    "class_id": str(class_id),
-                    "user_id": str(user.id),
-                    "school_id": str(user.school_id),
-                    "class_status": "ARCHIVED" if decision == "archived" else "ACTIVE",
-                    "action": ClassAction.USE_AI_TUTOR.value,
-                },
+                json={"allowed": decision != "archived"},
             )
         if request.url.host == "learning.test":
-            assert request.headers["X-Service-Key"] == "learn-key"
+            assert request.url.path == "/internal/v1/assessment-policy/check"
+            payload = json.loads(request.content)
+            assert payload == {
+                "user_id": str(user.id),
+                "classroom_id": str(class_id),
+                "action": "AI_TUTOR",
+            }
             if decision == "down":
                 raise httpx.ConnectError("host unavailable")
+            if decision == "active":
+                return httpx.Response(200, json={"policy": "BLOCK", "reason": "active"})
             return httpx.Response(
                 200,
                 json={
-                    "user_id": str(user.id if decision != "mismatch" else uuid4()),
-                    "school_id": str(user.school_id),
-                    "active_official_assessment": "false"
-                    if decision == "malformed"
-                    else decision == "active",
+                    "policy": "INVALID" if decision == "malformed" else "ALLOW",
+                    "reason": "" if decision == "mismatch" else "verified",
                 },
             )
-        assert request.url.path == f"/internal/v1/classes/{class_id}/documents/active-grants"
+        assert request.url.path == f"/internal/v1/classrooms/{class_id}/rag-scope"
         return httpx.Response(
             200,
             json={
-                "class_id": str(class_id),
-                "school_id": str(user.school_id),
-                "grants": [
+                "classroom_id": str(class_id),
+                "documents": [
                     {
                         "document_id": str(doc_id),
-                        "document_version_id": str(version),
-                        "source_id": "source",
+                        "version_id": str(version),
+                        "index_ref": "index-v1",
                     }
                 ],
             },
@@ -108,7 +100,7 @@ def test_new_tutor_turn_is_fail_closed(decision, expected):
             )
             if expected is None:
                 snapshot = await authorize_new_turn(*args)
-                assert snapshot.source_ids == {"source"}
+                assert snapshot.source_ids == {str(version)}
                 assert snapshot.grants[0].document_version_id == version
             else:
                 with pytest.raises(AppError) as error:
@@ -119,7 +111,7 @@ def test_new_tutor_turn_is_fail_closed(decision, expected):
     asyncio.run(run())
 
 
-def test_private_history_masks_revoked_sources_and_step_state():
+def test_private_history_masks_revoked_sources_and_step_state(service_auth):
     owner = CurrentUser(id=uuid4(), school_id=uuid4(), status="ACTIVE", roles=("STUDENT",))
     admin = CurrentUser(id=uuid4(), school_id=owner.school_id, status="ACTIVE", roles=("ADMIN",))
     conversation = Conversation(
@@ -161,22 +153,12 @@ def test_private_history_masks_revoked_sources_and_step_state():
             ],
         },
     )
-    settings = Settings(core_service_key="core-key")
+    settings = service_auth.settings()
 
     def check(request):
-        action = request.url.params["action"]
-        assert action in (ClassAction.READ_OWN_HISTORY, ClassAction.READ_DOCUMENT_SOURCE)
-        return httpx.Response(
-            200,
-            json={
-                "allowed": action == ClassAction.READ_OWN_HISTORY,
-                "class_id": str(conversation.class_id),
-                "user_id": str(owner.id),
-                "school_id": str(owner.school_id),
-                "action": action,
-                "class_status": "ARCHIVED",
-            },
-        )
+        assert request.url.path == "/internal/v1/authorization/check"
+        assert json.loads(request.content)["action"] == "AI_QUERY"
+        return httpx.Response(200, json={"allowed": True})
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(check)) as http:

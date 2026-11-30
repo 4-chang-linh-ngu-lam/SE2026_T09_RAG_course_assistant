@@ -2,14 +2,12 @@
 
 import type { DocumentItem, DocumentVersion, ClassDocumentGrant } from '@/lib/domain';
 import { Icon } from '@/components/ui';
-import { formatDateTimeVi } from '@/lib/format';
 import './source-management-ui.css';
 
 const PROCESSING_STATUS_LABELS: Record<string, { label: string; className: string }> = {
   READY: { label: 'Sẵn sàng', className: 'lumi-source-badge-ready' },
   PROCESSING: { label: 'Đang xử lý', className: 'lumi-source-badge-processing' },
   PENDING: { label: 'Chờ xử lý', className: 'lumi-source-badge-pending' },
-  NEEDS_REVIEW: { label: 'Cần rà soát', className: 'lumi-source-badge-review' },
   FAILED: { label: 'Thất bại', className: 'lumi-source-badge-failed' },
 };
 
@@ -21,8 +19,6 @@ export interface SourceDocumentSummaryProps {
   canShare: boolean;
   shareUnavailableReason?: string;
   onShare(): void;
-  onPreview?(): void;
-  previewUnavailableReason?: string;
   onUploadVersion(): void;
   onDelete(): void;
 }
@@ -34,8 +30,6 @@ export function SourceDocumentSummary({
   canShare,
   shareUnavailableReason,
   onShare,
-  onPreview,
-  previewUnavailableReason,
   onUploadVersion,
   onDelete,
 }: SourceDocumentSummaryProps) {
@@ -74,7 +68,7 @@ export function SourceDocumentSummary({
           <div className="lumi-source-meta-row">
             <span>Chủ sở hữu: {document.ownerName}</span>
             <span className="lumi-source-meta-divider" aria-hidden="true">·</span>
-            <span>Ngày tạo: {formatDateTimeVi(document.createdAt)}</span>
+            <span>Ngày tạo: {document.createdAt}</span>
             {document.locatorCountLabel && (
               <>
                 <span className="lumi-source-meta-divider" aria-hidden="true">·</span>
@@ -91,17 +85,6 @@ export function SourceDocumentSummary({
         </div>
 
         <div className="lumi-source-actions">
-          <button
-            id="ux-doc-preview"
-            type="button"
-            className="button lumi-source-btn lumi-source-btn-outline"
-            onClick={onPreview}
-            disabled={busy || !onPreview}
-            title={!onPreview ? previewUnavailableReason : undefined}
-          >
-            <Icon name="book" />
-            <span>Xem tài liệu</span>
-          </button>
           <button
             id="ux-doc-open-share"
             type="button"
@@ -219,14 +202,14 @@ export function SourceGrantsPanel({ grants, busy, onRevoke }: SourceGrantsPanelP
           {grants.map(grant => {
             const isArchived = grant.classStatus === 'ARCHIVED';
             const isUnverified = !grant.classStatus;
-            const canRevoke = grant.isShared && grant.classStatus === 'ACTIVE' && grant.canRevoke !== false;
+            const canRevoke = grant.classStatus === 'ACTIVE';
 
             return (
               <article key={grant.classId} className="lumi-source-grant-item" role="listitem">
                 <div className="lumi-source-grant-info">
                   <div className="lumi-source-grant-title-line">
                     <span className="lumi-source-grant-name">{grant.className}</span>
-                    {grant.classCode && <span className="lumi-source-grant-code">({grant.classCode})</span>}
+                    <span className="lumi-source-grant-code">({grant.classCode})</span>
                     {isArchived && (
                       <span className="lumi-source-badge lumi-source-badge-archived">
                         Lớp đã lưu trữ
@@ -240,7 +223,7 @@ export function SourceGrantsPanel({ grants, busy, onRevoke }: SourceGrantsPanelP
                   </div>
                   <div className="lumi-source-grant-meta">
                     <span>Phiên bản phục vụ: v{grant.servingVersion}</span>
-                    {grant.grantedAt && <span>Cấp quyền: {formatDateTimeVi(grant.grantedAt)}</span>}
+                    {grant.grantedAt && <span>Cấp quyền: {grant.grantedAt}</span>}
                   </div>
                 </div>
                 <button
@@ -279,17 +262,13 @@ export function SourceGrantsPanel({ grants, busy, onRevoke }: SourceGrantsPanelP
 export interface SourceVersionHistoryProps {
   versions: DocumentVersion[];
   busy: boolean;
-  canManageSource?: boolean;
   onRetry(versionNumber: number): void;
-  onAccept?(versionId: string): void;
 }
 
 export function SourceVersionHistory({
   versions,
   busy,
-  canManageSource = true,
   onRetry,
-  onAccept,
 }: SourceVersionHistoryProps) {
   return (
     <section className="lumi-source-history-card" aria-labelledby="lumi-source-history-heading">
@@ -329,7 +308,6 @@ export function SourceVersionHistory({
               </tr>
             ) : (
               versions.map(v => {
-                const versionId = v.id;
                 const statusMeta = PROCESSING_STATUS_LABELS[v.status] ?? {
                   label: v.status,
                   className: 'lumi-source-badge-pending',
@@ -343,7 +321,7 @@ export function SourceVersionHistory({
                       </div>
                     </td>
                     <td>{v.fileSizeFormatted}</td>
-                    <td>{formatDateTimeVi(v.uploadedAt)}</td>
+                    <td>{v.uploadedAt}</td>
                     <td>
                       <span className={`lumi-source-badge ${statusMeta.className}`}>
                         <span className="lumi-source-badge-dot" aria-hidden="true" />
@@ -358,12 +336,12 @@ export function SourceVersionHistory({
                         </span>
                       ) : (
                         <span className="lumi-source-badge lumi-source-badge-unserved">
-                          <span>{v.isSuperseded || v.status === 'READY' ? 'Bản lưu' : 'Chưa áp dụng'}</span>
+                          <span>{v.status === 'READY' ? 'Bản lưu' : 'Chưa áp dụng'}</span>
                         </span>
                       )}
                     </td>
                     <td className="lumi-source-table-actions">
-                      {canManageSource && v.status === 'FAILED' ? (
+                      {v.status === 'FAILED' ? (
                         <button
                           id={`ux-doc-table-retry-v${v.versionNumber}`}
                           type="button"
@@ -372,19 +350,6 @@ export function SourceVersionHistory({
                           disabled={busy}
                         >
                           Thử lại
-                        </button>
-                      ) : canManageSource && v.status === 'NEEDS_REVIEW' && versionId && onAccept ? (
-                        <button
-                          id={`ux-doc-table-accept-v${v.versionNumber}`}
-                          type="button"
-                          className="button small lumi-source-btn-accept"
-                          title={v.reviewSummary?.flaggedPages.length
-                            ? `Trang cần rà soát: ${v.reviewSummary.flaggedPages.join(', ')}`
-                            : 'Chấp nhận phiên bản này để phục vụ lớp'}
-                          onClick={() => onAccept(versionId)}
-                          disabled={busy}
-                        >
-                          Chấp nhận
                         </button>
                       ) : (
                         <span className="muted text-xs">—</span>

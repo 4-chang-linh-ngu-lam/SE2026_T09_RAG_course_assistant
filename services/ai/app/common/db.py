@@ -12,7 +12,7 @@ from app.common.errors import AppError
 from app.config import Settings
 
 SCHEMA = "ai"
-AI_SCHEMA_REVISION = "0003_ai_worker_recovery"
+AI_SCHEMA_REVISION = "0005_learning_ai_jobs"
 MIGRATION_LOCK = 41_900_281_055
 
 

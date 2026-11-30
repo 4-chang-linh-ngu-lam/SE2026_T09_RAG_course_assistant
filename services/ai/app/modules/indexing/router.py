@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.common.api import ERROR_RESPONSES, ApiServices
-from app.common.auth import verify_internal_service_key
+from app.common.auth import require_service_callers
 from app.common.errors import AppError
 from app.integrations.document_client import SourceID
 from app.modules.indexing.builder import build_and_publish_version
@@ -14,7 +14,7 @@ from app.modules.indexing.service import invalidate_grants, publish_generation, 
 router = APIRouter(
     prefix="/internal/v1/document-versions/{document_version_id}",
     tags=["Indexing"],
-    dependencies=[Depends(verify_internal_service_key)],
+    dependencies=[Depends(require_service_callers("ai:ingestion:submit", {"document"}))],
     responses=ERROR_RESPONSES,
 )
 Digest = Annotated[str, Field(strict=True, pattern=r"^[a-f0-9]{64}$")]

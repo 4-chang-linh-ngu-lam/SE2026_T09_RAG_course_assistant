@@ -1,4 +1,4 @@
-type ServiceRoute = { service: 'document' | 'learning' | 'notification'; methods: readonly string[]; pattern: RegExp; query?: readonly string[]; timeoutSeconds?: number };
+type ServiceRoute = { service: 'document' | 'learning' | 'notification' | 'ai'; methods: readonly string[]; pattern: RegExp; query?: readonly string[]; timeoutSeconds?: number; streaming?: boolean };
 
 const id = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 const routes: ServiceRoute[] = [
@@ -26,6 +26,7 @@ const routes: ServiceRoute[] = [
   { service: 'learning', methods: ['POST'], pattern: new RegExp(`^/classrooms/${id}/practice-sessions$`) },
   { service: 'learning', methods: ['GET'], pattern: new RegExp(`^/classrooms/${id}/practice-questions$`) },
   { service: 'learning', methods: ['GET'], pattern: new RegExp(`^/classrooms/${id}/practice-sessions/history$`) },
+  { service: 'learning', methods: ['GET'], pattern: new RegExp(`^/classrooms/${id}/active-assessment-attempts/mine$`) },
   { service: 'learning', methods: ['GET'], pattern: new RegExp(`^/classrooms/${id}/analytics$`) },
   { service: 'learning', methods: ['GET'], pattern: new RegExp(`^/classrooms/${id}/analytics/me$`), query: ['from_at', 'as_of'] },
   { service: 'learning', methods: ['POST'], pattern: new RegExp(`^/questions/${id}/versions$`) },
@@ -63,6 +64,11 @@ const routes: ServiceRoute[] = [
   { service: 'notification', methods: ['DELETE'], pattern: new RegExp(`^/notifications/${id}$`) },
   { service: 'notification', methods: ['POST'], pattern: /^\/notifications\/read-all$/ },
   { service: 'notification', methods: ['GET', 'PUT'], pattern: /^\/notification-preferences$/ },
+  { service: 'ai', methods: ['GET', 'POST'], pattern: new RegExp(`^/classes/${id}/tutor/conversations$`), query: ['limit'] },
+  { service: 'ai', methods: ['GET'], pattern: new RegExp(`^/tutor/conversations/${id}/messages$`), query: ['limit'] },
+  { service: 'ai', methods: ['POST'], pattern: new RegExp(`^/tutor/conversations/${id}/messages$`), timeoutSeconds: 180, streaming: true },
+  { service: 'ai', methods: ['POST'], pattern: new RegExp(`^/tutor/conversations/${id}/messages/${id}/stop$`) },
+  { service: 'ai', methods: ['GET', 'PUT'], pattern: new RegExp(`^/classes/${id}/tutor/config$`) },
 ];
 
 export function findServiceRoute(method: string, path: string): ServiceRoute | undefined {

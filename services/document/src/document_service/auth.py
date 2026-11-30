@@ -36,6 +36,12 @@ DOCUMENT_AI_OPERATION_SCOPES = {
     "POST /internal/v1/rag-scope/validate": DocumentAiScope.RAG_SCOPE_VALIDATE,
 }
 
+DOCUMENT_INTERNAL_CALLERS = {
+    DocumentAiScope.FILE_READ: {DOCUMENT_AI_CALLER},
+    DocumentAiScope.RAG_SCOPE_READ: {DOCUMENT_AI_CALLER, "learning"},
+    DocumentAiScope.RAG_SCOPE_VALIDATE: {DOCUMENT_AI_CALLER, "learning"},
+}
+
 
 def require_service_jwt(
     *,
@@ -99,7 +105,7 @@ def require_document_ai_scope(scope: DocumentAiScope, *, configuration: Settings
         raise ValueError("The scope is not registered for a Document internal operation")
     return require_service_jwt(
         required_scopes={scope.value},
-        allowed_callers={DOCUMENT_AI_CALLER},
+        allowed_callers=DOCUMENT_INTERNAL_CALLERS[scope],
         configuration=configuration,
     )
 

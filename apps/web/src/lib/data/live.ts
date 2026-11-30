@@ -8,6 +8,7 @@ import { createLiveLearning } from './live-learning';
 import { createLiveAssessmentPort } from './live-assessment';
 import { createUnavailablePracticeAuthoringPort } from './practice-authoring-unavailable';
 import { createLiveAssignmentPort } from './live-assignment';
+import { createLiveTutorPort } from './live-tutor';
 import type { DataAdapter } from './port';
 import { ApiError } from '../api/errors';
 
@@ -18,6 +19,7 @@ const document = createLiveDocument(session, core.workspace.load);
 const learning = createLiveLearning(session, core.workspace.load);
 const assessment = createLiveAssessmentPort(session, core.workspace.load);
 const assignment = createLiveAssignmentPort(session, assessment, core.workspace.load);
+const tutor = createLiveTutorPort(session, core.workspace.load, document.loadWorkspace);
 
 export const adapter: DataAdapter = {
   source: 'live',
@@ -33,24 +35,12 @@ export const adapter: DataAdapter = {
   calendar: core.calendar,
   notifications: core.notifications,
   document,
-  tutor: {
-    async updateConfig() {
-      throw new ApiError('UNAVAILABLE', 'Dịch vụ cấu hình trợ lý Lumi chưa sẵn sàng trên máy chủ.', 503);
-    },
-    async createConversation() {
-      throw new ApiError('UNAVAILABLE', 'Dịch vụ trợ lý Lumi chưa sẵn sàng trên máy chủ.', 503);
-    },
-    async sendMessage() {
-      throw new ApiError('UNAVAILABLE', 'Dịch vụ hỏi đáp Lumi chưa sẵn sàng trên máy chủ.', 503);
-    },
-    async stopStreaming() {
-      throw new ApiError('UNAVAILABLE', 'Dịch vụ dừng câu trả lời chưa sẵn sàng trên máy chủ.', 503);
-    },
-  },
+  tutor,
   learning,
   workspace: {
     async load(routeId, params, signal) {
       if (['t.library', 't.libraryDocument', 't.documents', 's.documents', 's.reader', 's.notes'].includes(routeId)) return document.loadWorkspace(routeId, params, signal);
+      if (routeId === 's.tutor' || routeId === 't.tutor') return tutor.loadWorkspace(routeId, params, signal);
       if (['s.practice', 's.practiceAttempt', 's.practiceResult'].includes(routeId)) return learning.loadWorkspace(routeId, params, signal);
       if (routeId === 's.assignments' || routeId === 't.gradingQueue') {
         const classId = params.classId;

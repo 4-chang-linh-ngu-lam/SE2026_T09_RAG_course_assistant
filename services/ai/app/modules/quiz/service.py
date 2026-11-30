@@ -420,6 +420,8 @@ async def run_queued_job(
     class_id: UUID,
     job_id: UUID,
     correlation_id: str,
+    *,
+    learning_authorized: bool = False,
 ) -> None:
     """Worker entry point. Only one invocation may claim a queued row."""
     key = (
@@ -628,14 +630,22 @@ async def run_queued_job(
 
     try:
         async with operation_heartbeat(runtime.settings.ai_stale_operation_seconds, refresh):
-            scope = await _teacher_grants(core, document, user, class_id, correlation_id)
+            scope = (
+                await document.active_grants(class_id, user.school_id, correlation_id)
+                if learning_authorized and user.school_id is not None
+                else await _teacher_grants(core, document, user, class_id, correlation_id)
+            )
             spec = parse_quiz_spec(job.spec_json)
             scoped_grants = _scoped_grants(scope, spec)
             canonical_records = await ensure_canonical_cache(
                 database, runtime, document, scoped_grants, correlation_id
             )
             scoped, result = await runtime.background_executor.run(generate, scope, spec)
-            current = await _teacher_grants(core, document, user, class_id, correlation_id)
+            current = (
+                await document.active_grants(class_id, user.school_id, correlation_id)
+                if learning_authorized and user.school_id is not None
+                else await _teacher_grants(core, document, user, class_id, correlation_id)
+            )
         try:
             _verify_grants_still_current(scoped, current)
         except AppError:

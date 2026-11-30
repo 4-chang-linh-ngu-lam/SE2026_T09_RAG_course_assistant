@@ -1,15 +1,32 @@
 """Durable AI and notification dispatch primitives; network work runs outside DB transactions."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
-from uuid import uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import httpx
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
+from learning_service.ai_client import (
+    AIClientError,
+    AIClientUnavailable,
+    AIJobKind,
+    AIJobPoll,
+    AIJobState,
+    AIProtocolError,
+    AIRequestRejected,
+    LearningAIClient,
+)
 from learning_service.config import Settings, settings
 from learning_service.db import transaction
+from learning_service.document_source_client import (
+    DocumentSourceReference,
+    DocumentSourceRejected,
+    DocumentSourceUnavailable,
+    LearningDocumentSourceClient,
+)
 from learning_service.models import AIJob, Assignment, Attempt, OutboxEvent
 from learning_service.notification_client import (
     NotificationDeliveryError,
@@ -111,9 +128,26 @@ def dispatch_outbox_once(session: Session, dispatch: EventDispatcher, *, now=Non
 
 
 class AiJobWorker:
-    def __init__(self, configuration: Settings = settings, *, client: httpx.Client | None = None):
+    def __init__(
+        self,
+        configuration: Settings = settings,
+        *,
+        client: httpx.Client | None = None,
+        ai_client: LearningAIClient | None = None,
+        document_client: LearningDocumentSourceClient | None = None,
+    ):
         self.configuration = configuration
         self.client = client
+        self.ai_client = ai_client or (
+            LearningAIClient(configuration, client=client)
+            if configuration.ai_mode == "http"
+            else None
+        )
+        self.document_client = document_client or (
+            LearningDocumentSourceClient(configuration)
+            if configuration.document_api_url
+            else None
+        )
 
     def execute_once(self, session: Session, *, now=None) -> bool:
         now = now or datetime.now(UTC)
@@ -131,9 +165,15 @@ class AiJobWorker:
             job.status = "PROCESSING"
             job.lease_token = lease
             job.lease_until = now + timedelta(seconds=self.configuration.worker_lease_seconds)
-            job_id, job_type, payload = job.id, job.type, job.request_payload
+            job_id, job_type, payload, remote_job_id = (
+                job.id,
+                job.type,
+                job.request_payload,
+                job.ai_job_id,
+            )
         try:
-            result = self._run(job_type, payload)
+            self._validate_requested_sources(job_id, payload)
+            result = self._run(job_type, payload, job_id=job_id, remote_job_id=remote_job_id)
         except AiProcessingRejected as error:
             with transaction(session):
                 current = session.scalar(select(AIJob).where(AIJob.id == job_id).with_for_update())
@@ -143,14 +183,95 @@ class AiJobWorker:
                     current.lease_token = None
                     current.lease_until = None
             return True
-        except (httpx.TimeoutException, httpx.NetworkError):
+        except (AIClientUnavailable, httpx.TimeoutException, httpx.NetworkError) as error:
             with transaction(session):
                 current = session.scalar(select(AIJob).where(AIJob.id == job_id).with_for_update())
                 if current and current.lease_token == lease:
                     current.status = "PENDING"
                     current.lease_token = None
                     current.lease_until = None
-                    current.next_action_at = now + timedelta(seconds=5)
+                    delay = (
+                        error.retry_after_seconds
+                        if isinstance(error, AIClientUnavailable)
+                        else None
+                    )
+                    current.next_action_at = now + timedelta(
+                        seconds=delay or max(1, int(self.configuration.worker_poll_seconds))
+                    )
+            return True
+        except AIClientError as error:
+            with transaction(session):
+                current = session.scalar(select(AIJob).where(AIJob.id == job_id).with_for_update())
+                if current and current.lease_token == lease:
+                    current.status = "FAILED"
+                    current.error_code = self._safe_ai_error_code(error)
+                    current.lease_token = None
+                    current.lease_until = None
+            return True
+        if isinstance(result, AIJobPoll):
+            result_payload = None
+            if result.status == AIJobState.SUCCEEDED:
+                try:
+                    result_payload = self._validated_result(
+                        job_type, payload, result.result or {}
+                    )
+                    self._validate_generated_sources(job_id, payload, result_payload)
+                except AiProcessingRejected as error:
+                    with transaction(session):
+                        current = session.scalar(
+                            select(AIJob).where(AIJob.id == job_id).with_for_update()
+                        )
+                        if current and current.status == "PROCESSING" and current.lease_token == lease:
+                            current.status = "FAILED"
+                            current.error_code = str(error)[:80]
+                            current.lease_token = None
+                            current.lease_until = None
+                    return True
+                except AIClientUnavailable as error:
+                    with transaction(session):
+                        current = session.scalar(
+                            select(AIJob).where(AIJob.id == job_id).with_for_update()
+                        )
+                        if current and current.status == "PROCESSING" and current.lease_token == lease:
+                            current.status = "PENDING"
+                            current.ai_job_id = result.remote_job_id
+                            current.lease_token = None
+                            current.lease_until = None
+                            current.next_action_at = now + timedelta(
+                                seconds=error.retry_after_seconds
+                                or max(1, int(self.configuration.worker_poll_seconds))
+                            )
+                    return True
+            with transaction(session):
+                current = session.scalar(select(AIJob).where(AIJob.id == job_id).with_for_update())
+                if current and current.status == "PROCESSING" and current.lease_token == lease:
+                    current.ai_job_id = result.remote_job_id
+                    current.lease_token = None
+                    current.lease_until = None
+                    if result.status in {AIJobState.ACCEPTED, AIJobState.PROCESSING}:
+                        current.status = "PENDING"
+                        delay = result.retry_after_seconds or max(
+                            1, int(self.configuration.worker_poll_seconds)
+                        )
+                        current.next_action_at = now + timedelta(seconds=delay)
+                    elif result.status == AIJobState.FAILED:
+                        current.status = "FAILED"
+                        current.error_code = result.error_code or "AI_JOB_FAILED"
+                    else:
+                        current.result_payload = result_payload
+                        current.status = "SUCCEEDED"
+            return True
+        try:
+            result = self._validated_result(job_type, payload, result)
+            self._validate_generated_sources(job_id, payload, result)
+        except AiProcessingRejected as error:
+            with transaction(session):
+                current = session.scalar(select(AIJob).where(AIJob.id == job_id).with_for_update())
+                if current and current.status == "PROCESSING" and current.lease_token == lease:
+                    current.status = "FAILED"
+                    current.error_code = str(error)[:80]
+                    current.lease_token = None
+                    current.lease_until = None
             return True
         with transaction(session):
             current = session.scalar(select(AIJob).where(AIJob.id == job_id).with_for_update())
@@ -161,7 +282,14 @@ class AiJobWorker:
                 current.lease_until = None
         return True
 
-    def _run(self, job_type: str, payload: dict) -> dict:
+    def _run(
+        self,
+        job_type: str,
+        payload: dict,
+        *,
+        job_id: UUID | None = None,
+        remote_job_id: str | None = None,
+    ) -> dict | AIJobPoll:
         if self.configuration.ai_mode == "mock":
             if self.configuration.environment != "testing":
                 raise RuntimeError("Mock AI is restricted to Testing")
@@ -179,7 +307,7 @@ class AiJobWorker:
                             "prompt": f"Testing mock question {index + 1}",
                             "explanation": "Testing mock explanation",
                         },
-                        "source_refs": [],
+                        "source_refs": list(payload.get("document_sources", []))[:1],
                     }
                     if kind == "SHORT_ESSAY":
                         item["rubric"] = {"criteria": []}
@@ -202,8 +330,127 @@ class AiJobWorker:
             raise AiProcessingRejected("UNSUPPORTED_JOB_TYPE")
         if self.configuration.ai_mode != "http" or not self.configuration.ai_api_url:
             raise AiProcessingRejected("AI_DISABLED")
-        # The remote AI durable-job contract is deliberately isolated here; Learning owns persistence.
-        raise AiProcessingRejected("AI_HTTP_CONTRACT_UNCONFIGURED")
+        if self.ai_client is None or job_id is None:
+            raise AIClientUnavailable("Learning AI HTTP client is not configured")
+        try:
+            kind = AIJobKind(job_type)
+        except ValueError:
+            raise AiProcessingRejected("UNSUPPORTED_JOB_TYPE") from None
+        return self.ai_client.submit_or_poll(
+            local_job_id=job_id,
+            kind=kind,
+            payload=payload,
+            remote_job_id=remote_job_id,
+            correlation_id=uuid5(NAMESPACE_URL, f"learning-ai-job:{job_id}"),
+        )
+
+    @staticmethod
+    def _parse_source_references(values: list[dict]) -> list[DocumentSourceReference]:
+        try:
+            return [
+                DocumentSourceReference.model_validate(
+                    {
+                        "document_id": item["document_id"],
+                        "version_id": item["version_id"],
+                        "index_ref": item["index_ref"],
+                    }
+                )
+                for item in values
+            ]
+        except (KeyError, TypeError, ValueError):
+            raise AiProcessingRejected("AI_SOURCE_REFERENCE_INVALID") from None
+
+    def _verify_document_references(self, job_id: UUID, payload: dict, values: list[dict]) -> None:
+        if not values:
+            return
+        if self.document_client is None:
+            raise AIClientUnavailable("Learning Document source client is not configured")
+        try:
+            valid = asyncio.run(
+                self.document_client.validate_references(
+                    UUID(payload["classroom_id"]),
+                    self._parse_source_references(values),
+                    uuid5(NAMESPACE_URL, f"learning-ai-source:{job_id}"),
+                )
+            )
+        except DocumentSourceRejected:
+            raise AiProcessingRejected("DOCUMENT_SOURCE_REVOKED") from None
+        except DocumentSourceUnavailable:
+            raise AIClientUnavailable("Document source state could not be verified") from None
+        if not valid:
+            raise AiProcessingRejected("DOCUMENT_SOURCE_REVOKED")
+
+    def _validate_requested_sources(self, job_id: UUID, payload: dict) -> None:
+        if "document_sources" in payload:
+            self._verify_document_references(
+                job_id, payload, payload.get("document_sources") or []
+            )
+
+    def _validate_generated_sources(self, job_id: UUID, payload: dict, result: dict) -> None:
+        if "document_sources" not in payload:
+            return
+        requested = self._parse_source_references(payload.get("document_sources") or [])
+        requested_by_version = {reference.version_id: reference for reference in requested}
+        generated: dict[UUID, DocumentSourceReference] = {}
+        for item in result.get("questions", []):
+            if not isinstance(item, dict):
+                raise AiProcessingRejected("AI_RESULT_INVALID")
+            source_refs = item.get("source_refs") or []
+            if not isinstance(source_refs, list):
+                raise AiProcessingRejected("AI_SOURCE_REFERENCE_INVALID")
+            if requested and not source_refs:
+                raise AiProcessingRejected("AI_SOURCE_REFERENCE_MISSING")
+            references = self._parse_source_references(source_refs)
+            for reference in references:
+                if requested_by_version.get(reference.version_id) != reference:
+                    raise AiProcessingRejected("AI_SOURCE_SCOPE_MISMATCH")
+                generated[reference.version_id] = reference
+        self._verify_document_references(
+            job_id, payload, [item.model_dump(mode="json") for item in generated.values()]
+        )
+
+    @staticmethod
+    def _validated_result(job_type: str, payload: dict, result: dict) -> dict:
+        if job_type == "QUESTION_GENERATION":
+            questions = result.get("questions")
+            if (
+                not isinstance(questions, list)
+                or not questions
+                or not all(isinstance(item, dict) for item in questions)
+                or result.get("review_required") is not True
+            ):
+                raise AiProcessingRejected("AI_RESULT_INVALID")
+            return result
+        if job_type == "ESSAY_GRADING":
+            suggestions = result.get("suggestions")
+            if (
+                not isinstance(suggestions, list)
+                or result.get("teacher_confirmation_required") is not True
+            ):
+                raise AiProcessingRejected("AI_RESULT_INVALID")
+            essay_ids = set(payload.get("essay_item_ids", []))
+            if any(
+                not isinstance(item, dict)
+                or item.get("item_id") not in essay_ids
+                or not isinstance(item.get("score"), str)
+                or not isinstance(item.get("feedback"), str)
+                for item in suggestions
+            ):
+                raise AiProcessingRejected("AI_RESULT_INVALID")
+            return result
+        raise AiProcessingRejected("UNSUPPORTED_JOB_TYPE")
+
+    @staticmethod
+    def _safe_ai_error_code(error: Exception) -> str:
+        if isinstance(error, AIProtocolError):
+            return "AI_PROTOCOL_ERROR"
+        if isinstance(error, AIRequestRejected):
+            return "AI_REQUEST_REJECTED"
+        return "AI_DEPENDENCY_REJECTED"
+
+    def close(self) -> None:
+        if self.ai_client is not None:
+            self.ai_client.close()
 
 
 def recover_expired_leases(session: Session, *, now=None) -> int:
