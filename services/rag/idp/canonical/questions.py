@@ -7,9 +7,10 @@ import unicodedata
 
 from idp.processing.figure import is_reading_alternative
 
-QUESTION_VERSION = "idp-questions-8"
+QUESTION_VERSION = "idp-questions-9"
 QUESTION_PRODUCERS = {
     QUESTION_VERSION,
+    "idp-questions-8",
     "idp-questions-7", "idp-questions-6", "idp-questions-5",
     "idp-questions-4", "idp-questions-3", "idp-questions-2", "idp-questions-1",
 }
@@ -31,10 +32,19 @@ CLOZE_START = re.compile(r"(?im)^\s*[^\n]{0,180}?\bblanks?\s*(?:from\s+)?\d+\s*(
 NUMBERED_HEADING = re.compile(r"^\s*\d+(?:\.\d+)*\s*[.)]?\s*(?P<title>\S.*)$", re.S)
 ACTIVITY_LABEL = re.compile(
     r"^\W{0,4}(?:\d{1,2}\s+)?(?:HD\s*\d+|Vi\s+du|Luyen\s+tap|Van\s+dung|Thao\s+luan|Cau\s+hoi|"
-    r"Tranh\s+luan|Thu\s+thach|Em\s+co\s+biet|Trai\s+nghiem|Bai\s+tap\s+cuoi\s+chuong)"
-    r"(?=\s*\d*\s*[.:?](?:\s|$))",
+    r"Tranh\s+luan|Thu\s+thach|Em\s+co\s+biet|Trai\s+nghiem|Bai\s+tap\s+cuoi\s+chuong|"
+    r"Nhan\s+xet|Chu\s+y)"
+    r"(?=\s*\d*\s*(?:[.:?](?:\s|$)|$))",
     re.I,
 )
+
+# Textbook worked-solution label: "Giải", "Giải.", "Lời giải:", "Giải. (Hình 5)".
+# "Giải phương trình ...", "Giải tam giác ..." are task stems, not labels.
+SOLUTION_LABEL = re.compile(r"^\W{0,4}(?:Loi\s+|Huong\s+dan\s+)?giai\s*(?:$|[.:\-–](?:\s|$))", re.I)
+
+
+def solution_label(text: str) -> bool:
+    return bool(SOLUTION_LABEL.match(_unaccented(text or "").strip()))
 
 
 def question_markers(text: str) -> str:
@@ -152,8 +162,34 @@ def shared_context_cues(refs) -> dict:
     return cues
 
 
+FIGURE_LABEL_MAX_CHARS = 3
+
+
+def _figure_label(block: dict, figures: list[dict]) -> bool:
+    """Short text read inside a figure (axis names, point labels) is part of the figure."""
+    box = block.get("bbox")
+    if (
+        not box or len(box) != 4 or block.get("block_type") in VISUAL
+        or len(re.findall(r"\w", block.get("text") or "")) > FIGURE_LABEL_MAX_CHARS
+    ):
+        return False
+    area = max(1e-6, (box[2] - box[0]) * (box[3] - box[1]))
+    for figure in figures:
+        f = figure.get("bbox")
+        if f and len(f) == 4:
+            w = max(0, min(box[2], f[2]) - max(box[0], f[0]))
+            h = max(0, min(box[3], f[3]) - max(box[1], f[1]))
+            if w * h / area >= 0.6:
+                return True
+    return False
+
+
 def _ordered_question_blocks(page: dict) -> list[dict]:
-    source = [b for b in page["blocks"] if not is_reading_alternative(b)]
+    figures = [b for b in page["blocks"] if b.get("block_type") in VISUAL - {"Table"}]
+    source = [
+        b for b in page["blocks"]
+        if not is_reading_alternative(b) and not _figure_label(b, figures)
+    ]
     late = [b for b in source if b.get("source") == "structured_region" and b.get("block_type") in VISUAL | {"Equation"}]
     body = [b for b in source if b not in late]
     insertions: dict[int, list[dict]] = {}
@@ -198,6 +234,24 @@ def _ordered_question_blocks(page: dict) -> list[dict]:
     return ordered
 
 
+def _options_in_reading_order(option_boxes: list[tuple[int, list[float]]]) -> bool:
+    """Consecutive options must read row-major: same row left-to-right, or a later row.
+
+    Options sharing one block keep their text order. An option above and to
+    the right of its predecessor is a column jump the source cannot confirm.
+    """
+    for (page_a, a), (page_b, b) in zip(option_boxes, option_boxes[1:]):
+        if page_a != page_b or list(a) == list(b):
+            continue
+        same_row = min(a[3], b[3]) - max(a[1], b[1]) > 0.5 * min(a[3] - a[1], b[3] - b[1])
+        if same_row:
+            if b[0] < a[0]:
+                return False
+        elif b[1] < a[3] - 0.5 * min(a[3] - a[1], b[3] - b[1]):
+            return False
+    return True
+
+
 def analyze_questions(pages: list[dict], *, max_pages: int = 2, max_chars: int = 32000) -> dict:
     refs = []
     for page in pages:
@@ -213,6 +267,7 @@ def analyze_questions(pages: list[dict], *, max_pages: int = 2, max_chars: int =
     active = None
     context, shared = [], []
     explicit_shared = None
+    in_solution = False
     source_cues = shared_context_cues(refs)
 
     def close(boundary: str) -> None:
@@ -249,16 +304,14 @@ def analyze_questions(pages: list[dict], *, max_pages: int = 2, max_chars: int =
                 for (p, _), b in source_blocks.items()
             ):
                 reasons.append("possible_source_column_interleave")
-            option_columns = {}
+            option_boxes = []
             for option in active["options"]:
                 if option["source_segments"]:
                     seg = option["source_segments"][0]
                     ref = source_blocks.get((seg["page"], seg["block_id"]))
                     if ref and ref.get("bbox"):
-                        b = ref["bbox"]
-                        stats = option_columns.setdefault(seg["page"], [b[0], b[0], max(1, b[2] - b[0])])
-                        stats[:] = [min(stats[0], b[0]), max(stats[1], b[0]), min(stats[2], max(1, b[2] - b[0]))]
-            if any(hi - lo > 0.5 * width for lo, hi, width in option_columns.values()):
+                        option_boxes.append((seg["page"], ref["bbox"]))
+            if not _options_in_reading_order(option_boxes):
                 reasons.append("spatial_option_order_unverified")
             active.update(
                 status="needs_review" if reasons else "grouped_source",
@@ -328,6 +381,16 @@ def analyze_questions(pages: list[dict], *, max_pages: int = 2, max_chars: int =
             if event[2] != "option" or not in_shared:
                 filtered.append(event)
         events = filtered
+        # Labels inside a worked solution ("Giải. a) ... b) ...") restate the
+        # example's parts; they are not new alternatives of any question.
+        if solution_label(text):
+            close("solution_boundary")
+            in_solution = True
+        if in_solution:
+            if any(event[2] != "option" for event in events) or question_section_boundary(block):
+                in_solution = False
+            else:
+                events = []
 
         if explicit_shared and (
             page["page_id"] - explicit_shared["start_page"] >= max_pages
