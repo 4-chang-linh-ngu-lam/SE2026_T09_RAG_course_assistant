@@ -541,3 +541,92 @@ def test_neighbor_context_fast_bounds_matches_exact_local_tokenizer(tmp_path):
         assert [it["id"] for it in fast["items"]] == [it["id"] for it in exact["items"]]
         assert [it["text"] for it in fast["items"]] == [it["text"] for it in exact["items"]]
         assert fast["budget_count"] == exact["budget_count"]
+
+
+def test_p1_retrieval_search_packing_and_claim_verification_regressions(tmp_path):
+    import json
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from rag.chunking.token_budget import LocalTokenizer
+    from rag.packing.neighbor_context import neighbor_context
+    from rag.retrieval.retrieval import AccessChangedError, TextRetriever, _authorization
+    from rag.search.passage_rank import PassageBM25
+
+    # 1) _authorization preserves AccessChangedError instead of downgrading to PermissionError.
+    def revoking_cb():
+        raise AccessChangedError("grants changed")
+
+    with pytest.raises(AccessChangedError):
+        _authorization(revoking_cb, {"c1"})
+
+    # 2) Properly accented Vietnamese query with level-tone words ("hai", "bao") must NOT fall back to folded BM25,
+    #    and fold_accents=True matches unaccented i-queries ("vat li", "ti le", "ki hieu") against accented docs.
+    doc = (
+        "# Chương 1. Vật lí và tỉ lệ\n\n"
+        "Phương trình bậc 2 có nghiệm kép. Định luật vật lí dùng kí hiệu và tỉ lệ.\n\n"
+        "# Chương 2. Khác\n\n"
+        "Cảng hải phòng và báo cáo tài chính.\n"
+    )
+    enc = FakeEncoder()
+    build_corpus([TextDocument("doc", doc)], tmp_path / "c1", encoder=enc, max_tokens=64)
+    ret = load_retriever(
+        tmp_path / "c1",
+        encoder=enc,
+        config=RetrievalConfig(arms=("lexical",), enable_recovery=False),
+    )[0]
+    accented = ret.retrieve(
+        SearchRequest("Phương trình bậc hai có bao nhiêu nghiệm?"),
+        authorize=lambda: set(ret.children),
+    )
+    assert accented["trace"]["passes"][0]["accent_fallback"] == []
+
+    folded = FieldedBM25(list(ret.children.values()), fold_accents=True)
+    for unaccented_q in ("vat li", "ti le", "ki hieu"):
+        assert folded.rank(unaccented_q), f"expected hit for {unaccented_q}"
+
+    # 3) PassageBM25(bigrams=False) must NOT construct or score bigram_field.
+    pbm = PassageBM25(
+        [
+            {"id": "c1", "text": "toan hoc co ban", "section_path": []},
+            {"id": "c2", "text": "toan co ban hoc", "section_path": []},
+        ],
+        fold_accents=False,
+        bigrams=False,
+    )
+    assert pbm.bigram_field is None
+    assert dict(pbm.rank("toan hoc"))["c1"] == pytest.approx(dict(pbm.rank("toan hoc"))["c2"])
+
+    # 4) neighbor_context fast_bounds admits a bridging sibling when long context_path merges headers.
+    vocab = {"<unk>": 0, "<pad>": 1}
+    words = [f"w{i}" for i in range(30)]
+    for idx, w in enumerate(words, 2):
+        vocab[w] = idx
+    tok = Tokenizer(WordLevel(vocab=vocab, unk_token="<unk>"))
+    tok.pre_tokenizer = Whitespace()
+    tok_path = tmp_path / "tok_bridge.json"
+    tok.save(str(tok_path))
+    real_counter = LocalTokenizer(tok_path)
+
+    class RefCounter:
+        identity = {"kind": "ref", "unit": "tokens"}
+
+        def count(self, text: str) -> int:
+            return real_counter.count(text)
+
+    heading = f"# {' '.join(words[:12])}\n\n## {' '.join(words[12:24])}\n\n"
+    body = f"{' '.join(words[24:28])}. {' '.join(words[2:20])}. {' '.join(words[26:30])}."
+    bundle = chunk_text(heading + body, source_id="s1", counter=real_counter, max_tokens=45)
+    c_nodes = {c["id"]: c for c in bundle["children"]}
+    p_nodes = {p["id"]: p for p in bundle["parents"]}
+    c_ids = [c["id"] for c in bundle["children"]]
+    assert len(c_ids) == 3
+    unmerged = neighbor_context(
+        c_nodes, p_nodes, [c_ids[0], c_ids[2]], set(c_ids), counter=RefCounter(), max_tokens=500, radius=0
+    )
+    unmerged_budget = unmerged["budget_count"]
+    fast_merged = neighbor_context(
+        c_nodes, p_nodes, [c_ids[0], c_ids[2]], set(c_ids), counter=real_counter, max_tokens=unmerged_budget, radius=1
+    )
+    assert c_ids[1] in fast_merged["added_neighbor_child_ids"]
+    assert fast_merged["budget_count"] <= unmerged_budget

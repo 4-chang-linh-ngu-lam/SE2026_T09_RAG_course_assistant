@@ -65,11 +65,12 @@ class RunContext:
     seed: int
     priority: int
     wait_timeout: float | None
+    cancelled: Any = None
 
     def run(self, spec: TaskSpec, task_input: dict, evidence, *, seed: int | None = None):
         """Run a dependent task (judge, solver) at the caller's priority."""
         return self.pipeline.run(spec, task_input, evidence, seed=seed, priority=self.priority,
-                                 wait_timeout=self.wait_timeout)
+                                 wait_timeout=self.wait_timeout, cancelled=self.cancelled)
 
 
 @dataclass
@@ -114,12 +115,19 @@ class GroundedTaskPipeline:
         if len(evidence) < spec.min_evidence:
             result.error_code = "insufficient_evidence_input"
             return result
+        reserved_output = (
+            self.generator.effective_max_new_tokens(spec.max_new_tokens)
+            if hasattr(self.generator, "effective_max_new_tokens")
+            else spec.max_new_tokens
+        )
         try:
             packed = self.planner.pack(lambda ev: spec.build_messages(task_input, ev), evidence,
-                                       spec.max_new_tokens, trim=spec.trim, min_items=spec.min_evidence)
+                                       reserved_output, trim=spec.trim, min_items=spec.min_evidence)
         except BudgetError:
             result.error_code = "prompt_over_budget"
             return result
+        except (OSError, TimeoutError) as error:
+            raise GenerationUnavailable() from error
         messages = packed.messages
         ev = list(packed.evidence)
         dropped_ids = list(packed.dropped_ids)
@@ -131,9 +139,12 @@ class GroundedTaskPipeline:
             result.error_code = "evidence_not_quotable"
             return result
         if hasattr(self.generator, "count_request_tokens"):
-            limit = self.planner.available(spec.max_new_tokens)
+            limit = self.planner.available(reserved_output)
             while True:
-                actual_tokens = self.generator.count_request_tokens(messages, schema)
+                try:
+                    actual_tokens = self.generator.count_request_tokens(messages, schema)
+                except (OSError, TimeoutError) as error:
+                    raise GenerationUnavailable() from error
                 if actual_tokens <= limit:
                     prompt_tokens = actual_tokens
                     break
@@ -149,7 +160,11 @@ class GroundedTaskPipeline:
                     if cut < 16 or cut >= len(last["text"]):
                         result.error_code = "prompt_over_budget"
                         return result
-                    trimmed = truncate_item(last, cut)
+                    try:
+                        trimmed = truncate_item(last, cut)
+                    except ValueError:
+                        result.error_code = "prompt_over_budget"
+                        return result
                     if len(trimmed["text"]) >= len(last["text"]):
                         result.error_code = "prompt_over_budget"
                         return result
@@ -195,7 +210,7 @@ class GroundedTaskPipeline:
                 except SchemaViolation:
                     raise ContractError("schema_violation") from None
                 value = spec.validate(parsed, task_input, ev)
-                context = RunContext(self, spec, task_input, ev, call_seed, priority, wait_timeout)
+                context = RunContext(self, spec, task_input, ev, call_seed, priority, wait_timeout, cancelled=cancelled)
                 for verifier in spec.verifiers:
                     verdict = verifier(value, context)
                     value = verdict.value

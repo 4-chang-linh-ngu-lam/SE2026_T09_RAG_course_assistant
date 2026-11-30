@@ -8,7 +8,9 @@ service's responsibility.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import threading
 
 from ...pipeline import GroundedTaskPipeline
 from ...runtime.sampling import derive_seed
@@ -16,7 +18,7 @@ from ...runtime.scheduler import P1_TEACHER, P2_BACKGROUND
 from . import review
 from .assemble import assemble, item_text, key_position_histogram, near_duplicates
 from .blueprint import QuizSpec, fill_blueprint, in_scope
-from .facts import extract_facts
+from .facts import cache_key, extract_facts
 from .verify import ensure_type
 
 JOB_VERSION = "quiz-job-1"
@@ -47,12 +49,12 @@ def generate_item(pipeline: GroundedTaskPipeline, spec: QuizSpec, slot: dict, un
                                                      "schema_sha256", "evidence_sha256", "sampling")},
              "generation_records": result.provenance, "status": review.GENERATED}
     status = (review.REJECTED_AUTO if not result.ok else review.FLAGGED if result.flags else review.PASSED)
-    return review.transition(draft, status)
+    return review.transition(draft, status, status_at_generation=status)
 
 
 def run_job(pipeline: GroundedTaskPipeline, spec: QuizSpec, units, *, job_id: str, seed: int | None = None,
             fact_cache=None, completed: dict | None = None, bank_texts=(), embed=None,
-            verify: str = "full", progress=None) -> dict:
+            verify: str = "full", progress=None, max_workers: int | None = None) -> dict:
     """Run one job. ``units`` must already be limited to documents the class may use.
 
     ``completed``: ``{slot_id: draft}`` from a previous run (resume).
@@ -61,16 +63,61 @@ def run_job(pipeline: GroundedTaskPipeline, spec: QuizSpec, units, *, job_id: st
     """
     if verify not in ("basic", "solver", "full"):
         raise ValueError("invalid_verify_level")
+    if max_workers is not None:
+        if type(max_workers) is not int or max_workers < 1:
+            raise ValueError("invalid_max_workers")
+        workers = max_workers
+    else:
+        slots = getattr(getattr(pipeline, "scheduler", None), "_slots", 1)
+        workers = min(slots, 8) if type(slots) is int and slots >= 1 else 1
     seed = derive_seed(JOB_VERSION, job_id) if seed is None else seed
     units = [u for u in units if in_scope(u, spec.scope)]
     facts_by_ku, fact_errors = {}, {}
-    for unit in units:
-        if unit.exercise:
-            continue
-        extracted = extract_facts(pipeline, unit, grade=spec.grade, subject=spec.subject, cache=fact_cache)
-        facts_by_ku[unit.id] = extracted["facts"]
-        if extracted["error_code"]:
-            fact_errors[unit.id] = extracted["error_code"]
+    non_exercise_units = [u for u in units if not u.exercise]
+    uncached_units = []
+    seen_cache_keys = set()
+    for unit in non_exercise_units:
+        key = cache_key(unit)
+        if fact_cache is not None and key in fact_cache:
+            facts_by_ku[unit.id] = list(fact_cache[key])
+        elif key not in seen_cache_keys:
+            seen_cache_keys.add(key)
+            uncached_units.append(unit)
+    if workers > 1 and len(uncached_units) > 1:
+        extracted_by_key = {}
+        with ThreadPoolExecutor(max_workers=min(workers, len(uncached_units)),
+                                thread_name_prefix="rag-facts") as pool:
+            futures = {
+                cache_key(unit): pool.submit(
+                    extract_facts, pipeline, unit, grade=spec.grade, subject=spec.subject, cache=None
+                )
+                for unit in uncached_units
+            }
+            try:
+                for key, future in futures.items():
+                    extracted_by_key[key] = future.result()
+            except BaseException:
+                for future in futures.values():
+                    future.cancel()
+                raise
+        for unit in non_exercise_units:
+            if unit.id in facts_by_ku:
+                continue
+            key = cache_key(unit)
+            extracted = extracted_by_key[key]
+            facts_by_ku[unit.id] = list(extracted["facts"])
+            if fact_cache is not None and extracted["error_code"] is None:
+                fact_cache[key] = list(extracted["facts"])
+            if extracted["error_code"]:
+                fact_errors[unit.id] = extracted["error_code"]
+    else:
+        for unit in non_exercise_units:
+            if unit.id in facts_by_ku:
+                continue
+            extracted = extract_facts(pipeline, unit, grade=spec.grade, subject=spec.subject, cache=fact_cache)
+            facts_by_ku[unit.id] = extracted["facts"]
+            if extracted["error_code"]:
+                fact_errors[unit.id] = extracted["error_code"]
     if progress:
         progress({"kind": "facts_ready", "units": len(units), "facts": sum(map(len, facts_by_ku.values()))})
 
@@ -78,17 +125,56 @@ def run_job(pipeline: GroundedTaskPipeline, spec: QuizSpec, units, *, job_id: st
     by_unit = {u.id: u for u in units}
     by_fact = {f["id"]: f for facts in facts_by_ku.values() for f in facts}
     completed = dict(completed or {})
-    drafts = []
+    total_slots = len(plan["slots"])
+    slot_drafts: list[dict | None] = [None] * total_slots
+    pending_indices = []
     for index, slot in enumerate(plan["slots"]):
         if slot["slot_id"] in completed:
-            drafts.append(completed[slot["slot_id"]])
-            continue
-        draft = generate_item(pipeline, spec, slot, by_unit[slot["ku_id"]],
-                              [by_fact[i] for i in slot["fact_ids"]], job_id=job_id, verify=verify)
-        drafts.append(draft)
-        if progress:
-            progress({"kind": "item_done", "slot_id": slot["slot_id"], "status": draft["status"],
-                      "done": index + 1, "total": len(plan["slots"]), "draft": draft})
+            slot_drafts[index] = completed[slot["slot_id"]]
+        else:
+            pending_indices.append(index)
+    done_count = total_slots - len(pending_indices)
+    if workers > 1 and len(pending_indices) > 1:
+        progress_lock = threading.Lock()
+
+        def run_slot(index: int) -> tuple[int, dict]:
+            nonlocal done_count
+            slot = plan["slots"][index]
+            draft = generate_item(
+                pipeline, spec, slot, by_unit[slot["ku_id"]],
+                [by_fact[i] for i in slot["fact_ids"]], job_id=job_id, verify=verify,
+            )
+            if progress:
+                with progress_lock:
+                    done_count += 1
+                    progress({"kind": "item_done", "slot_id": slot["slot_id"], "status": draft["status"],
+                              "done": done_count, "total": total_slots, "draft": draft})
+            return index, draft
+
+        with ThreadPoolExecutor(max_workers=min(workers, len(pending_indices)),
+                                thread_name_prefix="rag-quiz") as pool:
+            futures = [pool.submit(run_slot, index) for index in pending_indices]
+            try:
+                for future in futures:
+                    index, draft = future.result()
+                    slot_drafts[index] = draft
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+    else:
+        for index in pending_indices:
+            slot = plan["slots"][index]
+            draft = generate_item(
+                pipeline, spec, slot, by_unit[slot["ku_id"]],
+                [by_fact[i] for i in slot["fact_ids"]], job_id=job_id, verify=verify,
+            )
+            slot_drafts[index] = draft
+            if progress:
+                done_count += 1
+                progress({"kind": "item_done", "slot_id": slot["slot_id"], "status": draft["status"],
+                          "done": done_count, "total": total_slots, "draft": draft})
+    drafts = [draft for draft in slot_drafts if draft is not None]
 
     usable = [d for d in drafts if d["item"] is not None]
     duplicates = near_duplicates([(d["slot_id"], item_text(d["item"])) for d in usable], bank_texts, embed=embed)

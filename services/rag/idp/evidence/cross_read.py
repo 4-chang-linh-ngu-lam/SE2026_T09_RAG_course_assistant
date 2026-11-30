@@ -438,6 +438,10 @@ def line_confidence(tokens, kind: str, tess_text: str, tess_words: set[str]) -> 
     rest = [(c, p) for (c, p), done in zip(chars, confirmed) if not done]
     words = word_probs(rest)
     if not words and not any(confirmed):
+        if kind == "Equation":
+            sym_probs = [p for c, p in rest if not c.isspace()]
+            if sym_probs:
+                return round(min(sym_probs), 4)
         return None
     unconfirmed = [p for w, p in words if w not in tess_words]
     return round(min(unconfirmed), 4) if unconfirmed else 1.0

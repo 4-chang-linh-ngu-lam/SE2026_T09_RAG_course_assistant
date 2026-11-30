@@ -1,5 +1,7 @@
 # Local text RAG & Adaptive Hybrid IDP
 
+Kiến trúc chi tiết toàn bộ engine (IDP → chunking → embedding → retrieval → packing → generation → citations): [docs/architect/microservices-v1/rag/DESIGN.md](../../docs/architect/microservices-v1/rag/DESIGN.md).
+
 `build_corpus` creates a versioned bundle of source text, validated chunks and embeddings. `load_retriever` loads that bundle. `TextRetriever.retrieve` builds its candidate set from a required callback supplying current authorized child IDs, checks the set again before returning and packs source-bound context under a token budget. The caller owns permission checks for the actor and documents.
 
 Run the test suite from `services/rag` on Windows:
@@ -38,9 +40,9 @@ idp/
 ├── pipeline/              # orchestrator.py, page_router.py, region_router.py, scheduler.py, cache.py
 ├── backends/              # native/{pdf,docx,office}.py, text_ocr.py, layout.py, vision_ocr.py
 ├── processing/            # render.py, preprocess.py, reading_order.py, formula.py, table.py, figure.py
-├── evidence/              # cross_read.py, recovery.py, fusion.py
+├── evidence/              # cross_read.py, recovery.py, vl_fusion.py
 ├── canonical/             # schema.py, builder.py, questions.py
-└── validation/            # quality_gate.py, review.py
+└── validation/            # quality_gate.py (publish gate), content_checks.py, calibration.py, review.py
 ```
 
 ### CLI & Benchmark
@@ -69,17 +71,21 @@ Run the local benchmark across `tests/fixtures/generated/`:
 .venv\Scripts\python.exe -m tools.benchmark_idp
 ```
 
-## Retrieval, Orthography, Quotes & Performance
+## Retrieval and Quote Behavior
 
 - `LocalRagIndex.index(canonical, trusted_parsers=NATIVE_TRUSTED_PARSERS)` indexes approved non-held Canonical v1 blocks while preserving source provenance and access checks (`retrieve(..., actor=..., access_check=...)`).
 - Publish decisions are stamped into `canonical.json` (`publish_decision`, per-block `held` and `hold_reasons`) so retrieval holds unverified regions while preserving them for human review in `review_queue.jsonl`.
-- **Vietnamese orthography & lexical search**:
-  - `FieldedBM25` (`search/retrieval_lexical.py`) indexes body bigrams alongside title/path fields and applies collision-free **Layer A** normalization (`normalize_vi_orthography`: NFD syllable tone canonicalization + `_IY_MAP`, `@lru_cache(8192)`) to lexical and section terms without altering `retrieval_plan.terms()` or `accent_fold()`.
-  - **Layer B** (`RetrievalConfig(lexical_folded_boost=...)`) is opt-in and defaults to `0.0` (validated in `[0, 1]`). `RetrievalConfig(accent_fallback=True)` continues to support accent-folded queries while preserving accented quotes and offsets.
-  - A dotted label such as `1.2.` starts a unit in a recognized practice section; reranker `max_tokens` scales up to `8192`.
-- **Chunking (`idp-text-chunking-10`)**: keeps display formulas and code inside their logical parent (one atom per formula), makes `Định nghĩa`/`Định lý`/`Chú ý`/`Bảng N.`… units (numbered ones are query anchors), isolates unclosed formulas and unclosed code fences, avoids tiny paragraph-snap fragmentation, and packs oversized formulas/tables beside their seed (`context_eligible`). Older corpora must be rebuilt; see [chunking](chunking/README.md).
-- **Quote extraction & generation**:
-  - `citations/source_quotes.py` preserves semicolons inside parentheses (`skip_paren_semicolon=True`) so math coordinates such as `(x; y)` are not split mid-sentence, validates record spans once per item (`_validate_record_spans`), and resolves snippet spans in O(1) via `_span_covers_range`.
-  - `generation/openai_compatible.py` provides `OpenAICompatibleGenerator` with persistent `httpx.Client` keep-alive connection pooling (`follow_redirects=False`, `close()`) and safe multiline quote snapping (`len(q_norm) >= 16` with `>= 75%` snippet coverage).
-  - `TextRagPipeline(retriever, GroundedTaskPipeline(generator))` composes retrieval, prompt budgeting, source quote validation, and provenance.
-- **Performance & Update Comparison**: `TextRetriever` caches per-child `_search_text_tokens` at load time so `packing/neighbor_context.py` uses exact-safe additive token bounds for `local_huggingface_tokenizer`, eliminating redundant 2048-token BPE passes without changing `items` or `budget_count`. See [docs/deepdoc/rag-update-comparison.md](../../docs/deepdoc/rag-update-comparison.md) for measured before/after benchmarks.
+- A dotted label such as `1.2.` starts a unit in a recognized practice section; `RetrievalConfig(accent_fallback=True)` supports accent-folded queries while preserving accented quotes and offsets.
+- Chunking `idp-text-chunking-10` keeps display formulas and code inside their logical parent (one atom per formula), makes `Định nghĩa`/`Định lý`/`Chú ý`/`Bảng N.`… units (numbered ones are query anchors), isolates unclosed formulas and unclosed code fences, avoids tiny paragraph-snap fragmentation, and packs oversized formulas/tables beside their seed (`context_eligible`). Older corpora must be rebuilt; see [chunking](chunking/README.md).
+- `TextRagPipeline(retriever, GroundedTaskPipeline(generator))` composes retrieval, prompt budgeting, source quote validation, and provenance.
+
+## Tutor generation (P1–P4)
+
+`generation/` exposes grounded tasks used by `services/ai`. The current defaults are:
+
+- **P1 sentence-ID citations (`qa-quick-2`).** Evidence is numbered as `[S1.2] <sentence>` with `citations.source_quotes.non_overlapping_sentence_units`. The grammar offers only those IDs (`cite_id_array`), and `resolve_cite_ids` maps them back to exact quotes and `source_spans`.
+- **P2 step-by-step v2 (`qa-step-plan-2` + `qa-step-turn-1`).** A hidden plan plus one natural tutor turn per step, with anti-repeat and anti-leak checks and a deterministic fallback hint.
+- **P3 soft landing.** When the answer is `insufficient_evidence`, a zero-LLM pointer is built through 5 gates (dense+lexical consensus, term overlap, no TOC or heading, Document-verified page, at most 2 pages).
+- **P4 turn deadline.** One time budget per tutor turn bounds every model call.
+
+These map to `AI_SENTENCE_ID_CITATIONS`, `AI_STEP_V2_ENABLED`, `AI_SOFT_LANDING_ENABLED` and `AI_TURN_DEADLINE_SECONDS` in `services/ai`. See [generation/README.md](generation/README.md) and the design doc above.

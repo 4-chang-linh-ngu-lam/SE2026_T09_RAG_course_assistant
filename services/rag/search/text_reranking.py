@@ -46,7 +46,7 @@ class OnnxCrossEncoder:
             "tokenizers": tokenizers.__version__, "threads": threads, "max_pair_tokens": max_tokens,
             "score": "raw_single_logit_not_probability", "cpu_mem_arena": False, "memory_pattern": False}
 
-    def score(self, query, texts, *, batch_size=4):
+    def score(self, query, texts, *, batch_size=8):
         np = self.np
         if not isinstance(query, str) or not query.strip() or type(batch_size) is not int or not 1 <= batch_size <= 32:
             raise ValueError("nonempty query and batch_size in 1..32 required")

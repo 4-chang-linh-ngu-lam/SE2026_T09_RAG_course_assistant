@@ -28,13 +28,8 @@ def ingest_file(
     language: str | None = None,
     tables: str = "auto",
     limits: InputLimits | None = None,
-    marker_json_by_page: dict[int, str | Path] | None = None,
     page_images_by_page: dict[int, str | Path] | None = None,
     trusted_parsers: set[str] | None = None,
-    chart_cmd: str | None = None,
-    chart_timeout: int = 120,
-    figure_cmd: str | None = None,
-    figure_timeout: int = 120,
     registry_path: str | Path | None = None,
     scope: str | None = None,
     source_acl: dict | None = None,
@@ -42,7 +37,6 @@ def ingest_file(
     region_recovery: bool = True,
     layout_detector=None,
     recovery_options=None,
-    region_enricher=None,
     dual_reader=None,
     vl_reader=None,
     # Adaptive Hybrid orchestrator options
@@ -101,7 +95,6 @@ def ingest_file(
         limits=limits,
         layout_detector=layout_detector,
         recovery_options=recovery_options,
-        region_enricher=region_enricher,
         dual_reader=dual_reader,
         vl_reader=vl_reader,
         layout_model_dir=layout_model_dir,
@@ -111,17 +104,12 @@ def ingest_file(
         layout_device=layout_device,
         vl_ocr_url=vl_ocr_url,
         vl_ocr_revision=vl_ocr_revision,
-        chart_cmd=chart_cmd,
-        chart_timeout=chart_timeout,
-        figure_cmd=figure_cmd,
-        figure_timeout=figure_timeout,
         serving_config=serving_cfg,
         calibrator_registry=calibrator_registry,
     )
     return orchestrator.run(
         input_path,
         out_dir,
-        marker_json_by_page=marker_json_by_page,
         page_images_by_page=page_images_by_page,
         trusted_parsers=trusted_parsers,
         registry_path=registry_path,
@@ -155,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, default=4, help="Bounded CPU page worker pool size")
     parser.add_argument("--gpu-concurrency", type=int, default=4, help="Max concurrent GPU VLM calls")
     parser.add_argument("--page-batch-size", type=int, default=8, help="PDF pages processed per batch")
-    parser.add_argument("--dpi", type=int, default=220, help="Base render DPI for OCR/vision pages")
+    parser.add_argument("--dpi", type=int, default=None, help="Base render DPI for OCR/vision pages")
     parser.add_argument("--layout-model-dir", default=None, help="Local PP-DocLayoutV3/V2 directory")
     parser.add_argument("--layout-url", default=None, help="Remote or loopback HTTP layout server URL")
     parser.add_argument("--layout-revision", default=None, help="Served layout model revision")
@@ -177,7 +165,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--registry", default=None, help="Optional SQLite registry/cache DB")
     parser.add_argument("--scope", default=None)
-    parser.add_argument("--marker-json", action="append", help="Optional PAGE=PATH marker JSON")
     parser.add_argument("--page-image", action="append", help="Optional PAGE=PATH rendered image")
     parser.add_argument("--no-region-recovery", action="store_true")
     parser.add_argument("--check-runtime", action="store_true", help="Probe external runtime dependencies and exit")
@@ -214,7 +201,6 @@ def main(argv: list[str] | None = None) -> int:
         allowed_model_hosts=tuple(args.allowed_model_host or ()),
         registry_path=args.registry,
         scope=args.scope,
-        marker_json_by_page=_parse_page_map(args.marker_json),
         page_images_by_page=_parse_page_map(args.page_image),
         region_recovery=not args.no_region_recovery,
     )

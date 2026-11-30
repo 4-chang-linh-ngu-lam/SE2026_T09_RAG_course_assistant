@@ -64,6 +64,9 @@ class BudgetPlanner:
             cut = sentence_cut(last["text"], min(target, len(last["text"]) - 1))
             if cut < 16:
                 raise BudgetError("prompt_over_budget")
-            evidence[-1] = truncate_item(last, cut)
+            try:
+                evidence[-1] = truncate_item(last, cut)
+            except ValueError:
+                raise BudgetError("prompt_over_budget") from None
             if last["id"] not in truncated:
                 truncated.append(last["id"])

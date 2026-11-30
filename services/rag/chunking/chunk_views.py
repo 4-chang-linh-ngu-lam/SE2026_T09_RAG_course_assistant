@@ -224,11 +224,14 @@ def index_text(child, parents) -> str:
 def materialize(record, children, parents, eligible):
     """Add authorized raw reference slices to a record; return None on invalid refs."""
     member_ids = record.get("child_ids", [])
-    if isinstance(member_ids, list) and not any(
-            children.get(cid, {}).get("context_refs", []) for cid in member_ids):
-        return record
-    if not isinstance(member_ids, list) or not member_ids or any(cid not in children or cid not in eligible for cid in member_ids):
+    if (
+        not isinstance(member_ids, list)
+        or not member_ids
+        or any(cid not in children or cid not in eligible for cid in member_ids)
+    ):
         return None
+    if not any(children[cid].get("context_refs", []) for cid in member_ids):
+        return record
     refs = []
     for cid in member_ids:
         owner = children[cid]

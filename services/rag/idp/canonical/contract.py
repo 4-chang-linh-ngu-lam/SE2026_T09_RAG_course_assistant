@@ -264,6 +264,13 @@ def retrievable_blocks_with_held(
     for page in doc["pages"]:
         if page["page_id"] not in approved_pages:
             continue
+        page_size = page.get("page_size") or [0, 0]
+        has_page_size = bool(
+            isinstance(page_size, (list, tuple))
+            and len(page_size) == 2
+            and page_size[0]
+            and page_size[1]
+        )
         after_held = False
         previous: dict | None = None
         for block in page["blocks"]:
@@ -295,15 +302,21 @@ def retrievable_blocks_with_held(
                 or not text.strip()
             ):
                 continue
-            if (
-                not isinstance(key, str)
-                or not key
-                or not isinstance(bbox, (list, tuple))
-                or len(bbox) != 4
-                or any(type(n) not in (int, float) or not math.isfinite(n) for n in bbox)
-                or not (0 <= bbox[0] < bbox[2] and 0 <= bbox[1] < bbox[3])
-            ):
-                continue
+            if bbox is None and not has_page_size:
+                if not isinstance(key, str) or not key:
+                    continue
+                normalized_bbox = None
+            else:
+                if (
+                    not isinstance(key, str)
+                    or not key
+                    or not isinstance(bbox, (list, tuple))
+                    or len(bbox) != 4
+                    or any(type(n) not in (int, float) or not math.isfinite(n) for n in bbox)
+                    or not (0 <= bbox[0] < bbox[2] and 0 <= bbox[1] < bbox[3])
+                ):
+                    continue
+                normalized_bbox = list(bbox)
 
             prov = block.get("provenance") or build_block_provenance(block, page)
             previous = {
@@ -311,7 +324,7 @@ def retrievable_blocks_with_held(
                 "source_id": key,
                 "text": text,
                 "page": page["page_id"],
-                "bbox": list(bbox),
+                "bbox": normalized_bbox,
                 "region_id": prov.get("region_id"),
                 "candidate_id": prov.get("candidate_id"),
                 "evidence_refs": list(prov.get("evidence_refs") or []),

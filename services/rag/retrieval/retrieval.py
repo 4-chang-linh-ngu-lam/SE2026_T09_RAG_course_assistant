@@ -35,11 +35,32 @@ from ..search.text_reranking import PairBudgetError
 RETRIEVAL_VERSION = "idp-text-retrieval-2"
 
 
+_VI_LEVEL_TONE_COMMON = frozenset({
+    "hai", "ba", "cho", "bao", "khi", "sau", "ra", "qua", "ta", "xem",
+    "trong", "theo", "nhau", "hay", "sao", "ai", "em", "anh", "con", "chia",
+    "cao", "xa", "to", "xanh", "ngay", "ngang", "trang", "xong", "xin", "nghe",
+})
+
+
 def _unaccented_tokens(text: str) -> list[str]:
     return [
         tok for tok in terms(text)
         if any(ch.isalpha() for ch in tok) and accent_fold(tok) == tok.casefold()
     ]
+
+
+def _accent_fallback_probe_tokens(text: str) -> tuple[list[str], bool]:
+    alpha = [tok for tok in terms(text) if any(ch.isalpha() for ch in tok)]
+    unaccented = [tok for tok in alpha if accent_fold(tok) == tok.casefold()]
+    if not unaccented:
+        return [], False
+    if len(unaccented) == len(alpha):
+        return unaccented, True
+    suspect = [
+        tok for tok in unaccented
+        if len(tok) >= 3 and tok.casefold() not in _VI_LEVEL_TONE_COMMON
+    ]
+    return suspect, False
 
 
 class AccessChangedError(PermissionError):
@@ -157,6 +178,8 @@ def _authorization(callback, known):
         raise PermissionError("fresh authorization callback is required")
     try:
         value = callback()
+    except AccessChangedError:
+        raise
     except Exception:
         raise PermissionError("current authorization could not be verified") from None
     if not isinstance(value, set):
@@ -318,12 +341,23 @@ class TextRetriever:
             if "lexical" in self.config.arms or "section" in self.config.arms:
                 lex = dict(lexical.rank(query))
                 lexical_arm = "lexical"
-                unaccented = _unaccented_tokens(raw_query)
-                if self.config.accent_fallback and folded is not None and unaccented:
-                    probe_text = " ".join(unaccented)
+                probe_tokens, all_unaccented = _accent_fallback_probe_tokens(raw_query)
+                if self.config.accent_fallback and folded is not None and probe_tokens:
+                    probe_text = " ".join(probe_tokens)
                     original_matches = lexical.matched_term_count(probe_text)
                     folded_matches = folded.matched_term_count(probe_text)
-                    used = folded_matches > original_matches
+                    used = (
+                        folded_matches > original_matches
+                        if all_unaccented
+                        else (
+                            folded_matches - original_matches >= 2
+                            or (
+                                folded_matches > original_matches
+                                and original_matches == 0
+                                and len(probe_tokens) >= 2
+                            )
+                        )
+                    )
                     accent_trace.append({"query_index": qi, "original_matched_terms": original_matches,
                         "folded_matched_terms": folded_matches, "applied": used})
                     if used:
@@ -611,7 +645,7 @@ class TextRetriever:
         # Build alternate statistics only for queries with unaccented tokens over the
         # same authorized/scoped subset. Accented queries retain their exact route.
         folded = self._lexical_index(scope_key, True) if (lexical is not None
-            and ((self.config.accent_fallback and any(_unaccented_tokens(q) for q in plan["raw_queries"]))
+            and ((self.config.accent_fallback and any(_accent_fallback_probe_tokens(q)[0] for q in plan["raw_queries"]))
                  or self.config.lexical_folded_boost > 0.0)) else None
         cache = query_vector_cache if query_vector_cache is not None else {}
         before_cache = len(cache)

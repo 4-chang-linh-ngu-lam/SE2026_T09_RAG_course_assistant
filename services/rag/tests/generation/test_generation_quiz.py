@@ -1,19 +1,19 @@
 import pytest
-from services.rag.generation import registry
-from services.rag.generation.contracts.evidence import evidence_items
-from services.rag.generation.contracts.schema_subset import SchemaViolation, check
-from services.rag.generation.eval.metrics import qa_report, quiz_report
-from services.rag.generation.grounding.lexical import unsupported_numbers
-from services.rag.generation.grounding.safe_math import MathError, evaluate, parse_number
-from services.rag.generation.pipeline import GroundedTaskPipeline
-from services.rag.generation.tasks.qa import step as step_mod
-from services.rag.generation.tasks.qa.explain import explain_mistake
-from services.rag.generation.tasks.quiz import review
-from services.rag.generation.tasks.quiz.assemble import assemble, near_duplicates, parallel_forms
-from services.rag.generation.tasks.quiz.blueprint import parse_quiz_spec
-from services.rag.generation.tasks.quiz.items import build_schema as item_schema
-from services.rag.generation.tasks.quiz.job import regenerate, run_job
-from services.rag.generation.tasks.quiz.knowledge_units import build_knowledge_units
+from rag.generation import registry
+from rag.generation.contracts.evidence import evidence_items
+from rag.generation.contracts.schema_subset import SchemaViolation, check
+from rag.generation.eval.metrics import qa_report, quiz_report
+from rag.generation.grounding.lexical import unsupported_numbers
+from rag.generation.grounding.safe_math import MathError, evaluate, parse_number
+from rag.generation.pipeline import GroundedTaskPipeline
+from rag.generation.tasks.qa import step as step_mod
+from rag.generation.tasks.qa.explain import explain_mistake
+from rag.generation.tasks.quiz import review
+from rag.generation.tasks.quiz.assemble import assemble, near_duplicates, parallel_forms
+from rag.generation.tasks.quiz.blueprint import parse_quiz_spec
+from rag.generation.tasks.quiz.items import build_schema as item_schema
+from rag.generation.tasks.quiz.job import regenerate, run_job
+from rag.generation.tasks.quiz.knowledge_units import build_knowledge_units
 
 PHYS = ("Vận tốc cho biết mức độ nhanh hay chậm của chuyển động. "
         "Công thức tính vận tốc là v = s / t, trong đó s là quãng đường và t là thời gian. "
@@ -311,3 +311,209 @@ def test_registry_and_metrics():
     assert report["correct_refusal_rate"] == 1.0 and report["cross_class_leaks"] == 0
     gate = quiz_report([{"id": "d1", "status": "ACCEPTED", "flags": []}], [{"draft_id": "d1", "key_correct": False}])
     assert gate["release_gate_ok"] is True   # ACCEPTED (not PASSED) -> not counted as unflagged PASSED
+
+
+@pytest.mark.unit
+def test_run_job_parallel_slots_match_sequential_and_execute_concurrently(record):
+    import threading
+    import time
+    from rag.generation.runtime.scheduler import SlotScheduler
+    from tests.generation.conftest import FakeGenerator
+
+    text_a = (
+        "Vận tốc cho biết mức độ nhanh hay chậm của chuyển động. "
+        "Công thức tính vận tốc là v = s / t, trong đó s là quãng đường và t là thời gian."
+    )
+    text_b = (
+        "Đơn vị vận tốc thường dùng là m/s và km/h trong vật lí phổ thông. "
+        "Một ô tô đi quãng đường 120 km trong 2 giờ thì có vận tốc 60 km/h."
+    )
+    kus = build_knowledge_units(
+        [
+            record(text_a, section_path=("Chương 1", "Bài 2"), record_id="a"),
+            record(text_b, section_path=("Chương 1", "Bài 2"), record_id="b", offset=500),
+        ],
+        count_tokens=tokens,
+        max_tokens=400,
+    )
+    spec = parse_quiz_spec(
+        spec_data(
+            matrix=[
+                {"section": "Bài 2", "type": "single_choice", "level": "biet", "count": 2},
+                {"section": "Bài 2", "type": "short_answer", "level": "van_dung", "count": 2},
+            ]
+        )
+    )
+    base_responder = quiz_responder()
+    state_lock = threading.Lock()
+    active = 0
+    max_active = 0
+
+    def timed_responder(task, payload, schema, call):
+        nonlocal active, max_active
+        with state_lock:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.03)
+        try:
+            return base_responder(task, payload, schema, call)
+        finally:
+            with state_lock:
+                active -= 1
+
+    seq_pipe = GroundedTaskPipeline(FakeGenerator(base_responder), scheduler=SlotScheduler(1))
+    seq = run_job(seq_pipe, spec, kus, job_id="job-par", seed=42, max_workers=1)
+
+    par_events = []
+    par_pipe = GroundedTaskPipeline(FakeGenerator(timed_responder), scheduler=SlotScheduler(4))
+    par = run_job(par_pipe, spec, kus, job_id="job-par", seed=42, progress=par_events.append)
+
+    assert max_active >= 2
+    assert [d["slot_id"] for d in par["drafts"]] == [d["slot_id"] for d in seq["drafts"]]
+    assert [d["item"] for d in par["drafts"]] == [d["item"] for d in seq["drafts"]]
+    assert par["layouts"] == seq["layouts"]
+    assert par["status_counts"] == seq["status_counts"]
+    assert par["key_positions"] == seq["key_positions"]
+    assert len(seq["drafts"]) >= 3
+    item_dones = [e["done"] for e in par_events if e["kind"] == "item_done"]
+    assert item_dones == list(range(1, len(seq["drafts"]) + 1))
+
+    completed = {d["slot_id"]: d for d in seq["drafts"][1:]}
+    seq_resume_events = []
+    seq_resume = run_job(
+        seq_pipe,
+        spec,
+        kus,
+        job_id="job-par",
+        seed=42,
+        completed=completed,
+        progress=seq_resume_events.append,
+        max_workers=1,
+    )
+    par_resume_events = []
+    par_resume = run_job(
+        par_pipe,
+        spec,
+        kus,
+        job_id="job-par",
+        seed=42,
+        completed=completed,
+        progress=par_resume_events.append,
+    )
+    assert [e["done"] for e in seq_resume_events if e["kind"] == "item_done"] == [len(seq["drafts"])]
+    assert [e["done"] for e in par_resume_events if e["kind"] == "item_done"] == [len(seq["drafts"])]
+    assert seq_resume["drafts"] == par_resume["drafts"]
+
+
+@pytest.mark.unit
+def test_run_job_parallel_fact_extraction_cancels_remaining_futures_on_error(record):
+    import threading
+    import time
+    from rag.generation.contracts.errors import GenerationUnavailable
+    from rag.generation.runtime.scheduler import SlotScheduler
+    from tests.generation.conftest import FakeGenerator
+
+    units = build_knowledge_units(
+        [
+            record(
+                f"Định nghĩa {i}. Đại lượng số {i} bằng {i * 10} trong hệ đo lường chuẩn.",
+                section_path=("Chương 1", f"Bài {i + 1}"),
+                record_id=f"u-{i}",
+                offset=i * 200,
+            )
+            for i in range(8)
+        ],
+        count_tokens=tokens,
+        max_tokens=400,
+    )
+    assert len(units) == 8
+    spec = parse_quiz_spec(
+        spec_data(matrix=[{"section": "Chương 1", "type": "single_choice", "level": "biet", "count": 1}])
+    )
+    lock = threading.Lock()
+    calls = 0
+
+    def fail_first_responder(task, payload, schema, call):
+        nonlocal calls
+        with lock:
+            calls += 1
+            index = calls
+        if index == 1:
+            raise OSError("backend down")
+        time.sleep(0.08)
+        return quiz_responder()(task, payload, schema, call)
+
+    pipe = GroundedTaskPipeline(FakeGenerator(fail_first_responder), scheduler=SlotScheduler(2))
+    with pytest.raises(GenerationUnavailable):
+        run_job(pipe, spec, units, job_id="job-fail-facts", seed=7, max_workers=2)
+    assert calls < len(units)
+
+
+@pytest.mark.unit
+def test_quiz_review_edit_export_contract_and_release_gate(record):
+    from rag.generation.contracts.errors import ContractError
+    from rag.generation.tasks.quiz import review as review_mod
+    from tests.generation.conftest import FakeGenerator
+
+    # 1) multiple_choice with 3 correct + 1 distractor is valid to edit; >5 total options is rejected.
+    mc_item = {
+        "type": "multiple_choice",
+        "stem": "Chọn các tính chất đúng của tam giác cân.",
+        "correct_answers": ["Hai cạnh bên bằng nhau", "Hai góc ở đáy bằng nhau", "Đường cao ứng với đáy là trung tuyến"],
+        "distractors": [{"text": "Ba cạnh luôn bằng nhau", "reason": "Nhầm với tam giác đều"}],
+        "explanation": "Tính chất cơ bản của tam giác cân.",
+        "evidence": [{"source_id": "doc-1", "quote": "Tam giác cân...", "source_spans": []}],
+    }
+    edited_mc = review_mod.validate_edit(
+        mc_item,
+        {**mc_item, "stem": "Chọn các khẳng định đúng về tam giác cân.", "evidence": []},
+    )
+    assert edited_mc["evidence"] == mc_item["evidence"]
+    with pytest.raises(ContractError, match="edit_invalid_distractors"):
+        review_mod.validate_edit(
+            mc_item,
+            {**mc_item, "distractors": [
+                {"text": "Sai 1", "reason": "a"},
+                {"text": "Sai 2", "reason": "b"},
+                {"text": "Sai 3", "reason": "c"},
+            ]},
+        )
+
+    # 2) true_false_4 edit preserves per-statement evidence without injecting top-level empty evidence.
+    tf_item = {
+        "type": "true_false_4",
+        "context": "Cho hàm số bậc nhất y = 2x + 1.",
+        "statements": [
+            {"text": "Hệ số góc bằng 2.", "truth": True, "evidence": [{"source_id": "doc-1", "source_spans": [{"start": 0, "end": 5}]}]},
+            {"text": "Đồ thị đi qua (0; 1).", "truth": True, "evidence": [{"source_id": "doc-1", "source_spans": [{"start": 6, "end": 10}]}]},
+            {"text": "Hàm số nghịch biến.", "truth": False, "evidence": [{"source_id": "doc-1", "source_spans": [{"start": 11, "end": 15}]}]},
+            {"text": "Đồ thị song song trục hoành.", "truth": False, "evidence": [{"source_id": "doc-1", "source_spans": [{"start": 16, "end": 20}]}]},
+        ],
+        "explanation": "Dựa vào dạng y = ax + b.",
+    }
+    tf_edit = {
+        **tf_item,
+        "statements": [{k: v for k, v in s.items() if k != "evidence"} for s in tf_item["statements"]],
+    }
+    checked_tf = review_mod.validate_edit(tf_item, tf_edit)
+    assert "evidence" not in checked_tf
+    assert checked_tf["statements"][0]["evidence"] == tf_item["statements"][0]["evidence"]
+
+    # 3) run_job stamps status_at_generation so quiz_report catches audited wrong keys on ACCEPTED drafts,
+    #    and export_payload accepts run_job output directly.
+    kus = build_knowledge_units(
+        [record(PHYS, section_path=("Chương 1", "Bài 2"))],
+        count_tokens=tokens,
+        max_tokens=400,
+    )
+    spec = parse_quiz_spec(spec_data(matrix=[{"section": "Bài 2", "type": "single_choice", "level": "biet", "count": 1}]))
+    job_res = run_job(GroundedTaskPipeline(FakeGenerator(quiz_responder())), spec, kus, job_id="job-gate", seed=1)
+    draft = job_res["drafts"][0]
+    assert draft["status"] == review_mod.PASSED
+    assert draft["status_at_generation"] == review_mod.PASSED
+    accepted = review_mod.review(draft, "accept", reviewer_id="t1")
+    exported = review_mod.export_payload(accepted, job=job_res, approved_by="t1")
+    assert exported["provenance"]["job_id"] == "job-gate"
+    gate = quiz_report([accepted], [{"draft_id": accepted["id"], "key_correct": False}])
+    assert gate["wrong_key_passed_unflagged"] == 1
+    assert gate["release_gate_ok"] is False

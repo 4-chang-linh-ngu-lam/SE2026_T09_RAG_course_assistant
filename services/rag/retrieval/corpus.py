@@ -1,12 +1,28 @@
 """Query-serving composition over validated indexing artifacts."""
 from __future__ import annotations
 
+from functools import lru_cache
 import json
 from pathlib import Path
 
 from ..chunking.chunking import CHUNKING_VERSION
 from ..indexing.rag_corpus import input_counter, load_index_bundle
 from .retrieval import TextRetriever
+
+
+@lru_cache(maxsize=256)
+def _manifest_chunking_is_current(
+    manifest_path: str,
+    dev: int,
+    ino: int,
+    mtime_ns: int,
+    ctime_ns: int,
+    size: int,
+    chunking_version: str,
+) -> bool:
+    del dev, ino, mtime_ns, ctime_ns, size
+    manifest = json.loads(Path(manifest_path).read_bytes())
+    return isinstance(manifest, dict) and manifest.get("chunking_version") == chunking_version
 
 
 def chunking_is_current(directory) -> bool:
@@ -18,9 +34,58 @@ def chunking_is_current(directory) -> bool:
     version are stale by definition.
     """
     try:
-        manifest = json.loads((Path(directory) / "manifest.json").read_bytes())
-        return isinstance(manifest, dict) and manifest.get("chunking_version") == CHUNKING_VERSION
+        manifest_path = (Path(directory) / "manifest.json").resolve(strict=True)
+        st = manifest_path.stat()
+        return _manifest_chunking_is_current(
+            str(manifest_path),
+            st.st_dev,
+            st.st_ino,
+            st.st_mtime_ns,
+            st.st_ctime_ns,
+            st.st_size,
+            CHUNKING_VERSION,
+        )
     except (OSError, ValueError, TypeError):
+        return False
+
+
+@lru_cache(maxsize=256)
+def _profile_encoder_identity(
+    profile_path: str,
+    dev: int,
+    ino: int,
+    mtime_ns: int,
+    ctime_ns: int,
+    size: int,
+) -> str | None:
+    del dev, ino, mtime_ns, ctime_ns, size
+    profile = json.loads(Path(profile_path).read_bytes())
+    encoder = profile.get("encoder") if isinstance(profile, dict) else None
+    if not isinstance(encoder, dict):
+        return None
+    return json.dumps(encoder, ensure_ascii=False, sort_keys=True)
+
+
+def corpus_is_compatible(directory, *, encoder=None) -> bool:
+    """Whether a corpus matches both current chunking and active encoder identity."""
+    if not chunking_is_current(directory):
+        return False
+    if encoder is None:
+        return True
+    try:
+        expected = json.dumps(dict(encoder.identity), ensure_ascii=False, sort_keys=True)
+        profile_path = (Path(directory) / "embeddings" / "profile.json").resolve(strict=True)
+        st = profile_path.stat()
+        stored = _profile_encoder_identity(
+            str(profile_path),
+            st.st_dev,
+            st.st_ino,
+            st.st_mtime_ns,
+            st.st_ctime_ns,
+            st.st_size,
+        )
+        return stored is not None and stored == expected
+    except (OSError, ValueError, TypeError, AttributeError):
         return False
 
 

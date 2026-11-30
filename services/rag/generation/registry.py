@@ -7,8 +7,8 @@ from .pipeline import TaskSpec
 from .tasks.qa.condense import CONDENSE
 from .tasks.qa.expand import EXPAND_QUERY
 from .tasks.qa.explain import EXPLAIN_MISTAKE
-from .tasks.qa.quick import QUICK, QUICK_JUDGED
-from .tasks.qa.step import STEP_CHECK, STEP_PLAN
+from .tasks.qa.quick import QUICK, QUICK_JUDGED, QUICK_V2, QUICK_V2_JUDGED
+from .tasks.qa.step import STEP_CHECK, STEP_PLAN, STEP_PLAN_V2, STEP_TURN
 from .tasks.quiz.facts import FACT_EXTRACT
 from .tasks.quiz.verify import ITEM_SPECS, SOLVER
 
@@ -39,7 +39,8 @@ def catalog() -> list[dict]:
             for s in sorted(_SPECS.values(), key=lambda s: (s.name, s.version))]
 
 
-for _spec in (ENTAILMENT, CONDENSE, EXPAND_QUERY, QUICK, STEP_PLAN, STEP_CHECK, EXPLAIN_MISTAKE, FACT_EXTRACT, SOLVER,
-              *ITEM_SPECS.values()):
+for _spec in (ENTAILMENT, CONDENSE, EXPAND_QUERY, QUICK, STEP_PLAN, STEP_CHECK, STEP_TURN,
+              EXPLAIN_MISTAKE, FACT_EXTRACT, SOLVER, *ITEM_SPECS.values()):
     register(_spec)
-register(QUICK_JUDGED, latest=False)
+for _alt in (QUICK_JUDGED, QUICK_V2, QUICK_V2_JUDGED, STEP_PLAN_V2):
+    register(_alt, latest=False)

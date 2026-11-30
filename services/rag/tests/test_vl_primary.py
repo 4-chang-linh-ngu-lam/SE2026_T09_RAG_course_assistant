@@ -2,9 +2,10 @@
 
 from PIL import Image
 
-from idp.ocr.vl_primary import (
-    LOW, line_confidence, repair_line, split_lines, vl_reread_page, word_probs,
+from idp.evidence.cross_read import (
+    LOW, line_confidence, repair_line, split_lines, word_probs,
 )
+from idp.evidence.vl_fusion import vl_reread_page
 
 
 def tok(text, prob=0.99, alts=()):
@@ -130,3 +131,12 @@ def test_parallel_region_reads_keep_region_order(tmp_path):
         return [(b["block_id"], b["text"]) for b in page["blocks"]]
 
     assert run(4) == run(1)
+
+
+def test_line_confidence_falls_back_to_symbol_probs_for_equation():
+    assert line_confidence([tok("k", 0.99), tok("=", 0.85)], "Equation", "", set()) == 0.99
+    sym_eq = [tok("=", 0.85), tok("+", 0.92)]
+    assert line_confidence(sym_eq, "Equation", "", set()) == 0.85
+    assert line_confidence([tok("   ", 0.9)], "Equation", "", set()) is None
+    assert line_confidence(sym_eq, "Text", "", set()) is None
+

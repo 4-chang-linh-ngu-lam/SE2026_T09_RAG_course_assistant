@@ -20,7 +20,6 @@ from idp.config import (
     ParseConfig,
     resolve_profile,
 )
-from idp.evidence.fusion import RegionEnricher
 from idp.evidence.recovery import RecoveryOptions
 from idp.input.profiler import profile_pdf_document
 from idp.input.validation import (
@@ -32,7 +31,6 @@ from idp.input.validation import (
     validate_input,
 )
 from idp.pipeline.cache import DocumentRegistry, build_cache_scope
-from idp.pipeline.marker_adapter import run_marker_pages
 from idp.pipeline.native_escalation import apply_budget_skipped_flags, escalate_native_page
 from idp.pipeline.ocr_executor import (
     execute_ruled_table_task,
@@ -64,7 +62,6 @@ class AdaptiveHybridOrchestrator:
         limits: InputLimits | None = None,
         layout_detector=None,
         recovery_options: RecoveryOptions | None = None,
-        region_enricher: RegionEnricher | None = None,
         dual_reader=None,
         vl_reader=None,
         layout_model_dir: str | Path | None = None,
@@ -74,10 +71,6 @@ class AdaptiveHybridOrchestrator:
         layout_device: str = "cpu",
         vl_ocr_url: str | None = None,
         vl_ocr_revision: str | None = None,
-        chart_cmd: str | None = None,
-        chart_timeout: int = 120,
-        figure_cmd: str | None = None,
-        figure_timeout: int = 120,
         parser_registry: NativeParserRegistry | None = None,
         serving_config: ServingConfig | None = None,
         calibrator_registry=None,
@@ -90,12 +83,7 @@ class AdaptiveHybridOrchestrator:
         self.recovery_options = recovery_options or RecoveryOptions(
             max_regions=self.config.router.max_recovery_regions
         )
-        self.region_enricher = region_enricher
         self.dual_reader = dual_reader
-        self.chart_cmd = chart_cmd
-        self.chart_timeout = chart_timeout
-        self.figure_cmd = figure_cmd
-        self.figure_timeout = figure_timeout
 
         if layout_detector is not None:
             self.detector = layout_detector
@@ -115,8 +103,6 @@ class AdaptiveHybridOrchestrator:
                 allowed_hosts=self.serving_config.allowed_hosts,
                 service_key=self.serving_config.service_key,
             )
-        elif region_enricher is not None and region_enricher.detector is not None:
-            self.detector = region_enricher.detector
         else:
             self.detector = None
 
@@ -153,16 +139,12 @@ class AdaptiveHybridOrchestrator:
     def _has_vlm(self) -> bool:
         if self.config.router.vlm_mode == "off":
             return False
-        if self.vl_reader is not None:
-            return True
-        if self.region_enricher is not None:
-            return bool(self.region_enricher.formula_reader or self.region_enricher.hard_reader)
-        return False
+        return self.vl_reader is not None
 
     def _can_use_cache(self, registry_path: str | Path | None) -> bool:
         if not registry_path or not self.config.execution.enable_cache:
             return False
-        for hook in (self.detector, self.vl_reader, self.dual_reader, self.region_enricher):
+        for hook in (self.detector, self.vl_reader, self.dual_reader):
             if hook is None:
                 continue
             if not getattr(hook, "identity", None) or not getattr(hook, "cacheable", True):
@@ -175,7 +157,6 @@ class AdaptiveHybridOrchestrator:
             "detector": getattr(self.detector, "identity", None),
             "vl_reader": getattr(self.vl_reader, "identity", None),
             "dual_reader": getattr(self.dual_reader, "identity", None),
-            "region_enricher": getattr(self.region_enricher, "identity", None),
         }
 
     def run(
@@ -183,7 +164,6 @@ class AdaptiveHybridOrchestrator:
         input_path: str | Path,
         out_dir: str | Path,
         *,
-        marker_json_by_page: dict[int, str | Path] | None = None,
         page_images_by_page: dict[int, str | Path] | None = None,
         trusted_parsers: set[str] | None = None,
         registry_path: str | Path | None = None,
@@ -201,13 +181,19 @@ class AdaptiveHybridOrchestrator:
         file_kind = detect_file_type(source)
         validate_input(source, kind=file_kind, limits=self.limits)
         source_sha256 = sha256_file(source)
+        cache_payload = {
+            **self._cache_identity(),
+            "source_acl": source_acl,
+            "source_metadata": source_metadata,
+            "trusted_parsers": sorted(trusted_parsers) if trusted_parsers is not None else None,
+        }
         cache_scope = build_cache_scope(
-            self._cache_identity(),
+            cache_payload,
             scope=scope,
             kind=file_kind,
         )
         registry = DocumentRegistry(registry_path) if self._can_use_cache(registry_path) else None
-        if registry is not None and marker_json_by_page is None:
+        if registry is not None and page_images_by_page is None:
             if registry.should_skip(
                 source_sha256,
                 "adaptive_hybrid",
@@ -244,23 +230,7 @@ class AdaptiveHybridOrchestrator:
         ocr_lang = self.config.language or resolved_profile.language
         page_manifest: list[dict] = []
 
-        if marker_json_by_page is not None:
-            pages, source_type = run_marker_pages(
-                marker_json_by_page,
-                page_images_by_page or {},
-                out,
-                assets_dir,
-                profile_name=resolved_profile.name,
-                region_enricher=self.region_enricher,
-                vl_reader=self.vl_reader,
-                dual_reader=self.dual_reader,
-            )
-            resolved_profile = maybe_upgrade_auto_profile(
-                pages,
-                requested_profile=self.config.profile,
-                current_profile=resolved_profile,
-            )
-        elif file_kind == "pdf":
+        if file_kind == "pdf":
             pages, resolved_profile, ocr_lang, page_decisions, page_manifest = self._run_pdf(
                 source,
                 out,
@@ -309,7 +279,6 @@ class AdaptiveHybridOrchestrator:
             content_loss=content_loss,
             telemetry=telemetry,
             trusted_parsers=trusted_parsers,
-            is_marker_input=(marker_json_by_page is not None),
             source_acl=source_acl,
             source_metadata=source_metadata,
             max_chars=self.limits.max_chars,
@@ -318,7 +287,7 @@ class AdaptiveHybridOrchestrator:
             calibrator_registry=self.calibrator_registry,
         )
 
-        if registry is not None and marker_json_by_page is None:
+        if registry is not None:
             registry.record(
                 doc_id=source_sha256,
                 source_path=str(source),
@@ -394,7 +363,6 @@ class AdaptiveHybridOrchestrator:
                 config=self.config,
                 detector=self.detector,
                 vl_reader=self.vl_reader,
-                region_enricher=self.region_enricher,
                 dual_reader=self.dual_reader,
                 region_router=self.region_router,
                 recovery_options=self.recovery_options,
@@ -497,9 +465,7 @@ class AdaptiveHybridOrchestrator:
                     or t.action in VLM_ACTIONS
                     for t in tasks
                 )
-                if needs_pixels or (
-                    self.region_enricher is not None and any(t.action != RegionAction.NATIVE_KEEP for t in tasks)
-                ):
+                if needs_pixels:
                     adaptive_escalation_ids.append(dec.page_id)
                 apply_budget_skipped_flags(page, tasks)
 
@@ -547,21 +513,15 @@ class AdaptiveHybridOrchestrator:
                         telemetry=telemetry,
                         config=self.config,
                         vl_reader=self.vl_reader,
-                        region_enricher=self.region_enricher,
                         dual_reader=self.dual_reader,
                         inc_ocr_calls=self._inc_ocr_calls,
                         execute_ruled_table_fn=_exec_table,
                     )
 
-                if self.region_enricher is not None:
-                    for pid in adaptive_escalation_ids:
-                        run_adaptive_page(pid)
-                        render_cache.evict_pages([pid])
-                else:
-                    for start in range(0, len(adaptive_escalation_ids), batch_size):
-                        adaptive_batch = adaptive_escalation_ids[start : start + batch_size]
-                        scheduler.run_cpu_batch(run_adaptive_page, adaptive_batch)
-                        render_cache.evict_pages(adaptive_batch)
+                for start in range(0, len(adaptive_escalation_ids), batch_size):
+                    adaptive_batch = adaptive_escalation_ids[start : start + batch_size]
+                    scheduler.run_cpu_batch(run_adaptive_page, adaptive_batch)
+                    render_cache.evict_pages(adaptive_batch)
 
             for start in range(0, len(ocr_decisions), batch_size):
                 batch = ocr_decisions[start : start + batch_size]
@@ -583,7 +543,6 @@ class AdaptiveHybridOrchestrator:
                         config=self.config,
                         detector=self.detector,
                         vl_reader=self.vl_reader,
-                        region_enricher=self.region_enricher,
                         dual_reader=self.dual_reader,
                         region_router=self.region_router,
                         recovery_options=self.recovery_options,

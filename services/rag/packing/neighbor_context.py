@@ -202,6 +202,14 @@ def neighbor_context(children, parents, ranked, eligible, *, counter, max_tokens
             # Tokenizers need not reward concatenation/shorter labels monotonically.
             records = raw
             current_tokens = counter.count(render(records)) if records else empty_tokens
+            while raw and current_tokens > max_tokens:
+                raw.pop()
+                evicted_id = seeds.pop()
+                priorities.pop(evicted_id, None)
+                chosen.discard(evicted_id)
+                skipped.append(evicted_id)
+                records = raw
+                current_tokens = counter.count(render(records)) if records else empty_tokens
     else:
         for priority, cid in enumerate(ranked):
             record = materialize(_child_record(children[cid]), children, parents, eligible)
@@ -266,7 +274,14 @@ def neighbor_context(children, parents, ranked, eligible, *, counter, max_tokens
                     break
                 if cid in chosen:
                     continue
-                if use_fast_bounds and current_tokens + child_text_tok(cid) - 12 > max_tokens:
+                child_ids = parent["child_ids"]
+                bridges_two = (
+                    index > 0
+                    and index + 1 < len(child_ids)
+                    and child_ids[index - 1] in chosen
+                    and child_ids[index + 1] in chosen
+                )
+                if use_fast_bounds and not bridges_two and current_tokens + child_text_tok(cid) - 12 > max_tokens:
                     break
                 candidate_ids = chosen | {cid}
                 order = {**priorities, cid: priorities[seed]}

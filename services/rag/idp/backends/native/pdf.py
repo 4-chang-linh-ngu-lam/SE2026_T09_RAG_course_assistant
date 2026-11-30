@@ -8,7 +8,7 @@ from pathlib import Path
 
 from idp.input.validation import encoding_issues, needs_ocr, open_fitz_doc, repeated_watermark_tokens
 from idp.processing.figure import prepare_page_figures
-from idp.processing.formula import reconstruct_page_math
+from idp.processing.formula import decode_omx_char, reconstruct_page_math
 from idp.processing.reading_order import column_reading_order, native_reading_order
 from idp.processing.table import (
     has_table_grid,
@@ -69,12 +69,13 @@ def _running_line_entries(pages_raw: list[dict]) -> set[tuple[int, int]]:
 def _pdf_span_text(span: dict, *, horizontal: bool) -> str:
     """Recover word spaces omitted by a PDF text layer using glyph positions."""
     chars = span.get("chars", [])
+    font = span.get("font", "")
     space_threshold = 0.25 * span["size"]
-    join_words = horizontal and not _MATH_FONT.search(span.get("font", ""))
+    join_words = horizontal and not _MATH_FONT.search(font)
     parts = []
     previous = None
     for char in chars:
-        value = char["c"]
+        value = decode_omx_char(char["c"], font)
         if (
             join_words and previous is not None
             and previous["c"].isalpha() and value.isalpha()

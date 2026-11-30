@@ -1,5 +1,6 @@
 'use client';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { usePathname } from 'next/navigation';
 import { adapter, dataMode } from '@/lib/data';
 import type { Login, User } from '@/lib/domain';
 import { errorMessage } from '@/lib/api/errors';
@@ -8,7 +9,9 @@ import { onAuthenticationLost } from '@/lib/auth-events';
 type Session = { status: 'loading' | 'signed-out' | 'authenticated' | 'unavailable'; user: User | null; error: string | null };
 type Value = Session & { login(input: Login): Promise<User>; logout(all?: boolean): Promise<void>; reload(): Promise<void>; saveProfile(name: string | null): Promise<void> };
 const Context = createContext<Value | null>(null);
+const PUBLIC_AUTH_PATHS = ['/login', '/activate', '/recover', '/reset-password', '/staff/invitation'];
 export function SessionProvider({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
   const [session, setSession] = useState<Session>({ status: 'loading', user: null, error: null });
   const generation = useRef(0);
   const install = useCallback((user: User | null) => {
@@ -23,9 +26,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [install]);
   useEffect(() => {
     const unsubscribe = onAuthenticationLost(() => { generation.current++; install(null); });
+    if (pathname && PUBLIC_AUTH_PATHS.some(prefix => pathname === prefix || pathname.startsWith(`${prefix}/`))) {
+      generation.current++;
+      install(null);
+      return () => { generation.current++; unsubscribe(); };
+    }
     void reload();
     return () => { generation.current++; unsubscribe(); };
-  }, [reload, install]);
+  }, [reload, install, pathname]);
   async function login(input: Login) {
     const id = ++generation.current;
     const user = await adapter.identity.login(input);

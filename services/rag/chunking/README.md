@@ -81,7 +81,7 @@ location carries page, offsets and section title only (`include_block=True` adds
    (`python -m chunking.cli` / `python -m chunking.chunking`) live in dedicated
    modules; `token_budget.MemoCounter` is shared with retrieval loading.
 
-## Bundle fields added in v8–v10
+## Bundle fields added in v8/v9
 
 | Field | Where | Meaning |
 |---|---|---|
@@ -97,9 +97,8 @@ location carries page, offsets and section title only (`include_block=True` adds
 | Consumer | Field |
 |---|---|
 | BGE-M3 passage embedding (`indexing/rag_corpus.py`) | `search_text` (breadcrumb + indexed refs + text) |
-| BM25 (`search/retrieval_lexical.py`) | `index_body` (body weight 1 + body bigrams + Layer A Vietnamese orthography), section title (0.5), `context_path` (0.25) |
-| Reranker (`retrieval/retrieval.py`) | `search_text` (with `max_tokens` up to `8192`) |
-| Neighbor packing (`packing/neighbor_context.py`) | `TextRetriever._search_text_tokens` (exact-safe additive bounds for `local_huggingface_tokenizer`, avoiding redundant full-sequence BPE calls) |
+| BM25 (`search/retrieval_lexical.py`) | `index_body` (body weight 1), section title (0.5), `context_path` (0.25) |
+| Reranker (`retrieval/retrieval.py`) | `search_text` |
 | Structure arm anchors (`search/retrieval_plan.py`) | `context_path` + `unit_label`; numbered statement labels (`định lý 2`, `định nghĩa 1.2`) are anchors |
 | Related-unit seeds | `unit_id` (indexed once per retriever) |
 

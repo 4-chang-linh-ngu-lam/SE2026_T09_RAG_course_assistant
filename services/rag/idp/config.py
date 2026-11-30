@@ -151,10 +151,10 @@ class RouterConfig:
     enable_ruled_tables: bool = True
     enable_selective_verification: bool = True
     max_recovery_regions: int = 12
-    max_vlm_regions_per_page: int = 24
-    max_structured_regions_per_page: int = 16
-    page_budget_seconds: float = 90.0
-    region_timeout_seconds: float = 20.0
+    max_vlm_regions_per_page: int = 48
+    max_structured_regions_per_page: int = 32
+    page_budget_seconds: float = 120.0
+    region_timeout_seconds: float = 30.0
     max_output_chars: int = 32768
 
     def __post_init__(self) -> None:

@@ -162,6 +162,41 @@ def _snippets_for(text: str) -> list[str]:
     return [quote for quote, _, _ in _snippets_with_ranges(text)]
 
 
+def non_overlapping_sentence_units(text: str) -> list[tuple[str, int, int]]:
+    """Return non-overlapping sentence/window units that are subsets of _snippets_with_ranges.
+
+    Long sentences (> MAX_QUOTE_CHARS) use the exact same _window_slices as _snippets_with_ranges.
+    Sub-clause splits are omitted to prevent duplicated text in sentence-ID prompts.
+    """
+    units: list[tuple[str, int, int]] = []
+    seen: set[str] = set()
+    for raw_start, raw_end in _ranges(
+        text, 0, len(text), _SENTENCE_END, skip_paren_semicolon=True
+    ):
+        start, end = _trim_bounds(text, raw_start, raw_end)
+        if start >= end:
+            continue
+        if end - start <= MAX_QUOTE_CHARS:
+            slices = [(start, end)]
+        else:
+            slices = _window_slices(text, start, end)
+        for s_start, s_end in slices:
+            quote = text[s_start:s_end]
+            if not MIN_QUOTE_CHARS <= len(quote) <= MAX_QUOTE_CHARS:
+                continue
+            if not any(ch.isalnum() for ch in quote):
+                continue
+            if quote not in seen:
+                seen.add(quote)
+                units.append((quote, s_start, s_end))
+    if not units:
+        start, end = _trim_bounds(text, 0, len(text))
+        quote = text[start:end]
+        if MIN_QUOTE_CHARS <= len(quote) <= MAX_QUOTE_CHARS and any(ch.isalnum() for ch in quote):
+            units.append((quote, start, end))
+    return units
+
+
 def _validate_record_spans(text: str, item: Mapping) -> list[dict]:
     spans = item.get("source_spans")
     if not isinstance(spans, (list, tuple)) or not isinstance(item.get("source_id"), str) or not item["source_id"]:

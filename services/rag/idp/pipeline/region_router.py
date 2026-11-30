@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from enum import Enum
+import re
 
 from idp.backends.layout import normalize_layout_kind
 from idp.config import RouterConfig
@@ -80,6 +81,94 @@ def _blocks_inside(blocks: list[dict], box: list[float], *, types: set[str] | No
     return out
 
 
+_PROSE_WORD_RE = re.compile(r"[^\W\d_]{2,}")
+_SKIPPED_MATH_BLOCK_TYPES = frozenset(
+    {"PageHeader", "PageFooter", "PageNumber", "Picture", "PictureGroup", "Diagram", "Chart", "Table"}
+)
+
+
+def _is_native_math_candidate(block: dict) -> bool:
+    bbox = block.get("bbox")
+    if not bbox or len(bbox) != 4 or block.get("excluded_from_content"):
+        return False
+    if block.get("block_type") in _SKIPPED_MATH_BLOCK_TYPES:
+        return False
+    codes = {f.get("code") for f in block.get("review_flags") or []}
+    return "FORMULA_TEXT_LAYER_UNVERIFIED" in codes or "FORMULA_TEXT_LAYER_FRAGMENT" in codes
+
+
+def _can_merge_math_box(cb: list[float], ub: list[float], prose_boxes: list[list[float]]) -> list[float] | None:
+    same_line = (
+        cb[0] < ub[2] + 8.0 and ub[0] < cb[2] + 8.0
+        and cb[1] < ub[3] + 2.0 and ub[1] < cb[3] + 2.0
+    )
+    vert_stack = (
+        cb[0] < ub[2] and ub[0] < cb[2]
+        and cb[1] < ub[3] + 4.0 and ub[1] < cb[3] + 4.0
+    )
+    if not (same_line or vert_stack):
+        return None
+    new_ub = [
+        min(ub[0], cb[0]),
+        min(ub[1], cb[1]),
+        max(ub[2], cb[2]),
+        max(ub[3], cb[3]),
+    ]
+    if (new_ub[3] - new_ub[1]) > 140.0:
+        return None
+    if any(_intersect_area(new_ub, pb) > 0.25 * _area(pb) for pb in prose_boxes):
+        return None
+    return new_ub
+
+
+def _cluster_native_math_blocks(blocks: list[dict]) -> dict[int, tuple[list[int], list[float]]]:
+    math_indices = [i for i, b in enumerate(blocks) if _is_native_math_candidate(b)]
+    if len(math_indices) < 2:
+        return {
+            i: ([i], [float(v) for v in blocks[i]["bbox"]])
+            for i in math_indices
+        }
+    math_set = set(math_indices)
+    prose_boxes = [
+        [float(v) for v in b["bbox"]]
+        for i, b in enumerate(blocks)
+        if (
+            i not in math_set
+            and not b.get("excluded_from_content")
+            and b.get("block_type") in {"Text", "SectionHeader", "ListGroup"}
+            and b.get("bbox")
+            and len(b["bbox"]) == 4
+            and len(_PROSE_WORD_RE.findall(b.get("text") or "")) >= 4
+        )
+    ]
+    boxes = {i: [float(v) for v in blocks[i]["bbox"]] for i in math_indices}
+    visited: set[int] = set()
+    clusters: dict[int, tuple[list[int], list[float]]] = {}
+    for seed in math_indices:
+        if seed in visited:
+            continue
+        visited.add(seed)
+        cluster = [seed]
+        ub = list(boxes[seed])
+        grew = True
+        while grew:
+            grew = False
+            for cand in math_indices:
+                if cand in visited:
+                    continue
+                merged_ub = _can_merge_math_box(boxes[cand], ub, prose_boxes)
+                if merged_ub is not None:
+                    visited.add(cand)
+                    cluster.append(cand)
+                    ub = merged_ub
+                    grew = True
+        ordered = sorted(cluster)
+        primary = ordered[0]
+        for idx in ordered:
+            clusters[idx] = (ordered, ub) if idx == primary else ([], ub)
+    return clusters
+
+
 class RegionRouter:
     """Assign each page region to its cheapest sufficient backend."""
 
@@ -91,7 +180,9 @@ class RegionRouter:
         tasks: list[RegionTask] = []
         vlm_enabled = has_vlm and self.config.vlm_mode != "off"
         vlm_used = 0
-        for index, block in enumerate(page.get("blocks") or []):
+        blocks = page.get("blocks") or []
+        math_clusters = _cluster_native_math_blocks(blocks)
+        for index, block in enumerate(blocks):
             bbox = block.get("bbox")
             if not bbox or len(bbox) != 4 or block.get("excluded_from_content"):
                 continue
@@ -133,20 +224,27 @@ class RegionRouter:
                     ))
                 continue
 
-            if "FORMULA_TEXT_LAYER_UNVERIFIED" in codes or "FORMULA_TEXT_LAYER_FRAGMENT" in codes:
+            if index in math_clusters:
+                member_idxs, cluster_box = math_clusters[index]
+                if not member_idxs:
+                    continue
+                cluster_bids = [blocks[i].get("block_id") or f"b{i}" for i in member_idxs]
+                reasons = ["unrebuilt_native_math"]
+                if len(cluster_bids) > 1:
+                    reasons.append("merged_native_math_fragments")
                 if vlm_enabled and vlm_used < self.config.max_vlm_regions_per_page:
                     vlm_used += 1
                     tasks.append(RegionTask(
-                        region_id=f"nat_{index:03d}", kind="Equation", bbox=list(bbox),
-                        action=RegionAction.VLM_FORMULA, reasons=["unrebuilt_native_math"],
-                        source_block_ids=[bid], priority=2,
+                        region_id=f"nat_{index:03d}", kind="Equation", bbox=list(cluster_box),
+                        action=RegionAction.VLM_FORMULA, reasons=reasons,
+                        source_block_ids=cluster_bids, priority=2,
                     ))
                 else:
                     tasks.append(RegionTask(
-                        region_id=f"nat_{index:03d}", kind="Equation", bbox=list(bbox),
+                        region_id=f"nat_{index:03d}", kind="Equation", bbox=list(cluster_box),
                         action=RegionAction.NATIVE_KEEP,
                         reasons=["vlm_unavailable_or_budget" if vlm_enabled else "cpu_only_mode"],
-                        source_block_ids=[bid], priority=2,
+                        source_block_ids=cluster_bids, priority=2,
                         budget_skipped=vlm_enabled and vlm_used >= self.config.max_vlm_regions_per_page,
                     ))
                 continue

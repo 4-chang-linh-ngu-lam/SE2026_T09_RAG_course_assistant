@@ -123,6 +123,30 @@ def benchmark_one_adaptive(source: Path, *, language: str | None = None, vlm_mod
         }
 
 
+def _aggregate(rows: list[dict]) -> dict:
+    ok_rows = [r for r in rows if "error" not in r]
+    err_rows = [r for r in rows if "error" in r]
+    total_pages = sum(int(r.get("pages") or 0) for r in ok_rows)
+    total_seconds = sum(float(r.get("elapsed_seconds") or 0.0) for r in ok_rows)
+    return {
+        "files_total": len(rows),
+        "files_ok": len(ok_rows),
+        "files_err": len(err_rows),
+        "total_pages": total_pages,
+        "total_seconds": round(total_seconds, 4),
+        "avg_ms_per_page": round((total_seconds * 1000.0) / max(1, total_pages), 2) if ok_rows else 0.0,
+        "throughput_pages_per_min": round((total_pages * 60.0) / total_seconds, 2) if total_seconds > 0 else 0.0,
+        "max_peak_ram_mb": max((float(r.get("peak_ram_mb") or 0.0) for r in ok_rows), default=0.0),
+        "total_renders": sum(int(r.get("render_count") or 0) for r in ok_rows),
+        "total_ocr_calls": sum(int(r.get("ocr_calls") or 0) for r in ok_rows),
+        "total_vlm_calls": sum(int(r.get("vlm_calls") or 0) for r in ok_rows),
+        "total_chars": sum(int(r.get("chars_extracted") or 0) for r in ok_rows),
+        "total_blocks": sum(int(r.get("blocks_extracted") or 0) for r in ok_rows),
+        "total_rag_chunks": sum(int(r.get("rag_chunks_indexed") or 0) for r in ok_rows),
+        "auto_publish_pass_count": sum(1 for r in ok_rows if r.get("ingestion_auto_publish_pass")),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Benchmark Adaptive Hybrid IDP pipeline")
     parser.add_argument("--fixtures-dir", default="tests/fixtures/generated")

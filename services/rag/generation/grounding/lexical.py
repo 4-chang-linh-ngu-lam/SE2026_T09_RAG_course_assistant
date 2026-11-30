@@ -7,6 +7,7 @@ ambiguous between Vietnamese and English conventions.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 import re
 import unicodedata
 
@@ -162,3 +163,157 @@ def lexical_gaps(claim: str, support: str) -> dict:
     if names:
         gaps["names"] = names
     return gaps
+
+
+_ANTONYM_PAIRS: tuple[tuple[str, str], ...] = (
+    ("nở ra", "co lại"),
+    ("giãn nở", "co lại"),
+    ("tăng", "giảm"),
+    ("đồng biến", "nghịch biến"),
+    ("cực đại", "cực tiểu"),
+    ("lớn nhất", "nhỏ nhất"),
+    ("lớn hơn", "nhỏ hơn"),
+    ("tỏa nhiệt", "thu nhiệt"),
+    ("nóng chảy", "đông đặc"),
+    ("hấp thụ", "giải phóng"),
+    ("vô nghiệm", "có nghiệm"),
+    ("hội tụ", "phân kỳ"),
+    ("tỉ lệ thuận", "tỉ lệ nghịch"),
+    ("tỷ lệ thuận", "tỷ lệ nghịch"),
+    ("expands", "contracts"),
+    ("expand", "contract"),
+    ("increases", "decreases"),
+    ("increase", "decrease"),
+    ("always", "never"),
+    ("luôn luôn", "không bao giờ"),
+)
+_ANTONYM_TERMS: tuple[str, ...] = tuple(
+    sorted({term for a, b in _ANTONYM_PAIRS for term in (a, b)}, key=len, reverse=True)
+)
+_CLAUSE_SPLIT = re.compile(r"[.,;:!?()\n]+")
+_NEG_SINGLE_CUES = frozenset(
+    {
+        "không",
+        "chưa",
+        "chẳng",
+        "đừng",
+        "chớ",
+        "not",
+        "never",
+        "no",
+        "cannot",
+        "can't",
+        "don't",
+        "doesn't",
+        "isn't",
+        "aren't",
+    }
+)
+_NEG_PAIR_CUES = frozenset(
+    {
+        ("không", "phải"),
+        ("không", "thể"),
+        ("không", "hề"),
+        ("không", "còn"),
+        ("chưa", "từng"),
+        ("chẳng", "hề"),
+    }
+)
+_NEG_PHRASE = re.compile(
+    r"(?<!\w)(?P<neg>không\s+phải|không\s+thể|không\s+hề|chưa\s+từng|chẳng\s+hề|"
+    r"không|chưa|chẳng|not|never|cannot)\s+(?P<pred>\w+(?:\s+\w+){0,3})(?!\w)"
+)
+_PRED_STOPWORDS = frozenset(
+    {
+        "là", "có", "được", "bị", "bằng", "của", "và", "với", "cho", "từ", "về", "ở",
+        "trong", "trên", "dưới", "khi", "thì", "mà", "để", "nên", "vì", "do", "rằng",
+        "này", "đó", "kia", "ấy", "nào", "gì", "cần", "phải", "sẽ", "đã", "đang",
+        "rất", "quá", "hơn", "nhất", "các", "những", "một", "hai", "số", "cách",
+        "the", "a", "an", "is", "are", "be", "to", "of", "in", "on", "for", "with",
+        "that", "this",
+    }
+)
+
+
+def _norm_grounding_text(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", text or "").casefold().split())
+
+
+def _has_negation_before(text: str, pos: int) -> bool:
+    prefix = text[max(0, pos - 28) : pos]
+    if _CLAUSE_SPLIT.search(prefix):
+        prefix = _CLAUSE_SPLIT.split(prefix)[-1]
+    tokens = _WORD.findall(prefix)
+    if not tokens:
+        return False
+    if tokens[-1] in _NEG_SINGLE_CUES:
+        return True
+    if len(tokens) >= 2 and (tokens[-2], tokens[-1]) in _NEG_PAIR_CUES:
+        return True
+    return len(tokens) >= 2 and tokens[-2] in _NEG_SINGLE_CUES
+
+
+def _find_term_matches(text: str, term: str) -> list[re.Match[str]]:
+    pattern = re.compile(r"(?<!\w)" + re.escape(term) + r"(?!\w)")
+    return list(pattern.finditer(text))
+
+
+def _has_affirmative_term(text: str, term: str) -> bool:
+    return any(not _has_negation_before(text, m.start()) for m in _find_term_matches(text, term))
+
+
+def _negated_predicates(text: str) -> list[str]:
+    predicates: list[str] = []
+    for clause in _CLAUSE_SPLIT.split(text):
+        clause = clause.strip()
+        if not clause:
+            continue
+        for match in _NEG_PHRASE.finditer(clause):
+            pred_tail = match.group("pred")
+            for term in _ANTONYM_TERMS:
+                if pred_tail == term or pred_tail.startswith(term + " "):
+                    predicates.append(term)
+            words = pred_tail.split()
+            for length in range(min(4, len(words)), 1, -1):
+                candidate_words = words[:length]
+                content = [w for w in candidate_words if w not in _PRED_STOPWORDS and len(w) >= 2]
+                candidate = " ".join(candidate_words)
+                if len(content) >= 2 and len(candidate) >= 6:
+                    predicates.append(candidate)
+    return list(dict.fromkeys(predicates))
+
+
+def quote_contradiction(claim: str, quotes: Sequence[str] | str) -> str | None:
+    """Detect direct polarity or negation contradictions between ``claim`` and cited ``quotes``."""
+    claim_norm = _norm_grounding_text(claim)
+    if isinstance(quotes, str):
+        quotes_joined = quotes
+    else:
+        quotes_joined = " . ".join(q for q in quotes if isinstance(q, str) and q.strip())
+    quote_norm = _norm_grounding_text(quotes_joined)
+    if not claim_norm or not quote_norm:
+        return None
+
+    for left, right in _ANTONYM_PAIRS:
+        claim_left, claim_right = bool(_find_term_matches(claim_norm, left)), bool(_find_term_matches(claim_norm, right))
+        quote_left, quote_right = bool(_find_term_matches(quote_norm, left)), bool(_find_term_matches(quote_norm, right))
+        if (
+            _has_affirmative_term(claim_norm, left)
+            and not claim_right
+            and _has_affirmative_term(quote_norm, right)
+            and not quote_left
+        ) or (
+            _has_affirmative_term(claim_norm, right)
+            and not claim_left
+            and _has_affirmative_term(quote_norm, left)
+            and not quote_right
+        ):
+            return "antonym_contradiction"
+
+    for pred in _negated_predicates(claim_norm):
+        if _has_affirmative_term(quote_norm, pred) and pred not in set(_negated_predicates(quote_norm)):
+            return "negation_contradiction"
+    for pred in _negated_predicates(quote_norm):
+        if _has_affirmative_term(claim_norm, pred) and pred not in set(_negated_predicates(claim_norm)):
+            return "negation_contradiction"
+    return None
