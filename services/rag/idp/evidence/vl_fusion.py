@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import math
 from pathlib import Path
+import re
 
 from PIL import Image
 
@@ -84,6 +85,45 @@ def regions(page: dict) -> list[tuple[str, tuple, list]]:
     texts = [("Text", box, lines) for box, lines in grouped]
     formulas = [r for r in structure if r[0] == "Equation"]
     return sorted(texts + formulas, key=lambda r: (r[1][1], r[1][0]))
+
+
+DUPLICATE_MIN_CHARS = 8
+
+
+def _read_key(text: str | None) -> str:
+    return re.sub(r"\s+|\$|\\[()\[\]]", "", text or "").casefold()
+
+
+def _exclude_duplicate_reads(blocks: list[dict]) -> int:
+    """Overlapping VLM tasks (a merged multi-line region and its own lines) read the
+    same pixels twice. Keep the tighter box, exclude the other from content (lossless).
+    """
+    excluded = 0
+    for i, a in enumerate(blocks):
+        if a.get("excluded_from_content"):
+            continue
+        key = _read_key(a.get("text"))
+        if len(key) < DUPLICATE_MIN_CHARS:
+            continue
+        for b in blocks[i + 1:]:
+            if b.get("excluded_from_content") or _read_key(b.get("text")) != key:
+                continue
+            if _intersect(a["bbox"], b["bbox"]) / min(_area(a["bbox"]), _area(b["bbox"])) < 0.5:
+                continue
+            keep, drop = sorted(
+                (a, b), key=lambda x: (_area(x["bbox"]), -(x.get("confidence") or 0.0))
+            )
+            drop["excluded_from_content"] = True
+            drop["review_flags"].append({
+                "block_id": drop["block_id"],
+                "code": "OCR_VL_DUPLICATE_READ",
+                "severity": "info",
+                "duplicate_of": keep["block_id"],
+            })
+            excluded += 1
+            if drop is a:
+                break
+    return excluded
 
 
 def fuse_vl_regions(
@@ -203,6 +243,8 @@ def fuse_vl_regions(
         else:
             summary["failed"] += 1
             failed_regions.append({"bbox": list(box), "kind": kind, "reason": "no_confirmed_tokens"})
+
+    summary["duplicates"] = _exclude_duplicate_reads(new_blocks)
 
     if not new_blocks:
         summary["failed_regions"] = failed_regions

@@ -1246,3 +1246,33 @@ def test_usable_tables_rejects_single_active_column_code_box():
     assert kept == [real_table]
 
 
+
+
+def test_overlapping_vlm_regions_keep_one_reading_per_line():
+    from idp.evidence.vl_fusion import fuse_vl_regions
+
+    page = {"page_id": 14, "page_size": [600, 800], "blocks": [], "review": []}
+    merged = (473.0, 160.0, 599.0, 225.0)
+    line_a, line_b = (473.0, 160.0, 599.0, 190.0), (473.0, 193.0, 598.0, 224.0)
+    text_a, text_b = "a ∈ S: phần tử a thuộc tập hợp S.", "a ∉ S: phần tử a không thuộc tập hợp S."
+    summary = fuse_vl_regions(
+        page,
+        # The merged region reads two lines but gets no per-line boxes; the
+        # per-line tasks read the same pixels again.
+        [("Text", merged, [merged]), ("Text", line_a, [line_a]), ("Text", line_b, [line_b])],
+        [
+            ([(text_a + "\n", 0.99, []), (text_b, 0.99, [])], None),
+            ([(text_a, 0.99, [])], None),
+            ([(text_b, 0.99, [])], None),
+        ],
+    )
+    assert summary["duplicates"] == 2
+    content = [b for b in page["blocks"] if not b.get("excluded_from_content")]
+    assert sorted(b["text"] for b in content) == sorted([text_a, text_b])
+    assert {tuple(b["bbox"]) for b in content} == {line_a, line_b}
+    dropped = [b for b in page["blocks"] if b.get("excluded_from_content")]
+    assert all(
+        any(f["code"] == "OCR_VL_DUPLICATE_READ" and f["duplicate_of"] in {c["block_id"] for c in content}
+            for f in b["review_flags"])
+        for b in dropped
+    )
