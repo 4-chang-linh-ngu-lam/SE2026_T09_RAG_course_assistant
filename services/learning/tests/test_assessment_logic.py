@@ -40,6 +40,22 @@ def test_question_input_requires_answer_key_or_essay_rubric():
         QuestionInput(type="SHORT_ESSAY", content={}, answer_key={"value": "x"}, max_score=1)
 
 
+def test_true_false_question_snapshot_rejects_duplicate_statement_ids():
+    with pytest.raises(ValidationError):
+        QuestionInput(
+            type="TRUE_FALSE",
+            content={
+                "prompt": "Đánh giá các mệnh đề.",
+                "statements": [
+                    {"id": "s1", "text": "Mệnh đề một."},
+                    {"id": "s1", "text": "Mệnh đề lặp."},
+                ],
+            },
+            answer_key={"value": {"s1": True}},
+            max_score=1,
+        )
+
+
 def test_testing_mock_generation_is_explicit_and_marks_teacher_review():
     configuration = Settings(environment="testing", ai_mode="mock")
     worker = AiJobWorker(configuration)

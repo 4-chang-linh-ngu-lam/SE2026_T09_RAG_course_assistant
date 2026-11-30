@@ -1579,13 +1579,15 @@ async def save_answer(
     if assessment.type == "PRACTICE":
         qv = session.get(QuestionVersion, item.question_version_id)
         question = session.get(Question, qv.question_id)
-        score = _grade_objective(question.type, qv.answer_key, body.answer, item.max_score)
-        explanation = qv.content.get("explanation")
-        result["feedback"] = {
-            "correct": score == item.max_score,
-            "score": str(score),
-            "explanation": explanation,
-        }
+        response_valid, response_complete = _practice_response_state(question, qv, body.answer)
+        if response_valid and response_complete:
+            score = _grade_objective(question.type, qv.answer_key, body.answer, item.max_score)
+            explanation = qv.content.get("explanation")
+            result["feedback"] = {
+                "correct": score == item.max_score,
+                "score": str(score),
+                "explanation": explanation,
+            }
     return result
 
 
@@ -1601,6 +1603,63 @@ def _grade_objective(qtype: str, key: dict | None, answer: dict, max_score: Deci
     else:
         matches = type(expected) is type(actual) and expected == actual
     return max_score if matches else Decimal(0)
+
+
+def _practice_response_state(
+    question: Question, question_version: QuestionVersion, answer: Any
+) -> tuple[bool, bool]:
+    """Return structural validity and completeness separately from grading correctness."""
+    if not isinstance(answer, dict):
+        return False, False
+    if question.type == "SINGLE_CHOICE":
+        options = question_version.content.get("options")
+        if not isinstance(options, list):
+            return False, False
+        option_ids = {
+            option.get("id")
+            for option in options
+            if isinstance(option, dict) and isinstance(option.get("id"), str)
+        }
+        valid = isinstance(answer.get("value"), str) and answer["value"] in option_ids
+        return valid, valid
+    if question.type == "MULTIPLE_CHOICE":
+        options = question_version.content.get("options")
+        if not isinstance(options, list):
+            return False, False
+        option_ids = {
+            option.get("id")
+            for option in options
+            if isinstance(option, dict) and isinstance(option.get("id"), str)
+        }
+        selected = answer.get("selected_options")
+        valid = (
+            isinstance(selected, list)
+            and all(isinstance(option_id, str) and option_id in option_ids for option_id in selected)
+        )
+        # The current practice answer schema treats at least one selected option as a complete response.
+        return valid, valid and bool(selected)
+    if question.type == "TRUE_FALSE":
+        statements = question_version.content.get("statements", [])
+        if not isinstance(statements, list):
+            return False, False
+        statement_ids = {
+            statement.get("id")
+            for statement in statements
+            if isinstance(statement, dict) and isinstance(statement.get("id"), str)
+        }
+        values = answer.get("value")
+        valid = (
+            isinstance(values, dict)
+            and all(
+                statement_id in statement_ids and type(value) is bool
+                for statement_id, value in values.items()
+            )
+        )
+        # A dict is the persisted TRUE_FALSE response representation, so duplicate IDs cannot occur.
+        complete = valid and bool(statement_ids) and values.keys() == statement_ids
+        return valid, complete
+    # SHORT_ESSAY has no answer key and is excluded from the Practice catalog/instant feedback.
+    return False, False
 
 
 def _autograde(session: Session, attempt: Attempt, now: datetime):
@@ -2188,7 +2247,10 @@ async def practice_feedback(
         answer = answers.get(item.id)
         feedback = None
         correct_answer = None
-        if answer is not None:
+        response_valid, response_complete = _practice_response_state(
+            question, question_version, answer.answer
+        ) if answer is not None else (False, False)
+        if response_valid and response_complete:
             score = _grade_objective(question.type, question_version.answer_key, answer.answer, item.max_score)
             feedback = {"correct": score == item.max_score, "score": str(score), "explanation": question_version.content.get("explanation")}
             correct_answer = question_version.answer_key
