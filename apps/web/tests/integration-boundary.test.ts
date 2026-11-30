@@ -127,6 +127,7 @@ test('Nginx Gateway forwards only to the BFF and rejects internal and encoded pa
   assert.match(config, /proxy_pass\s+http:\/\/web:3000/);
   assert.doesNotMatch(config, /proxy_pass\s+http:\/\/(core|document|learning|notification):/);
   assert.match(config, /client_max_body_size\s+52m/);
+  assert.ok(config.includes('default $request_id;'));
 });
 
 test('BFF routes Document multipart bytes without text conversion and preserves safe download headers', async () => {
