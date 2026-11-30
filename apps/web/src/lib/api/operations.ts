@@ -1,6 +1,6 @@
 import { findServiceRoute } from './service-routes';
 
-// This allowlist contains only Core operations documented in the current API contract.
+// Core and service operation identities. BFF service ownership is resolved by its exact route table.
 export const operations = {
   login: ['POST', '/auth/login'], refresh: ['POST', '/auth/refresh'], logout: ['POST', '/auth/logout'], logoutAll: ['POST', '/auth/logout-all'],
   activate: ['POST', '/auth/activate'], verifyEmail: ['POST', '/auth/verify-email'], forgot: ['POST', '/auth/password/forgot'], reset: ['POST', '/auth/password/reset'],
@@ -10,7 +10,7 @@ export const operations = {
   posts: ['GET', '/classes/:classId/posts'], createPost: ['POST', '/classes/:classId/posts'], updatePost: ['PATCH', '/classes/:classId/posts/:postId'], deletePost: ['DELETE', '/classes/:classId/posts/:postId'],
   comments: ['GET', '/classes/:classId/posts/:postId/comments'], createComment: ['POST', '/classes/:classId/posts/:postId/comments'], updateComment: ['PATCH', '/classes/:classId/posts/:postId/comments/:commentId'], deleteComment: ['DELETE', '/classes/:classId/posts/:postId/comments/:commentId'],
   calendarEvents: ['GET', '/classes/:classId/calendar'], createCalendarEvent: ['POST', '/classes/:classId/calendar'], updateCalendarEvent: ['PATCH', '/classes/:classId/calendar/:eventId'], deleteCalendarEvent: ['DELETE', '/classes/:classId/calendar/:eventId'],
-  notifications: ['GET', '/notifications'], markNotificationRead: ['PATCH', '/notifications/:notificationId/read'], markAllNotificationsRead: ['POST', '/notifications/read-all'],
+  notifications: ['GET', '/notifications'], markNotificationRead: ['PATCH', '/notifications/:notificationId/read'], markAllNotificationsRead: ['POST', '/notifications/read-all'], deleteNotification: ['DELETE', '/notifications/:notificationId'],
   adminUsers: ['GET', '/admin/users'], adminCreateUser: ['POST', '/admin/users'], adminUpdateUser: ['PATCH', '/admin/users/:userId'], adminReissueInvitation: ['POST', '/admin/users/:userId/invitation/reissue'],
   adminSetUserStatus: ['PATCH', '/admin/users/:userId/status'], adminSetUserRoles: ['PUT', '/admin/users/:userId/roles'],
   adminAuditEvents: ['GET', '/admin/audit-events'], adminDataRequests: ['GET', '/admin/data-requests'],
@@ -29,6 +29,9 @@ export const operations = {
   adminEndClassMember: ['DELETE', '/admin/classes/:classId/members/:studentId'],
   adminTransferClassMember: ['POST', '/admin/classes/:classId/members/:studentId/transfer'],
   adminArchiveClass: ['POST', '/admin/classes/:classId/archive'], adminRestoreClass: ['POST', '/admin/classes/:classId/restore'],
+  documentList: ['GET', '/documents'], documentCreate: ['POST', '/documents'], documentRead: ['GET', '/documents/:documentId'], documentUpdate: ['PATCH', '/documents/:documentId'], documentDelete: ['DELETE', '/documents/:documentId'],
+  documentVersions: ['GET', '/documents/:documentId/versions'], documentVersionCreate: ['POST', '/documents/:documentId/versions'], documentVersionRead: ['GET', '/documents/:documentId/versions/:versionId'], documentVersionDownload: ['GET', '/documents/:documentId/versions/:versionId/download'],
+  documentGrants: ['GET', '/documents/:documentId/grants'], documentGrantCreate: ['POST', '/documents/:documentId/grants'], documentGrantRevoke: ['DELETE', '/documents/:documentId/grants/:grantId'], classroomDocuments: ['GET', '/classrooms/:classId/documents'], documentJobs: ['GET', '/documents/:documentId/versions/:versionId/jobs'], documentJobRetry: ['POST', '/documents/:documentId/versions/:versionId/jobs'], documentJobRead: ['GET', '/documents/:documentId/versions/:versionId/jobs/:jobId'],
 } as const;
 
 export type OperationId = keyof typeof operations;
@@ -39,7 +42,7 @@ export const successStatus: Record<OperationId, number> = {
   posts: 200, createPost: 201, updatePost: 200, deletePost: 204,
   comments: 200, createComment: 201, updateComment: 200, deleteComment: 204,
   calendarEvents: 200, createCalendarEvent: 201, updateCalendarEvent: 200, deleteCalendarEvent: 204,
-  notifications: 200, markNotificationRead: 200, markAllNotificationsRead: 204,
+  notifications: 200, markNotificationRead: 200, markAllNotificationsRead: 204, deleteNotification: 204,
   adminCreateUser: 201, adminUpdateUser: 200, adminReissueInvitation: 200, adminSetUserStatus: 204, adminSetUserRoles: 200,
   adminUsers: 200,
   adminAuditEvents: 200, adminDataRequests: 200, adminDataRequest: 200, adminResolveDataRequest: 200,
@@ -50,6 +53,13 @@ export const successStatus: Record<OperationId, number> = {
   adminSyncEnrollment: 200, adminAddClassMember: 201, adminEndClassMember: 204, adminTransferClassMember: 200,
   adminSetManualRoster: 200,
   adminArchiveClass: 200, adminRestoreClass: 200,
+  documentList: 200, documentCreate: 201, documentRead: 200, documentUpdate: 200, documentDelete: 202,
+  documentVersions: 200, documentVersionCreate: 201, documentVersionRead: 200, documentVersionDownload: 200,
+  documentGrants: 200, documentGrantCreate: 201, documentGrantRevoke: 204, classroomDocuments: 200, documentJobs: 200, documentJobRetry: 202, documentJobRead: 200,
+};
+
+export const additionalSuccessStatuses: Partial<Record<OperationId, readonly number[]>> = {
+  documentGrantCreate: [200, 201],
 };
 
 export const operationQueryParameters: Partial<Record<OperationId, readonly string[]>> = {
@@ -58,6 +68,7 @@ export const operationQueryParameters: Partial<Record<OperationId, readonly stri
   calendarEvents: ['cursor', 'limit', 'from', 'to'], notifications: ['cursor', 'limit'],
   adminAuditEvents: ['cursor', 'limit', 'actor_id', 'action', 'since', 'until'],
   adminDataRequests: ['cursor', 'limit'], adminUsers: ['cursor', 'limit', 'user_id', 'account_type', 'role', 'status', 'search', 'username_missing'],
+  documentList: ['cursor', 'limit'], documentVersions: ['cursor', 'limit'], documentGrants: ['cursor', 'limit'], classroomDocuments: ['cursor', 'limit'], documentJobs: ['cursor', 'limit'],
 };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

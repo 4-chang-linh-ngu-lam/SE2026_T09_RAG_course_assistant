@@ -70,11 +70,13 @@ export interface DataAdapter {
   notifications: {
     markAsRead(id: string): Promise<void>;
     markAllAsRead(): Promise<void>;
+    delete(id: string): Promise<void>;
   };
   document: {
     previewClassSource(input: {classId: string; documentId: string; version: number}): Promise<ClassSourcePreview>;
-    uploadDocument(file: { name: string; size: number; type: string; title: string; description?: string }): Promise<DocumentItem>;
-    uploadVersion(documentId: string, file: { name: string; size: number; type: string }): Promise<DocumentVersion>;
+    uploadDocument(file: { name: string; size: number; type: string; title: string; description?: string; file?: File }): Promise<DocumentItem>;
+    uploadVersion(documentId: string, file: { name: string; size: number; type: string; file?: File }): Promise<DocumentVersion>;
+    downloadVersion(documentId: string, versionNumber?: number): Promise<{ name: string; type: string; bytes: Uint8Array }>;
     retryProcessing(documentId: string, versionNumber?: number): Promise<DocumentItem>;
     shareDocument(documentId: string, classIds: string[]): Promise<void>;
     revokeShare(documentId: string, classId: string): Promise<void>;

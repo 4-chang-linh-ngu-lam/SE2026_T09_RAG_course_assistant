@@ -404,6 +404,9 @@ export function createLiveCore(session: LiveIdentitySession) {
       async markAllAsRead() {
         await session.authenticated(request => request('markAllNotificationsRead'), true);
       },
+      async delete(id: string) {
+        await session.authenticated(request => request('deleteNotification', { pathParams: { notificationId: id } }), true);
+      },
     },
     workspace: { load: loadWorkspace },
   };

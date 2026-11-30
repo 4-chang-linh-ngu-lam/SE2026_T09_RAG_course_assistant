@@ -108,6 +108,7 @@ export function TeacherLibraryDocumentView({ data, reload }: Props) {
           name: selectedFile.name,
           size: selectedFile.size,
           type: selectedFile.type,
+          file: selectedFile,
         });
         if (mutationScope.current !== generation) return;
         setNewVersionOpen(false);

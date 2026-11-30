@@ -826,6 +826,14 @@ export const adapter: DataAdapter = {
         }
       }
     },
+    async delete(id) {
+      const user = signedIn();
+      const found = notifications.find(item => item.id === id);
+      if (!found) throw new ApiError('NOT_FOUND', 'Không tìm thấy thông báo.', 404);
+      if (found.userId !== user.id) throw new ApiError('FORBIDDEN', 'Không có quyền xóa thông báo của người khác.', 403);
+      notifications = notifications.filter(item => item.id !== id);
+      projectedNotificationReads.delete(id);
+    },
   },
   document: {
     async previewClassSource(input) {
@@ -884,6 +892,7 @@ export const adapter: DataAdapter = {
       documentGrants[docId] = [];
       return structuredClone(newDoc);
     },
+    async downloadVersion() { throw new ApiError('UNAVAILABLE', 'Tải tệp mẫu chưa được hỗ trợ ở chế độ xem trước.', 503); },
     async uploadVersion(documentId, file) {
       const user = signedIn();
       const doc = documents.find(d => d.id === documentId);

@@ -18,10 +18,13 @@ export type NotificationCenterProps = {
   issue: NotificationReadIssue | null;
   snapshotError: string | null;
   accessNotice: string | null;
+  deleteError: string | null;
+  deleteBusy: boolean;
   onSelect(id: string): void;
   onFilter(filter: 'all' | 'unread'): void;
   onNavigate(item: Readonly<NotificationItem>): void;
   onMarkAll(): void;
+  onDelete(id: string): void;
   onRetry(): void;
   onReconcile(): void;
   onRefresh(): void;
@@ -156,10 +159,13 @@ export function NotificationCenter({
   issue,
   snapshotError,
   accessNotice,
+  deleteError,
+  deleteBusy,
   onSelect,
   onFilter,
   onNavigate,
   onMarkAll,
+  onDelete,
   onRetry,
   onReconcile,
   onRefresh,
@@ -566,6 +572,12 @@ export function NotificationCenter({
                 </button>
               </div>
             )}
+            <div className="lumi-notification-detail-actions">
+              {deleteError && <ErrorNotice message={deleteError} />}
+              <button type="button" className="button" disabled={deleteBusy} onClick={() => onDelete(selected.id)}>
+                {deleteBusy ? 'Đang xóa…' : 'Xóa thông báo'}
+              </button>
+            </div>
           </article>
         ) : (
           <div className="lumi-notification-detail-empty" role="region" aria-label="Chi tiết thông báo">

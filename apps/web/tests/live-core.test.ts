@@ -24,6 +24,7 @@ function harness(role: 'STUDENT' | 'LECTURER' = 'STUDENT') {
     if (url.pathname === `/api/v1/classes/${classId}/posts/${postId}/comments`) return Response.json({ items: [{ id: '00000000-0000-4000-8000-000000000008', post_id: postId, author: { id: actorId, display_name: 'Học sinh' }, body: 'Bình luận Core', created_at: '2026-10-28T10:01:00Z', updated_at: '2026-10-28T10:01:00Z' }], next_cursor: null });
     if (url.pathname === '/api/v1/notifications') return Response.json({ items: [], unread_count: 7, next_cursor: null });
     if (url.pathname === '/api/v1/notifications/read-all' && method === 'POST') return new Response(null, { status: 204 });
+    if (url.pathname === `/api/v1/notifications/${postId}` && method === 'DELETE') return new Response(null, { status: 204 });
     return Response.json({ error: { code: 'NOT_FOUND', message: 'not found' } }, { status: 404 });
   }) as typeof fetch;
   const session = createLiveIdentitySession({ fetcher, onLost() {} });
@@ -111,6 +112,13 @@ test('live notification workspace preserves Core unread count and read-all uses 
   assert.equal(result.notificationUnreadCount, 7);
   await core.notifications.markAllAsRead();
   assert.ok(calls.some(call => call.path.startsWith('/api/v1/notifications/read-all') && call.method === 'POST'));
+});
+
+test('live notification delete uses the Notification service resource endpoint', async () => {
+  const { session, core, calls } = harness();
+  await session.identity.login({ email: 'student@example.com', password: 'test-password' });
+  await core.notifications.delete(postId);
+  assert.ok(calls.some(call => call.path === `/api/v1/notifications/${postId}` && call.method === 'DELETE' && call.authorization === 'Bearer access-test'));
 });
 
 test('live notification workspace consumes Notification DTO pages and preserves privacy-safe content/read state', async () => {

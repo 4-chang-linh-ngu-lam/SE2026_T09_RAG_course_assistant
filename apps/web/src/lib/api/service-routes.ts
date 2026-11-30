@@ -1,14 +1,14 @@
-type ServiceRoute = { service: 'document' | 'learning' | 'notification'; methods: readonly string[]; pattern: RegExp; query?: readonly string[] };
+type ServiceRoute = { service: 'document' | 'learning' | 'notification'; methods: readonly string[]; pattern: RegExp; query?: readonly string[]; timeoutSeconds?: number };
 
 const id = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 const routes: ServiceRoute[] = [
   { service: 'document', methods: ['GET'], pattern: new RegExp(`^/documents$`), query: ['cursor', 'limit'] },
-  { service: 'document', methods: ['POST'], pattern: new RegExp(`^/documents$`) },
+  { service: 'document', methods: ['POST'], pattern: new RegExp(`^/documents$`), timeoutSeconds: 120 },
   { service: 'document', methods: ['GET', 'PATCH', 'DELETE'], pattern: new RegExp(`^/documents/${id}$`) },
-  { service: 'document', methods: ['POST'], pattern: new RegExp(`^/documents/${id}/versions$`) },
+  { service: 'document', methods: ['POST'], pattern: new RegExp(`^/documents/${id}/versions$`), timeoutSeconds: 120 },
   { service: 'document', methods: ['GET'], pattern: new RegExp(`^/documents/${id}/versions$`), query: ['cursor', 'limit'] },
   { service: 'document', methods: ['GET'], pattern: new RegExp(`^/documents/${id}/versions/${id}$`) },
-  { service: 'document', methods: ['GET'], pattern: new RegExp(`^/documents/${id}/versions/${id}/download$`) },
+  { service: 'document', methods: ['GET'], pattern: new RegExp(`^/documents/${id}/versions/${id}/download$`), timeoutSeconds: 120 },
   { service: 'document', methods: ['GET'], pattern: new RegExp(`^/documents/${id}/versions/${id}/jobs$`), query: ['cursor', 'limit'] },
   { service: 'document', methods: ['POST'], pattern: new RegExp(`^/documents/${id}/versions/${id}/jobs$`) },
   { service: 'document', methods: ['GET'], pattern: new RegExp(`^/documents/${id}/versions/${id}/jobs/${id}$`) },
