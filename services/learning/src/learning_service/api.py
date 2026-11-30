@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from learning_service.auth import authorize, require_user
@@ -27,7 +27,9 @@ from learning_service.models import (
     GradeHistory,
     OutboxEvent,
     Question,
+    QuestionTopic,
     QuestionVersion,
+    Topic,
 )
 
 router = APIRouter(prefix="/api/v1")
@@ -49,11 +51,36 @@ class QuestionInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_answer(self):
+        if not isinstance(self.content.get("prompt"), str) or not self.content["prompt"].strip():
+            raise ValueError("Question prompt is required")
         if self.type == "SHORT_ESSAY":
             if self.answer_key is not None or self.rubric is None:
                 raise ValueError("SHORT_ESSAY requires rubric and cannot expose an answer key")
         elif self.answer_key is None:
             raise ValueError("Objective questions require an answer key")
+        elif self.type in {"SINGLE_CHOICE", "MULTIPLE_CHOICE"}:
+            options = self.content.get("options")
+            if not isinstance(options, list) or len(options) < 2:
+                raise ValueError("Choice questions require at least two options")
+            option_ids = [item.get("id") for item in options if isinstance(item, dict)]
+            if len(option_ids) != len(options) or any(not isinstance(value, str) or not value for value in option_ids) or len(set(option_ids)) != len(option_ids) or any(not isinstance(item.get("text"), str) or not item["text"].strip() for item in options):
+                raise ValueError("Choice options require unique identifiers and nonempty text")
+            if self.type == "SINGLE_CHOICE" and (not isinstance(self.answer_key.get("value"), str) or self.answer_key["value"] not in option_ids):
+                raise ValueError("Single-choice answer must reference an option")
+            if self.type == "MULTIPLE_CHOICE":
+                selected = self.answer_key.get("selected_options")
+                if not isinstance(selected, list) or not selected or any(not isinstance(value, str) for value in selected) or len(set(selected)) != len(selected) or not set(selected).issubset(option_ids):
+                    raise ValueError("Multiple-choice answer must reference unique options")
+        elif self.type == "TRUE_FALSE":
+            statements = self.content.get("statements")
+            answer = self.answer_key.get("value")
+            if not isinstance(statements, list) or not statements or not isinstance(answer, dict):
+                raise ValueError("True-false questions require statements and keyed answers")
+            statement_ids = [item.get("id") for item in statements if isinstance(item, dict)]
+            if len(statement_ids) != len(statements) or any(not isinstance(value, str) or not value for value in statement_ids) or len(set(statement_ids)) != len(statement_ids):
+                raise ValueError("True-false statement identifiers must be unique")
+            if set(answer) != set(statement_ids) or any(type(value) is not bool for value in answer.values()):
+                raise ValueError("True-false answers must provide one boolean for each statement")
         return self
 
 
@@ -62,6 +89,75 @@ class AssessmentInput(BaseModel):
     type: str = Field(default="ASSESSMENT", pattern="^(ASSESSMENT|ASSIGNMENT|PRACTICE)$")
     policy: dict[str, Any] = Field(default_factory=dict)
     item_ids: list[UUID] = Field(min_length=1)
+
+
+class AssessmentDraftCreate(BaseModel):
+    title: str = Field(default="Bài kiểm tra mới", min_length=1, max_length=300)
+
+
+class AssessmentDraftSettings(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    code: str = Field(default="", max_length=40)
+    opens_at: datetime | None = None
+    closes_at: datetime | None = None
+    results_at: datetime | None = None
+    duration_minutes: int | None = Field(default=None, gt=0, le=1440)
+    max_attempts: int | None = Field(default=None, gt=0, le=100)
+    grading_policy: str | None = Field(default=None, pattern="^(BEST|LATEST|AVERAGE)$")
+    shuffle_questions: bool = False
+    shuffle_options: bool = False
+
+    @model_validator(mode="after")
+    def validate_times(self):
+        for value in (self.opens_at, self.closes_at, self.results_at):
+            if value is not None and value.utcoffset() is None:
+                raise ValueError("Assessment timestamps must include a timezone")
+        if self.opens_at and self.closes_at and self.closes_at <= self.opens_at:
+            raise ValueError("Assessment close must follow its open time")
+        return self
+
+
+class AssessmentDraftQuestion(QuestionInput):
+    id: UUID
+    ai_proposed: bool = False
+
+
+class AssessmentDraftSave(BaseModel):
+    expected_revision: int = Field(ge=1)
+    settings: AssessmentDraftSettings
+    questions: list[AssessmentDraftQuestion] = Field(min_length=1, max_length=100)
+
+
+class AssessmentReviewInput(BaseModel):
+    expected_revision: int = Field(ge=1)
+    decision: str = Field(pattern="^(APPROVE|REJECT)$")
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+class RevisionInput(BaseModel):
+    expected_revision: int = Field(ge=1)
+
+
+def _assessment_policy(settings: AssessmentDraftSettings, previous: dict[str, Any], reviewed: list[str]) -> dict[str, Any]:
+    values = {
+        "assessment_code": settings.code,
+        "opens_at": settings.opens_at.isoformat() if settings.opens_at else None,
+        "closes_at": settings.closes_at.isoformat() if settings.closes_at else None,
+        "results_at": settings.results_at.isoformat() if settings.results_at else None,
+        "duration_minutes": settings.duration_minutes,
+        "max_attempts": settings.max_attempts,
+        "attempt_scoring": settings.grading_policy,
+        "shuffle_questions": settings.shuffle_questions,
+        "shuffle_options": settings.shuffle_options,
+        "reviewed_question_ids": reviewed,
+        "submitted_for_approval": previous.get("submitted_for_approval", False),
+        "rejection_reason": None,
+    }
+    return {key: value for key, value in values.items() if value is not None}
+
+
+def _same_question_version(version: QuestionVersion, body: AssessmentDraftQuestion) -> bool:
+    return version.content == body.content and version.answer_key == body.answer_key and version.rubric == body.rubric and version.source_refs == body.source_refs and version.max_score == body.max_score
 
 
 class AssignmentInput(BaseModel):
@@ -81,6 +177,10 @@ class AssignmentInput(BaseModel):
         return self
 
 
+class AssignmentPublishInput(AssignmentInput):
+    assessment_id: UUID
+
+
 class AnswerInput(BaseModel):
     answer: dict[str, Any]
     revision: int = Field(ge=0)
@@ -89,6 +189,8 @@ class AnswerInput(BaseModel):
 class GradeInput(BaseModel):
     grades: dict[UUID, Decimal]
     reason: str | None = Field(default=None, max_length=2000)
+    feedback: str | None = Field(default=None, max_length=4000)
+    expected_grade_version: int | None = Field(default=None, ge=0)
 
 
 class QuestionGenerationInput(BaseModel):
@@ -410,6 +512,330 @@ async def get_question(
     return question_data(q, version, reveal=True)
 
 
+@router.get("/questions/{question_id}/versions")
+async def list_question_versions(
+    question_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
+):
+    question = session.get(Question, question_id)
+    if question is None or question.status == "ARCHIVED":
+        fail(404, "NOT_FOUND")
+    await authorize(request, user, session, question.classroom_id, "ASSESSMENT_MANAGE")
+    versions = session.scalars(
+        select(QuestionVersion)
+        .where(QuestionVersion.question_id == question_id)
+        .order_by(QuestionVersion.version_number.desc())
+    ).all()
+    return {"items": [question_data(question, version, reveal=True) for version in versions]}
+
+
+@router.get("/classrooms/{classroom_id}/assessments")
+async def list_classroom_assessments(
+    classroom_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
+):
+    await authorize(request, user, session, classroom_id, "ASSESSMENT_MANAGE")
+    rows = session.execute(
+        select(Assessment, AssessmentVersion)
+        .join(AssessmentVersion, AssessmentVersion.id == Assessment.current_version_id)
+        .where(Assessment.classroom_id == classroom_id, Assessment.status != "ARCHIVED")
+        .order_by(Assessment.created_at.desc())
+    ).all()
+    items = []
+    for assessment, version in rows:
+        contents = _item_rows(session, version.id)
+        items.append({
+            "id": str(assessment.id),
+            "classroom_id": str(classroom_id),
+            "type": assessment.type,
+            "title": assessment.title,
+            "status": _assessment_status(assessment, version),
+            "version_id": str(version.id),
+            "version": version.version_number,
+            "revision": version.revision,
+            "policy": _public_policy(version.policy),
+            "question_count": len(contents),
+            "total_points": str(sum((item.max_score for item, _, _ in contents), Decimal(0))),
+            "created_at": assessment.created_at,
+            "published_at": version.published_at,
+        })
+    return {"items": items}
+
+
+def _public_policy(policy: dict[str, Any]) -> dict[str, Any]:
+    allowed = {"attempt_scoring", "shuffle_questions", "shuffle_options", "answer_visibility", "assessment_code", "opens_at", "closes_at", "duration_minutes", "max_attempts", "results_at"}
+    return {key: value for key, value in policy.items() if key in allowed}
+
+
+def _assessment_status(assessment: Assessment, version: AssessmentVersion | None) -> str:
+    if assessment.status == "PUBLISHED":
+        return "PUBLISHED"
+    if version and version.policy.get("submitted_for_approval") is True:
+        return "PENDING_APPROVAL"
+    return assessment.status
+
+
+def _effective_deadline(assignment: Assignment | None, attempt: Attempt) -> datetime | None:
+    deadlines = [attempt.expires_at] if attempt.expires_at else []
+    if assignment and assignment.due_at and not assignment.allow_late_submission:
+        deadlines.append(assignment.due_at)
+    return min(deadlines) if deadlines else None
+
+
+@router.get("/assessments/{assessment_id}")
+async def get_assessment(
+    assessment_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
+):
+    assessment = session.get(Assessment, assessment_id)
+    if assessment is None or assessment.status == "ARCHIVED":
+        fail(404, "NOT_FOUND")
+    await authorize(request, user, session, assessment.classroom_id, "ASSESSMENT_MANAGE")
+    versions = session.scalars(
+        select(AssessmentVersion)
+        .where(AssessmentVersion.assessment_id == assessment.id)
+        .order_by(AssessmentVersion.version_number.desc())
+    ).all()
+    history = []
+    for version in versions:
+        items = []
+        for item, question_version, question in _item_rows(session, version.id):
+            items.append({
+                "id": str(item.id),
+                "position": item.position,
+                "max_score": str(item.max_score),
+                "question": question_data(question, question_version, reveal=True),
+                "reviewed": str(question.id) in set(version.policy.get("reviewed_question_ids", [])),
+            })
+        history.append({
+            "version_id": str(version.id),
+            "version": version.version_number,
+            "revision": version.revision,
+            "policy": _public_policy(version.policy),
+            "published_at": version.published_at,
+            "approved_by": str(version.approved_by) if version.approved_by else None,
+            "rejection_reason": version.policy.get("rejection_reason") if assessment.status == "DRAFT" else None,
+            "items": items,
+        })
+    current = next((item for item in history if item["version_id"] == str(assessment.current_version_id)), None)
+    return {
+        "id": str(assessment.id), "classroom_id": str(assessment.classroom_id),
+        "creator_id": str(assessment.creator_id), "type": assessment.type, "title": assessment.title,
+        "status": _assessment_status(assessment, session.get(AssessmentVersion, assessment.current_version_id) if assessment.current_version_id else None),
+        "current_version_id": str(assessment.current_version_id) if assessment.current_version_id else None,
+        "versions": history, "current": current,
+    }
+
+
+@router.post("/classrooms/{classroom_id}/assessments/drafts", status_code=201)
+async def create_assessment_draft(
+    classroom_id: UUID, body: AssessmentDraftCreate, request: Request,
+    user: CorePrincipal = User, session: Session = DB,
+):
+    await authorize(request, user, session, classroom_id, "ASSESSMENT_MANAGE")
+    with transaction(session):
+        assessment = Assessment(classroom_id=classroom_id, creator_id=user.sub, type="ASSESSMENT", title=body.title.strip(), status="DRAFT")
+        if not assessment.title:
+            fail(422, "VALIDATION_ERROR")
+        session.add(assessment)
+        session.flush()
+        version = AssessmentVersion(assessment_id=assessment.id, version_number=1, revision=1, policy={"reviewed_question_ids": [], "submitted_for_approval": False})
+        session.add(version)
+        session.flush()
+        assessment.current_version_id = version.id
+    return {"id": str(assessment.id), "version_id": str(version.id), "version": version.version_number, "revision": version.revision, "status": "DRAFT"}
+
+
+@router.put("/assessments/{assessment_id}/draft")
+async def save_assessment_draft(
+    assessment_id: UUID, body: AssessmentDraftSave, request: Request,
+    user: CorePrincipal = User, session: Session = DB,
+):
+    assessment = session.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+    if assessment is None or assessment.status != "DRAFT":
+        fail(404, "NOT_FOUND")
+    await authorize(request, user, session, assessment.classroom_id, "ASSESSMENT_MANAGE")
+    assessment = session.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+    version = session.scalar(select(AssessmentVersion).where(AssessmentVersion.id == assessment.current_version_id).with_for_update()) if assessment and assessment.current_version_id else None
+    if assessment is None or assessment.status != "DRAFT" or version is None or version.published_at is not None or version.policy.get("submitted_for_approval"):
+        fail(409, "ASSESSMENT_DRAFT_LOCKED")
+    if body.expected_revision != version.revision:
+        fail(409, "REVISION_CONFLICT")
+    if body.settings.opens_at and body.settings.closes_at and body.settings.closes_at <= body.settings.opens_at:
+        fail(422, "ASSESSMENT_WINDOW_INVALID")
+    if assessment.type == "ASSESSMENT" and body.settings.grading_policy is None:
+        fail(422, "ATTEMPT_SCORING_POLICY_REQUIRED")
+    ids = [item.id for item in body.questions]
+    if len(set(ids)) != len(ids):
+        fail(422, "DUPLICATE_QUESTION")
+    previous_reviewed = set(version.policy.get("reviewed_question_ids", []))
+    reviewed: list[str] = []
+    question_versions: list[tuple[Question, QuestionVersion, Decimal]] = []
+    try:
+        with transaction(session):
+            for item in body.questions:
+                if item.source_refs:
+                    fail(503, "DOCUMENT_SOURCE_VALIDATION_UNAVAILABLE")
+                question = session.scalar(select(Question).where(Question.id == item.id).with_for_update())
+                if question is None:
+                    question = Question(id=item.id, classroom_id=assessment.classroom_id, author_id=user.sub, type=item.type, status="DRAFT" if item.ai_proposed else "ACTIVE")
+                    session.add(question)
+                    session.flush()
+                    latest = None
+                else:
+                    if question.classroom_id != assessment.classroom_id or question.status == "ARCHIVED":
+                        fail(404, "NOT_FOUND")
+                    if question.type != item.type:
+                        fail(422, "QUESTION_TYPE_IMMUTABLE")
+                    latest = session.scalar(select(QuestionVersion).where(QuestionVersion.question_id == question.id).order_by(QuestionVersion.version_number.desc()).limit(1))
+                if latest is not None and _same_question_version(latest, item):
+                    question_version = latest
+                    if str(question.id) in previous_reviewed:
+                        reviewed.append(str(question.id))
+                else:
+                    question_version = QuestionVersion(
+                        question_id=question.id, version_number=(latest.version_number + 1 if latest else 1),
+                        content=item.content, answer_key=item.answer_key, rubric=item.rubric,
+                        source_refs=item.source_refs, max_score=item.max_score,
+                    )
+                    session.add(question_version)
+                    session.flush()
+                    question.current_version_id = question_version.id
+                    question.status = "DRAFT" if item.ai_proposed else "ACTIVE"
+                question_versions.append((question, question_version, item.max_score))
+            session.execute(delete(AssessmentItem).where(AssessmentItem.assessment_version_id == version.id))
+            for position, (question, question_version, max_score) in enumerate(question_versions):
+                session.add(AssessmentItem(assessment_version_id=version.id, question_version_id=question_version.id, position=position, max_score=max_score))
+            assessment.title = body.settings.title.strip()
+            version.policy = _assessment_policy(body.settings, version.policy, reviewed)
+            version.revision += 1
+    except HTTPException:
+        raise
+    return await get_assessment(assessment_id, request, user, session)
+
+
+@router.post("/assessments/{assessment_id}/questions/{question_id}/review")
+async def review_assessment_question(
+    assessment_id: UUID, question_id: UUID, body: RevisionInput,
+    request: Request, user: CorePrincipal = User, session: Session = DB,
+):
+    assessment = session.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+    if assessment is None or assessment.status != "DRAFT" or assessment.current_version_id is None:
+        fail(404, "NOT_FOUND")
+    await authorize(request, user, session, assessment.classroom_id, "ASSESSMENT_MANAGE")
+    assessment = session.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+    version = session.scalar(select(AssessmentVersion).where(AssessmentVersion.id == assessment.current_version_id).with_for_update()) if assessment and assessment.current_version_id else None
+    if assessment is None or assessment.status != "DRAFT" or version is None:
+        fail(404, "NOT_FOUND")
+    item = session.scalar(select(AssessmentItem).join(QuestionVersion, QuestionVersion.id == AssessmentItem.question_version_id).where(AssessmentItem.assessment_version_id == version.id, QuestionVersion.question_id == question_id).limit(1))
+    if item is None:
+        fail(404, "NOT_FOUND")
+    if version.revision != body.expected_revision:
+        fail(409, "REVISION_CONFLICT")
+    with transaction(session):
+        question = session.scalar(select(Question).where(Question.id == question_id).with_for_update())
+        if question is None or question.classroom_id != assessment.classroom_id:
+            fail(404, "NOT_FOUND")
+        question.status = "ACTIVE"
+        policy = dict(version.policy)
+        reviewed = set(policy.get("reviewed_question_ids", []))
+        reviewed.add(str(question_id))
+        policy["reviewed_question_ids"] = sorted(reviewed)
+        version.policy = policy
+        version.revision += 1
+    return await get_assessment(assessment_id, request, user, session)
+
+
+@router.post("/assessments/{assessment_id}/submit-for-approval")
+async def submit_assessment_for_approval(
+    assessment_id: UUID, body: RevisionInput, request: Request,
+    user: CorePrincipal = User, session: Session = DB,
+):
+    assessment = session.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+    if assessment is None or assessment.status != "DRAFT" or assessment.current_version_id is None:
+        fail(404, "NOT_FOUND")
+    await authorize(request, user, session, assessment.classroom_id, "ASSESSMENT_MANAGE")
+    assessment = session.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+    version = session.scalar(select(AssessmentVersion).where(AssessmentVersion.id == assessment.current_version_id).with_for_update()) if assessment and assessment.current_version_id else None
+    if assessment is None or assessment.status != "DRAFT" or version is None:
+        fail(404, "NOT_FOUND")
+    if version is None or version.revision != body.expected_revision:
+        fail(409, "REVISION_CONFLICT")
+    if not session.scalar(select(AssessmentItem.id).where(AssessmentItem.assessment_version_id == version.id).limit(1)):
+        fail(422, "ASSESSMENT_EMPTY")
+    drafts = session.scalar(select(Question.id).join(QuestionVersion, QuestionVersion.question_id == Question.id).join(AssessmentItem, AssessmentItem.question_version_id == QuestionVersion.id).where(AssessmentItem.assessment_version_id == version.id, Question.status != "ACTIVE").limit(1))
+    if drafts is not None:
+        fail(409, "ASSESSMENT_QUESTIONS_UNREVIEWED")
+    if assessment.type == "ASSESSMENT" and version.policy.get("attempt_scoring") not in {"BEST", "LATEST", "AVERAGE"}:
+        fail(422, "ATTEMPT_SCORING_POLICY_REQUIRED")
+    with transaction(session):
+        policy = dict(version.policy)
+        policy["submitted_for_approval"] = True
+        policy.pop("rejection_reason", None)
+        version.policy = policy
+        version.revision += 1
+    return await get_assessment(assessment_id, request, user, session)
+
+
+@router.post("/assessments/{assessment_id}/review")
+async def decide_assessment_review(
+    assessment_id: UUID, body: AssessmentReviewInput, request: Request,
+    user: CorePrincipal = User, session: Session = DB,
+):
+    assessment = session.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+    if assessment is None or assessment.status != "DRAFT" or assessment.current_version_id is None:
+        fail(404, "NOT_FOUND")
+    await authorize(request, user, session, assessment.classroom_id, "ASSESSMENT_MANAGE")
+    await authorize(request, user, session, assessment.classroom_id, "ASSESSMENT_APPROVE")
+    assessment = session.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+    version = session.scalar(select(AssessmentVersion).where(AssessmentVersion.id == assessment.current_version_id).with_for_update()) if assessment and assessment.current_version_id else None
+    if assessment is None or assessment.status != "DRAFT" or version is None:
+        fail(404, "NOT_FOUND")
+    if version is None or version.revision != body.expected_revision or version.policy.get("submitted_for_approval") is not True:
+        fail(409, "REVISION_CONFLICT")
+    with transaction(session):
+        policy = dict(version.policy)
+        policy["submitted_for_approval"] = False
+        if body.decision == "REJECT":
+            policy["rejection_reason"] = body.reason
+        else:
+            if not session.scalar(select(AssessmentItem.id).where(AssessmentItem.assessment_version_id == version.id).limit(1)):
+                fail(422, "ASSESSMENT_EMPTY")
+            version.published_at = datetime.now(UTC)
+            version.approved_by = user.sub
+            assessment.status = "PUBLISHED"
+            policy.pop("rejection_reason", None)
+        version.policy = policy
+        version.revision += 1
+    return await get_assessment(assessment_id, request, user, session)
+
+
+@router.post("/assessments/{assessment_id}/versions")
+async def create_assessment_version(
+    assessment_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
+):
+    assessment = session.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+    if assessment is None or assessment.status != "PUBLISHED" or assessment.current_version_id is None:
+        fail(409, "ASSESSMENT_NOT_PUBLISHED")
+    await authorize(request, user, session, assessment.classroom_id, "ASSESSMENT_MANAGE")
+    assessment = session.scalar(select(Assessment).where(Assessment.id == assessment_id).with_for_update())
+    if assessment is None or assessment.status != "PUBLISHED" or assessment.current_version_id is None:
+        fail(409, "ASSESSMENT_NOT_PUBLISHED")
+    current = session.get(AssessmentVersion, assessment.current_version_id)
+    if current is None:
+        fail(404, "NOT_FOUND")
+    policy = dict(current.policy)
+    policy["reviewed_question_ids"] = []
+    policy["submitted_for_approval"] = False
+    policy.pop("rejection_reason", None)
+    with transaction(session):
+        version = AssessmentVersion(assessment_id=assessment.id, version_number=current.version_number + 1, revision=1, policy=policy)
+        session.add(version)
+        session.flush()
+        for item, _question_version, _question in _item_rows(session, current.id):
+            session.add(AssessmentItem(assessment_version_id=version.id, question_version_id=item.question_version_id, position=item.position, max_score=item.max_score))
+        assessment.current_version_id = version.id
+        assessment.status = "DRAFT"
+    return await get_assessment(assessment_id, request, user, session)
+
+
 @router.delete("/questions/{question_id}", status_code=204)
 async def archive_question(
     question_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
@@ -515,6 +941,14 @@ async def publish_assessment(
         select(AssessmentItem.id).where(AssessmentItem.assessment_version_id == version.id).limit(1)
     ):
         fail(422, "ASSESSMENT_EMPTY")
+    if session.scalar(
+        select(Question.id)
+        .join(QuestionVersion, QuestionVersion.question_id == Question.id)
+        .join(AssessmentItem, AssessmentItem.question_version_id == QuestionVersion.id)
+        .where(AssessmentItem.assessment_version_id == version.id, Question.status != "ACTIVE")
+        .limit(1)
+    ) is not None:
+        fail(409, "ASSESSMENT_QUESTIONS_UNREVIEWED")
     if assessment.status == "PUBLISHED":
         return {"id": str(assessment.id), "status": assessment.status}
     with transaction(session):
@@ -556,6 +990,63 @@ async def create_assignment(
     return {"id": str(assignment.id), "status": assignment.status}
 
 
+@router.post("/classrooms/{classroom_id}/assignments/publish", status_code=201)
+async def create_and_publish_assignment(
+    classroom_id: UUID,
+    body: AssignmentPublishInput,
+    request: Request,
+    user: CorePrincipal = User,
+    session: Session = DB,
+    idempotency_key: str = Header(default="", alias="Idempotency-Key"),
+):
+    if not idempotency_key or len(idempotency_key) > 160:
+        fail(400, "IDEMPOTENCY_KEY_REQUIRED")
+    await authorize(request, user, session, classroom_id, "ASSIGNMENT_CREATE")
+    existing = session.scalar(select(Assignment).where(Assignment.idempotency_key == idempotency_key))
+    if existing is not None:
+        existing_version = session.get(AssessmentVersion, existing.assessment_version_id)
+        existing_assessment = session.get(Assessment, existing_version.assessment_id) if existing_version else None
+        same_request = (
+            existing.classroom_id == classroom_id
+            and existing_assessment is not None
+            and existing_assessment.id == body.assessment_id
+            and existing.opens_at == body.opens_at
+            and existing.due_at == body.due_at
+            and existing.time_limit_seconds == body.time_limit_seconds
+            and existing.max_attempts == body.max_attempts
+            and existing.allow_late_submission == body.allow_late_submission
+        )
+        if not same_request:
+            fail(409, "IDEMPOTENCY_CONFLICT")
+        return {**assignment_read(existing, session), "status": existing.status}
+    assessment = session.scalar(select(Assessment).where(Assessment.id == body.assessment_id).with_for_update())
+    if assessment is None or assessment.classroom_id != classroom_id or assessment.status != "PUBLISHED" or assessment.type not in {"ASSESSMENT", "ASSIGNMENT"}:
+        fail(404, "PUBLISHED_ASSESSMENT_NOT_FOUND")
+    version_id = assessment.current_version_id
+    if version_id is None:
+        fail(409, "ASSESSMENT_VERSION_MISSING")
+    with transaction(session):
+        assignment = Assignment(
+            assessment_version_id=version_id,
+            idempotency_key=idempotency_key,
+            classroom_id=classroom_id,
+            opens_at=body.opens_at,
+            due_at=body.due_at,
+            time_limit_seconds=body.time_limit_seconds,
+            max_attempts=body.max_attempts,
+            allow_late_submission=body.allow_late_submission,
+            status="PUBLISHED",
+        )
+        session.add(assignment)
+        session.flush()
+        session.add(OutboxEvent(
+            event_id=uuid4(),
+            event_type="learning.assignment_published",
+            payload={"assignment_id": str(assignment.id), "classroom_id": str(classroom_id)},
+        ))
+    return {**assignment_read(assignment, session), "status": assignment.status}
+
+
 @router.post("/assignments/{assignment_id}/publish")
 async def publish_assignment(
     assignment_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
@@ -587,11 +1078,22 @@ async def publish_assignment(
     return {"id": str(assignment.id), "status": assignment.status}
 
 
-def assignment_read(assignment: Assignment) -> dict[str, Any]:
+def assignment_read(assignment: Assignment, session: Session) -> dict[str, Any]:
+    version = session.get(AssessmentVersion, assignment.assessment_version_id)
+    assessment = session.get(Assessment, version.assessment_id) if version else None
+    items = _item_rows(session, version.id) if version else []
     return {
         "id": str(assignment.id),
         "classroom_id": str(assignment.classroom_id),
         "assessment_version_id": str(assignment.assessment_version_id),
+        "assessment_id": str(assessment.id) if assessment else None,
+        "title": assessment.title if assessment else "",
+        "assessment_type": assessment.type if assessment else "",
+        "assessment_code": version.policy.get("assessment_code") if version else None,
+        "assessment_version_number": version.version_number if version else None,
+        "question_count": len(items),
+        "total_points": str(sum((item.max_score for item, _, _ in items), Decimal(0))),
+        "policy": _public_policy(version.policy) if version else {},
         "opens_at": assignment.opens_at,
         "due_at": assignment.due_at,
         "time_limit_seconds": assignment.time_limit_seconds,
@@ -611,7 +1113,7 @@ async def list_assignments(
     if "STUDENT" in user.roles:
         statement = statement.where(Assignment.status == "PUBLISHED")
     rows = session.scalars(statement.order_by(Assignment.created_at.desc())).all()
-    return {"items": [assignment_read(assignment) for assignment in rows]}
+    return {"server_now": datetime.now(UTC), "items": [assignment_read(assignment, session) for assignment in rows]}
 
 
 @router.get("/assignments/{assignment_id}")
@@ -626,7 +1128,163 @@ async def get_assignment(
     assignment = session.get(Assignment, assignment_id)
     if "STUDENT" in user.roles and assignment.status != "PUBLISHED":
         fail(404, "NOT_FOUND")
-    return assignment_read(assignment)
+    return assignment_read(assignment, session)
+
+
+@router.get("/assignments/{assignment_id}/attempts/mine")
+async def own_assignment_attempts(
+    assignment_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
+):
+    if "STUDENT" not in user.roles:
+        fail(403, "FORBIDDEN")
+    assignment = session.get(Assignment, assignment_id)
+    if assignment is None:
+        fail(404, "NOT_FOUND")
+    await authorize(request, user, session, assignment.classroom_id, "ASSIGNMENT_SUBMIT")
+    assignment = session.get(Assignment, assignment_id)
+    if assignment is None or assignment.status not in {"PUBLISHED", "CLOSED"}:
+        fail(404, "NOT_FOUND")
+    attempts = session.scalars(
+        select(Attempt)
+        .where(Attempt.assignment_id == assignment.id, Attempt.user_id == user.sub)
+        .order_by(Attempt.started_at.desc(), Attempt.id.desc())
+    ).all()
+    active = [attempt for attempt in attempts if attempt.status == "IN_PROGRESS"]
+    return {
+        "assignment_id": str(assignment.id),
+        "server_now": datetime.now(UTC),
+        "attempts_remaining": max(0, assignment.max_attempts - len(attempts)),
+        "active_attempt_ids": [str(attempt.id) for attempt in active],
+        "items": [
+            {"id": str(attempt.id), "status": attempt.status, "started_at": attempt.started_at,
+             "expires_at": attempt.expires_at, "effective_deadline": _effective_deadline(assignment, attempt),
+             "submitted_at": attempt.submitted_at}
+            for attempt in attempts
+        ],
+    }
+
+
+@router.get("/assignments/{assignment_id}/submissions")
+async def assignment_submissions(
+    assignment_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
+):
+    assignment = session.get(Assignment, assignment_id)
+    if assignment is None:
+        fail(404, "NOT_FOUND")
+    await authorize(request, user, session, assignment.classroom_id, "GRADE_MANAGE")
+    assignment = session.get(Assignment, assignment_id)
+    if assignment is None:
+        fail(404, "NOT_FOUND")
+    attempts = session.scalars(
+        select(Attempt)
+        .where(Attempt.assignment_id == assignment.id)
+        .order_by(Attempt.started_at, Attempt.id)
+    ).all()
+    rows = []
+    attempt_numbers: dict[UUID, int] = {}
+    for attempt in attempts:
+        attempt_numbers[attempt.user_id] = attempt_numbers.get(attempt.user_id, 0) + 1
+        if attempt.status not in {"SUBMITTED", "GRADING", "GRADED", "PUBLISHED"}:
+            continue
+        grades = session.scalars(select(Grade).where(Grade.attempt_id == attempt.id)).all()
+        rows.append({
+            "id": str(attempt.id), "assignment_id": str(assignment.id),
+            "student_id": str(attempt.user_id), "status": attempt.status,
+            "attempt_number": attempt_numbers[attempt.user_id],
+            "started_at": attempt.started_at, "submitted_at": attempt.submitted_at,
+            "late": bool(assignment.due_at and attempt.submitted_at and attempt.submitted_at > assignment.due_at),
+            "assessment_type": (session.get(Assessment, session.get(AssessmentVersion, assignment.assessment_version_id).assessment_id).type),
+            "published": attempt.status == "PUBLISHED",
+            "graded_item_count": len(grades),
+            "total_item_count": len(_item_rows(session, attempt.assessment_version_id)),
+            "score_10": _score_ten(session, attempt) if attempt.status == "PUBLISHED" else None,
+        })
+    rows.sort(key=lambda item: item["submitted_at"] or item["started_at"], reverse=True)
+    return {"items": rows}
+
+
+@router.get("/attempts/{attempt_id}/grading")
+async def attempt_grading_detail(
+    attempt_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
+):
+    attempt = session.get(Attempt, attempt_id)
+    if attempt is None or attempt.assignment_id is None:
+        fail(404, "NOT_FOUND")
+    assignment = session.get(Assignment, attempt.assignment_id)
+    if assignment is None:
+        fail(404, "NOT_FOUND")
+    await authorize(request, user, session, assignment.classroom_id, "GRADE_MANAGE")
+    if attempt.status not in {"SUBMITTED", "GRADING", "GRADED", "PUBLISHED"}:
+        fail(409, "ATTEMPT_NOT_SUBMITTED")
+    answers = {answer.assessment_item_id: answer for answer in session.scalars(select(AttemptAnswer).where(AttemptAnswer.attempt_id == attempt.id)).all()}
+    grades = {grade.assessment_item_id: grade for grade in session.scalars(select(Grade).where(Grade.attempt_id == attempt.id)).all()}
+    items = []
+    for item, version, question in _item_rows(session, attempt.assessment_version_id):
+        grade = grades.get(item.id)
+        history = session.scalars(select(GradeHistory).where(GradeHistory.grade_id == grade.id).order_by(GradeHistory.changed_at, GradeHistory.id)).all() if grade else []
+        items.append({
+            "item_id": str(item.id), "type": question.type,
+            "question": question_data(question, version, reveal=True),
+            "answer": answers[item.id].answer if item.id in answers else None,
+            "answer_revision": answers[item.id].revision if item.id in answers else None,
+            "max_score": str(item.max_score),
+            "grade": ({"id": str(grade.id), "score": str(grade.score), "feedback": grade.feedback, "graded_by": str(grade.graded_by) if grade.graded_by else None, "confirmed_at": grade.confirmed_at, "published_at": grade.published_at, "history": [{"old_score": str(entry.old_score) if entry.old_score is not None else None, "new_score": str(entry.new_score), "reason": entry.reason, "changed_by": str(entry.changed_by), "changed_at": entry.changed_at} for entry in history]} if grade else None),
+        })
+    assessment = session.get(Assessment, session.get(AssessmentVersion, attempt.assessment_version_id).assessment_id)
+    revision = grade_version(session, attempt.id)
+    all_changes = [change for grade in grades.values() for change in grade.history]
+    latest_change = max(all_changes, key=lambda entry: entry["changed_at"], default=None)
+    pending = None
+    if grades and attempt.status != "PUBLISHED":
+        pending = {
+            "id": str(attempt.id), "base_version": revision,
+            "scores": {str(item_id): float(grade.score) for item_id, grade in grades.items()},
+            "feedback": "\n".join(dict.fromkeys(grade.feedback for grade in grades.values() if grade.feedback)),
+            "reason": latest_change["reason"] if latest_change else "",
+            "proposed_by": str(latest_change["changed_by"]) if latest_change else "",
+        }
+    can_approve = assessment.type != "ASSESSMENT"
+    if assessment.type == "ASSESSMENT":
+        try:
+            await authorize(request, user, session, assignment.classroom_id, "ASSESSMENT_APPROVE")
+            can_approve = True
+        except HTTPException as error:
+            if error.status_code != 403:
+                raise
+    effective = None
+    if attempt.status == "PUBLISHED":
+        total_score = _score_ten(session, attempt)
+        effective = {"version": revision, "score": str(total_score) if total_score is not None else "0", "feedback": "\n".join(dict.fromkeys(grade.feedback for grade in grades.values() if grade.feedback)), "reason": latest_change["reason"] if latest_change else "", "at": latest_change["changed_at"] if latest_change else attempt.submitted_at, "approved_by": None}
+    return {"attempt_id": str(attempt.id), "assignment_id": str(assignment.id), "classroom_id": str(assignment.classroom_id), "student_id": str(attempt.user_id), "status": attempt.status, "assessment_title": assessment.title, "assessment_version_number": session.get(AssessmentVersion, attempt.assessment_version_id).version_number, "started_at": attempt.started_at, "submitted_at": attempt.submitted_at, "grade_version": revision, "pending_proposal": pending, "effective_grade": effective, "can_approve": can_approve, "items": items}
+
+
+@router.get("/attempts/{attempt_id}/grade-history")
+async def attempt_grade_history(
+    attempt_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
+):
+    attempt = session.get(Attempt, attempt_id)
+    if attempt is None:
+        fail(404, "NOT_FOUND")
+    version = session.get(AssessmentVersion, attempt.assessment_version_id)
+    assessment = session.get(Assessment, version.assessment_id) if version else None
+    if assessment is None:
+        fail(404, "NOT_FOUND")
+    if attempt.assignment_id is not None and "LECTURER" in user.roles:
+        await authorize(request, user, session, assessment.classroom_id, "GRADE_MANAGE")
+    elif attempt.user_id == user.sub and attempt.status == "PUBLISHED":
+        await authorize(request, user, session, assessment.classroom_id, "ASSIGNMENT_SUBMIT" if attempt.assignment_id else "PRACTICE_ACCESS")
+    else:
+        fail(403, "FORBIDDEN")
+    grades = session.scalars(select(Grade).where(Grade.attempt_id == attempt.id)).all()
+    history = []
+    for grade in grades:
+        changes = session.scalars(select(GradeHistory).where(GradeHistory.grade_id == grade.id).order_by(GradeHistory.changed_at, GradeHistory.id)).all()
+        history.append({
+            "item_id": str(grade.assessment_item_id), "current_score": str(grade.score),
+            "feedback": grade.feedback, "published_at": grade.published_at,
+            "history": [{"old_score": str(item.old_score) if item.old_score is not None else None, "new_score": str(item.new_score), "reason": item.reason, "changed_by": str(item.changed_by), "changed_at": item.changed_at} for item in changes],
+        })
+    return {"attempt_id": str(attempt.id), "status": attempt.status, "items": history}
 
 
 @router.post("/assignments/{assignment_id}/close")
@@ -746,6 +1404,16 @@ async def start_attempt(
     return {
         "id": str(attempt.id),
         "status": attempt.status,
+        "classroom_id": str(assignment.classroom_id),
+        "assignment_id": str(assignment.id),
+        "assessment_id": str(version.assessment_id),
+        "assessment_title": session.get(Assessment, version.assessment_id).title,
+        "assessment_code": version.policy.get("assessment_code"),
+        "assessment_version_id": str(version.id),
+        "assessment_version_number": version.version_number,
+        "attempt_number": count + 1,
+        "server_now": now,
+        "effective_deadline": _effective_deadline(assignment, attempt),
         "expires_at": attempt.expires_at,
         "items": [
             {
@@ -791,7 +1459,7 @@ async def resume_attempt(
         await authorize(request, user, session, assessment.classroom_id, "PRACTICE_ACCESS")
         attempt = session.get(Attempt, attempt_id)
     saved = {
-        str(answer.assessment_item_id): {"answer": answer.answer, "revision": answer.revision}
+        str(answer.assessment_item_id): {"answer": answer.answer, "revision": answer.revision, "saved_at": answer.saved_at}
         for answer in session.scalars(
             select(AttemptAnswer).where(AttemptAnswer.attempt_id == attempt.id)
         )
@@ -801,13 +1469,27 @@ async def resume_attempt(
         for item, version, question in _item_rows(session, attempt.assessment_version_id)
     }
     ordered_ids = attempt.question_order or list(by_id)
+    version = session.get(AssessmentVersion, attempt.assessment_version_id)
+    assessment = session.get(Assessment, version.assessment_id)
+    assignment = session.get(Assignment, attempt.assignment_id) if attempt.assignment_id else None
     return {
         "id": str(attempt.id),
         "status": attempt.status,
+        "classroom_id": str(assessment.classroom_id),
+        "assignment_id": str(assignment.id) if assignment else None,
+        "assessment_id": str(assessment.id),
+        "assessment_title": assessment.title,
+        "assessment_code": version.policy.get("assessment_code"),
+        "assessment_version_id": str(version.id),
+        "assessment_version_number": version.version_number,
+        "attempt_number": len(session.scalars(select(Attempt.id).where(Attempt.user_id == user.sub, Attempt.assignment_id == attempt.assignment_id)).all()) if attempt.assignment_id else 1,
+        "server_now": datetime.now(UTC),
+        "effective_deadline": _effective_deadline(assignment, attempt),
         "started_at": attempt.started_at,
         "expires_at": attempt.expires_at,
         "submitted_at": attempt.submitted_at,
         "answers": saved,
+        "receipt": submission_read(session, attempt) if attempt.status != "IN_PROGRESS" else None,
         "items": [
             {
                 "item_id": item_id,
@@ -964,6 +1646,7 @@ def _submit_expired(session: Session, attempt: Attempt, assignment: Assignment |
     with transaction(session):
         attempt.status = "SUBMITTED"
         attempt.submitted_at = datetime.now(UTC)
+        attempt.submission_reason = "TIMEOUT"
         _autograde(session, attempt, attempt.submitted_at)
         session.add(
             OutboxEvent(
@@ -983,7 +1666,7 @@ async def submit_attempt(
 ):
     attempt = get_attempt(session, attempt_id, user)
     if attempt.status in {"SUBMITTED", "GRADING", "GRADED", "PUBLISHED"}:
-        return {"id": str(attempt.id), "status": attempt.status}
+        return submission_read(session, attempt)
     assignment = session.get(Assignment, attempt.assignment_id) if attempt.assignment_id else None
     if attempt.assignment_id:
         await authorize(request, user, session, assignment.classroom_id, "ASSIGNMENT_SUBMIT")
@@ -998,7 +1681,8 @@ async def submit_attempt(
     if attempt.status != "IN_PROGRESS":
         return {"id": str(attempt.id), "status": attempt.status}
     now = datetime.now(UTC)
-    if attempt.expires_at and now > attempt.expires_at:
+    timed_out = bool(attempt.expires_at and now > attempt.expires_at)
+    if timed_out:
         now = attempt.expires_at
     if (
         assignment
@@ -1010,6 +1694,7 @@ async def submit_attempt(
     with transaction(session):
         attempt.status = "SUBMITTED"
         attempt.submitted_at = now
+        attempt.submission_reason = "TIMEOUT" if timed_out else "MANUAL"
         _autograde(session, attempt, now)
         session.add(
             OutboxEvent(
@@ -1021,7 +1706,27 @@ async def submit_attempt(
                 },
             )
         )
-    return {"id": str(attempt.id), "status": attempt.status}
+    return submission_read(session, attempt)
+
+
+def submission_read(session: Session, attempt: Attempt) -> dict[str, Any]:
+    answers = session.scalars(select(AttemptAnswer).where(AttemptAnswer.attempt_id == attempt.id)).all()
+    return {
+        "id": str(attempt.id),
+        "status": attempt.status,
+        "submitted_at": attempt.submitted_at,
+        "saved_answer_count": len(answers),
+        "total_question_count": len(_item_rows(session, attempt.assessment_version_id)),
+        "saved_revision": sum(answer.revision for answer in answers),
+        "result_released": attempt.status == "PUBLISHED",
+        "reason": attempt.submission_reason,
+    }
+
+
+def grade_version(session: Session, attempt_id: UUID) -> int:
+    return int(session.scalar(
+        select(func.count()).select_from(GradeHistory).join(Grade, Grade.id == GradeHistory.grade_id).where(Grade.attempt_id == attempt_id)
+    ) or 0)
 
 
 @router.post("/attempts/{attempt_id}/grade")
@@ -1043,6 +1748,8 @@ async def grade_attempt(
         fail(404, "NOT_FOUND")
     if attempt.status not in {"SUBMITTED", "GRADING", "GRADED"}:
         fail(409, "ATTEMPT_NOT_SUBMITTED")
+    if body.expected_grade_version is not None and body.expected_grade_version != grade_version(session, attempt.id):
+        fail(409, "GRADE_VERSION_CONFLICT")
     rows = {
         item.id: item
         for item, _, q in _item_rows(session, attempt.assessment_version_id)
@@ -1067,7 +1774,7 @@ async def grade_attempt(
                     attempt_id=attempt.id,
                     assessment_item_id=item_id,
                     score=score,
-                    feedback=None,
+                    feedback=body.feedback,
                     graded_by=user.sub,
                     confirmed_at=now,
                 )
@@ -1075,6 +1782,8 @@ async def grade_attempt(
                 session.flush()
             else:
                 grade.score = score
+                if body.feedback is not None:
+                    grade.feedback = body.feedback
                 grade.graded_by = user.sub
                 grade.confirmed_at = now
             session.add(
@@ -1102,6 +1811,7 @@ async def get_result(
         fail(404, "NOT_FOUND")
     owner = attempt.user_id == user.sub
     version = session.get(AssessmentVersion, attempt.assessment_version_id)
+    assessment = session.get(Assessment, version.assessment_id) if version else None
     if attempt.assignment_id:
         assignment = session.get(Assignment, attempt.assignment_id)
         if owner:
@@ -1110,8 +1820,10 @@ async def get_result(
             await authorize(request, user, session, assignment.classroom_id, "GRADE_MANAGE")
         else:
             fail(403, "FORBIDDEN")
-    elif not owner:
-        fail(403, "FORBIDDEN")
+    else:
+        if not owner or assessment is None:
+            fail(403, "FORBIDDEN")
+        await authorize(request, user, session, assessment.classroom_id, "PRACTICE_ACCESS")
     if attempt.status != "PUBLISHED" and owner:
         fail(403, "RESULT_NOT_PUBLISHED")
     grades = session.scalars(select(Grade).where(Grade.attempt_id == attempt.id)).all()
@@ -1141,15 +1853,46 @@ async def get_result(
                     Decimal("0.01"), rounding=ROUND_HALF_UP
                 ),
             }.get(scoring, score)
+    published = attempt.status == "PUBLISHED"
+    answers = {answer.assessment_item_id: answer for answer in session.scalars(select(AttemptAnswer).where(AttemptAnswer.attempt_id == attempt.id)).all()}
+    grades_by_item = {grade.assessment_item_id: grade for grade in grades}
+    can_reveal = published and version.policy.get("answer_visibility") == "AFTER_PUBLICATION"
+    questions = []
+    for item, question_version, question in _item_rows(session, attempt.assessment_version_id):
+        grade = grades_by_item.get(item.id)
+        history = session.scalars(select(GradeHistory).where(GradeHistory.grade_id == grade.id).order_by(GradeHistory.changed_at, GradeHistory.id)).all() if grade else []
+        questions.append({
+            "item_id": str(item.id), "question": question_data(question, question_version, reveal=can_reveal),
+            "answer": answers[item.id].answer if item.id in answers else None,
+            "score": str(grade.score) if grade else None, "max_score": str(item.max_score),
+            "feedback": grade.feedback if grade else None,
+            "released_solution": question_version.content.get("explanation") if can_reveal else None,
+            "source": None,
+            "grade_history": [{"old_score": str(entry.old_score) if entry.old_score is not None else None, "new_score": str(entry.new_score), "reason": entry.reason, "changed_at": entry.changed_at, "changed_by": str(entry.changed_by)} for entry in history],
+        })
+    grade_history = [entry for item in questions for entry in item["grade_history"]]
+    latest_history = max(grade_history, key=lambda entry: entry["changed_at"], default=None)
     return {
         "attempt_id": str(attempt.id),
+        "classroom_id": str(assessment.classroom_id),
+        "assessment_id": str(assessment.id),
+        "assessment_title": assessment.title,
+        "assessment_version_number": version.version_number,
         "status": attempt.status,
+        "released": published,
+        "receipt": submission_read(session, attempt),
+        "grade_version": grade_version(session, attempt.id),
         "grades": [
             {"item_id": str(g.assessment_item_id), "score": str(g.score), "feedback": g.feedback}
             for g in grades
         ],
         "score_10": score,
         "selected_score_10": selected_score,
+        "effective_grade": ({"version": grade_version(session, attempt.id), "score": str(selected_score) if selected_score is not None else None, "feedback": "\n".join(dict.fromkeys(g.feedback for g in grades if g.feedback)), "reason": latest_history["reason"] if latest_history else "", "at": latest_history["changed_at"] if latest_history else None, "approved_by": None} if published and selected_score is not None else None),
+        "questions": questions,
+        "grade_history": grade_history,
+        "appeal": {"allowed": False, "reason": "APPEAL_API_UNAVAILABLE", "status": "NONE", "submitted_reason": None},
+        "pending_grade_proposal": False,
     }
 
 
@@ -1231,6 +1974,8 @@ async def amend_grade(
         grade = session.scalar(select(Grade).where(Grade.id == grade_id).with_for_update())
         if grade is None:
             fail(404, "NOT_FOUND")
+    if body.expected_grade_version is not None and body.expected_grade_version != grade_version(session, attempt.id):
+        fail(409, "GRADE_VERSION_CONFLICT")
     item_id, score = next(iter(body.grades.items()))
     if item_id != grade.assessment_item_id:
         fail(422, "GRADE_ITEM_INVALID")
@@ -1241,6 +1986,8 @@ async def amend_grade(
     was_published = grade.published_at is not None
     with transaction(session):
         grade.score = score
+        if body.feedback is not None:
+            grade.feedback = body.feedback
         grade.graded_by = user.sub
         grade.confirmed_at = now
         session.add(
@@ -1274,10 +2021,25 @@ async def start_practice(
     request: Request,
     user: CorePrincipal = User,
     session: Session = DB,
+    idempotency_key: str = Header(default="", alias="Idempotency-Key"),
 ):
     if "STUDENT" not in user.roles:
         fail(403, "FORBIDDEN")
+    if body.type != "PRACTICE":
+        fail(422, "PRACTICE_TYPE_REQUIRED")
     await authorize(request, user, session, classroom_id, "PRACTICE_ACCESS")
+    if not idempotency_key or len(idempotency_key) > 160:
+        fail(400, "IDEMPOTENCY_KEY_REQUIRED")
+    existing = session.scalar(select(Attempt).where(Attempt.idempotency_key == idempotency_key))
+    if existing is not None:
+        version = session.get(AssessmentVersion, existing.assessment_version_id)
+        assessment = session.get(Assessment, version.assessment_id) if version else None
+        if existing.user_id != user.sub or assessment is None or assessment.classroom_id != classroom_id or assessment.type != "PRACTICE":
+            fail(409, "IDEMPOTENCY_CONFLICT")
+        existing_question_ids = [str(question.id) for _, _, question in _item_rows(session, existing.assessment_version_id)]
+        if assessment.title != body.title or existing_question_ids != [str(item_id) for item_id in body.item_ids]:
+            fail(409, "IDEMPOTENCY_CONFLICT")
+        return {"session_id": str(assessment.id), "attempt_id": str(existing.id), "status": existing.status}
     questions = session.scalars(
         select(Question).where(
             Question.id.in_(body.item_ids),
@@ -1292,7 +2054,7 @@ async def start_practice(
             classroom_id=classroom_id,
             creator_id=user.sub,
             type="PRACTICE",
-            title="Practice",
+            title=body.title,
             status="PUBLISHED",
         )
         session.add(assessment)
@@ -1320,7 +2082,7 @@ async def start_practice(
             user_id=user.sub,
             assignment_id=None,
             assessment_version_id=version.id,
-            idempotency_key=f"practice:{uuid4()}",
+            idempotency_key=idempotency_key,
             status="IN_PROGRESS",
             started_at=datetime.now(UTC),
             expires_at=None,
@@ -1330,7 +2092,120 @@ async def start_practice(
         session.add(attempt)
         session.flush()
         attempt.question_order = [str(i.id) for i, _, _ in _item_rows(session, version.id)]
-    return {"session_id": str(assessment.id), "attempt_id": str(attempt.id)}
+    return {"session_id": str(assessment.id), "attempt_id": str(attempt.id), "status": attempt.status, "server_now": datetime.now(UTC)}
+
+
+@router.get("/classrooms/{classroom_id}/practice-questions")
+async def list_practice_questions(
+    classroom_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
+):
+    if "STUDENT" not in user.roles:
+        fail(403, "FORBIDDEN")
+    await authorize(request, user, session, classroom_id, "PRACTICE_ACCESS")
+    rows = session.execute(
+        select(Question, QuestionVersion)
+        .join(QuestionVersion, QuestionVersion.id == Question.current_version_id)
+        .where(
+            Question.classroom_id == classroom_id,
+            Question.status == "ACTIVE",
+            Question.type != "SHORT_ESSAY",
+        )
+        .order_by(Question.created_at.desc())
+    ).all()
+    items = []
+    for question, version in rows:
+        item = question_data(question, version, reveal=False)
+        item["content"] = _public_content(item["content"])
+        items.append(item)
+    return {"items": items}
+
+
+@router.get("/classrooms/{classroom_id}/practice-sessions/history")
+async def practice_history(
+    classroom_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
+):
+    if "STUDENT" not in user.roles:
+        fail(403, "FORBIDDEN")
+    await authorize(request, user, session, classroom_id, "PRACTICE_ACCESS")
+    rows = session.execute(
+        select(Attempt, AssessmentVersion, Assessment)
+        .join(AssessmentVersion, AssessmentVersion.id == Attempt.assessment_version_id)
+        .join(Assessment, Assessment.id == AssessmentVersion.assessment_id)
+        .where(Attempt.user_id == user.sub, Assessment.classroom_id == classroom_id, Assessment.type == "PRACTICE")
+        .order_by(Attempt.started_at.desc(), Attempt.id.desc())
+    ).all()
+    items = []
+    practice_number: dict[UUID, int] = {}
+    for prior_attempt, _, _ in rows:
+        for _, _, question in _item_rows(session, prior_attempt.assessment_version_id):
+            practice_number[question.id] = practice_number.get(question.id, 0) + 1
+    seen_number: dict[UUID, int] = {}
+    for attempt, version, assessment in rows:
+        attempt_items = _item_rows(session, version.id)
+        question_ids = [str(question.id) for _, _, question in attempt_items]
+        numbers = []
+        for _, _, question in attempt_items:
+            seen_number[question.id] = seen_number.get(question.id, 0) + 1
+            numbers.append(practice_number[question.id] - seen_number[question.id] + 1)
+        answers = {answer.assessment_item_id: answer for answer in session.scalars(select(AttemptAnswer).where(AttemptAnswer.attempt_id == attempt.id)).all()}
+        correct = 0
+        scored = 0
+        for item, question_version, question in attempt_items:
+            answer = answers.get(item.id)
+            if question.type == "SHORT_ESSAY" or answer is None:
+                continue
+            scored += 1
+            if _grade_objective(question.type, question_version.answer_key, answer.answer, item.max_score) == item.max_score:
+                correct += 1
+        items.append({
+            "attempt_id": str(attempt.id), "practice_id": str(assessment.id),
+            "question_ids": question_ids, "title": assessment.title,
+            "status": attempt.status, "started_at": attempt.started_at,
+            "completed_at": attempt.submitted_at, "attempt_version_id": str(version.id),
+            "attempt_version_number": version.version_number,
+            "attempt_number": min(numbers) if numbers else 1,
+            "answered_count": len(answers), "question_count": len(attempt_items),
+            "scored_count": scored, "correct_count": correct,
+        })
+    return {"classroom_id": str(classroom_id), "server_now": datetime.now(UTC), "items": items}
+
+
+@router.get("/attempts/{attempt_id}/practice-feedback")
+async def practice_feedback(
+    attempt_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
+):
+    attempt = get_attempt(session, attempt_id, user)
+    if attempt.assignment_id is not None:
+        fail(404, "NOT_FOUND")
+    version = session.get(AssessmentVersion, attempt.assessment_version_id)
+    assessment = session.get(Assessment, version.assessment_id) if version else None
+    if assessment is None or assessment.type != "PRACTICE":
+        fail(404, "NOT_FOUND")
+    await authorize(request, user, session, assessment.classroom_id, "PRACTICE_ACCESS")
+    answers = {answer.assessment_item_id: answer for answer in session.scalars(select(AttemptAnswer).where(AttemptAnswer.attempt_id == attempt.id)).all()}
+    items = []
+    for item, question_version, question in _item_rows(session, attempt.assessment_version_id):
+        answer = answers.get(item.id)
+        feedback = None
+        correct_answer = None
+        if answer is not None:
+            score = _grade_objective(question.type, question_version.answer_key, answer.answer, item.max_score)
+            feedback = {"correct": score == item.max_score, "score": str(score), "explanation": question_version.content.get("explanation")}
+            correct_answer = question_version.answer_key
+        items.append({
+            "item_id": str(item.id), "question_id": str(question.id), "type": question.type,
+            "content": _public_content(question_version.content),
+            "answer": answer.answer if answer is not None else None,
+            "revision": answer.revision if answer is not None else None,
+            "max_score": str(item.max_score), "feedback": feedback,
+            "correct_answer": correct_answer,
+        })
+    return {
+        "attempt_id": str(attempt.id), "practice_id": str(assessment.id),
+        "classroom_id": str(assessment.classroom_id), "status": attempt.status,
+        "started_at": attempt.started_at, "completed_at": attempt.submitted_at,
+        "server_now": datetime.now(UTC), "items": items,
+    }
 
 
 @router.get("/classrooms/{classroom_id}/analytics")
@@ -1370,6 +2245,81 @@ async def classroom_analytics(
         "completion": None,
         "completion_evidence": "ASSIGNED_STUDENT_SNAPSHOT_UNAVAILABLE",
         "evidence": "AVAILABLE" if published_scores else "INSUFFICIENT_DATA",
+    }
+
+
+@router.get("/classrooms/{classroom_id}/analytics/me")
+async def student_analytics(
+    classroom_id: UUID,
+    request: Request,
+    from_at: datetime | None = None,
+    as_of: datetime | None = None,
+    user: CorePrincipal = User,
+    session: Session = DB,
+):
+    if "STUDENT" not in user.roles:
+        fail(403, "FORBIDDEN")
+    await authorize(request, user, session, classroom_id, "ANALYTICS_VIEW")
+    now = datetime.now(UTC)
+    start = from_at
+    end = as_of or now
+    if (start is not None and start.utcoffset() is None) or end.utcoffset() is None or start and end < start:
+        fail(422, "ANALYTICS_TIME_RANGE_INVALID")
+    rows = session.execute(
+        select(Attempt, AssessmentVersion, Assessment, Assignment)
+        .join(AssessmentVersion, AssessmentVersion.id == Attempt.assessment_version_id)
+        .join(Assessment, Assessment.id == AssessmentVersion.assessment_id)
+        .outerjoin(Assignment, Assignment.id == Attempt.assignment_id)
+        .where(Attempt.user_id == user.sub, Assessment.classroom_id == classroom_id)
+        .order_by(Attempt.submitted_at.desc(), Attempt.started_at.desc())
+        .limit(500)
+    ).all()
+    evidence = []
+    topic_totals: dict[str, dict[str, Any]] = {}
+    for attempt, version, assessment, assignment in rows:
+        practice = assessment.type == "PRACTICE"
+        if practice:
+            if attempt.status not in {"SUBMITTED", "GRADING", "GRADED", "PUBLISHED"}:
+                continue
+        elif attempt.status != "PUBLISHED":
+            continue
+        occurred = attempt.submitted_at
+        if occurred is None or start and occurred < start or end and occurred > end:
+            continue
+        score_value = _score_ten(session, attempt)
+        if score_value is None:
+            continue
+        kind = "PRACTICE" if practice else "ASSESSMENT" if assessment.type == "ASSESSMENT" else "ASSIGNMENT"
+        items = _item_rows(session, version.id)
+        resource_id = (items[0][2].id if practice and len(items) == 1 else assessment.id) if assignment is None else assignment.id
+        topic_rows: set[str] = set()
+        for _item, question_version, _question in items:
+            authored_topic = question_version.content.get("topic")
+            if isinstance(authored_topic, str) and authored_topic.strip():
+                topic_rows.add(authored_topic.strip())
+            topic_rows.update(session.scalars(
+                select(Topic.name)
+                .join(QuestionTopic, QuestionTopic.topic_id == Topic.id)
+                .where(QuestionTopic.question_id == question_version.question_id)
+            ).all())
+        topic = next(iter(topic_rows)) if len(topic_rows) == 1 else ""
+        evidence.append({
+            "id": str(attempt.id), "attempt_id": str(attempt.id), "assignment_id": str(assignment.id) if assignment else None,
+            "kind": kind, "resource_id": str(resource_id),
+            "title": assessment.title, "topic": topic, "occurred_at": occurred,
+            "grade_version": grade_version(session, attempt.id), "score": str(score_value), "max_score": "10",
+        })
+        if topic:
+            entry = topic_totals.setdefault(topic, {"topic": topic, "count": 0, "independent_resource_ids": set()})
+            entry["count"] += 1
+            entry["independent_resource_ids"].add(str(resource_id))
+    topic_evidence = [{"topic": item["topic"], "count": item["count"], "independent_resource_count": len(item["independent_resource_ids"]), "conclusion": "INSUFFICIENT_DATA"} for item in topic_totals.values()]
+    earliest = min((item["occurred_at"] for item in evidence), default=None)
+    return {
+        "classroom_id": str(classroom_id), "user_id": str(user.sub), "server_now": now,
+        "from_at": start or earliest, "as_of": end,
+        "evidence": evidence[:100], "evidence_status": "AVAILABLE" if evidence else "INSUFFICIENT_DATA",
+        "topics": topic_evidence, "recommendations": [], "truncated": len(evidence) >= 500 or len(evidence) > 100,
     }
 
 

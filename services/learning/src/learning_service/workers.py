@@ -177,15 +177,18 @@ class AiJobWorker:
                         "type": kind,
                         "content": {
                             "prompt": f"Testing mock question {index + 1}",
-                            "options": ["A", "B"],
                             "explanation": "Testing mock explanation",
                         },
                         "source_refs": [],
                     }
                     if kind == "SHORT_ESSAY":
                         item["rubric"] = {"criteria": []}
+                    elif kind == "TRUE_FALSE":
+                        item["content"]["statements"] = [{"id": "statement-1", "text": "Testing mock statement"}]
+                        item["answer_key"] = {"value": {"statement-1": True}}
                     else:
-                        item["answer_key"] = {"selected_options": ["A"]}
+                        item["content"]["options"] = [{"id": "A", "text": "Testing mock A"}, {"id": "B", "text": "Testing mock B"}]
+                        item["answer_key"] = {"value": "A"} if kind == "SINGLE_CHOICE" else {"selected_options": ["A"]}
                     generated.append(item)
                 return {"questions": generated, "review_required": True}
             if job_type == "ESSAY_GRADING":

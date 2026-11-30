@@ -1,0 +1,198 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from learning_service.api import (
+    assessment_submissions,
+    attempt_grading_detail,
+    attempt_grade_history,
+    create_and_publish_assignment,
+    get_assessment,
+    list_classroom_assessments,
+    list_practice_questions,
+    own_assignment_attempts,
+    practice_feedback,
+    practice_history,
+)
+from learning_service.core_clients import CorePrincipal
+from learning_service.db import Base
+from learning_service.models import (
+    Assessment,
+    AssessmentItem,
+    AssessmentVersion,
+    Assignment,
+    Attempt,
+    AttemptAnswer,
+    Grade,
+    GradeHistory,
+    OutboxEvent,
+    Question,
+    QuestionVersion,
+)
+
+
+class CoreAuthorization:
+    def __init__(self, denied_actions=()):
+        self.denied_actions = set(denied_actions)
+        self.calls = []
+
+    async def check(self, **kwargs):
+        self.calls.append(kwargs)
+        return kwargs["action"] not in self.denied_actions
+
+
+@pytest.fixture
+def session():
+    engine = create_engine("sqlite://", execution_options={"schema_translate_map": {"learning": None}})
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        yield db
+    engine.dispose()
+
+
+def request(core):
+    return SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(core_authorization_client=core)),
+        state=SimpleNamespace(),
+    )
+
+
+def user(role="STUDENT", user_id=None):
+    return CorePrincipal(sub=user_id or uuid4(), roles=[role], school_id=uuid4())
+
+
+def fixture(session, *, assessment_type="PRACTICE", with_assignment=False):
+    classroom_id, student_id, teacher_id = uuid4(), uuid4(), uuid4()
+    question = Question(classroom_id=classroom_id, author_id=teacher_id, type="SINGLE_CHOICE", status="ACTIVE")
+    session.add(question)
+    session.flush()
+    version = QuestionVersion(
+        question_id=question.id,
+        version_number=1,
+        content={"prompt": "Hai bằng mấy?", "options": [{"id": "a", "text": "2", "is_correct": True}, {"id": "b", "text": "3"}], "explanation": "Phép cộng cơ bản."},
+        answer_key={"value": "a"},
+        rubric={"private": "teacher only"},
+        max_score=2,
+    )
+    session.add(version)
+    session.flush()
+    question.current_version_id = version.id
+    assessment = Assessment(classroom_id=classroom_id, creator_id=teacher_id, type=assessment_type, title="Bài số học", status="PUBLISHED")
+    session.add(assessment)
+    session.flush()
+    assessment_version = AssessmentVersion(assessment_id=assessment.id, version_number=1, policy={"attempt_scoring": "LATEST", "secret_internal": "do not expose"}, published_at=datetime.now(UTC), approved_by=teacher_id)
+    session.add(assessment_version)
+    session.flush()
+    assessment.current_version_id = assessment_version.id
+    item = AssessmentItem(assessment_version_id=assessment_version.id, question_version_id=version.id, position=0, max_score=2)
+    session.add(item)
+    session.flush()
+    assignment = None
+    if with_assignment:
+        assignment = Assignment(assessment_version_id=assessment_version.id, classroom_id=classroom_id, due_at=datetime.now(UTC) + timedelta(hours=1), max_attempts=2, status="PUBLISHED")
+        session.add(assignment)
+        session.flush()
+    attempt = Attempt(user_id=student_id, assignment_id=assignment.id if assignment else None, assessment_version_id=assessment_version.id, idempotency_key=f"test:{uuid4()}", status="SUBMITTED" if with_assignment else "IN_PROGRESS", started_at=datetime.now(UTC) - timedelta(minutes=1), submitted_at=datetime.now(UTC) if with_assignment else None, submission_reason="MANUAL" if with_assignment else None, expires_at=None, question_order=[item.id], option_order={})
+    session.add(attempt)
+    session.flush()
+    answer = AttemptAnswer(attempt_id=attempt.id, assessment_item_id=item.id, answer={"value": "a"}, revision=1)
+    session.add(answer)
+    session.flush()
+    session.commit()
+    return locals()
+
+
+def test_assessment_read_models_require_assessment_management_and_keep_policy_allowlisted(session):
+    data = fixture(session, assessment_type="ASSESSMENT")
+    teacher = user("LECTURER", data["teacher_id"])
+    req = request(CoreAuthorization())
+    listing = asyncio.run(list_classroom_assessments(data["classroom_id"], req, teacher, session))
+    assert listing["items"][0]["title"] == "Bài số học"
+    assert "secret_internal" not in listing["items"][0]["policy"]
+    detail = asyncio.run(get_assessment(data["assessment"].id, req, teacher, session))
+    assert detail["current"]["items"][0]["question"]["answer_key"] == {"value": "a"}
+    assert detail["current"]["items"][0]["question"]["rubric"] == {"private": "teacher only"}
+    student = user("STUDENT", data["student_id"])
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(list_classroom_assessments(data["classroom_id"], request(CoreAuthorization({"ASSESSMENT_MANAGE"})), student, session))
+    assert denied.value.status_code == 403
+
+
+def test_practice_question_catalog_and_feedback_are_owner_scoped_and_strip_authoring_secrets(session):
+    data = fixture(session)
+    student = user("STUDENT", data["student_id"])
+    req = request(CoreAuthorization())
+    catalog = asyncio.run(list_practice_questions(data["classroom_id"], req, student, session))
+    question = catalog["items"][0]
+    assert question["id"] == str(data["question"].id)
+    assert "answer_key" not in question and "rubric" not in question
+    assert question["content"]["options"] == [{"id": "a", "text": "2"}, {"id": "b", "text": "3"}]
+    feedback = asyncio.run(practice_feedback(data["attempt"].id, req, student, session))
+    assert feedback["items"][0]["feedback"]["correct"] is True
+    assert "answer_key" not in feedback["items"][0]
+    peer = user("STUDENT")
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(practice_feedback(data["attempt"].id, req, peer, session))
+    assert denied.value.status_code == 403
+
+
+def test_assignment_attempt_history_is_student_owned_and_grading_views_are_staff_only(session):
+    data = fixture(session, assessment_type="ASSIGNMENT", with_assignment=True)
+    teacher = user("LECTURER", data["teacher_id"])
+    student = user("STUDENT", data["student_id"])
+    core = CoreAuthorization()
+    mine = asyncio.run(own_assignment_attempts(data["assignment"].id, request(core), student, session))
+    assert mine["items"][0]["id"] == str(data["attempt"].id)
+    assert mine["items"][0]["status"] == "SUBMITTED"
+    queue = asyncio.run(assessment_submissions(data["assignment"].id, request(core), teacher, session))
+    assert queue["items"][0]["student_id"] == str(data["student_id"])
+    detail = asyncio.run(attempt_grading_detail(data["attempt"].id, request(core), teacher, session))
+    assert detail["items"][0]["answer"] == {"value": "a"}
+    assert detail["items"][0]["question"]["rubric"] == {"private": "teacher only"}
+    with pytest.raises(HTTPException) as denied_queue:
+        asyncio.run(assessment_submissions(data["assignment"].id, request(CoreAuthorization({"GRADE_MANAGE"})), student, session))
+    assert denied_queue.value.status_code == 403
+    peer_attempts = asyncio.run(own_assignment_attempts(data["assignment"].id, request(core), user("STUDENT"), session))
+    assert peer_attempts["items"] == []
+    data["attempt"].status = "PUBLISHED"
+    session.commit()
+    history = asyncio.run(attempt_grade_history(data["attempt"].id, request(core), student, session))
+    assert history["items"] == []
+
+
+def test_assignment_publish_is_atomic_and_idempotent(session):
+    from learning_service.api import AssignmentPublishInput
+
+    data = fixture(session, assessment_type="ASSESSMENT")
+    data["assessment"].status = "PUBLISHED"
+    data["version"].published_at = datetime.now(UTC)
+    session.commit()
+    actor = user("LECTURER", data["teacher_id"])
+    payload = AssignmentPublishInput(assessment_id=data["assessment"].id, max_attempts=2, due_at=datetime.now(UTC) + timedelta(hours=1))
+    req = request(CoreAuthorization())
+    first = asyncio.run(create_and_publish_assignment(data["classroom_id"], payload, req, actor, session, idempotency_key="publish-op-1"))
+    second = asyncio.run(create_and_publish_assignment(data["classroom_id"], payload, req, actor, session, idempotency_key="publish-op-1"))
+    assert first["id"] == second["id"]
+    assert first["status"] == "PUBLISHED"
+    assert session.query(OutboxEvent).filter_by(event_type="learning.assignment_published").count() == 1
+    changed = payload.model_copy(update={"max_attempts": 3})
+    with pytest.raises(HTTPException) as conflict:
+        asyncio.run(create_and_publish_assignment(data["classroom_id"], changed, req, actor, session, idempotency_key="publish-op-1"))
+    assert conflict.value.status_code == 409
+
+
+def test_practice_history_contains_only_actor_attempts_and_preserves_insufficient_topic_evidence(session):
+    data = fixture(session)
+    student = user("STUDENT", data["student_id"])
+    result = asyncio.run(practice_history(data["classroom_id"], request(CoreAuthorization()), student, session))
+    assert len(result["items"]) == 1
+    assert result["items"][0]["question_ids"] == [str(data["question"].id)]
+    peer = user("STUDENT")
+    peer_result = asyncio.run(practice_history(data["classroom_id"], request(CoreAuthorization()), peer, session))
+    assert peer_result["items"] == []

@@ -11,7 +11,7 @@ export function assessmentSourceHref(classId: string, source: AssessmentSource):
   const query = new URLSearchParams({ version: String(source.version), locator: source.locator });
   return `${path}?${query.toString()}`;
 }
-type QuestionBase = { id: string; type: AssessmentType; prompt: string; points: number; source?: AssessmentSource };
+type QuestionBase = { id: string; type: AssessmentType; prompt: string; points: number; versionNumber?:number; source?: AssessmentSource };
 export type PublicAssessmentQuestion =
  | (QuestionBase & { type:'single_choice'|'multiple_choice'; options:{id:string;text:string}[] })
  | (QuestionBase & { type:'true_false'; statements:{id:string;text:string}[] })
@@ -19,12 +19,12 @@ export type PublicAssessmentQuestion =
 export type AssessmentQuestion = PublicAssessmentQuestion & { key: string[] | Record<string,boolean> | string; explanation:string; rubric:string; reviewed:boolean; aiProposed:boolean };
 export type AssessmentAnswer = { questionId:string; value:string|string[]|Record<string,boolean> };
 export type AssessmentAnswers = Record<string,AssessmentAnswer>;
-export type AssessmentSettings = { title:string; code:string; opensAt:string; closesAt:string; durationMinutes:number; maxAttempts:number; gradingPolicy:'BEST'|'LATEST'|'AVERAGE'; resultsAt:string };
+export type AssessmentSettings = { title:string; code:string; opensAt:string; closesAt:string; durationMinutes:number|null; maxAttempts:number|null; gradingPolicy:'BEST'|'LATEST'|'AVERAGE'|null; resultsAt:string };
 export type AssessmentDraft = { classId:string; assessmentId:string; revision:number; versionNumber:number; settings:AssessmentSettings; questions:AssessmentQuestion[]; status:'DRAFT'|'PENDING_APPROVAL'|'PUBLISHED'; authorName:string; rejectionReason:string|null; availableSources:AssessmentSource[]; canApprove:boolean };
-export type AssessmentSummary = { id:string; title:string; code:string; versionNumber:number; questionCount:number; totalPoints:number; opensAt:string; closesAt:string; durationMinutes:number; resultsAt:string; maxAttempts:number; gradingPolicy:AssessmentSettings['gradingPolicy']; status:'UPCOMING'|'OPEN'|'CLOSED'; usedAttempts:number; activeAttemptId:string|null; completedAttemptId:string|null; canStart:boolean; unavailableReason:string|null };
-export type AssessmentReceipt = { id:string; classId:string; assessmentId:string; attemptId:string; versionId:string; versionNumber:number; reason:'MANUAL'|'TIMEOUT'; submittedAt:string; savedAnswerCount:number; totalQuestionCount:number; savedRevision:number; resultReleased:boolean };
-export type AssessmentAttempt = { classId:string; assessmentId:string; attemptId:string; ownerId:string; title:string; code:string; className:string; versionId:string; versionNumber:number; attemptNumber:number; questions:PublicAssessmentQuestion[]; savedAnswers:AssessmentAnswers; savedRevision:number; savedAt:string; serverNow:string; startedAt:string; endsAt:string; status:'IN_PROGRESS'|'SUBMITTED'; receipt:AssessmentReceipt|null };
-export type AssessmentGradeHistory = { version:number; score:number; feedback:string; reason:string; at:string; approvedBy:string };
+export type AssessmentSummary = { id:string; activityType?:'ASSESSMENT'|'ASSIGNMENT'; title:string; code:string; versionNumber:number; questionCount:number; totalPoints:number; opensAt:string|null; closesAt:string|null; durationMinutes:number|null; resultsAt:string|null; maxAttempts:number; gradingPolicy:AssessmentSettings['gradingPolicy']|null; status:'UPCOMING'|'OPEN'|'CLOSED'; usedAttempts:number; activeAttemptId:string|null; completedAttemptId:string|null; canStart:boolean; unavailableReason:string|null };
+export type AssessmentReceipt = { id:string; classId:string; assessmentId:string; attemptId:string; versionId:string; versionNumber:number; reason:'MANUAL'|'TIMEOUT'|null; submittedAt:string; savedAnswerCount:number; totalQuestionCount:number; savedRevision:number; resultReleased:boolean };
+export type AssessmentAttempt = { classId:string; assessmentId:string; attemptId:string; ownerId:string; title:string; code:string; className:string; versionId:string; versionNumber:number; attemptNumber:number; questions:PublicAssessmentQuestion[]; savedAnswers:AssessmentAnswers; savedRevision:number; savedAt:string; serverNow:string; startedAt:string; endsAt:string|null; status:'IN_PROGRESS'|'SUBMITTED'; receipt:AssessmentReceipt|null };
+export type AssessmentGradeHistory = { version:number; score:number; feedback:string; reason:string; at:string; approvedBy:string|null };
 export type AssessmentReleasedQuestion = { question:PublicAssessmentQuestion; answer:AssessmentAnswer|null; score:number; maximum:number; feedback:string; releasedSolution:string; source:AssessmentSource|null };
 export type AssessmentResult = { classId:string; assessmentId:string; attemptId:string; title:string; versionNumber:number; released:boolean; receipt:AssessmentReceipt; effectiveGrade:AssessmentGradeHistory|null; questions:AssessmentReleasedQuestion[]; gradeHistory:AssessmentGradeHistory[]; appeal:{allowed:boolean; reason:string|null; status:'NONE'|'PENDING'|'RESOLVED'; submittedReason:string|null}; pendingGradeProposal:boolean };
 export type AssessmentGrading = { classId:string; assessmentId:string; attemptId:string; studentName:string; title:string; versionNumber:number; questions:{ question:AssessmentQuestion; answer:AssessmentAnswer|null; score:number|null; feedback:string }[]; gradeVersion:number; effectiveGrade:AssessmentGradeHistory|null; pendingProposal:{id:string; baseVersion:number; scores:Record<string,number>; feedback:string; reason:string; proposedBy:string}|null; canApprove:boolean };
@@ -42,11 +42,13 @@ export type AssessmentAttemptTarget = AssessmentTarget & {attemptId:string};
 export type AssessmentSubmission = {state:'CONFIRMED';receipt:AssessmentReceipt}|{state:'UNKNOWN';operationId:string};
 export type OfficialCorrectionTarget = {classId:string;assessmentId:string;attemptId:string;title:string;studentName:string;studentId:string;appealId:string|null;appealReason:string|null;gradeHistory:AssessmentGradeHistory[];gradeVersion:number;effectiveScore:number;feedback:string};
 export interface AssessmentPort {
+ listQuestionBank?(classId:string,signal?:AbortSignal):Promise<AssessmentQuestion[]>;
+ readQuestionVersions?(classId:string,questionId:string,signal?:AbortSignal):Promise<AssessmentQuestion[]>;
  readOwnHistory(resultId:string):Promise<AssessmentResult>;
  load(routeId:string,params:RouteParams,signal?:AbortSignal):Promise<AssessmentLoad>;
  listCalendarEvents(classId:string):Promise<CalendarEvent[]>;
  listTeacherActivities(classId:string):Promise<TeacherActivityItem[]>;
- createDraft(classId:string):Promise<{assessmentId:string;href:string}>;
+ createDraft(classId:string,title?:string):Promise<{assessmentId:string;href:string}>;
  saveDraft(input:AssessmentTarget & {expectedRevision:number;settings:AssessmentSettings;questions:AssessmentQuestion[]}):Promise<AssessmentDraft>;
  reviewQuestion(input:AssessmentTarget & {expectedRevision:number;questionId:string}):Promise<AssessmentDraft>;
  propose(input:AssessmentTarget & {expectedRevision:number}):Promise<AssessmentDraft>;
@@ -60,7 +62,7 @@ export interface AssessmentPort {
  appeal(input:AssessmentAttemptTarget & {reason:string;questionId?:string}):Promise<AssessmentResult>;
  proposeGrade(input:AssessmentAttemptTarget & {expectedGradeVersion:number;scores:Record<string,number>;feedback:string;reason:string}):Promise<AssessmentGrading>;
  approveGrade(input:AssessmentAttemptTarget & {proposalId:string;reason:string}):Promise<AssessmentGrading>;
- listSubmittedAttempts(classId:string):Promise<{classId:string;assessmentId:string;attemptId:string;title:string;studentName:string;submittedAt:string;released:boolean;effectiveScore:number|null;href:string}[]>;
+ listSubmittedAttempts(classId:string):Promise<{classId:string;assessmentId:string;attemptId:string;title:string;studentName:string;submittedAt:string;released:boolean;effectiveScore:number|null;status:'SUBMITTED'|'GRADING'|'GRADED'|'PUBLISHED';attemptNumber:number;late?:boolean;activityType:'ASSESSMENT'|'ASSIGNMENT';href:string}[]>;
  listGrading(classId:string):Promise<OfficialCorrectionTarget[]>;
  getCorrectionTarget(input:AssessmentAttemptTarget):Promise<OfficialCorrectionTarget>;
  applyGradeCorrection(input:AssessmentAttemptTarget & {expectedVersion:number;score:number;feedback:string;reason:string}):Promise<OfficialCorrectionTarget>;

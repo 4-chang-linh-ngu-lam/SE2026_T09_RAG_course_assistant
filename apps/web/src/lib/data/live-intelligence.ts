@@ -1,7 +1,12 @@
 import { ApiError } from '../api/errors';
-import type { IntelligenceAuditRecord, IntelligencePort, IntelligencePage } from '../intelligence';
+import type { IntelligenceAuditRecord, IntelligenceFilter, IntelligencePort, IntelligencePage } from '../intelligence';
+import type { ResourceSelectionMode } from '../activity-selection';
+import type { ClassSummary, RouteParams, WorkspaceData } from '../domain';
+import type { LearningEvidence } from '../learning-evidence';
 import type { LiveIdentitySession } from './live-identity';
 import { createUnavailableIntelligencePort } from './intelligence-unavailable';
+import { assessmentAttemptHref } from '../assessment';
+import { routeHref } from '@/config/routes';
 
 type Row = Record<string, unknown>;
 
@@ -15,6 +20,15 @@ function record(value: unknown): Row {
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value : invalid();
+}
+
+function number(value: unknown): number {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
+  return Number.isFinite(parsed) ? parsed : invalid();
+}
+
+function nonnegativeInteger(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : invalid();
 }
 
 function nullableText(value: unknown): string | null {
@@ -43,11 +57,42 @@ function decodeAudit(value: unknown): IntelligenceAuditRecord {
   };
 }
 
-export function createLiveIntelligencePort(session: LiveIdentitySession): IntelligencePort {
+export function createLiveIntelligencePort(session: LiveIdentitySession, loadCore?: (routeId: string, params: RouteParams, signal?: AbortSignal) => Promise<WorkspaceData>): IntelligencePort {
   const unavailable = createUnavailableIntelligencePort();
   return {
     ...unavailable,
     async load(routeId, params, filter, signal): Promise<IntelligencePage> {
+      if (routeId === 's.progress') {
+        const actor = session.currentUser() ?? await session.identity.restore();
+        if (!actor) throw new ApiError('UNAUTHENTICATED', 'Phiên đăng nhập đã hết hạn.', 401);
+        if (!actor.roles.includes('STUDENT') || actor.status !== 'ACTIVE') throw new ApiError('FORBIDDEN', 'Chỉ học sinh đang hoạt động mới xem được tiến độ cá nhân.', 403);
+        const classId = params.classId;
+        if (!classId || !loadCore) throw new ApiError('UNAVAILABLE', 'Chưa thể xác minh lớp học hiện tại.', 503);
+        const classData = await loadCore('s.overview', { classId }, signal);
+        if (classData.kind !== 'ready' || !classData.classSummary) throw new ApiError('UNAVAILABLE', classData.kind === 'unavailable' ? classData.message : 'Chưa thể xác minh lớp học hiện tại.', 503);
+        const response = record(await session.authenticated(request => request('learningStudentAnalytics', {
+          pathParams: { classId }, query: { from_at: filter?.from, as_of: filter?.asOf }, signal,
+        })));
+        if (response.user_id !== actor.id || response.classroom_id !== classId || !Array.isArray(response.evidence) || !Array.isArray(response.topics)) return invalid();
+        const allEvidence: LearningEvidence[] = response.evidence.map(value => {
+          const item = record(value), kind = text(item.kind);
+          if (kind !== 'PRACTICE' && kind !== 'ASSESSMENT' && kind !== 'ASSIGNMENT') return invalid();
+          const resourceId = text(item.resource_id), attemptId = text(item.attempt_id);
+          let studentHref: string | undefined;
+          if (kind === 'PRACTICE') studentHref = routeHref('s.practiceResult', { classId, practiceId: resourceId, attemptId }) ?? undefined;
+          else if (kind === 'ASSESSMENT') studentHref = assessmentAttemptHref({ classId, assessmentId: text(item.assignment_id), attemptId }, '/result');
+          return { id: text(item.id), kind, classId, studentId: actor.id, resourceId, title: text(item.title), topic: typeof item.topic === 'string' ? item.topic : '', occurredAt: text(item.occurred_at), gradeVersion: nonnegativeInteger(item.grade_version), score: number(item.score), maxScore: number(item.max_score), ...(studentHref ? { studentHref } : {}) };
+        });
+        const resourceIds = filter?.resourceSelectionMode === 'EXPLICIT' ? new Set(filter.resourceIds ?? []) : null;
+        const evidence = resourceIds ? allEvidence.filter(item => resourceIds.has(item.resourceId)) : allEvidence;
+        const topics = response.topics.map(value => { const item = record(value); return { topic: text(item.topic), count: nonnegativeInteger(item.count), independentResourceCount: nonnegativeInteger(item.independent_resource_count), conclusion: 'INSUFFICIENT_DATA' as const }; });
+        const serverNow = text(response.server_now), earliest = evidence.reduce<string | null>((value, item) => !value || item.occurredAt < value ? item.occurredAt : value, null);
+        const from = typeof response.from_at === 'string' ? response.from_at : earliest ?? serverNow;
+        const asOf = typeof response.as_of === 'string' ? response.as_of : serverNow;
+        const activities = new Map<string, { resourceId: string; kind: LearningEvidence['kind']; title: string }>();
+        for (const item of allEvidence) activities.set(`${item.kind}:${item.resourceId}`, { resourceId: item.resourceId, kind: item.kind, title: item.title });
+        return { kind: 'student', classSummary: classData.classSummary, studentId: actor.id, studentName: actor.display_name ?? actor.email ?? 'Học sinh', from, asOf, limitedHistory: response.truncated === true, evidence, topics, availableActivities: [...activities.values()], selectedResourceIds: [...(filter?.resourceIds ?? [])], resourceSelectionMode: filter?.resourceSelectionMode ?? 'ALL' };
+      }
       if (routeId !== 'a.audit') return unavailable.load(routeId, params, filter, signal);
       const actor = session.currentUser() ?? await session.identity.restore();
       if (!actor) throw new ApiError('UNAUTHENTICATED', 'Phiên đăng nhập đã hết hạn.', 401);

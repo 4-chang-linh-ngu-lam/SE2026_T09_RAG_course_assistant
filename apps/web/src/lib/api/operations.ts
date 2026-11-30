@@ -32,6 +32,15 @@ export const operations = {
   documentList: ['GET', '/documents'], documentCreate: ['POST', '/documents'], documentRead: ['GET', '/documents/:documentId'], documentUpdate: ['PATCH', '/documents/:documentId'], documentDelete: ['DELETE', '/documents/:documentId'],
   documentVersions: ['GET', '/documents/:documentId/versions'], documentVersionCreate: ['POST', '/documents/:documentId/versions'], documentVersionRead: ['GET', '/documents/:documentId/versions/:versionId'], documentVersionDownload: ['GET', '/documents/:documentId/versions/:versionId/download'],
   documentGrants: ['GET', '/documents/:documentId/grants'], documentGrantCreate: ['POST', '/documents/:documentId/grants'], documentGrantRevoke: ['DELETE', '/documents/:documentId/grants/:grantId'], classroomDocuments: ['GET', '/classrooms/:classId/documents'], documentJobs: ['GET', '/documents/:documentId/versions/:versionId/jobs'], documentJobRetry: ['POST', '/documents/:documentId/versions/:versionId/jobs'], documentJobRead: ['GET', '/documents/:documentId/versions/:versionId/jobs/:jobId'],
+  learningPracticeQuestions: ['GET', '/classrooms/:classId/practice-questions'], learningPracticeHistory: ['GET', '/classrooms/:classId/practice-sessions/history'], learningPracticeStart: ['POST', '/classrooms/:classId/practice-sessions'], learningAttemptRead: ['GET', '/attempts/:attemptId'], learningPracticeFeedback: ['GET', '/attempts/:attemptId/practice-feedback'], learningAnswerSave: ['PUT', '/attempts/:attemptId/answers/:itemId'], learningAttemptSubmit: ['POST', '/attempts/:attemptId/submit'],
+  learningStudentAnalytics: ['GET', '/classrooms/:classId/analytics/me'],
+  learningAssignments: ['GET', '/classrooms/:classId/assignments'], learningAssignmentRead: ['GET', '/assignments/:assignmentId'], learningMineAttempts: ['GET', '/assignments/:assignmentId/attempts/mine'], learningAssessmentList: ['GET', '/classrooms/:classId/assessments'], learningAssessmentRead: ['GET', '/assessments/:assessmentId'], learningAssignmentSubmissions: ['GET', '/assignments/:assignmentId/submissions'], learningAttemptGrading: ['GET', '/attempts/:attemptId/grading'], learningAttemptGradeHistory: ['GET', '/attempts/:attemptId/grade-history'],
+  learningQuestionList: ['GET', '/classrooms/:classId/questions'], learningQuestionCreate: ['POST', '/classrooms/:classId/questions'], learningQuestionRead: ['GET', '/questions/:questionId'], learningQuestionVersions: ['GET', '/questions/:questionId/versions'], learningQuestionVersionCreate: ['POST', '/questions/:questionId/versions'],
+  learningAssignmentCreate: ['POST', '/classrooms/:classId/assignments'], learningAssignmentPublish: ['POST', '/assignments/:assignmentId/publish'],
+  learningAssessmentDraftCreate: ['POST', '/classrooms/:classId/assessments/drafts'], learningAssessmentDraftSave: ['PUT', '/assessments/:assessmentId/draft'], learningAssessmentQuestionReview: ['POST', '/assessments/:assessmentId/questions/:questionId/review'], learningAssessmentSubmitReview: ['POST', '/assessments/:assessmentId/submit-for-approval'], learningAssessmentReview: ['POST', '/assessments/:assessmentId/review'], learningAssessmentNewVersion: ['POST', '/assessments/:assessmentId/versions'],
+  learningAttemptGrade: ['POST', '/attempts/:attemptId/grade'], learningResultPublish: ['POST', '/attempts/:attemptId/publish-result'], learningAttemptResult: ['GET', '/attempts/:attemptId/result'], learningGradeAmend: ['PATCH', '/grades/:gradeId'],
+  learningOfficialAttemptStart: ['POST', '/assignments/:assignmentId/attempts'],
+  learningAssignmentPublishCreate: ['POST', '/classrooms/:classId/assignments/publish'],
 } as const;
 
 export type OperationId = keyof typeof operations;
@@ -56,6 +65,14 @@ export const successStatus: Record<OperationId, number> = {
   documentList: 200, documentCreate: 201, documentRead: 200, documentUpdate: 200, documentDelete: 202,
   documentVersions: 200, documentVersionCreate: 201, documentVersionRead: 200, documentVersionDownload: 200,
   documentGrants: 200, documentGrantCreate: 201, documentGrantRevoke: 204, classroomDocuments: 200, documentJobs: 200, documentJobRetry: 202, documentJobRead: 200,
+  learningPracticeQuestions: 200, learningPracticeHistory: 200, learningPracticeStart: 201, learningAttemptRead: 200, learningPracticeFeedback: 200, learningAnswerSave: 200, learningAttemptSubmit: 200,
+  learningStudentAnalytics: 200,
+  learningAssignments: 200, learningAssignmentRead: 200, learningMineAttempts: 200, learningAssessmentList: 200, learningAssessmentRead: 200, learningAssignmentSubmissions: 200, learningAttemptGrading: 200, learningAttemptGradeHistory: 200,
+  learningQuestionList: 200, learningQuestionCreate: 201, learningQuestionRead: 200, learningQuestionVersions: 200, learningQuestionVersionCreate: 201, learningAssignmentCreate: 201, learningAssignmentPublish: 200,
+  learningAssessmentDraftCreate: 201, learningAssessmentDraftSave: 200, learningAssessmentQuestionReview: 200, learningAssessmentSubmitReview: 200, learningAssessmentReview: 200, learningAssessmentNewVersion: 200,
+  learningAttemptGrade: 200, learningResultPublish: 200, learningAttemptResult: 200, learningGradeAmend: 200,
+  learningOfficialAttemptStart: 201,
+  learningAssignmentPublishCreate: 201,
 };
 
 export const additionalSuccessStatuses: Partial<Record<OperationId, readonly number[]>> = {
@@ -69,6 +86,7 @@ export const operationQueryParameters: Partial<Record<OperationId, readonly stri
   adminAuditEvents: ['cursor', 'limit', 'actor_id', 'action', 'since', 'until'],
   adminDataRequests: ['cursor', 'limit'], adminUsers: ['cursor', 'limit', 'user_id', 'account_type', 'role', 'status', 'search', 'username_missing'],
   documentList: ['cursor', 'limit'], documentVersions: ['cursor', 'limit'], documentGrants: ['cursor', 'limit'], classroomDocuments: ['cursor', 'limit'], documentJobs: ['cursor', 'limit'],
+  learningStudentAnalytics: ['from_at', 'as_of'],
 };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

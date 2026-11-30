@@ -114,6 +114,18 @@ test('service routing keeps classroom ownership explicit and rejects internal or
   const id = '00000000-0000-4000-8000-000000000101';
   assert.equal(findServiceRoute('GET', `/classrooms/${id}/documents`)?.service, 'document');
   assert.equal(findServiceRoute('GET', `/classrooms/${id}/assignments`)?.service, 'learning');
+  assert.equal(findServiceRoute('GET', `/classrooms/${id}/practice-questions`)?.service, 'learning');
+  assert.equal(findServiceRoute('GET', `/classrooms/${id}/practice-sessions/history`)?.service, 'learning');
+  assert.equal(findServiceRoute('GET', `/questions/${id}/versions`)?.service, 'learning');
+  assert.equal(findServiceRoute('GET', `/assignments/${id}/attempts/mine`)?.service, 'learning');
+  assert.equal(findServiceRoute('GET', `/assignments/${id}/submissions`)?.service, 'learning');
+  assert.equal(findServiceRoute('GET', `/attempts/${id}/grading`)?.service, 'learning');
+  assert.equal(findServiceRoute('GET', `/attempts/${id}/grade-history`)?.service, 'learning');
+  assert.equal(findServiceRoute('GET', `/attempts/${id}/practice-feedback`)?.service, 'learning');
+  assert.equal(findServiceRoute('POST', `/classrooms/${id}/assignments/publish`)?.service, 'learning');
+  assert.equal(findServiceRoute('POST', `/classrooms/${id}/assessments/drafts`)?.service, 'learning');
+  assert.equal(findServiceRoute('PUT', `/assessments/${id}/draft`)?.service, 'learning');
+  assert.equal(findServiceRoute('POST', `/assessments/${id}/questions/${id}/review`)?.service, 'learning');
   assert.equal(findServiceRoute('GET', '/notifications')?.service, 'notification');
   assert.equal(findServiceRoute('GET', `/classrooms/${id}/posts`), undefined);
   assert.equal(findServiceRoute('GET', '/internal/v1/versions/not-a-uuid/file'), undefined);

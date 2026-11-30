@@ -102,6 +102,7 @@ class AssessmentVersion(Base):
     )
     assessment_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
     policy: Mapped[dict[str, Any]] = mapped_column(_JSON, nullable=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     approved_by: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True))
@@ -129,6 +130,7 @@ class AssessmentItem(Base):
 class Assignment(Base):
     __tablename__ = "assignments"
     __table_args__ = (
+        Index("uq_assignments_idempotency", "idempotency_key", unique=True),
         ForeignKeyConstraint(
             ["assessment_version_id"], ["learning.assessment_versions.id"], ondelete="RESTRICT"
         ),
@@ -139,6 +141,7 @@ class Assignment(Base):
         Index("ix_assignments_class_status_due", "classroom_id", "status", "due_at"),
     )
     assessment_version_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(160))
     classroom_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
     opens_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -175,6 +178,7 @@ class Attempt(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    submission_reason: Mapped[str | None] = mapped_column(String(16))
     question_order: Mapped[list[UUID]] = mapped_column(_JSON, nullable=False)
     option_order: Mapped[dict[str, list[str]]] = mapped_column(_JSON, nullable=False)
 

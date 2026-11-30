@@ -23,10 +23,14 @@ const PRACTICE_ID = 'prac-dinh-truc';
 const ATTEMPT_ID = 'attempt-dt-001';
 const RESULT_ATTEMPT_ID = 'attempt-hist-10q-2';
 
-test('1. live adapter rejects all learning calls honestly with 503 UNAVAILABLE', { timeout: 10000 }, async () => {
+test('1. live adapter rejects learning calls when the service is unavailable', { timeout: 10000 }, async () => {
+  const unavailable = (err: unknown) => err instanceof ApiError && (
+    (err.status === 503 && err.code === 'UNAVAILABLE') ||
+    (err.status === 0 && err.code === 'CONNECTION_ERROR')
+  );
   await assert.rejects(
     () => liveAdapter.learning.startPracticeAttempt({ classId: CLASS_101_ID, practiceId: PRACTICE_ID, intent: 'start' }),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
+    unavailable
   );
   await assert.rejects(
     () => liveAdapter.learning.checkPracticeAnswer({
@@ -36,7 +40,7 @@ test('1. live adapter rejects all learning calls honestly with 503 UNAVAILABLE',
       questionId: 'q1',
       answer: { questionId: 'q1', singleChoiceValue: 'A' },
     }),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
+    unavailable
   );
   await assert.rejects(
     () => liveAdapter.learning.savePracticeDraft({
@@ -45,7 +49,7 @@ test('1. live adapter rejects all learning calls honestly with 503 UNAVAILABLE',
       attemptId: ATTEMPT_ID,
       answers: {},
     }),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
+    unavailable
   );
   await assert.rejects(
     () => liveAdapter.learning.finishPracticeAttempt({
@@ -53,7 +57,7 @@ test('1. live adapter rejects all learning calls honestly with 503 UNAVAILABLE',
       practiceId: PRACTICE_ID,
       attemptId: ATTEMPT_ID,
     }),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
+    unavailable
   );
   await assert.rejects(
     () => liveAdapter.learning.createPracticeDraft({
@@ -61,7 +65,7 @@ test('1. live adapter rejects all learning calls honestly with 503 UNAVAILABLE',
       title: 'Draft',
       topic: 'Topic',
     }),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
+    unavailable
   );
   await assert.rejects(
     () => liveAdapter.learning.savePracticeEditorDraft({
@@ -71,7 +75,7 @@ test('1. live adapter rejects all learning calls honestly with 503 UNAVAILABLE',
       topic: 'Topic',
       questions: [],
     }),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
+    unavailable
   );
   await assert.rejects(
     () => liveAdapter.learning.reviewEditorQuestion({
@@ -80,14 +84,14 @@ test('1. live adapter rejects all learning calls honestly with 503 UNAVAILABLE',
       questionId: 'q1',
       approved: true,
     }),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
+    unavailable
   );
   await assert.rejects(
     () => liveAdapter.learning.publishPractice({
       classId: CLASS_101_ID,
       practiceId: PRACTICE_ID,
     }),
-    (err: unknown) => err instanceof ApiError && err.status === 503 && err.code === 'UNAVAILABLE'
+    unavailable
   );
 });
 

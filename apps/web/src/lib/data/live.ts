@@ -4,9 +4,10 @@ import { createLiveCore } from './live-core';
 import { createLiveAccounts } from './live-accounts';
 import { createLiveClassroomAdminPort } from './live-classroom-admin';
 import { createLiveDocument } from './live-document';
+import { createLiveLearning } from './live-learning';
+import { createLiveAssessmentPort } from './live-assessment';
 import { createUnavailablePracticeAuthoringPort } from './practice-authoring-unavailable';
-import { createUnavailableAssignmentPort } from './assignment-unavailable';
-import { createUnavailableAssessmentPort } from './assessment-unavailable';
+import { createLiveAssignmentPort } from './live-assignment';
 import type { DataAdapter } from './port';
 import { ApiError } from '../api/errors';
 
@@ -14,16 +15,19 @@ const session = createLiveIdentitySession();
 const core = createLiveCore(session);
 const accounts = createLiveAccounts(session);
 const document = createLiveDocument(session, core.workspace.load);
+const learning = createLiveLearning(session, core.workspace.load);
+const assessment = createLiveAssessmentPort(session, core.workspace.load);
+const assignment = createLiveAssignmentPort(session, assessment, core.workspace.load);
 
 export const adapter: DataAdapter = {
   source: 'live',
   personalData: { async download() { throw new ApiError('UNAVAILABLE', 'Vui lòng xem hướng dẫn bàn giao trong ghi chú xử lý hoặc liên hệ nhà trường để nhận bản sao.', 503); } },
-  intelligence: createLiveIntelligencePort(session),
+  intelligence: createLiveIntelligencePort(session, core.workspace.load),
   classroom: createLiveClassroomAdminPort(session),
   practiceAuthoring: createUnavailablePracticeAuthoringPort(),
   accounts,
-  assignment: createUnavailableAssignmentPort(),
-  assessment: createUnavailableAssessmentPort(),
+  assignment,
+  assessment,
   identity: core.identity,
   social: core.social,
   calendar: core.calendar,
@@ -43,35 +47,21 @@ export const adapter: DataAdapter = {
       throw new ApiError('UNAVAILABLE', 'Dịch vụ dừng câu trả lời chưa sẵn sàng trên máy chủ.', 503);
     },
   },
-  learning: {
-    async startPracticeAttempt() {
-      throw new ApiError('UNAVAILABLE', 'Dịch vụ bắt đầu lượt luyện tập chưa sẵn sàng trên máy chủ.', 503);
-    },
-    async checkPracticeAnswer() {
-      throw new ApiError('UNAVAILABLE', 'Dịch vụ kiểm tra đáp án luyện tập chưa sẵn sàng trên máy chủ.', 503);
-    },
-    async savePracticeDraft() {
-      throw new ApiError('UNAVAILABLE', 'Dịch vụ lưu bài làm luyện tập chưa sẵn sàng trên máy chủ.', 503);
-    },
-    async finishPracticeAttempt() {
-      throw new ApiError('UNAVAILABLE', 'Dịch vụ hoàn tất luyện tập chưa sẵn sàng trên máy chủ.', 503);
-    },
-    async createPracticeDraft() {
-      throw new ApiError('UNAVAILABLE', 'Dịch vụ khởi tạo bài luyện tập chưa sẵn sàng trên máy chủ.', 503);
-    },
-    async savePracticeEditorDraft() {
-      throw new ApiError('UNAVAILABLE', 'Dịch vụ lưu bản nháp bài luyện tập chưa sẵn sàng trên máy chủ.', 503);
-    },
-    async publishPractice() {
-      throw new ApiError('UNAVAILABLE', 'Dịch vụ công bố bài luyện tập chưa sẵn sàng trên máy chủ.', 503);
-    },
-    async reviewEditorQuestion() {
-      throw new ApiError('UNAVAILABLE', 'Dịch vụ rà soát câu hỏi luyện tập chưa sẵn sàng trên máy chủ.', 503);
-    },
-  },
+  learning,
   workspace: {
-    load(routeId, params, signal) {
+    async load(routeId, params, signal) {
       if (['t.library', 't.libraryDocument', 't.documents', 's.documents', 's.reader', 's.notes'].includes(routeId)) return document.loadWorkspace(routeId, params, signal);
+      if (['s.practice', 's.practiceAttempt', 's.practiceResult'].includes(routeId)) return learning.loadWorkspace(routeId, params, signal);
+      if (routeId === 's.assignments' || routeId === 't.gradingQueue') {
+        const classId = params.classId;
+        if (!classId) return { kind: 'unavailable', message: 'Thiếu mã lớp trong đường dẫn.' };
+        return core.workspace.load(routeId.startsWith('s.') ? 's.overview' : 't.overview', { classId }, signal);
+      }
+      if (['s.assessments', 's.assessment', 's.examAttempt', 's.receipt', 's.examResult', 't.assessmentEditor', 't.assessmentApproval', 't.examGrading'].includes(routeId)) {
+        const classId = params.classId;
+        if (!classId) return { kind: 'unavailable', message: 'Thiếu mã lớp trong đường dẫn.' };
+        return core.workspace.load(routeId.startsWith('s.') ? 's.overview' : 't.overview', { classId }, signal);
+      }
       return core.workspace.load(routeId, params, signal);
     },
   },
