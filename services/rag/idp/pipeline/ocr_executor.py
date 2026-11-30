@@ -10,7 +10,7 @@ from PIL import Image
 
 from idp.backends.layout import detect_missed_ink_regions, normalize_layout_kind
 from idp.backends.native.pdf import make_block, make_page
-from idp.backends.text_ocr import lines_to_blocks, ocr_labels
+from idp.backends.text_ocr import LOW_CONFIDENCE, lines_to_blocks, ocr_labels
 from idp.backends.vision_ocr import SOURCE as VL_SOURCE, _unwrap_latex
 from idp.evidence.cross_read import dual_read_page, table_agreement
 from idp.evidence.vl_fusion import vl_reread_page
@@ -551,6 +551,10 @@ def execute_figure_task(
     page["blocks"].append(blk)
 
 
+VLM_TABLE_ATTEMPTS = 2
+VLM_TABLE_RETRY_CODES = {"INCOMPLETE", "TABLE_FORMAT"}
+
+
 def execute_ruled_table_task(
     page: dict,
     task: RegionTask,
@@ -607,25 +611,35 @@ def execute_ruled_table_task(
             float(timeout),
             min(float(getattr(vl_reader, "timeout", 120.0) or 120.0), 90.0),
         )
-        try:
-            vlm_res = scheduler.gpu_queue.submit_call(
-                vl_reader.read_region_structured,
-                crop_img,
-                "Table",
-                timeout=vlm_timeout,
-            )
-            parsed = parse_table_html(vlm_res.get("table_html") or "")
-            if parsed.get("rectangular"):
-                reading = {
-                    "table_html": table_html(parsed["cells"]),
-                    "cells": parsed["cells"],
-                    "ocr_confidence": None,
-                    "score_kind": "vlm_unscored",
-                    "source": VL_SOURCE,
-                }
-                cpu_failed = False
-        except Exception as exc:
-            vlm_error = f"{type(exc).__name__}: {exc}"[:200]
+        # Batched serving occasionally returns a truncated/looping table for a crop
+        # it reads cleanly on its own, so a transient failure gets one retry.
+        for attempt in range(VLM_TABLE_ATTEMPTS):
+            try:
+                vlm_res = scheduler.gpu_queue.submit_call(
+                    vl_reader.read_region_structured,
+                    crop_img,
+                    "Table",
+                    timeout=vlm_timeout,
+                )
+                parsed = parse_table_html(vlm_res.get("table_html") or "")
+                if parsed.get("rectangular"):
+                    reading = {
+                        "table_html": table_html(parsed["cells"]),
+                        "cells": parsed["cells"],
+                        "ocr_confidence": None,
+                        "score_kind": "vlm_unscored",
+                        "source": VL_SOURCE,
+                    }
+                    cpu_failed = False
+                    vlm_error = None
+                    break
+                vlm_error = "ValueError: VLM table is not rectangular"
+            except Exception as exc:
+                vlm_error = f"{type(exc).__name__}: {exc}"[:200]
+                if getattr(exc, "code", None) not in VLM_TABLE_RETRY_CODES:
+                    break
+        if vlm_error and attempt:
+            vlm_error = f"{vlm_error} (after {attempt + 1} attempts)"
 
     bid = target_block["block_id"] if target_block else f"p{pid:04d}_{task.region_id}"
     blk = target_block or make_block(bid, "Table", list(task.bbox), "", "")
@@ -656,8 +670,11 @@ def execute_ruled_table_task(
         blk["structured_provenance"] = {
             "version": "adaptive-table-1",
             "producer": {"name": blk["source"]},
+            **({"vlm_error": vlm_error} if vlm_error else {}),
         }
         blk.pop("table_metrics", None)
+        if blk["confidence"] is not None and blk["confidence"] < LOW_CONFIDENCE:
+            add_block_flag(blk, "LOW_CONFIDENCE", confidence=blk["confidence"])
         agr = table_agreement(reading.get("cells") or [])
         if agr:
             blk["text"] = agr["text"]

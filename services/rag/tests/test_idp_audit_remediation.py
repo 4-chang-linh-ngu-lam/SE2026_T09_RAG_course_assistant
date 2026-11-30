@@ -682,6 +682,130 @@ def test_ruled_table_fallback_does_not_fabricate_numeric_confidence(tmp_path):
         cache.close()
 
 
+def test_weak_cpu_table_is_flagged_low_confidence_and_keeps_vlm_error(tmp_path, monkeypatch):
+    import idp.pipeline.ocr_executor as executor
+
+    class _WeakGrid:
+        def __init__(self, lang):
+            pass
+
+        def __call__(self, crop, timeout):
+            return {
+                "table_html": "<table><tr><td>rac</td><td>x</td></tr></table>",
+                "cells": [],
+                "ocr_confidence": 0.41,
+                "score_kind": "table_grid_ocr_heuristic",
+                "source": "opencv_grid_tesseract",
+            }
+
+    class _FailingVlm:
+        def read_region_structured(self, crop, kind, timeout=10.0):
+            raise RuntimeError("vlm down")
+
+    monkeypatch.setattr(executor, "GridTableReader", _WeakGrid)
+    img_path = tmp_path / "tbl.png"
+    Image.new("RGB", (400, 300), "white").save(img_path)
+    cache = PageRenderCache(None, tmp_path / "render", precomputed_images={1: img_path})
+    try:
+        page = {"page_id": 1, "page_size": [400, 300], "blocks": [], "review": []}
+        execute_ruled_table_task(
+            page,
+            RegionTask(
+                region_id="tbl1", kind="Table", bbox=[10, 10, 390, 290],
+                action=RegionAction.RULED_TABLE_OCR, fallback=RegionAction.VLM_TABLE,
+            ),
+            target_block=None,
+            out_dir=tmp_path / "out",
+            assets_dir=tmp_path / "out" / "assets",
+            lang="vie",
+            render_cache=cache,
+            scheduler=AdaptiveScheduler(),
+            telemetry={"ocr_calls": 0},
+            region_timeout_seconds=10.0,
+            vl_reader=_FailingVlm(),
+            inc_ocr_calls=lambda tel, n=1: tel.__setitem__("ocr_calls", tel["ocr_calls"] + n),
+        )
+        blk = page["blocks"][0]
+        codes = {f["code"] for f in blk["review_flags"]}
+        assert blk["source"] == "opencv_grid_tesseract" and blk["confidence"] == 0.41
+        assert "LOW_CONFIDENCE" in codes
+        assert "RuntimeError" in blk["structured_provenance"]["vlm_error"]
+    finally:
+        cache.close()
+
+
+def test_vlm_table_retries_once_after_truncated_output(tmp_path, monkeypatch):
+    import idp.pipeline.ocr_executor as executor
+    from idp.serving.client import LocalRegionError
+
+    class _WeakGrid:
+        def __init__(self, lang):
+            pass
+
+        def __call__(self, crop, timeout):
+            return {"table_html": "<table><tr><td>x</td></tr></table>", "cells": [],
+                    "ocr_confidence": 0.41, "source": "opencv_grid_tesseract"}
+
+    class _FlakyVlm:
+        calls = 0
+
+        def read_region_structured(self, crop, kind, timeout=10.0):
+            type(self).calls += 1
+            if type(self).calls == 1:
+                raise LocalRegionError("INCOMPLETE", "local region output incomplete")
+            return {"table_html": "<table><tr><td>a&gt;0</td><td>a&lt;0</td></tr></table>"}
+
+    monkeypatch.setattr(executor, "GridTableReader", _WeakGrid)
+    img_path = tmp_path / "tbl.png"
+    Image.new("RGB", (400, 300), "white").save(img_path)
+    cache = PageRenderCache(None, tmp_path / "render", precomputed_images={1: img_path})
+    try:
+        page = {"page_id": 1, "page_size": [400, 300], "blocks": [], "review": []}
+        execute_ruled_table_task(
+            page,
+            RegionTask(
+                region_id="tbl1", kind="Table", bbox=[10, 10, 390, 290],
+                action=RegionAction.RULED_TABLE_OCR, fallback=RegionAction.VLM_TABLE,
+            ),
+            target_block=None, out_dir=tmp_path / "out", assets_dir=tmp_path / "out" / "assets",
+            lang="vie", render_cache=cache, scheduler=AdaptiveScheduler(),
+            telemetry={"ocr_calls": 0}, region_timeout_seconds=10.0, vl_reader=_FlakyVlm(),
+            inc_ocr_calls=lambda tel, n=1: tel.__setitem__("ocr_calls", tel["ocr_calls"] + n),
+        )
+        blk = page["blocks"][0]
+        assert _FlakyVlm.calls == 2
+        assert blk["source"] != "opencv_grid_tesseract"
+        assert "vlm_error" not in blk["structured_provenance"]
+        assert "LOW_CONFIDENCE" not in {f["code"] for f in blk["review_flags"]}
+    finally:
+        cache.close()
+
+
+def test_canonical_blocks_flag_any_score_below_gate_floor():
+    from idp.canonical.schema import canonical_blocks
+    from idp.validation.quality_gate import audit_canonical
+
+    def blk(block_id, confidence, flags=()):
+        return {
+            "block_id": block_id, "type": "Text", "bbox": [10, 10, 100, 40], "text": "x",
+            "source": "tesseract_ocr", "confidence": confidence,
+            "review_flags": [{"code": c, "severity": "warning"} for c in flags],
+        }
+
+    page = {
+        "page_id": 1, "page_size": [200, 200], "status": "ok", "review": [],
+        "blocks": [blk("low", 0.40), blk("ok", 0.90), blk("layout", 0.40, ["LOW_LAYOUT_CONFIDENCE"])],
+    }
+    blocks = {b["block_id"]: b for b in canonical_blocks(page)}
+    low_flags = [f["code"] for f in blocks["low"]["review_flags"]]
+    assert low_flags == ["LOW_CONFIDENCE"]
+    assert not blocks["ok"]["review_flags"]
+    assert [f["code"] for f in blocks["layout"]["review_flags"]] == ["LOW_LAYOUT_CONFIDENCE"]
+    page["blocks"] = list(blocks.values())
+    report = audit_canonical({"pages": [page], "expected_pages": [1]}, profile="general")
+    assert report["checks"]["low_confidence_flagged"]["pass"]
+
+
 def test_calibration_metrics_and_calibrator_fitting_roundtrip():
     rng = np.random.default_rng(7)
     raw_scores = [float(x) for x in np.clip(rng.uniform(0.55, 0.99, size=120), 0.05, 0.99)]

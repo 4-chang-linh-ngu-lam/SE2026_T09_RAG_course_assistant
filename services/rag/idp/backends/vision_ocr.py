@@ -223,7 +223,10 @@ def read_region(
     )
     choice = result["choices"][0]
     if choice.get("finish_reason") != "stop":
-        raise LocalRegionError("INCOMPLETE", "local region output incomplete or finish reason unavailable")
+        raise LocalRegionError(
+            "INCOMPLETE",
+            f"local region output incomplete or finish reason unavailable (finish_reason={choice.get('finish_reason')!r})",
+        )
     text = choice["message"]["content"]
     if (
         not isinstance(text, str)
