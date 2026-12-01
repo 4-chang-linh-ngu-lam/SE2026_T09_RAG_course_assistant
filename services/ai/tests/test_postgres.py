@@ -676,7 +676,7 @@ def test_tutor_api_sse_checks_learning_scope_and_history(http_system, monkeypatc
     completed = send({"text": "What do plants use?"})
     assert completed["status"] == "COMPLETED"
     location = completed["rendered"]["claims"][0]["citations"][0]["location"]
-    assert location["page"] is None
+    assert "page" not in location
     assert location["document_name"] == "Tài liệu lớp học"
     assert (
         send({"text": "What do plants use?", "mode": "STEP_BY_STEP"})["rendered"]["step"]["step"]
