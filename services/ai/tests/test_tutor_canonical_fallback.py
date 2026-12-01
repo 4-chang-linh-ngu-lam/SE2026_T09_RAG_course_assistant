@@ -235,7 +235,7 @@ def test_generate_turn_expands_synonym_paraphrases_when_lexical_misses(sqlite_db
         document_name="SGK Toán 10 trích 5 trang (VL test)",
     )
     runtime = RagRuntime(
-        Settings(core_service_key="k", document_mode="disabled", learning_mode="disabled")
+        Settings(document_mode="disabled", learning_mode="disabled")
     )
     runtime.store_canonical_records(grant.document_version_id, records)
     scope = GrantSnapshot(class_id=uuid4(), school_id=uuid4(), grants=(grant,))
@@ -332,7 +332,7 @@ def test_generate_turn_rescues_insufficient_evidence_via_query_expansion(sqlite_
         document_name="SGK Toán 10",
     )
     runtime = RagRuntime(
-        Settings(core_service_key="k", document_mode="disabled", learning_mode="disabled")
+        Settings(document_mode="disabled", learning_mode="disabled")
     )
     runtime.store_canonical_records(grant.document_version_id, records)
     scope = GrantSnapshot(class_id=uuid4(), school_id=uuid4(), grants=(grant,))
@@ -471,7 +471,7 @@ def test_generate_turn_rescues_partially_answered_with_missing_parts(sqlite_db, 
         document_name="phương trình vi phân",
     )
     runtime = RagRuntime(
-        Settings(core_service_key="k", document_mode="disabled", learning_mode="disabled")
+        Settings(document_mode="disabled", learning_mode="disabled")
     )
     runtime.store_canonical_records(grant.document_version_id, records)
     scope = GrantSnapshot(class_id=uuid4(), school_id=uuid4(), grants=(grant,))
@@ -848,7 +848,7 @@ def test_ensure_canonical_cache_retains_all_65_grants_past_lru_eviction(sqlite_d
     from app.runtime.rag_runtime import RagRuntime
 
     runtime = RagRuntime(
-        Settings(core_service_key="k", document_mode="disabled", learning_mode="disabled")
+        Settings(document_mode="disabled", learning_mode="disabled")
     )
     grants = tuple(_grant(f"src-{i:02d}") for i in range(RagRuntime.MAX_CACHED_CANONICAL + 1))
     assert len(grants) == 65

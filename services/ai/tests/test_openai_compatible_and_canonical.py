@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 import json
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -21,7 +21,6 @@ def _base_settings(**overrides) -> Settings:
         "ai_environment": "local_dev",
         "ai_database_url": "postgresql+psycopg://postgres:postgres@localhost:5432/test_ai",
         "core_api_url": "http://127.0.0.1:8000",
-        "core_service_key": "core-secret",
         "document_mode": "disabled",
         "learning_mode": "disabled",
         "llama_mode": "disabled",
@@ -246,78 +245,38 @@ def test_openai_compatible_snaps_partial_quote_to_schema_enum():
 
 
 @pytest.mark.anyio
-async def test_canonical_artifact_uses_extended_timeout_and_resolves_page():
-    from types import SimpleNamespace
-
-    from app.integrations.document_client import GrantSnapshot, HttpDocumentClient
+async def test_canonical_artifact_fails_closed_without_document_contract():
+    from app.integrations.document_client import HttpDocumentClient
     from app.modules.tutor.canonical_fallback import resolve_canonical_page
-    from app.modules.tutor.generation import locate_citations
-    from app.modules.tutor.streaming import TurnResult
 
-    seen_timeouts: list[float | None] = []
+    requests: list[httpx.Request] = []
     doc_id, ver_id = uuid4(), uuid4()
 
-    def handler(_request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
         return httpx.Response(200, json={"schema_version": "idp-canonical-1", "pages": []})
 
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(handler), base_url="http://document.test"
     ) as client:
-        orig_get = client.get
-
-        async def wrapped_get(url, **kwargs):
-            seen_timeouts.append(kwargs.get("timeout"))
-            return await orig_get(url, **kwargs)
-
-        client.get = wrapped_get  # type: ignore[method-assign]
         doc_client = HttpDocumentClient(
             client,
             _base_settings(
                 document_mode="http",
                 document_api_url="http://document.test",
-                document_service_key="doc-secret",
             ),
         )
         grant = ActiveGrant(document_id=doc_id, document_version_id=ver_id, source_id=str(ver_id))
-        doc_client._document_names[ver_id] = "phương trình vi phân"
-        art = await doc_client.canonical_artifact(grant, "corr-1")
-        assert art == {"schema_version": "idp-canonical-1", "pages": []}
-        assert seen_timeouts == [30.0]
+        with pytest.raises(AppError) as blocked:
+            await doc_client.canonical_artifact(grant, "corr-1")
+        assert blocked.value.status_code == 503
+        assert requests == []
 
         records = [
             {"page": 1, "text": "Bìa giáo trình"},
             {"page": 7, "text": "Phóng xạ là hiện tượng một số hạt nhân nguyên tử không bền."},
         ]
         assert resolve_canonical_page(records, "hạt nhân nguyên tử không bền", []) == 7
-
-        runtime = RagRuntime(_base_settings())
-        runtime.store_canonical_records(ver_id, records)
-        doc_client.locate = lambda *_args, **_kw: _raise_503()  # type: ignore[method-assign]
-        services = SimpleNamespace(document=doc_client, runtime=runtime, correlation_id="corr-1")
-        snapshot = GrantSnapshot(class_id=uuid4(), school_id=uuid4(), grants=(grant,))
-        turn = TurnResult(
-            rendered={
-                "claims": [
-                    {
-                        "citations": [
-                            {
-                                "source_id": str(ver_id),
-                                "quote": "hạt nhân nguyên tử không bền",
-                                "source_spans": [{"start": 0, "end": 10}],
-                            }
-                        ]
-                    }
-                ]
-            }
-        )
-        await locate_citations(services, turn, snapshot)  # type: ignore[arg-type]
-        cite = turn.rendered["claims"][0]["citations"][0]
-        assert cite["document_id"] == str(doc_id)
-        assert cite["location"] == {"document_name": "phương trình vi phân", "page": 7}
-
-
-async def _raise_503():
-    raise AppError(503)
 
 
 def test_fit_quotable_evidence_stays_under_snippet_budget():
@@ -352,7 +311,7 @@ def test_fit_quotable_evidence_stays_under_snippet_budget():
 
 
 @pytest.mark.anyio
-async def test_canonical_artifact_500_raises_503_while_404_returns_none_and_locate_reuses_snapshot():
+async def test_citation_location_revalidates_exact_document_scope(service_auth):
     from types import SimpleNamespace
 
     from app.integrations.document_client import GrantSnapshot, HttpDocumentClient
@@ -360,72 +319,31 @@ async def test_canonical_artifact_500_raises_503_while_404_returns_none_and_loca
     from app.modules.tutor.streaming import TurnResult
 
     doc_id, ver_id = uuid4(), uuid4()
-    active_grant_calls = 0
-    locate_calls = 0
+    requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal active_grant_calls, locate_calls
-        if request.url.path.endswith("/canonical"):
-            if "missing" in str(request.url.path):
-                return httpx.Response(404)
-            return httpx.Response(500)
-        if request.url.path.endswith("/active-grants"):
-            active_grant_calls += 1
-            return httpx.Response(200, json={"class_id": str(uuid4()), "items": []})
-        if request.url.path == "/internal/test/locate":
-            locate_calls += 1
-            body = json.loads(request.content)
-            return httpx.Response(
-                200,
-                json={
-                    "class_id": body["class_id"],
-                    "school_id": body["school_id"],
-                    "document_version_id": body["document_version_id"],
-                    "source_id": body["source_id"],
-                    "location": {"document_name": "Giải tích", "page": 10},
-                },
-            )
-        return httpx.Response(404)
+        requests.append(request)
+        assert request.url.path == "/internal/v1/rag-scope/validate"
+        assert request.method == "POST"
+        return httpx.Response(200, json={"valid": True, "invalid_documents": []})
 
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(handler), base_url="http://document.test"
     ) as client:
-        doc_client = HttpDocumentClient(
-            client,
-            _base_settings(
-                document_mode="http",
-                document_api_url="http://document.test",
-                document_service_key="doc-secret",
-                document_locate_path="/internal/test/locate",
-            ),
+        settings = service_auth.settings(
+            document_mode="http", document_api_url="http://document.test"
         )
-        grant = ActiveGrant(document_id=doc_id, document_version_id=ver_id, source_id=str(ver_id))
-        with pytest.raises(AppError) as exc:
-            await doc_client.canonical_artifact(grant, "corr-500")
-        assert exc.value.status_code == 503
-
-        missing_doc = UUID("00000000-0000-0000-0000-000000000000")
-        missing_grant = ActiveGrant(
-            document_id=missing_doc, document_version_id=ver_id, source_id=str(ver_id)
+        doc_client = HttpDocumentClient(client, settings)
+        grant = ActiveGrant(
+            document_id=doc_id,
+            document_version_id=ver_id,
+            source_id=str(ver_id),
+            index_ref="generation-v1",
         )
-        # 404 still returns None cleanly
-        client_404 = HttpDocumentClient(
-            httpx.AsyncClient(
-                transport=httpx.MockTransport(lambda _r: httpx.Response(404)),
-                base_url="http://document.test",
-            ),
-            _base_settings(
-                document_mode="http",
-                document_api_url="http://document.test",
-                document_service_key="doc-secret",
-            ),
-        )
-        assert await client_404.canonical_artifact(missing_grant, "corr-404") is None
-        await client_404.client.aclose()
-
         runtime = RagRuntime(_base_settings())
         services = SimpleNamespace(document=doc_client, runtime=runtime, correlation_id="corr-loc")
-        snapshot = GrantSnapshot(class_id=uuid4(), school_id=uuid4(), grants=(grant,))
+        class_id, school_id = uuid4(), uuid4()
+        snapshot = GrantSnapshot(class_id=class_id, school_id=school_id, grants=(grant,))
         turn = TurnResult(
             rendered={
                 "claims": [
@@ -447,8 +365,10 @@ async def test_canonical_artifact_500_raises_503_while_404_returns_none_and_loca
             }
         )
         await locate_citations(services, turn, snapshot)  # type: ignore[arg-type]
-        assert locate_calls == 2
-        assert active_grant_calls == 0
+        cite = turn.rendered["claims"][0]["citations"][0]
+        assert cite["document_id"] == str(doc_id)
+        assert cite["location"] == {"document_name": "Tài liệu lớp học"}
+        assert len(requests) == 2
 
 
 def test_rag_runtime_lru_bounds_and_targeted_quiz_fact_eviction():
