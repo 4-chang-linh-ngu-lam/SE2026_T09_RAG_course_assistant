@@ -110,6 +110,7 @@ def test_online_migration_and_readiness(postgres):
                 "conversations",
                 "generation_provenance",
                 "indexed_document_versions",
+                "index_recovery_jobs",
                 "messages",
                 "quiz_item_drafts",
                 "quiz_jobs",
