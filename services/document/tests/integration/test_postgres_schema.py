@@ -179,7 +179,11 @@ def document_engine():
         pytest.fail(str(error))
     destructive_target_verified = False
     try:
-        core_engine = create_engine(str(core_url), pool_pre_ping=True, hide_parameters=True)
+        core_engine = create_engine(
+            core_url.render_as_string(hide_password=False),
+            pool_pre_ping=True,
+            hide_parameters=True,
+        )
         try:
             _assert_core_test_database(core_engine, core_url, document_url)
         finally:
@@ -196,7 +200,11 @@ def document_engine():
                 teardown_urls = _validate_test_urls()
                 if teardown_urls != (document_url, core_url, unrelated_url):
                     pytest.fail("Disposable database identities changed before teardown")
-                core_engine = create_engine(str(core_url), pool_pre_ping=True, hide_parameters=True)
+                core_engine = create_engine(
+                    core_url.render_as_string(hide_password=False),
+                    pool_pre_ping=True,
+                    hide_parameters=True,
+                )
                 try:
                     _assert_core_test_database(core_engine, core_url, document_url)
                 finally:
@@ -469,7 +477,11 @@ def test_concurrent_version_number_collision_is_rejected_by_database(document_en
 
 def test_document_database_credentials_are_separate_from_core(document_engine):
     document_url, core_url, unrelated_url = _validate_test_urls()
-    core_engine = create_engine(str(core_url), pool_pre_ping=True, hide_parameters=True)
+    core_engine = create_engine(
+        core_url.render_as_string(hide_password=False),
+        pool_pre_ping=True,
+        hide_parameters=True,
+    )
     try:
         with (
             document_engine.connect() as document_connection,
