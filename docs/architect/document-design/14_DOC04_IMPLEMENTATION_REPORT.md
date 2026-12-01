@@ -144,3 +144,9 @@ DOC-04 source/test/contract changes are limited to:
 - `services/document/README.md`, this report, and Master Implementation Plan — setup and acceptance status.
 
 R1 changed/new paths and unified diff are compared against the initial 66-file review bundle and enumerated in `DOC-03-DOC-04-R1-review-delta.zip`. That delta contains only files that differ from the initial bundle, plus current R1 reports, test evidence, diff summary and SHA-256 manifest; it excludes `docs/problem/` and `stitch-rag-consistency.zip`.
+
+## 11. Phase 5 PostgreSQL schema finding
+
+Testing-server PostgreSQL metadata comparison at checkout `3c95aca` found that `DocumentGrant.created_at` existed in ORM metadata but not in already-applied revision `0001`. The applied migration was preserved; additive revision `0002` now adds the non-null, timezone-aware column with server default `now()`, and the integration expectation targets head `0002`. A separate test bug that passed a SQLAlchemy `URL` through `str()` (masking its password as `***`) was corrected by rendering with `hide_password=False` only at the connection boundary while keeping `hide_parameters=True`.
+
+The full Document PostgreSQL suite on `3c95aca` reported 177 passed / 5 failed, including the schema drift above. Revision `0002` and the URL correction were not rerun on Testing because SSH became unavailable. Therefore current Document PostgreSQL migration/persistence acceptance remains **BLOCKED / NOT VERIFIED**; local foundation/schema tests pass, but are not PostgreSQL evidence.

@@ -72,30 +72,35 @@ Package test shared auth ban đầu fail vì isolated venv thiếu pip/setuptool
 
 ## 5. Runtime, E2E và performance gates
 
-- Testing SSH endpoint/fingerprint chưa được xác minh. Engineering notes hiện có ghi nhận host key mismatch; không kết nối endpoint chưa tin cậy, không sửa `known_hosts`, không bypass strict verification.
-- Docker CLI có nhưng daemon không chạy. Compose syntax đã kiểm; Docker image build chưa chạy.
-- PostgreSQL migration upgrade, existing-data compatibility, transaction/outbox atomicity, DB isolation/ACL, worker fencing/restart/fault injection và SQLite-vs-PostgreSQL timestamp semantics chưa được runtime verify.
-- Không chạy cross-service E2E (login→class, upload→AI index, Tutor/citation/revoke race, Learning approval/grading, Notification delivery) hoặc real AI provider. Không dùng mock success làm bằng chứng.
-- Không chạy workload 358 users, AI/RAG benchmark, latency/error/resource metrics, backup/restore hay HTTPS/internal-network verification.
-- Không ghi nhận production acceptance. Không có source finding P0/P1 mới xuất hiện trong các test/review cục bộ; external/runtime gates vẫn mở.
+- Testing SSH host key ED25519 được đối chiếu với Windows `known_hosts` và fingerprint người dùng xác nhận; mọi kết nối dùng `StrictHostKeyChecking=yes`. Không bypass host-key verification.
+- Server là Ubuntu 24.04.2 trong container/WSL2, 20 CPU nhìn thấy, 23 GiB RAM; cgroup không đặt giới hạn `cpu.max`/`memory.max`. Overlay mount 929 GiB; hai block device 1 TiB chưa xác minh persistent qua vòng đời thuê. GPU nhìn thấy: GTX 1660 SUPER 6 GiB và RTX 2060 6 GiB, driver 621.40. Python 3.12.3, PostgreSQL 16, internet HTTPS hoạt động.
+- Docker CLI, Docker daemon, systemd và Docker Compose không có trong container. PostgreSQL được chạy native trên loopback; không truy cập host infrastructure ngoài container.
+- PostgreSQL được provision trong các DB/role test riêng cho Core, Document, AI và role unrelated; Document destructive tests chỉ bật cho host `127.0.0.1`. Core PostgreSQL full suite ở checkout `15bc819`: **568 passed, 3 failed, 2 errors**. Hai failure là Core tests gọi `/api/v1/notifications`, route này không thuộc Core theo contract hiện hành; một failure là outbox rollback atomicity test, còn là blocker chưa cô lập. Hai error còn lại (`test_crash_after_insert...`, classroom scope roster) chạy riêng đều pass, nhưng full-suite order interaction chưa được giải thích.
+- Document PostgreSQL full suite ở checkout `3c95aca`: **177 passed, 5 failed**. Một failure là schema drift thật: model `DocumentGrant.created_at` chưa có trong migration `0001`; đã thêm revision `0002` mà không sửa migration cũ. Ba setup failures trước đó do test biến đổi `SQLAlchemy URL` thành chuỗi đã che password; đã sửa để render URL dùng đúng credential và vẫn ẩn parameters. Các thay đổi này ở commit `c84f81b` chưa được chạy lại trên Testing server vì SSH tiếp tục timeout.
+- AI PostgreSQL suite **10 passed** ở checkout `4bc6786`, bao gồm migration/schema, durable AI job, worker lease và AI Postgres adapters. Suite trên candidate mới hơn chưa chạy lại sau các test-only edits.
+- Cross-service E2E đầy đủ chưa chạy. Không có Docker; native stack chưa được provision. Real inference chưa chạy: `LLAMA_MODE` mặc định `disabled`, pinned local model/SHA hoặc provider quota chưa được xác minh. Không gọi AI API và không dùng mock làm bằng chứng inference.
+- Load test chưa chạy: SYS-T05/S-AC21 yêu cầu workload/SLO được chốt; không tự dùng provisional workload như acceptance. Backup/restore, restart/fault injection, real notification delivery, 358-user metrics và persistent-volume recovery đều **NOT RUN/BLOCKED**.
+- Không ghi nhận production acceptance. Testing-server PostgreSQL đã phát hiện blocker P1 về Core outbox rollback và schema drift Document; các runtime/owner gates khác vẫn mở.
 
 ## 6. Acceptance matrix
 
 | Area | Trạng thái | Ghi chú |
 |---|---|---|
-| Core Service JWT/CORE-10/CORE-04 adapters | LOCAL PASS | Key provisioning/rotation, Testing verification và consumer rollout còn gate |
-| Document ingestion/source validation/reconciliation hold | LOCAL PASS / RUNTIME BLOCKED | PostgreSQL durability/restart và AI owner confirmation chưa có |
+| Core Service JWT/CORE-10/CORE-04 adapters | LOCAL PASS | Testing fingerprint được xác minh; key rotation/consumer rollout còn gate |
+| Core PostgreSQL/outbox atomicity | PARTIAL — BLOCKING | 568 passed; outbox rollback test fail trong full suite, cần điều tra trước acceptance |
+| Document schema/persistence | PARTIAL — BLOCKED AT CURRENT HEAD | PostgreSQL đã phát hiện thiếu `DocumentGrant.created_at`; revision 0002 đã thêm nhưng chưa chạy trên Testing server ở candidate hiện tại |
+| Document ingestion/source validation/reconciliation hold | LOCAL PASS / RUNTIME BLOCKED | AI owner acceptance, concurrency/restart và PostgreSQL rerun sau migration còn mở |
 | Document class preview | PARTIAL | PDF exact active version đã implement/test; structured preview format khác chưa có accepted DTO |
 | Learning jobs/D6/grading ownership | LOCAL PASS / CAPABILITY PARTIAL | Difficulty/SHORT_ESSAY mapping chưa chốt |
-| Notification delivery/outbox atomicity | PARTIAL — Phase 3 gate | Unit tests pass; cross-service PostgreSQL persistence/delivery chưa kiểm |
+| Notification delivery/outbox atomicity | PARTIAL — Phase 3 gate | Hai Core test cũ gọi route public Notification qua Core; route không mount đúng ownership. Cross-service Notification persistence/delivery E2E chưa chạy |
 | Analytics mở rộng | PARTIAL — Phase 4 scope | Threshold/cohort/recommendation policy còn mở |
 | Tutor/BFF/Frontend | LOCAL PASS | Live PDF preview nối qua BFF; real AI/RAG và owner TutorConfig policy chưa nghiệm thu |
-| PostgreSQL/runtime/E2E/performance | BLOCKED | SERVER-01 và isolated Testing infrastructure chưa xác nhận |
-| Phase 5 | PREPARATION ONLY | Không đạt Phase 4 gates nên chưa bắt đầu final acceptance |
+| PostgreSQL/runtime/E2E/performance | BLOCKED / PARTIAL | Native PostgreSQL đã chạy; failures ở Core/Document nêu trên, Docker/E2E/backup/load còn NOT RUN |
+| Phase 5 | NOT READY FOR MAIN MERGE | Core outbox, Document migration runtime, E2E, real inference, reliability và load gates chưa đạt |
 
 ## 7. Git closeout
 
-Implementation source checkpoint trước lượt final acceptance là `cd8b9c58a95075cd5f87a24e8a7533c2e5a52a2f`; final acceptance, PDF preview và test/document updates được commit sau khi verification đạt. Remote backup `integration/team-consolidation` được cập nhật sau source checks. Không push `main`, không mở/đóng PR, không merge và không deploy. Final local/remote SHA được báo trong closeout chat.
+Implementation source checkpoint trước lượt final acceptance là `cd8b9c58a95075cd5f87a24e8a7533c2e5a52a2f`; remediation/test/migration/report commits được push fast-forward, không rewrite original history/authorship. Current HEAD trước report-only closeout: `c84f81ba25c90dd8f5da0c58b21ca6374a821865`; working tree sạch. Không push `main`, không mở/đóng PR, không merge và không deploy.
 
 ## 8. Phase 5 targeted remediation — 2026-12-01
 
@@ -108,10 +113,38 @@ Implementation source checkpoint trước lượt final acceptance là `cd8b9c58
 
 Targeted tests Python 3.12: AI recovery/ingestion/Document client **20 passed**; Document internal API/auth/contracts/worker **56 passed**; Learning generation contract **8 passed**. Frontend `npm run check` **292 passed**. `npm run build`, `npm audit --audit-level=low` và Ruff đều đạt ở candidate. PostgreSQL-dependent tests vẫn skip do không có URL/server; Docker daemon không chạy. INT-RV02 vẫn PARTIAL, không được coi là runtime-closed trước PostgreSQL concurrency/restart evidence và AI/Document owner acceptance.
 
-## 9. Phase 5 autonomous server attempt — 2026-12-01
+## 9. Phase 5 autonomous server execution — 2026-12-01
 
-Candidate exact HEAD `63ddcf8699ec6325ccd58b9e951412eeccc7cc6b`; local/remote integration branch khớp và working tree sạch trước lần kiểm thử. Kiểm tra `StrictHostKeyChecking=yes` dừng vì không có host key ED25519 đã tin cậy cho `[n2.ckey.vn]:1417`; không đăng nhập, không gửi credential, không chấp nhận key thu được ngoài băng. Rental start time và billing/rounding chưa được xác minh nên không thể tính elapsed rental time hoặc actual cost. Theo giá được cung cấp, tối đa năm giờ tính tròn từng giờ cộng phí khởi tạo là 8.780 VND; không thể xác nhận chi phí thực tế/còn trong budget khi chưa biết giờ bắt đầu và billing model. CPU/RAM/disk/GPU thực cấp và persistence cũng chưa được kiểm chứng.
+Baseline trước server `15bc819`; latest local/remote candidate `c84f81ba25c90dd8f5da0c58b21ca6374a821865`, branch `integration/team-consolidation`, working tree sạch trước lần cập nhật báo cáo. Original merge commits vẫn là ancestors. Không sửa worktree gốc, `docs/problem/` hoặc `stitch-rag-consistency.zip`.
 
-Do chưa xác minh host identity, Testing server không được sử dụng. PostgreSQL tests 176 Core + 13 Document + 9 AI tiếp tục là **SKIPPED/BLOCKED**, không tính PASS. Docker Compose config pass nhưng Docker daemon không hoạt động local; Docker runtime, migration trên PostgreSQL, E2E, real inference, recovery/fault/restart, backup/restore và load 358 users đều **BLOCKED/NOT RUN**. Candidate exact HEAD được chạy lại local: Core 395 passed/176 skipped; Document 169 passed/13 skipped; Learning 78 passed; Notification 16 passed; AI 113 passed/9 skipped; RAG 332 passed; frontend 292 passed, production build PASS; targeted recovery 20 AI, 56 Document, 8 Learning và 46 RAG cache tests passed. Không có bằng chứng server-side hay real AI inference.
+Fingerprint trong Windows `known_hosts` khớp SHA-256 người dùng xác nhận. Server preflight thật: Ubuntu 24.04.2 trong container/WSL2; 20 CPU, 23 GiB RAM, cgroup không giới hạn CPU/RAM; overlay 929 GiB, persistent storage chưa xác minh; GTX 1660 SUPER 6 GiB + RTX 2060 6 GiB, driver 621.40; Python 3.12.3, PostgreSQL 16, HTTPS internet hoạt động. Docker CLI/daemon, Compose và systemd không có. Đã chuyển sang native PostgreSQL; DBs/roles test Core, Document, AI riêng và Document destructive guard giới hạn 127.0.0.1.
 
-Phase 5 verdict remains **NOT READY FOR MAIN MERGE**. Server rental elapsed time/cost and release readiness are **UNKNOWN** until provider start/billing data and a trusted fingerprint are supplied. No server session was opened and no rented resources were terminated.
+Rental start theo thông tin người dùng: 10:25:33 GMT+7. Tại lần kiểm tra cuối 13:31 GMT+7, elapsed khoảng 3 giờ 6 phút. Nếu provider làm tròn từng giờ, ước tính 4 giờ × 1.750 + 30 = **7.030 VND**; billing console chưa xác minh nên đây là estimate, không phải số tiền invoice. Mức 5 giờ là 8.780 VND; mốc 15:25:33 GMT+7 sẽ vượt budget nếu tính sang giờ thứ sáu. Sau nhiều lần SSH timeout, không còn test nào chạy; đã thông báo **SERVER ENVIRONMENT BLOCKED — SAFE TO RELEASE RENTAL**. Tóm tắt và test counts được ghi ở đây; raw logs còn trên container và không đồng bộ được sau timeout. Không có artifact nguồn cần thiết nào chỉ tồn tại trên server.
+
+Kết quả PostgreSQL được phân biệt theo checkout: Core 568 pass/3 fail/2 error ở `15bc819`; Document 177 pass/5 fail ở `3c95aca`; AI 10/10 pass ở `4bc6786`. Không được xem các kết quả này là full PASS của candidate `c84f81b`. Sửa đổi sau các checkout: cập nhật AI PostgreSQL tests theo Service JWT/Document/Learning contract; thêm Document revision `0002` khớp model timestamp và sửa URL rendering trong Document DB tests. SSH timeout ngăn việc pull/kiểm chứng các sửa đổi mới nhất trên server.
+
+Acceptance gates ở current candidate: Core outbox rollback **BLOCKED**; Document PostgreSQL migration `0002` **NOT RUN**; AI PG suite gần nhất 10/10 ở checkout trước đó; cross-service E2E, real AI/RAG, notification delivery, backup/restore, worker fault/restart và 358-user load **NOT RUN**. Docker runtime **BLOCKED**. `LLAMA_MODE` mặc định `disabled`; model/provider/quota chưa được xác minh, không gọi API. SYS-T05/S-AC21 workload/SLO chưa được chốt.
+
+**Final verdict: NOT READY FOR MAIN MERGE.** Current local/remote HEAD là commit `c84f81ba25c90dd8f5da0c58b21ca6374a821865`; report update sẽ tạo commit tiếp theo. No PR, merge or deployment.
+
+## 10. Phase 5 acceptance matrix
+
+| Criterion | Status | Evidence / remaining gate |
+|---|---|---|
+| SERVER-01 SSH identity | PASS | ED25519 key in Windows `known_hosts` matched user-confirmed SHA-256; all SSH commands used strict checking. |
+| Testing resources | PARTIAL | Ubuntu 24.04.2 container/WSL2, 20 CPU, 23 GiB RAM, GPUs and overlay observed; persistence across restart not verified. |
+| Native PostgreSQL 16 | PASS — setup | Loopback cluster accepted connections; isolated Core/Document/AI DB roles and Document safety guards were verified. |
+| Core PostgreSQL suite | FAIL / BLOCKED | 568 passed, 3 failed, 2 errors at `15bc819`; outbox rollback failure is unresolved P1. Two Notification route failures are stale Core-owned API tests. Two error cases pass individually. |
+| Document PostgreSQL suite | PARTIAL / NOT VERIFIED AT CURRENT HEAD | 177 passed, 5 failed at `3c95aca`. Confirmed `DocumentGrant.created_at` migration drift was fixed with additive `0002`; current candidate was not rerun on Testing. |
+| AI PostgreSQL suite | PARTIAL | 10 passed at `4bc6786`; current candidate was not re-run after integration-test updates. |
+| Docker images/runtime | BLOCKED | Docker, Compose and systemd are unavailable in the server container. |
+| Cross-service E2E | NOT RUN | No full native service stack; no end-to-end authentication, document, learning or notification flow. |
+| Real AI/RAG inference | NOT RUN | No real provider call; `LLAMA_MODE` defaults to `disabled`, pinned model/provider quota not verified. |
+| Notification delivery / outbox atomicity | BLOCKED | Core outbox rollback failure; cross-service Notification delivery not exercised. |
+| Worker restart/fencing/recovery | PARTIAL | Local tests and prior AI PostgreSQL coverage exist; current-candidate PostgreSQL restart/concurrency/fault evidence is absent. |
+| Backup/restore | NOT RUN | No backup/restore exercise or data-integrity evidence. |
+| Load/SLO 358 users | BLOCKED | SYS-T05/S-AC21 workload/SLO remain unapproved; no load run. |
+| AI/Document owner acceptance | BLOCKED | No owner confirmation for proposed recovery contract. |
+| Final recommendation | **NOT READY FOR MAIN MERGE** | Core atomicity, current Document migration, E2E, real inference, reliability and load gates remain open. |
+
+Raw pytest logs remained on the rented container and could not be transferred after SSH timeouts. Test counts and identified failure names are recorded above; raw-log transfer remains **PARTIAL**. No test/benchmark process was active at the last reachable check. No application data or source fix exists only on the server.
