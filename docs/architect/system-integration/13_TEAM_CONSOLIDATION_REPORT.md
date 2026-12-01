@@ -54,16 +54,16 @@ Python 3.12 được dùng trong isolated worktree venv. Các test DB PostgreSQL
 | Suite/check | Kết quả thực chạy |
 |---|---:|
 | Core full suite | 395 passed, 176 skipped (PostgreSQL-dependent) |
-| Document full suite, gồm PDF preview/OpenAPI/security | 165 passed, 13 skipped (PostgreSQL-dependent) |
-| Learning full suite, gồm D6/UTC idempotency/read models | 77 passed |
+| Document full suite, gồm PDF preview/OpenAPI/security/recovery adapter | 169 passed, 13 skipped (PostgreSQL-dependent) |
+| Learning full suite, gồm D6/UTC idempotency/read models/generation validation | 78 passed |
 | Notification full suite | 16 passed |
-| AI full suite | 102 passed, 9 skipped (PostgreSQL-dependent) |
-| RAG full suite | 332 passed; một FutureWarning từ `fitz` |
+| AI full suite, gồm durable corpus recovery | 113 passed, 9 skipped (PostgreSQL-dependent) |
+| RAG full suite | 332 passed trong hai lần chạy liên tiếp; một FutureWarning từ `fitz` mỗi lần |
 | Shared Service JWT external-consumer package test | 1 passed sau khi bootstrap pip + setuptools trong venv riêng |
-| Frontend `npm run check` | 288 passed; boundary/typecheck/tests đạt |
+| Frontend `npm run check` | 292 passed; boundary/typecheck/tests đạt |
 | Frontend `npm run build` | PASS; compile, typecheck, prerender và release scan đạt |
 | Ruff trên changed service source/tests | PASS |
-| OpenAPI snapshot/3.1 validator + AI migration graph | PASS; graph `0001` → `0005` tuyến tính |
+| OpenAPI snapshot/3.1 validator + AI migration graph | PASS; graph `0001` → `0006` tuyến tính |
 | Root/AI Docker Compose `config --quiet` | PASS |
 | `npm audit --audit-level=low` | 0 vulnerabilities |
 | `git diff --check` | PASS |
@@ -96,3 +96,14 @@ Package test shared auth ban đầu fail vì isolated venv thiếu pip/setuptool
 ## 7. Git closeout
 
 Implementation source checkpoint trước lượt final acceptance là `cd8b9c58a95075cd5f87a24e8a7533c2e5a52a2f`; final acceptance, PDF preview và test/document updates được commit sau khi verification đạt. Remote backup `integration/team-consolidation` được cập nhật sau source checks. Không push `main`, không mở/đóng PR, không merge và không deploy. Final local/remote SHA được báo trong closeout chat.
+
+## 8. Phase 5 targeted remediation — 2026-12-01
+
+| Finding | Trạng thái | Thay đổi/evidence |
+|---|---|---|
+| INT-RV01 — Citation version identity | CLOSED locally | `source_id` (version UUID theo AI contract) được giữ thành `CitationItem.sourceVersionId`, gồm conversation history và preview target. Viewer gửi đúng immutable version; không fallback sang current version. Thiếu/sai UUID hiển thị unavailable. Frontend regression bao gồm V1 active, V2 active, missing/malformed identity và history; Document preview tiếp tục kiểm tra active version/grant. |
+| INT-RV02 — Durable corpus recovery | PARTIAL — source implemented, runtime/owner acceptance open | AI có bảng `index_recovery_jobs`, migration 0006, dedupe key, lease/run fencing, retry/poll/restart recovery và chỉ báo success khi local corpus/index_ref tương thích. Corpus missing/incompatible tự xếp durable recovery. Document-owned `POST/GET /internal/v1/versions/{version_id}/index-rebuilds` tạo ingestion job mới với identity riêng; job dùng lại Document worker/job-scoped file read, revalidate active version/grant và cập nhật index_ref qua Document `finish`. Canonical JSON endpoint không được gọi. Local AI/Document tests đạt; PostgreSQL concurrency/restart và cross-owner contract approval chưa chạy/nhận. |
+| INT-RV03 — Learning generation | VALIDATION CLOSED; capability PARTIAL | Learning public DTO và AI internal DTO chỉ nhận `SINGLE_CHOICE`, `MULTIPLE_CHOICE`, `TRUE_FALSE` với difficulty `biet|hieu|van_dung`; unsupported input, gồm `SHORT_ESSAY`, bị reject trước durable enqueue. Manual SHORT_ESSAY authoring/grading giữ nguyên. Mapping audit: `SINGLE_CHOICE → single_choice`, `MULTIPLE_CHOICE → multiple_choice`, `TRUE_FALSE → true_false_4` đều implemented trong AI quiz blueprint adapter. `SHORT_ESSAY` chưa có AI representation được chấp thuận; generation requirement/decision còn cần Learning/AI owner chốt. Ba difficulty `biet`, `hieu`, `van_dung` được Learning DTO và AI worker dùng trực tiếp; alias khác chưa có mapping được chấp thuận. |
+| INT-RV04 — Corpus cache/test | CLOSED locally | Production writer dùng atomic replacement (`atomic_write_bytes`). Regression đổi bước rewrite cuối sang `atomic_write_text`, phản ánh đúng writer contract và tránh test phụ thuộc vào Windows timestamp collision khi ghi đè in-place. Hai full RAG runs liên tiếp đạt 332/332. Cache code không đổi. |
+
+Targeted tests Python 3.12: AI recovery/ingestion/Document client **20 passed**; Document internal API/auth/contracts/worker **56 passed**; Learning generation contract **8 passed**. Frontend `npm run check` **292 passed**. `npm run build`, `npm audit --audit-level=low` và Ruff đều đạt ở candidate. PostgreSQL-dependent tests vẫn skip do không có URL/server; Docker daemon không chạy. INT-RV02 vẫn PARTIAL, không được coi là runtime-closed trước PostgreSQL concurrency/restart evidence và AI/Document owner acceptance.
