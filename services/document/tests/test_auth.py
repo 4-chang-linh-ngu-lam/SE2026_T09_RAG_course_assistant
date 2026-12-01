@@ -55,14 +55,26 @@ def _fixture(tmp_path: Path):
             "subject": "ai",
             "public_key_file": str(public_path),
             "audiences": ["document"],
-            "scopes": [_AI_SCOPE, _AI_OTHER_SCOPE, "document:rag_scope:validate"],
+            "scopes": [
+                _AI_SCOPE,
+                _AI_OTHER_SCOPE,
+                "document:rag_scope:validate",
+                "document:index:rebuild",
+                "document:index:rebuild:status",
+            ],
         },
         "test-notification-key": {
             "issuer": "urn:lumi:test:notification",
             "subject": "notification",
             "public_key_file": str(public_path),
             "audiences": ["document"],
-            "scopes": [_AI_SCOPE, _AI_OTHER_SCOPE, "document:rag_scope:validate"],
+            "scopes": [
+                _AI_SCOPE,
+                _AI_OTHER_SCOPE,
+                "document:rag_scope:validate",
+                "document:index:rebuild",
+                "document:index:rebuild:status",
+            ],
         },
     }
     settings = Settings(
@@ -92,7 +104,13 @@ def _token(
         trusted_keys_json="{}",
         expected_audience=audience,
         issued_audiences=tuple(dict.fromkeys((audience, "core"))),
-        issued_scopes=(_AI_SCOPE, _AI_OTHER_SCOPE, "document:rag_scope:validate"),
+        issued_scopes=(
+            _AI_SCOPE,
+            _AI_OTHER_SCOPE,
+            "document:rag_scope:validate",
+            "document:index:rebuild",
+            "document:index:rebuild:status",
+        ),
         ttl_seconds=300,
         clock_skew_seconds=30,
     )
@@ -320,7 +338,56 @@ def test_ai_scope_registry_is_exact_and_uses_document_audience():
         "GET /internal/v1/versions/{version_id}/file": "document:file:read",
         "GET /internal/v1/classrooms/{classroom_id}/rag-scope": "document:rag_scope:read",
         "POST /internal/v1/rag-scope/validate": "document:rag_scope:validate",
+        "POST /internal/v1/versions/{version_id}/index-rebuilds": "document:index:rebuild",
+        "GET /internal/v1/versions/{version_id}/index-rebuilds/{job_id}": "document:index:rebuild:status",
     }
+
+
+def test_index_rebuild_scopes_are_ai_only_and_independent(tmp_path):
+    _private_key, private_path, settings = _fixture(tmp_path)
+    rebuild = _app(
+        settings,
+        dependency=require_document_ai_scope(
+            DocumentAiScope.INDEX_REBUILD, configuration=settings
+        ),
+    )
+    status = _app(
+        settings,
+        dependency=require_document_ai_scope(
+            DocumentAiScope.INDEX_REBUILD_STATUS, configuration=settings
+        ),
+    )
+    with TestClient(rebuild) as client:
+        accepted = client.get(
+            "/test-only/internal-probe",
+            headers={
+                "Authorization": f"Bearer {_token(private_path, scope='document:index:rebuild')}"
+            },
+        )
+        wrong_scope = client.get(
+            "/test-only/internal-probe",
+            headers={
+                "Authorization": f"Bearer {_token(private_path, scope='document:index:rebuild:status')}"
+            },
+        )
+        wrong_caller = client.get(
+            "/test-only/internal-probe",
+            headers={
+                "Authorization": f"Bearer {_token(private_path, subject='notification', issuer='urn:lumi:test:notification', kid='test-notification-key', scope='document:index:rebuild')}"
+            },
+        )
+    with TestClient(status) as client:
+        status_allowed = client.get(
+            "/test-only/internal-probe",
+            headers={
+                "Authorization": f"Bearer {_token(private_path, scope='document:index:rebuild:status')}"
+            },
+        )
+
+    assert accepted.status_code == 200
+    assert wrong_scope.status_code == 403
+    assert wrong_caller.status_code == 403
+    assert status_allowed.status_code == 200
 
 
 def test_dependency_factory_rejects_empty_scope_or_caller_allowlist(tmp_path):

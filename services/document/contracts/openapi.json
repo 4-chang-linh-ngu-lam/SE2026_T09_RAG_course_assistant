@@ -2323,6 +2323,263 @@
         "x-required-service-audience": "document",
         "x-required-service-scope": "document:rag_scope:validate"
       }
+    },
+    "/internal/v1/versions/{version_id}/index-rebuilds": {
+      "post": {
+        "operationId": "requestAiIndexRebuild",
+        "summary": "Yêu cầu Document tạo lại index cho exact active version",
+        "description": "Contract state: proposed.",
+        "security": [
+          {
+            "ServiceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Runtime state 202; see x-runtime-status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IndexRebuildReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "proposed",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": [
+          "cross-owner approval and PostgreSQL recovery acceptance"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IndexRebuildRequest"
+              }
+            }
+          },
+          "x-contract-status": "proposed"
+        },
+        "x-approved-caller": "ai",
+        "x-required-service-audience": "document",
+        "x-required-service-scope": "document:index:rebuild"
+      }
+    },
+    "/internal/v1/versions/{version_id}/index-rebuilds/{job_id}": {
+      "get": {
+        "operationId": "getAiIndexRebuildStatus",
+        "summary": "Trạng thái recovery index do Document sở hữu",
+        "description": "Contract state: proposed.",
+        "security": [
+          {
+            "ServiceJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Request-ID",
+            "in": "header",
+            "required": false,
+            "description": "Compatibility alias used only when X-Correlation-ID is absent.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "document_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "recovery_key",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "expected_index_ref",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Runtime state 200; see x-runtime-status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IndexRebuildReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "x-contract-status": "proposed",
+        "x-runtime-status": "implemented",
+        "x-runtime-implemented": true,
+        "x-resource-authorization-owner": "Document (local resource) + Core (class gate)",
+        "x-pending-contract-fields": [
+          "cross-owner approval and PostgreSQL recovery acceptance"
+        ],
+        "x-approved-caller": "ai",
+        "x-required-service-audience": "document",
+        "x-required-service-scope": "document:index:rebuild:status"
+      }
     }
   },
   "components": {
@@ -3486,6 +3743,110 @@
         ],
         "title": "RagScopeValidationResponse",
         "type": "object"
+      },
+      "IndexRebuildRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "recovery_key": {
+            "format": "uuid",
+            "title": "Recovery Key",
+            "type": "string"
+          },
+          "document_id": {
+            "format": "uuid",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "expected_index_ref": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Expected Index Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recovery_key",
+          "document_id",
+          "expected_index_ref"
+        ],
+        "title": "IndexRebuildRequest",
+        "type": "object"
+      },
+      "IndexRebuildReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "recovery_key": {
+            "format": "uuid",
+            "title": "Recovery Key",
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "document_id": {
+            "format": "uuid",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "version_id": {
+            "format": "uuid",
+            "title": "Version Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/IngestionStatus"
+          },
+          "index_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Index Ref"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error Code"
+          },
+          "active_version": {
+            "title": "Active Version",
+            "type": "boolean"
+          },
+          "authorized": {
+            "title": "Authorized",
+            "type": "boolean"
+          },
+          "reused_current": {
+            "default": false,
+            "title": "Reused Current",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "recovery_key",
+          "job_id",
+          "document_id",
+          "version_id",
+          "status",
+          "active_version",
+          "authorized"
+        ],
+        "title": "IndexRebuildReceipt",
+        "type": "object"
       }
     }
   },
@@ -3496,7 +3857,9 @@
   "x-inbound-document-scopes": {
     "GET /internal/v1/versions/{version_id}/file": "document:file:read",
     "GET /internal/v1/classrooms/{classroom_id}/rag-scope": "document:rag_scope:read",
-    "POST /internal/v1/rag-scope/validate": "document:rag_scope:validate"
+    "POST /internal/v1/rag-scope/validate": "document:rag_scope:validate",
+    "POST /internal/v1/versions/{version_id}/index-rebuilds": "document:index:rebuild",
+    "GET /internal/v1/versions/{version_id}/index-rebuilds/{job_id}": "document:index:rebuild:status"
   },
   "x-ai-dto-status": "PROPOSED-PENDING-CROSS-TEAM-CONFIRMATION"
 }

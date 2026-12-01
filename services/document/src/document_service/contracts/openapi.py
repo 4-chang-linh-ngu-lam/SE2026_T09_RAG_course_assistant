@@ -21,6 +21,8 @@ from document_service.contracts.dto import (
     GrantCreateRequest,
     GrantPage,
     GrantRead,
+    IndexRebuildReceipt,
+    IndexRebuildRequest,
     IngestionJobPage,
     IngestionJobRead,
     RagScopeValidationRequest,
@@ -269,6 +271,31 @@ INTERNAL_OPERATIONS = (
         RagScopeValidationRequest,
         pending_fields=("AI-facing DTO",),
         service_scope="document:rag_scope:validate",
+    ),
+    Operation(
+        "post",
+        "/internal/v1/versions/{version_id}/index-rebuilds",
+        "requestAiIndexRebuild",
+        "Yêu cầu Document tạo lại index cho exact active version",
+        "ServiceJWT",
+        202,
+        "proposed",
+        IndexRebuildReceipt,
+        IndexRebuildRequest,
+        pending_fields=("cross-owner approval and PostgreSQL recovery acceptance",),
+        service_scope="document:index:rebuild",
+    ),
+    Operation(
+        "get",
+        "/internal/v1/versions/{version_id}/index-rebuilds/{job_id}",
+        "getAiIndexRebuildStatus",
+        "Trạng thái recovery index do Document sở hữu",
+        "ServiceJWT",
+        200,
+        "proposed",
+        IndexRebuildReceipt,
+        pending_fields=("cross-owner approval and PostgreSQL recovery acceptance",),
+        service_scope="document:index:rebuild:status",
     ),
 )
 
@@ -536,6 +563,38 @@ def _operation(operation: Operation) -> dict[str, Any]:
                 "required": False,
                 "schema": {"type": "string", "minLength": 1, "maxLength": 128},
             }
+        )
+    if operation.operation_id == "requestAiIndexRebuild":
+        result["parameters"].append(
+            {
+                "name": "Idempotency-Key",
+                "in": "header",
+                "required": True,
+                "schema": {"type": "string", "format": "uuid"},
+            }
+        )
+    if operation.operation_id == "getAiIndexRebuildStatus":
+        result["parameters"].extend(
+            [
+                {
+                    "name": "document_id",
+                    "in": "query",
+                    "required": True,
+                    "schema": {"type": "string", "format": "uuid"},
+                },
+                {
+                    "name": "recovery_key",
+                    "in": "query",
+                    "required": True,
+                    "schema": {"type": "string", "format": "uuid"},
+                },
+                {
+                    "name": "expected_index_ref",
+                    "in": "query",
+                    "required": True,
+                    "schema": {"type": "string", "minLength": 1, "maxLength": 512},
+                },
+            ]
         )
     if operation.method == "get" and operation.response_model in {
         DocumentPage,

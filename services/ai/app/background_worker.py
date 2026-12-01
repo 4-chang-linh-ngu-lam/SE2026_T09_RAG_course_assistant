@@ -21,6 +21,10 @@ from app.integrations.document_client import (
 )
 from app.integrations.learning_client import HttpLearningClient, LearningPort
 from app.modules.indexing.ingestion import process_next_ingestion_job, recover_stale_ingestion_jobs
+from app.modules.indexing.recovery import (
+    process_next_index_recovery_job,
+    recover_stale_index_recovery_jobs,
+)
 from app.modules.learning_jobs.worker import process_next_learning_job, recover_stale_learning_jobs
 from app.modules.quiz.models import JobStatus, QuizJob
 from app.modules.tutor.models import Message, MessageRole, MessageStatus
@@ -86,6 +90,9 @@ async def run_worker_cycle(
     learning_jobs_recovered = await run_in_threadpool(
         recover_stale_learning_jobs, database, stale_after_seconds
     )
+    index_recoveries_recovered = await run_in_threadpool(
+        recover_stale_index_recovery_jobs, database, stale_after_seconds
+    )
     ingestion_counts = {"ingestion_completed": 0, "ingestion_failed": 0, "ingestion_retried": 0}
     if http is not None and runtime.settings.document_mode == "http":
         ingestion_counts = await process_next_ingestion_job(
@@ -94,14 +101,19 @@ async def run_worker_cycle(
     learning_job_counts = await process_next_learning_job(
         database, runtime, core, document, correlation_id
     )
+    index_recovery_counts = await process_next_index_recovery_job(
+        database, runtime, document, correlation_id
+    )
 
     export_counts = {"exports_sent": 0, "exports_blocked": 0}
     return {
         **recovered,
         "ingestion_recovered": ingestion_recovered,
         "learning_jobs_recovered": learning_jobs_recovered,
+        "index_recoveries_recovered": index_recoveries_recovered,
         **ingestion_counts,
         **learning_job_counts,
+        **index_recovery_counts,
         "jobs_completed": learning_job_counts["learning_jobs_completed"],
         "jobs_failed": learning_job_counts["learning_jobs_failed"],
         **export_counts,

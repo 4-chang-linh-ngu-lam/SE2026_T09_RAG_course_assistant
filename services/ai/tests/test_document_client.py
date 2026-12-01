@@ -228,3 +228,97 @@ def test_private_teacher_library_scope_fails_closed_until_document_contract_exis
     with pytest.raises(AppError) as error:
         asyncio.run(run())
     assert error.value.status_code == 503
+
+
+def test_index_rebuild_adapter_uses_document_owned_durable_recovery_contract(service_auth):
+    document_id, version_id, recovery_key, job_id = (uuid4() for _ in range(4))
+    correlation_id = str(uuid4())
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        claims = _jwt_claims(request.headers["Authorization"].removeprefix("Bearer "))
+        requests.append((request, claims))
+        status = "PROCESSING" if request.method == "POST" else "SUCCEEDED"
+        return httpx.Response(
+            202 if request.method == "POST" else 200,
+            json={
+                "recovery_key": str(recovery_key),
+                "job_id": str(job_id),
+                "document_id": str(document_id),
+                "version_id": str(version_id),
+                "status": status,
+                "index_ref": None if status == "PROCESSING" else "new-index-ref",
+                "error_code": None,
+                "active_version": True,
+                "authorized": True,
+                "reused_current": False,
+            },
+        )
+
+    settings = service_auth.settings(
+        document_mode="http", document_api_url="http://document.test"
+    )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            adapter = HttpDocumentClient(client, settings)
+            submitted = await adapter.request_index_rebuild(
+                document_id, version_id, recovery_key, "old-index-ref", correlation_id
+            )
+            polled = await adapter.get_index_rebuild(
+                document_id, version_id, job_id, recovery_key, "old-index-ref", correlation_id
+            )
+            return submitted, polled
+
+    submitted, polled = asyncio.run(run())
+    request, claims = requests[0]
+    assert request.url.path == f"/internal/v1/versions/{version_id}/index-rebuilds"
+    assert request.headers["Idempotency-Key"] == str(recovery_key)
+    assert claims["aud"] == "document"
+    assert claims["scope"] == ["document:index:rebuild"]
+    assert json.loads(request.content) == {
+        "recovery_key": str(recovery_key),
+        "document_id": str(document_id),
+        "expected_index_ref": "old-index-ref",
+    }
+    status_request, status_claims = requests[1]
+    assert status_request.url.path == (
+        f"/internal/v1/versions/{version_id}/index-rebuilds/{job_id}"
+    )
+    assert status_request.url.params["recovery_key"] == str(recovery_key)
+    assert status_request.url.params["expected_index_ref"] == "old-index-ref"
+    assert status_claims["scope"] == ["document:index:rebuild:status"]
+    assert submitted.status == "PROCESSING"
+    assert polled.status == "SUCCEEDED"
+    assert polled.index_ref == "new-index-ref"
+
+
+def test_index_rebuild_adapter_fails_closed_on_identity_mismatch(service_auth):
+    document_id, version_id, recovery_key = (uuid4() for _ in range(3))
+    settings = service_auth.settings(
+        document_mode="http", document_api_url="http://document.test"
+    )
+    response = {
+        "recovery_key": str(recovery_key),
+        "job_id": str(uuid4()),
+        "document_id": str(uuid4()),
+        "version_id": str(version_id),
+        "status": "PROCESSING",
+        "index_ref": None,
+        "error_code": None,
+        "active_version": True,
+        "authorized": True,
+        "reused_current": False,
+    }
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _request: httpx.Response(202, json=response))
+        ) as client:
+            return await HttpDocumentClient(client, settings).request_index_rebuild(
+                document_id, version_id, recovery_key, "old-index-ref", str(uuid4())
+            )
+
+    with pytest.raises(AppError) as error:
+        asyncio.run(run())
+    assert error.value.status_code == 503

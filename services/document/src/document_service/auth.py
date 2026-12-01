@@ -28,18 +28,24 @@ class DocumentAiScope(StrEnum):
     FILE_READ = "document:file:read"
     RAG_SCOPE_READ = "document:rag_scope:read"
     RAG_SCOPE_VALIDATE = "document:rag_scope:validate"
+    INDEX_REBUILD = "document:index:rebuild"
+    INDEX_REBUILD_STATUS = "document:index:rebuild:status"
 
 
 DOCUMENT_AI_OPERATION_SCOPES = {
     "GET /internal/v1/versions/{version_id}/file": DocumentAiScope.FILE_READ,
     "GET /internal/v1/classrooms/{classroom_id}/rag-scope": DocumentAiScope.RAG_SCOPE_READ,
     "POST /internal/v1/rag-scope/validate": DocumentAiScope.RAG_SCOPE_VALIDATE,
+    "POST /internal/v1/versions/{version_id}/index-rebuilds": DocumentAiScope.INDEX_REBUILD,
+    "GET /internal/v1/versions/{version_id}/index-rebuilds/{job_id}": DocumentAiScope.INDEX_REBUILD_STATUS,
 }
 
 DOCUMENT_INTERNAL_CALLERS = {
     DocumentAiScope.FILE_READ: {DOCUMENT_AI_CALLER},
     DocumentAiScope.RAG_SCOPE_READ: {DOCUMENT_AI_CALLER, "learning"},
     DocumentAiScope.RAG_SCOPE_VALIDATE: {DOCUMENT_AI_CALLER, "learning"},
+    DocumentAiScope.INDEX_REBUILD: {DOCUMENT_AI_CALLER},
+    DocumentAiScope.INDEX_REBUILD_STATUS: {DOCUMENT_AI_CALLER},
 }
 
 

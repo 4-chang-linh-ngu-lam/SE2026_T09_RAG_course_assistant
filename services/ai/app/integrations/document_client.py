@@ -1,10 +1,11 @@
 from collections import OrderedDict
 from collections.abc import Mapping
 from typing import Annotated, Literal, Protocol
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_validator
 
 from app.common.errors import AppError
 from app.config import Settings
@@ -81,6 +82,21 @@ class _RagScopeValidationResponse(BaseModel):
     invalid_documents: tuple[_RagScopeDocumentRef, ...]
 
 
+class IndexRebuildResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recovery_key: UUID
+    job_id: UUID
+    document_id: UUID
+    version_id: UUID
+    status: Literal["PENDING", "PROCESSING", "SUCCEEDED", "FAILED"]
+    index_ref: StrictStr | None
+    error_code: StrictStr | None
+    active_version: StrictBool
+    authorized: StrictBool
+    reused_current: StrictBool = False
+
+
 class DocumentPort(Protocol):
     async def active_grants(
         self,
@@ -99,6 +115,25 @@ class DocumentPort(Protocol):
         spans: tuple[SourceSpan, ...],
         correlation_id: str,
     ) -> SourceLocation | None: ...
+
+    async def request_index_rebuild(
+        self,
+        document_id: UUID,
+        version_id: UUID,
+        recovery_key: UUID,
+        expected_index_ref: str,
+        correlation_id: str,
+    ) -> IndexRebuildResult: ...
+
+    async def get_index_rebuild(
+        self,
+        document_id: UUID,
+        version_id: UUID,
+        job_id: UUID,
+        recovery_key: UUID,
+        expected_index_ref: str,
+        correlation_id: str,
+    ) -> IndexRebuildResult: ...
 
 
 class HttpDocumentClient:
@@ -221,6 +256,76 @@ class HttpDocumentClient:
 
     async def canonical_artifact(self, grant: ActiveGrant, correlation_id: str) -> dict | None:
         raise AppError(503)
+
+    async def request_index_rebuild(
+        self,
+        document_id: UUID,
+        version_id: UUID,
+        recovery_key: UUID,
+        expected_index_ref: str,
+        correlation_id: str,
+    ) -> IndexRebuildResult:
+        headers = service_headers(
+            self.settings,
+            correlation_id,
+            audience="document",
+            scope="document:index:rebuild",
+        )
+        headers["Idempotency-Key"] = str(recovery_key)
+        result = await request_model(
+            self.client,
+            self.settings.document_api_url,
+            f"/internal/v1/versions/{version_id}/index-rebuilds",
+            IndexRebuildResult,
+            headers=headers,
+            method="POST",
+            expected_statuses=(200, 202),
+            payload={
+                "recovery_key": str(recovery_key),
+                "document_id": str(document_id),
+                "expected_index_ref": expected_index_ref,
+            },
+        )
+        if (result.recovery_key, result.document_id, result.version_id) != (
+            recovery_key,
+            document_id,
+            version_id,
+        ):
+            raise AppError(503)
+        return result
+
+    async def get_index_rebuild(
+        self,
+        document_id: UUID,
+        version_id: UUID,
+        job_id: UUID,
+        recovery_key: UUID,
+        expected_index_ref: str,
+        correlation_id: str,
+    ) -> IndexRebuildResult:
+        path = (
+            f"/internal/v1/versions/{version_id}/index-rebuilds/{job_id}"
+            f"?document_id={document_id}&recovery_key={recovery_key}"
+            f"&expected_index_ref={quote(expected_index_ref, safe='')}"
+        )
+        result = await request_model(
+            self.client,
+            self.settings.document_api_url,
+            path,
+            IndexRebuildResult,
+            headers=service_headers(
+                self.settings,
+                correlation_id,
+                audience="document",
+                scope="document:index:rebuild:status",
+            ),
+        )
+        if (
+            (result.recovery_key, result.job_id, result.document_id, result.version_id)
+            != (recovery_key, job_id, document_id, version_id)
+        ):
+            raise AppError(503)
+        return result
 
 
 class LocalDevDocumentClient:

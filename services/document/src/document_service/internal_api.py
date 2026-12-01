@@ -2,7 +2,7 @@ from collections.abc import Iterator
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from lumi_service_auth import ServicePrincipal
 from sqlalchemy.orm import Session
@@ -10,13 +10,16 @@ from sqlalchemy.orm import Session
 from document_service.auth import DocumentAiScope, require_document_ai_scope
 from document_service.contracts.dto import (
     ClassroomRagScopeResponse,
+    IndexRebuildReceipt,
+    IndexRebuildRequest,
+    IngestionStatus,
     RagScopeDocumentRef,
     RagScopeValidationRequest,
     RagScopeValidationResponse,
 )
 from document_service.db import get_db
 from document_service.models import Document, DocumentVersion, IngestionJob
-from document_service.repository import DocumentRepository
+from document_service.repository import DocumentConflict, DocumentNotFound, DocumentRepository
 from document_service.runtime import get_storage_backend
 from document_service.storage.interface import ObjectNotFound, StorageBackend, StorageError
 
@@ -31,6 +34,14 @@ RagScopeReader = Annotated[
 RagScopeValidator = Annotated[
     ServicePrincipal,
     Depends(require_document_ai_scope(DocumentAiScope.RAG_SCOPE_VALIDATE)),
+]
+IndexRebuildSubmitter = Annotated[
+    ServicePrincipal,
+    Depends(require_document_ai_scope(DocumentAiScope.INDEX_REBUILD)),
+]
+IndexRebuildStatusReader = Annotated[
+    ServicePrincipal,
+    Depends(require_document_ai_scope(DocumentAiScope.INDEX_REBUILD_STATUS)),
 ]
 DatabaseSession = Annotated[Session, Depends(get_db)]
 Storage = Annotated[StorageBackend, Depends(get_storage_backend)]
@@ -139,3 +150,97 @@ def validate_rag_scope(
         )
     ]
     return RagScopeValidationResponse(valid=not invalid, invalid_documents=invalid)
+
+
+@router.post(
+    "/versions/{version_id}/index-rebuilds",
+    response_model=IndexRebuildReceipt,
+    status_code=202,
+)
+def request_ai_index_rebuild(
+    version_id: UUID,
+    body: IndexRebuildRequest,
+    _caller: IndexRebuildSubmitter,
+    session: DatabaseSession,
+    idempotency_key: Annotated[UUID, Header(alias="Idempotency-Key")],
+) -> IndexRebuildReceipt:
+    if idempotency_key != body.recovery_key:
+        raise HTTPException(status_code=422, detail="VALIDATION_ERROR")
+    repository = DocumentRepository(session)
+    try:
+        job, reused_current = repository.request_ai_index_rebuild(
+            document_id=body.document_id,
+            version_id=version_id,
+            recovery_key=body.recovery_key,
+            expected_index_ref=body.expected_index_ref,
+        )
+    except DocumentNotFound:
+        raise HTTPException(status_code=404, detail="NOT_FOUND") from None
+    except DocumentConflict:
+        raise HTTPException(status_code=409, detail="REINDEX_NOT_AVAILABLE") from None
+    version = session.get(DocumentVersion, version_id)
+    document = session.get(Document, body.document_id)
+    if version is None or document is None:
+        raise HTTPException(status_code=404, detail="NOT_FOUND")
+    receipt = IndexRebuildReceipt(
+        recovery_key=body.recovery_key,
+        job_id=job.id,
+        document_id=document.id,
+        version_id=version_id,
+        status=IngestionStatus(job.status),
+        index_ref=job.index_ref,
+        error_code=job.error_code,
+        active_version=(
+            document.status == "ACTIVE" and document.active_rag_version_id == version_id
+        ),
+        authorized=bool(repository.active_grants(document.id)),
+        reused_current=reused_current,
+    )
+    session.rollback()
+    return receipt
+
+
+@router.get(
+    "/versions/{version_id}/index-rebuilds/{job_id}",
+    response_model=IndexRebuildReceipt,
+)
+def get_ai_index_rebuild_status(
+    version_id: UUID,
+    job_id: UUID,
+    _caller: IndexRebuildStatusReader,
+    session: DatabaseSession,
+    document_id: UUID,
+    recovery_key: UUID,
+    expected_index_ref: Annotated[str, Query(min_length=1, max_length=512)],
+) -> IndexRebuildReceipt:
+    repository = DocumentRepository(session)
+    job = repository.get_ai_index_rebuild_job(
+        version_id=version_id,
+        job_id=job_id,
+        recovery_key=recovery_key,
+        expected_index_ref=expected_index_ref,
+    )
+    version = session.get(DocumentVersion, version_id)
+    document = session.get(Document, document_id)
+    if (
+        job is None
+        or version is None
+        or version.document_id != document_id
+        or document is None
+    ):
+        raise HTTPException(status_code=404, detail="NOT_FOUND")
+    receipt = IndexRebuildReceipt(
+        recovery_key=recovery_key,
+        job_id=job.id,
+        document_id=document.id,
+        version_id=version_id,
+        status=IngestionStatus(job.status),
+        index_ref=job.index_ref,
+        error_code=job.error_code,
+        active_version=(
+            document.status == "ACTIVE" and document.active_rag_version_id == version_id
+        ),
+        authorized=bool(repository.active_grants(document.id)),
+    )
+    session.rollback()
+    return receipt

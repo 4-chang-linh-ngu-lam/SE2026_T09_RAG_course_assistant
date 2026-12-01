@@ -175,6 +175,25 @@ class RagScopeValidationResponse(ContractModel):
     invalid_documents: list[RagScopeDocumentRef]
 
 
+class IndexRebuildRequest(ContractModel):
+    recovery_key: UUID
+    document_id: UUID
+    expected_index_ref: StrictStr = Field(min_length=1, max_length=512)
+
+
+class IndexRebuildReceipt(ContractModel):
+    recovery_key: UUID
+    job_id: UUID
+    document_id: UUID
+    version_id: UUID
+    status: IngestionStatus
+    index_ref: StrictStr | None = None
+    error_code: StrictStr | None = None
+    active_version: StrictBool
+    authorized: StrictBool
+    reused_current: StrictBool = False
+
+
 class DocumentErrorDetail(ContractModel):
     code: StrictStr
     message: StrictStr
@@ -226,4 +245,6 @@ def internal_contract_models() -> tuple[type[BaseModel], ...]:
         ClassroomRagScopeResponse,
         RagScopeValidationRequest,
         RagScopeValidationResponse,
+        IndexRebuildRequest,
+        IndexRebuildReceipt,
     )

@@ -97,6 +97,8 @@ def service_auth(tmp_path):
                     "ai:question-generation:status",
                     "ai:grading:submit",
                     "ai:grading:status",
+                    "document:index:rebuild",
+                    "document:index:rebuild:status",
                     "ai:analytics:export",
                 ],
             }

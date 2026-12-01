@@ -39,7 +39,7 @@ def test_openapi_snapshot_matches_builder_and_marks_runtime_state_per_operation(
     assert snapshot["x-runtime-status"] == "partial"
     assert snapshot["x-contract-status"].startswith("mixed")
     assert len(PUBLIC_OPERATIONS) == 17
-    assert len(INTERNAL_OPERATIONS) == 3
+    assert len(INTERNAL_OPERATIONS) == 5
     assert (
         len(
             {
@@ -47,7 +47,7 @@ def test_openapi_snapshot_matches_builder_and_marks_runtime_state_per_operation(
                 for operation in (*PUBLIC_OPERATIONS, *INTERNAL_OPERATIONS)
             }
         )
-        == 20
+        == 22
     )
     operations = {
         item["operationId"]: item for path in snapshot["paths"].values() for item in path.values()

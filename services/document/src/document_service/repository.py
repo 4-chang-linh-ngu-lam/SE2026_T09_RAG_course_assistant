@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -463,6 +464,120 @@ class DocumentRepository:
             self.session.add(job)
             self.session.flush()
         return job
+
+    @staticmethod
+    def _ai_rebuild_key(recovery_key: UUID, expected_index_ref: str) -> str:
+        identity = sha256(expected_index_ref.encode("utf-8")).hexdigest()
+        return f"ai-index-rebuild:{recovery_key}:{identity}"
+
+    def request_ai_index_rebuild(
+        self,
+        *,
+        document_id: UUID,
+        version_id: UUID,
+        recovery_key: UUID,
+        expected_index_ref: str,
+    ) -> tuple[IngestionJob, bool]:
+        """Create one new Document-owned ingestion execution for a verified AI rebuild."""
+        now = datetime.now(UTC)
+        prefix = f"ai-index-rebuild:{recovery_key}:"
+        idempotency_key = self._ai_rebuild_key(recovery_key, expected_index_ref)
+        with transaction(self.session):
+            previous = self.session.scalar(
+                select(IngestionJob)
+                .where(IngestionJob.idempotency_key.like(f"{prefix}%"))
+                .with_for_update()
+                .limit(1)
+            )
+            if previous is not None:
+                if previous.version_id != version_id or previous.idempotency_key != idempotency_key:
+                    raise DocumentConflict
+                return previous, False
+
+            document = self.session.scalar(
+                select(Document).where(Document.id == document_id).with_for_update()
+            )
+            version = self.session.scalar(
+                select(DocumentVersion)
+                .where(
+                    DocumentVersion.id == version_id,
+                    DocumentVersion.document_id == document_id,
+                )
+                .with_for_update()
+            )
+            if document is None or version is None:
+                raise DocumentNotFound
+            if (
+                document.status != DocumentLifecycle.ACTIVE.value
+                or document.active_rag_version_id != version_id
+                or version.file_status != FileStatus.STORED.value
+            ):
+                raise DocumentNotFound
+            has_grant = self.session.scalar(
+                select(DocumentGrant.id)
+                .where(
+                    DocumentGrant.document_id == document_id,
+                    DocumentGrant.revoked_at.is_(None),
+                )
+                .limit(1)
+            )
+            if has_grant is None:
+                raise DocumentNotFound
+
+            latest_success = self.session.scalar(
+                select(IngestionJob)
+                .where(
+                    IngestionJob.version_id == version_id,
+                    IngestionJob.status == IngestionStatus.SUCCEEDED.value,
+                    IngestionJob.index_ref.is_not(None),
+                )
+                .order_by(desc(IngestionJob.completed_at), desc(IngestionJob.id))
+                .with_for_update()
+                .limit(1)
+            )
+            if latest_success is None:
+                raise DocumentNotFound
+            active_job = self.session.scalar(
+                select(IngestionJob)
+                .where(
+                    IngestionJob.version_id == version_id,
+                    IngestionJob.status.in_(
+                        (IngestionStatus.PENDING.value, IngestionStatus.PROCESSING.value)
+                    ),
+                )
+                .with_for_update()
+                .limit(1)
+            )
+            if active_job is not None:
+                raise DocumentConflict
+            if latest_success.index_ref != expected_index_ref:
+                return latest_success, True
+
+            job = IngestionJob(
+                id=uuid4(),
+                version_id=version_id,
+                idempotency_key=idempotency_key,
+                status=IngestionStatus.PENDING.value,
+                attempt_number=0,
+                next_action_at=now,
+                created_at=now,
+                updated_at=now,
+            )
+            self.session.add(job)
+            self.session.flush()
+        return job, False
+
+    def get_ai_index_rebuild_job(
+        self, *, version_id: UUID, job_id: UUID, recovery_key: UUID, expected_index_ref: str
+    ) -> IngestionJob | None:
+        return self.session.scalar(
+            select(IngestionJob).where(
+                IngestionJob.id == job_id,
+                IngestionJob.version_id == version_id,
+                IngestionJob.idempotency_key
+                == self._ai_rebuild_key(recovery_key, expected_index_ref),
+            )
+        )
 
     def create_grant(
         self,

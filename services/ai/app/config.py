@@ -36,6 +36,8 @@ class Settings(BaseSettings):
             "document:rag_scope:read",
             "document:rag_scope:validate",
             "document:file:read",
+            "document:index:rebuild",
+            "document:index:rebuild:status",
             "learning:assessment-policy:check",
             "ai:ingestion:submit",
             "ai:ingestion:status",

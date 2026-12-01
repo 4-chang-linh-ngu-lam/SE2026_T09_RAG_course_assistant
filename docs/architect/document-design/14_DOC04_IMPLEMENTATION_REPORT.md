@@ -15,7 +15,11 @@ DOC-04 là báo cáo lịch sử về contract foundation. Sau giai đoạn đó
 
 Không có owner bypass cho route lớp học. Lớp khác, grant bị thu hồi, document/version stale hoặc unauthorized đều trả 404; Core outage fail closed. Format không phải PDF trả 415, vì accepted structured extraction DTO cho TXT/Markdown/PPTX/DOCX chưa được chốt. Route được mở qua BFF `/api/v1`; viewer dùng exact active version và citation page, không tự tìm latest khác. Tests `test_class_preview_is_bound_to_active_class_grant_and_exact_pdf_version`, `test_class_preview_denies_wrong_class_and_revocation_before_opening_storage`, OpenAPI snapshot/validator và frontend route/client tests là bằng chứng local; PostgreSQL revocation race/runtime vẫn là gate.
 
-Contract inventory hiện có **17 public + 3 internal** operations. Các bảng DOC-04 bên dưới mô tả inventory lúc baseline DOC-04 (16 public); addendum này là trạng thái runtime/contract mới hơn.
+Trước recovery addendum, contract inventory có **17 public + 3 internal** operations. Các bảng DOC-04 bên dưới mô tả inventory lúc baseline DOC-04 (16 public); các addendum này là trạng thái runtime/contract mới hơn.
+
+AI-index recovery addendum: `POST /internal/v1/versions/{version_id}/index-rebuilds` và `GET /internal/v1/versions/{version_id}/index-rebuilds/{job_id}` dùng caller `ai` với các scope `document:index:rebuild` và `document:index:rebuild:status`. Request dùng `recovery_key` mới, `expected_index_ref` và exact Document/version; Document kiểm tra document ACTIVE, version là active RAG version, có active grant, file STORED và index ref chưa đổi. Nếu đổi trong lúc recovery, API trả trạng thái hiện hành thay vì kích hoạt index stale. Nếu phù hợp, Document tạo ingestion job mới; worker hiện có đọc file bằng job ID mới và cập nhật index ref sau AI publish. Đây là internal contract proposal mới, cần owner acceptance và PostgreSQL concurrency/restart evidence trước final acceptance.
+
+Inventory hiện hành: **17 public + 5 internal** operations; ba internal operation cũ thuộc DOC-T04 và hai recovery operation là proposal local.
 
 ## 1. Discovery findings và accepted-design mapping
 

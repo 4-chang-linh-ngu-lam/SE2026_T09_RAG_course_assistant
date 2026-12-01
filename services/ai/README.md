@@ -19,7 +19,7 @@ python -m app
 
 `python -m app` chạy một Uvicorn worker, tắt access log và lọc log theo danh sách sự kiện cố định. Khi khởi động với PostgreSQL, dịch vụ phục hồi các tin nhắn `STREAMING`, Document ingestion jobs và Learning AI jobs bị lease quá hạn. Worker nền `python -m app.background_worker` (hoặc `--once`) nhận ingestion jobs đã lưu, lấy tệp bằng Service JWT/job ID, kiểm checksum, chạy IDP/chunk v10 và chỉ trả `SUCCEEDED` sau khi corpus tương thích được publish nguyên tử cùng job. Worker cũng xử lý durable Learning question-generation/grading jobs; quiz drafts và grade suggestions vẫn thuộc Learning review, AI không export/công bố chúng. API và worker cần dùng cùng volume tại `AI_INDEX_ROOT`. Mỗi tiến trình có một scheduler và pipeline.
 
-Schema hiện tại dùng migration `0005_learning_ai_jobs`. Chạy `alembic upgrade head` trước khi khởi động API và worker. Worker phục hồi Document ingestion và Learning AI jobs qua các trạng thái/lease đã lưu trong PostgreSQL. Quiz generation dùng cùng engine nội bộ do Learning job worker gọi; public AI Quiz/export routes cũ không được đăng ký để không bypass Learning approval và grade ownership.
+Schema hiện tại dùng migration `0006_index_recovery_jobs`. Chạy `alembic upgrade head` trước khi khởi động API và worker. Worker phục hồi Document ingestion, Learning AI jobs và durable corpus recovery; corpus recovery yêu cầu Document reindex exact active version qua job-scoped file worker hiện có, không gọi canonical endpoint. Recovery API/scopes là integration proposal cần owner và PostgreSQL acceptance. Quiz generation dùng cùng engine nội bộ do Learning job worker gọi; public AI Quiz/export routes cũ không được đăng ký để không bypass Learning approval và grade ownership.
 
 ## Chạy container
 
