@@ -26,7 +26,7 @@ from app.common.db import Database
 from app.common.errors import AppError
 from app.config import Settings
 from app.integrations.core_client import CoreClient, CurrentUser
-from app.integrations.document_client import ActiveGrant, GrantSnapshot, LocalDevDocumentClient
+from app.integrations.document_client import GrantSnapshot, LocalDevDocumentClient
 from app.integrations.learning_client import HttpLearningClient
 from app.main import create_app
 from app.model_registry import load_metadata
@@ -38,8 +38,9 @@ from app.modules.indexing.service import (
     record_failed_build,
     record_rebuild_needed,
 )
-from app.modules.quiz.models import DraftStatus, JobStatus, QuizItemDraft, QuizJob
-from app.modules.quiz.service import export_draft, review_draft
+from app.modules.learning_jobs.models import LearningAIJob, LearningAIJobStatus
+from app.modules.quiz.models import DraftStatus, QuizItemDraft, QuizJob
+from app.modules.quiz.service import export_draft
 from app.modules.tutor.models import Conversation, Message, MessageRole, MessageStatus, TutorMode
 from app.modules.tutor.service import set_message_terminal_status, stop_turn, store_tutor_config
 from app.modules.tutor.streaming import TurnResult, stream_turn
@@ -297,15 +298,13 @@ def test_failed_and_stale_index_builds_never_replace_ready_generation(
         assert Path(index.artifact_path).is_dir()
 
 
-def test_stopping_stream_never_runs_the_producer(postgres):
+def test_stopping_stream_never_runs_the_producer(postgres, service_auth):
     database, _, _ = postgres
     user = CurrentUser(id=uuid4(), school_id=uuid4(), status="ACTIVE", roles=("STUDENT",))
-    settings = Settings(
-        core_service_key="test-key",
-        learning_service_key="test-key",
+    settings = service_auth.settings(
+        core_api_url="http://core.test",
         learning_mode="http",
         learning_api_url="http://learning.test",
-        learning_active_assessment_path="/internal/test/assessment",
     )
     with database.SessionLocal.begin() as session:
         conversation = Conversation(
@@ -326,18 +325,11 @@ def test_stopping_stream_never_runs_the_producer(postgres):
     document = LocalDevDocumentClient({(user.school_id, conversation.class_id): snapshot}, {})
 
     def upstream(request):
-        user_fields = {"user_id": str(user.id), "school_id": str(user.school_id)}
         if request.url.host == "learning.test":
-            return httpx.Response(200, json={**user_fields, "active_official_assessment": False})
+            return httpx.Response(200, json={"policy": "ALLOW", "reason": "NO_ACTIVE_ASSESSMENT"})
         return httpx.Response(
             200,
-            json={
-                **user_fields,
-                "allowed": True,
-                "class_id": str(conversation.class_id),
-                "class_status": "ACTIVE",
-                "action": request.url.params["action"],
-            },
+            json={"allowed": True},
         )
 
     calls = []
@@ -385,138 +377,52 @@ def test_stopping_stream_never_runs_the_producer(postgres):
     assert not calls
 
 
-def test_quiz_export_requires_approval_and_retries_the_same_item(postgres):
+def test_teacher_quiz_export_fails_closed_without_core_ai_query_policy(postgres, service_auth):
     database, _, _ = postgres
     user = CurrentUser(id=uuid4(), school_id=uuid4(), status="ACTIVE", roles=("LECTURER",))
-    class_id, receipt_id = uuid4(), uuid4()
-    snapshot = GrantSnapshot(
-        school_id=user.school_id,
-        class_id=class_id,
-        grants=(ActiveGrant(document_id=uuid4(), document_version_id=uuid4(), source_id="source"),),
-    )
-    document = LocalDevDocumentClient({(user.school_id, class_id): snapshot}, {})
-    settings = Settings(
-        core_service_key="test-key",
-        learning_service_key="test-key",
+    class_id = uuid4()
+    settings = service_auth.settings(
+        core_api_url="http://core.test",
+        document_mode="http",
+        document_api_url="http://document.test",
         learning_mode="http",
         learning_api_url="http://learning.test",
-        learning_quiz_export_path="/internal/test/export",
     )
-    with database.SessionLocal.begin() as session:
-        job = QuizJob(
-            class_id=class_id,
-            school_id=user.school_id,
-            requested_by=user.id,
-            status=JobStatus.COMPLETED,
-            spec_json={},
-        )
-        session.add(job)
-        session.flush()
-        draft = QuizItemDraft(
-            quiz_job_id=job.id,
-            slot_id="slot",
-            status=DraftStatus.PASSED,
-            level="biet",
-            item_json={
-                "type": "single_choice",
-                "evidence": [
-                    {"source_id": "source", "source_spans": [[0, 8]], "quote": "private passage"},
-                ],
-            },
-        )
-        session.add(draft)
-        session.flush()
-
-    exported_payloads = []
+    calls = []
 
     def upstream(request):
-        if request.url.host == "learning.test":
-            assert request.headers["Idempotency-Key"] == str(draft.id)
-            exported_payloads.append(json.loads(request.content))
-            if len(exported_payloads) == 1:
-                return httpx.Response(503)
-            return httpx.Response(
-                200,
-                json={
-                    "class_id": str(class_id),
-                    "school_id": str(user.school_id),
-                    "idempotency_key": str(draft.id),
-                    "learning_item_id": str(receipt_id),
-                },
-            )
-        return httpx.Response(
-            200,
-            json={
-                "user_id": str(user.id),
-                "school_id": str(user.school_id),
-                "class_id": str(class_id),
-                "class_status": "ACTIVE",
-                "action": "participate_current_class",
-                "teaching_role": "PRIMARY",
-                "allowed": True,
-            },
-        )
+        calls.append(request)
+        return httpx.Response(200, json={"allowed": True})
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
-            core, learning = CoreClient(http, settings), HttpLearningClient(http, settings)
-            token = str(uuid4())
-            with pytest.raises(AppError) as unapproved:
+            core = CoreClient(http, settings)
+            document = LocalDevDocumentClient({}, {})
+            learning = HttpLearningClient(http, settings)
+            with pytest.raises(AppError) as blocked:
                 await export_draft(
-                    database, core, document, learning, user, class_id, draft.id, token
+                    database, core, document, learning, user, class_id, uuid4(), "correlation"
                 )
-            assert unapproved.value.status_code == 409 and not exported_payloads
-            assert (
-                await review_draft(
-                    database,
-                    core,
-                    document,
-                    user,
-                    class_id,
-                    draft.id,
-                    "accept",
-                    token,
-                )
-                == DraftStatus.ACCEPTED
-            )
-            with pytest.raises(AppError) as unavailable:
-                await export_draft(
-                    database, core, document, learning, user, class_id, draft.id, token
-                )
-            assert unavailable.value.status_code == 503
-            with database.SessionLocal() as session:
-                assert session.get(QuizItemDraft, draft.id).status == DraftStatus.EXPORT_PENDING
-            for _ in range(2):
-                receipt = await export_draft(
-                    database,
-                    core,
-                    document,
-                    learning,
-                    user,
-                    class_id,
-                    draft.id,
-                    token,
-                )
-                assert receipt.learning_item_id == receipt_id
+            assert blocked.value.status_code == 403
 
     asyncio.run(run())
-    assert len(exported_payloads) == 2 and exported_payloads[0] == exported_payloads[1]
-    assert "private passage" not in json.dumps(exported_payloads)
+    assert calls == []
 
 
 @pytest.fixture
-def http_system(postgres, tmp_path, fixture_encoder, monkeypatch):
+def http_system(postgres, tmp_path, fixture_encoder, monkeypatch, service_auth):
     secret = "test-core-jwt-secret-with-more-than-32"
     school, klass, student, teacher, admin, version, generation, receipt = (
         uuid4() for _ in range(8)
     )
-    source = TextDocument("textbook", "# Chapter\n\nPlants convert light into chemical energy.")
+    source = TextDocument(str(version), "# Chapter\n\nPlants convert light into chemical energy.")
     build_corpus([source], tmp_path / str(generation), encoder=fixture_encoder)
     flags = {"assessment": False, "document_down": False, "revoked": False, "learning_down": False}
     relevant = {
         "document_id": str(uuid4()),
         "document_version_id": str(version),
         "source_id": source.source_id,
+        "index_ref": str(generation),
     }
     roles = {student: "STUDENT", teacher: "LECTURER", admin: "ADMIN"}
     now = int(datetime.now(UTC).timestamp())
@@ -538,31 +444,39 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch):
         if request.url.host == "document.test":
             if flags["document_down"]:
                 return httpx.Response(503)
-            snapshot = {"class_id": str(klass), "school_id": str(school)}
-            if path.endswith("/active-grants"):
-                return httpx.Response(
-                    200, json={**snapshot, "grants": [] if flags["revoked"] else [relevant]}
-                )
-            keys = json.loads(request.content)
-            assert keys["source_spans"][0][0] < keys["source_spans"][0][1]
-            return httpx.Response(
-                200,
-                json={
-                    **snapshot,
-                    **relevant,
-                    "location": {"document_name": "Textbook", "page": 7},
-                },
-            )
-        if request.url.host == "learning.test":
-            if flags["learning_down"]:
-                return httpx.Response(503)
-            if path == "/internal/test/assessment":
+            if path == f"/internal/v1/classrooms/{klass}/rag-scope":
                 return httpx.Response(
                     200,
                     json={
-                        "user_id": str(student),
-                        "school_id": str(school),
-                        "active_official_assessment": flags["assessment"],
+                        "classroom_id": str(klass),
+                        "documents": [] if flags["revoked"] else [
+                            {
+                                "document_id": relevant["document_id"],
+                                "version_id": relevant["document_version_id"],
+                                "index_ref": relevant["index_ref"],
+                            }
+                        ],
+                    },
+                )
+            if path == "/internal/v1/rag-scope/validate":
+                body = json.loads(request.content)
+                return httpx.Response(
+                    200,
+                    json={
+                        "valid": not flags["revoked"],
+                        "invalid_documents": body["documents"] if flags["revoked"] else [],
+                    },
+                )
+            raise AssertionError(f"Unexpected Document request: {path}")
+        if request.url.host == "learning.test":
+            if flags["learning_down"]:
+                return httpx.Response(503)
+            if path == "/internal/v1/assessment-policy/check":
+                return httpx.Response(
+                    200,
+                    json={
+                        "policy": "BLOCK" if flags["assessment"] else "ALLOW",
+                        "reason": "ACTIVE_ASSESSMENT" if flags["assessment"] else "NO_ACTIVE_ASSESSMENT",
                     },
                 )
             exported.append(request.headers["Idempotency-Key"])
@@ -575,20 +489,25 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch):
                     "learning_item_id": str(receipt),
                 },
             )
-        if path.endswith("/access"):
-            user = UUID(request.url.params["user_id"])
-            action = request.url.params["action"]
-            class_id = path.split("/")[-2]
+        if path == "/internal/v1/auth/introspect":
+            token = json.loads(request.content)["access_token"]
+            user = by_token[token]
             return httpx.Response(
                 200,
                 json={
-                    "class_id": class_id,
-                    "user_id": str(user),
-                    "action": action,
+                    "active": True,
+                    "sub": str(user),
+                    "roles": [roles[user]],
                     "school_id": str(school),
-                    "class_status": "ACTIVE",
-                    "teaching_role": "PRIMARY" if user == teacher else None,
-                    "allowed": class_id == str(klass) and user != admin,
+                },
+            )
+        if path == "/internal/v1/authorization/check":
+            body = json.loads(request.content)
+            return httpx.Response(
+                200,
+                json={
+                    "allowed": body["resource_id"] == str(klass)
+                    and body["user_id"] != str(admin)
                 },
             )
         if path == "/api/v1/users/me":
@@ -613,20 +532,15 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch):
             },
         )
 
-    settings = Settings(
+    settings = service_auth.settings(
         core_jwt_secret=secret,
-        core_service_key="core-test",
+        core_api_url="http://core.test",
         ai_internal_service_secret="index-test",
         ai_index_root=tmp_path,
         document_mode="http",
         document_api_url="http://document.test",
-        document_service_key="document-test",
-        document_locate_path="/internal/test/locate",
         learning_mode="http",
         learning_api_url="http://learning.test",
-        learning_service_key="learning-test",
-        learning_active_assessment_path="/internal/test/assessment",
-        learning_quiz_export_path="/internal/test/export",
     )
     app = create_app(settings)
     with TestClient(app) as client:
@@ -656,7 +570,12 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch):
                 headers=headers,
                 flags=flags,
                 klass=klass,
+                teacher=teacher,
                 version=version,
+                document_id=UUID(relevant["document_id"]),
+                generation=generation,
+                school=school,
+                database=postgres[0],
                 encoder=fixture_encoder,
                 exported=exported,
                 receipt=receipt,
@@ -682,10 +601,10 @@ def test_tutor_api_sse_checks_learning_scope_and_history(http_system, monkeypatc
                 },
             )
         assert task["grade"] == 8
-        assert {item["record"]["source_id"] for item in evidence} == {"textbook"}
+        assert {item["record"]["source_id"] for item in evidence} == {str(test.version)}
         quote = "Plants convert light into chemical energy."
         citation = {
-            "source_id": "textbook",
+            "source_id": str(test.version),
             "quote": quote,
             "source_spans": quote_spans(evidence[0], quote),
         }
@@ -716,12 +635,8 @@ def test_tutor_api_sse_checks_learning_scope_and_history(http_system, monkeypatc
 
     monkeypatch.setattr(test.runtime, "pipeline", lambda: SimpleNamespace(run=run))
     config_path = f"/api/v1/classes/{test.klass}/tutor/config"
-    config = test.client.get(config_path, headers=teacher).json()
-    assert config.pop("version") is None
-    config["expected_version"] = None
-    config["allow_solution_reveal"] = False
-    assert test.client.put(config_path, headers=teacher, json=config).json()["version"] == 1
-    assert test.client.put(config_path, headers=teacher, json=config).status_code == 409
+    assert test.client.get(config_path, headers=teacher).status_code == 403
+    assert test.client.put(config_path, headers=teacher, json={"expected_version": None}).status_code == 403
     assert test.client.get(config_path, headers=student).status_code == 403
 
     conversations = f"/api/v1/classes/{test.klass}/tutor/conversations"
@@ -748,7 +663,9 @@ def test_tutor_api_sse_checks_learning_scope_and_history(http_system, monkeypatc
 
     completed = send({"text": "What do plants use?"})
     assert completed["status"] == "COMPLETED"
-    assert completed["rendered"]["claims"][0]["citations"][0]["location"]["page"] == 7
+    location = completed["rendered"]["claims"][0]["citations"][0]["location"]
+    assert location["page"] is None
+    assert location["document_name"] == "Tài liệu lớp học"
     assert (
         send({"text": "What do plants use?", "mode": "STEP_BY_STEP"})["rendered"]["step"]["step"]
         == 1
@@ -770,77 +687,76 @@ def test_tutor_api_sse_checks_learning_scope_and_history(http_system, monkeypatc
     assert test.client.get(path, headers=student).status_code == 200
 
 
-def test_quiz_api_queues_lists_reviews_and_retries_export(http_system, monkeypatch):
+def test_learning_owned_generation_job_is_postgres_durable_and_source_scoped(
+    http_system, service_auth
+):
     test = http_system
-    teacher = test.headers["LECTURER"]
-    from app.modules.quiz import service
+    legacy_path = f"/api/v1/classes/{test.klass}/quiz/jobs"
+    assert test.client.post(legacy_path, headers=test.headers["LECTURER"]).status_code == 404
 
-    monkeypatch.setattr(
-        test.runtime,
-        "pipeline",
-        lambda: SimpleNamespace(generator=SimpleNamespace(counter=test.encoder.counter)),
-    )
-    monkeypatch.setattr(
-        service,
-        "extract_facts",
-        lambda *_args, **_kwargs: {
-            "facts": [{"level_hint": "biet"}],
-            "provenance": [],
-        },
-    )
-
-    def run(_pipeline, spec, units, **kwargs):
-        assert spec.grade == 8 and units[0].source_id == "textbook"
-        kwargs["progress"]({"kind": "item_done", "done": 1})
-        return {
-            "drafts": [
-                {
-                    "generation_records": [],
-                    "level": "biet",
-                    "status": "PASSED",
-                    "slot_id": "r0-0",
-                    "seed": 0,
-                    "item": {
-                        "type": "single_choice",
-                        "evidence": [{"source_id": "textbook", "source_spans": [[0, 8]]}],
-                    },
-                }
-            ]
-        }
-
-    monkeypatch.setattr(service, "run_job", run)
-    base = f"/api/v1/classes/{test.klass}/quiz"
-    scope = [{"document_version_id": str(test.version)}]
-    proposal = test.client.post(
-        f"{base}/proposals", headers=teacher, json={"scope": scope, "total": 1}
-    )
-    assert proposal.status_code == 200 and proposal.json()[0]["type"] == "single_choice"
-    submit = test.client.post(
-        f"{base}/jobs", headers=teacher, json={"scope": scope, "matrix": proposal.json()}
-    )
+    local_job_id = uuid4()
+    document_reference = {
+        "document_id": str(test.document_id),
+        "version_id": str(test.version),
+        "index_ref": str(test.generation),
+    }
+    payload = {
+        "job_id": str(local_job_id),
+        "classroom_id": str(test.klass),
+        "school_id": str(test.school),
+        "requested_by": str(test.teacher),
+        "grade_level": 8,
+        "question_count": 1,
+        "question_types": ["SINGLE_CHOICE"],
+        "difficulty": "biet",
+        "topic": "Plants",
+        "document_version_ids": [str(test.version)],
+        "document_sources": [document_reference],
+    }
+    submit_headers = {
+        "Authorization": f"Bearer {service_auth.token('learning', {'ai:question-generation:submit'})}",
+        "Idempotency-Key": str(local_job_id),
+    }
+    path = "/internal/v1/question-generation-jobs"
+    submit = test.client.post(path, headers=submit_headers, json=payload)
     assert submit.status_code == 202
-    path = f"{base}/jobs/{submit.json()['id']}"
-    assert test.client.get(path, headers=teacher).json()["status"] == "COMPLETED"
-    assert test.client.get(path, headers=test.headers["STUDENT"]).status_code == 403
-    items = test.client.get(f"{path}/items", headers=teacher).json()
-    item_path = f"{base}/items/{items[0]['id']}"
-    assert test.client.post(f"{item_path}/export", headers=teacher).status_code == 409
-    assert (
-        test.client.post(
-            f"{item_path}/review", headers=teacher, json={"decision": "accept"}
-        ).status_code
-        == 200
+    remote_id = submit.json()["ai_job_id"]
+    replay = test.client.post(path, headers=submit_headers, json=payload)
+    assert replay.status_code == 202 and replay.json()["ai_job_id"] == remote_id
+    conflict = test.client.post(
+        path, headers=submit_headers, json={**payload, "topic": "Different payload"}
     )
-    test.flags["learning_down"] = True
-    assert test.client.post(f"{item_path}/export", headers=teacher).status_code == 503
-    assert test.client.get(f"{path}/items", headers=teacher).json()[0]["status"] == "EXPORT_PENDING"
-    test.flags["learning_down"] = False
-    assert test.client.post(f"{item_path}/export", headers=teacher).json()[
-        "learning_item_id"
-    ] == str(test.receipt)
-    assert test.exported == [items[0]["id"]]
+    assert conflict.status_code == 409
+
+    status_headers = {
+        "Authorization": f"Bearer {service_auth.token('learning', {'ai:question-generation:status'})}"
+    }
+    status = test.client.get(f"{path}/{remote_id}", headers=status_headers)
+    assert status.status_code == 200
+    assert status.json() == {
+        "ai_job_id": remote_id,
+        "status": LearningAIJobStatus.ACCEPTED,
+        "result": None,
+        "error_code": None,
+    }
+    with test.database.SessionLocal() as session:
+        job = session.get(LearningAIJob, UUID(remote_id))
+        quiz_job = session.get(QuizJob, UUID(remote_id))
+    assert job is not None and job.local_job_id == local_job_id
+    assert job.idempotency_key == str(local_job_id)
+    assert quiz_job is not None and quiz_job.status.value == "QUEUED"
+
     test.flags["revoked"] = True
-    assert test.client.get(f"{path}/items", headers=teacher).json()[0]["item"] is None
+    revoked_job_id = uuid4()
+    revoked = test.client.post(
+        path,
+        headers={
+            "Authorization": f"Bearer {service_auth.token('learning', {'ai:question-generation:submit'})}",
+            "Idempotency-Key": str(revoked_job_id),
+        },
+        json={**payload, "job_id": str(revoked_job_id)},
+    )
+    assert revoked.status_code == 403
 
 
 def test_deferred_build_lease_expires_and_rejects_stale_completion(postgres):
