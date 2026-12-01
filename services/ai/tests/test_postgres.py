@@ -533,9 +533,7 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch, service_auth):
         )
 
     settings = service_auth.settings(
-        core_jwt_secret=secret,
         core_api_url="http://core.test",
-        ai_internal_service_secret="index-test",
         ai_index_root=tmp_path,
         document_mode="http",
         document_api_url="http://document.test",
@@ -559,8 +557,22 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch, service_auth):
             "generation_id": str(generation),
         }
         assert client.put(index_path, json=body).status_code == 401
+        wrong_caller = service_auth.token("learning", {"ai:ingestion:submit"})
         assert (
-            client.put(index_path, json=body, headers={"X-Service-Key": "index-test"}).status_code
+            client.put(
+                index_path,
+                json=body,
+                headers={"Authorization": f"Bearer {wrong_caller}"},
+            ).status_code
+            == 403
+        )
+        document_caller = service_auth.token("document", {"ai:ingestion:submit"})
+        assert (
+            client.put(
+                index_path,
+                json=body,
+                headers={"Authorization": f"Bearer {document_caller}"},
+            ).status_code
             == 204
         )
         try:
