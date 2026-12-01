@@ -5,19 +5,19 @@ from __future__ import annotations
 import ast
 import io
 import json
-import threading
 import tomllib
-import urllib.error
-import urllib.request
 from pathlib import Path
+from typing import ClassVar
 
 import fitz
 import numpy as np
-from PIL import Image, ImageDraw
 import pytest
-
 from idp.backends.layout import detect_missed_ink_regions
-from idp.backends.native.registry import NativeParseResult, NativeParserRegistry, default_native_parser_registry
+from idp.backends.native.registry import (
+    NativeParseResult,
+    NativeParserRegistry,
+    default_native_parser_registry,
+)
 from idp.backends.native.spreadsheets_slides import csv_pages, pptx_pages, xlsx_pages
 from idp.backends.native.text_formats import (
     decode_txt,
@@ -28,20 +28,28 @@ from idp.backends.native.text_formats import (
 )
 from idp.canonical import contract as canonical_contract
 from idp.config import GENERAL, MATH_VI, ParseConfig, RenderConfig, detect_math_profile
-from idp.evidence.vl_fusion import fuse_vl_regions, regions, vl_reread_page
 from idp.evidence.recovery import RecoveryOptions
+from idp.evidence.vl_fusion import fuse_vl_regions, regions, vl_reread_page
 from idp.ingest import ingest_file
 from idp.input.profiler import PageProfile, profile_pdf_page
 from idp.input.validation import InputError
 from idp.pipeline.native_escalation import vlm_read_native_blocks
-from idp.pipeline.ocr_executor import execute_ruled_table_task, run_scan_page_with_retry, vlm_structured_ocr_tasks
+from idp.pipeline.ocr_executor import (
+    execute_ruled_table_task,
+    run_scan_page_with_retry,
+    vlm_structured_ocr_tasks,
+)
 from idp.pipeline.page_router import PageDecision, PageRoute, PageRouter
 from idp.pipeline.region_router import RegionAction, RegionRouter, RegionTask
 from idp.pipeline.reporting import enrichment_summary, maybe_upgrade_auto_profile
 from idp.pipeline.scheduler import AdaptiveScheduler, ModelPool
 from idp.processing.render import PageRenderCache
 from idp.runtime.compatibility import probe_runtime, runtime_manifest
-from idp.serving.client import CircuitOpenError, LocalRegionError, ModelOriginPolicy, ServingCircuitBreaker
+from idp.serving.client import (
+    LocalRegionError,
+    ModelOriginPolicy,
+    ServingCircuitBreaker,
+)
 from idp.validation.calibration import (
     CalibrationRegistry,
     IsotonicCalibrator,
@@ -50,6 +58,7 @@ from idp.validation.calibration import (
     expected_calibration_error,
 )
 from idp.validation.quality_gate import audit_canonical
+from PIL import Image, ImageDraw
 
 RAG_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = RAG_ROOT.parents[1]
@@ -577,7 +586,7 @@ def test_gpu_layout_server_enforces_service_key_and_exposes_metrics():
 
     class _FakeBackend:
         revision = "test-rev"
-        identity = {"name": "FakeLayout", "revision": "test-rev"}
+        identity: ClassVar = {"name": "FakeLayout", "revision": "test-rev"}
 
         def health(self):
             return {"status": "ok"}
@@ -623,7 +632,7 @@ def test_gpu_layout_server_enforces_service_key_and_exposes_metrics():
 # ---------------------------------------------------------------------------
 
 
-def test_runtime_compatibility_probe_detects_broken_tessdata_and_bounded_toml(monkeypatch):
+def test_runtime_compatibility_probe_detects_broken_tessdata_and_bounded_ai_extra(monkeypatch):
     monkeypatch.setenv("TESSDATA_PREFIX", "/nonexistent/tessdata/dir")
     monkeypatch.setattr("shutil.which", lambda name: None if name != "tesseract" else "tesseract")
     report = probe_runtime(include_external_binaries=True, force_refresh=True)
@@ -635,8 +644,11 @@ def test_runtime_compatibility_probe_detects_broken_tessdata_and_bounded_toml(mo
     assert manifest["schema_version"] == "idp-runtime-compat-1"
     assert "pymupdf" in manifest["packages"]
 
-    doc_pyproject = tomllib.loads((REPO_ROOT / "services" / "document" / "pyproject.toml").read_text(encoding="utf-8"))
-    deps = doc_pyproject["project"]["dependencies"]
+    ai_pyproject = tomllib.loads((REPO_ROOT / "services" / "ai" / "pyproject.toml").read_text(encoding="utf-8"))
+    deps = [
+        *ai_pyproject["project"]["dependencies"],
+        *ai_pyproject["project"]["optional-dependencies"]["rag"],
+    ]
     bounded_targets = ("pymupdf", "pillow", "pdfplumber", "numpy", "opencv-python-headless", "pypandoc-binary")
     for target in bounded_targets:
         matched = [d for d in deps if d.lower().startswith(target.lower())]
@@ -720,6 +732,7 @@ def test_calibration_metrics_and_calibrator_fitting_roundtrip():
 def test_post_json_keepalive_reuses_connection_retries_stale_and_rejects_redirects(monkeypatch):
     import base64
     import http.client
+
     from idp.backends.layout import RemoteLayoutDetector
     from idp.pipeline.orchestrator import AdaptiveHybridOrchestrator
     from idp.serving import client as serving_client
@@ -786,7 +799,6 @@ def test_post_json_keepalive_reuses_connection_retries_stale_and_rejects_redirec
     assert exc_info.value.code == "ORIGIN"
 
     # JPEG layout encoding & downscale
-    img_path = Path(REPO_ROOT / "services" / "rag")  # not written; use tempfile
     import tempfile
     with tempfile.TemporaryDirectory() as td:
         png = Path(td) / "big.png"
@@ -810,7 +822,6 @@ def test_post_json_keepalive_reuses_connection_retries_stale_and_rejects_redirec
 
 
 def test_post_json_keepalive_retries_connection_aborted_on_reused_socket(monkeypatch):
-    import http.client
     from idp.serving import client as serving_client
 
     serving_client._THREAD_LOCAL_CONNS.conns = {}
@@ -860,7 +871,10 @@ def test_post_json_keepalive_retries_connection_aborted_on_reused_socket(monkeyp
 
 def test_escalate_native_page_merges_formula_cluster_and_clears_stale_encoding_flag(tmp_path):
     from idp.config import ExecutionConfig, ParseConfig, RenderConfig, RouterConfig
-    from idp.pipeline.native_escalation import escalate_native_page, vlm_read_native_blocks
+    from idp.pipeline.native_escalation import (
+        escalate_native_page,
+        vlm_read_native_blocks,
+    )
     from idp.pipeline.region_router import RegionRouter
 
     pdf_path = tmp_path / "math.pdf"
