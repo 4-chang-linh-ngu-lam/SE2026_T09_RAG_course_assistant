@@ -634,7 +634,21 @@ def test_tutor_api_sse_checks_learning_scope_and_history(http_system, monkeypatc
     monkeypatch.setattr(test.runtime, "pipeline", lambda: SimpleNamespace(run=run))
     config_path = f"/api/v1/classes/{test.klass}/tutor/config"
     assert test.client.get(config_path, headers=teacher).status_code == 403
-    assert test.client.put(config_path, headers=teacher, json={"expected_version": None}).status_code == 403
+    assert (
+        test.client.put(
+            config_path,
+            headers=teacher,
+            json={
+                "expected_version": None,
+                "allow_general_knowledge": False,
+                "hint_reveal_after": 2,
+                "allow_solution_reveal": False,
+                "guidance_level": "balanced",
+                "max_answer_words": 100,
+            },
+        ).status_code
+        == 403
+    )
     assert test.client.get(config_path, headers=student).status_code == 403
 
     conversations = f"/api/v1/classes/{test.klass}/tutor/conversations"
