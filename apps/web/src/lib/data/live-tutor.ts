@@ -33,20 +33,24 @@ function decodeCitation(value: unknown, classId: string): CitationItem | undefin
   const citation = record(value), location = citation.location == null ? {} : record(citation.location);
   if (citation.masked === true || !isUuid(citation.document_id)) return undefined;
   const documentId = citation.document_id;
+  const sourceVersionId = isUuid(citation.source_id) ? citation.source_id : undefined;
   const page = Number.isInteger(location.page) && (location.page as number) >= 1 ? location.page as number : undefined;
   const slide = Number.isInteger(location.slide) && (location.slide as number) >= 1 ? location.slide as number : undefined;
   const section = optionalString(location.section);
   const locator = page ? `Trang ${page}` : slide ? `Slide ${slide}` : section ?? 'Vị trí trong tài liệu';
-  const readerHref = `${routeHref('s.reader', { classId, documentId }) ?? `/student/classes/${encodeURIComponent(classId)}/documents/${encodeURIComponent(documentId)}`}${page ? `?page=${page}` : slide ? `?slide=${slide}` : ''}`;
+  const readerHref = sourceVersionId
+    ? `${routeHref('s.reader', { classId, documentId }) ?? `/student/classes/${encodeURIComponent(classId)}/documents/${encodeURIComponent(documentId)}`}${page ? `?page=${page}` : slide ? `?slide=${slide}` : ''}`
+    : '#';
   return {
-    id: `${documentId}:${locator}:${string(citation.source_id)}`,
+    id: `${documentId}:${locator}:${sourceVersionId ?? 'version-unavailable'}`,
     documentId,
+    ...(sourceVersionId ? { sourceVersionId } : {}),
     documentTitle: optionalString(location.document_name) ?? 'Tài liệu lớp',
     locator,
     pageNumber: page,
     excerpt: optionalString(citation.quote) ?? '',
     readerHref,
-    isAccessible: true,
+    isAccessible: sourceVersionId !== undefined,
   };
 }
 

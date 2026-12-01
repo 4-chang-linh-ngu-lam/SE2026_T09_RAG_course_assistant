@@ -304,6 +304,7 @@ export type TutorMode = 'QUICK_QA' | 'STEP_BY_STEP';
 export type CitationItem = {
   id: string;
   documentId: string;
+  sourceVersionId?: string;
   documentTitle: string;
   version?: number;
   locator: string;

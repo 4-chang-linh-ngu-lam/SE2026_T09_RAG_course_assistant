@@ -4,7 +4,7 @@ import { adapter } from '@/lib/data';
 import type { ClassSourcePreview } from '@/lib/document-preview';
 import { Dialog, StatePanel } from '@/components/ui';
 import './class-source-preview.css';
-export type SourcePreviewRequest = { classId: string; documentId: string; version: number; page?: number };
+export type SourcePreviewRequest = { classId: string; documentId: string; version?: number; versionId?: string; page?: number };
 export function ClassSourcePreviewDialog({ request, onClose }: { request: SourcePreviewRequest | null; onClose(): void }) {
   const [snapshot, setSnapshot] = useState<{ key: string; data?: ClassSourcePreview; error?: string } | null>(null);
   const [pdf, setPdf] = useState<{ key: string; url?: string; error?: string } | null>(null);
@@ -24,7 +24,7 @@ export function ClassSourcePreviewDialog({ request, onClose }: { request: Source
       if (data.format === 'PDF' && !data.pages.length) {
         const download = adapter.document.downloadClassDocument;
         if (!download) { setPdf({ key, error: 'Chưa có quyền tải bản xem trước PDF.' }); return; }
-        void download(request.classId, request.documentId, data.version).then(({ blob }) => {
+        void download(request.classId, request.documentId, data.version, request.versionId ?? data.versionId).then(({ blob }) => {
           objectUrl = URL.createObjectURL(blob);
           if (active) setPdf({ key, url: objectUrl });
           else URL.revokeObjectURL(objectUrl);

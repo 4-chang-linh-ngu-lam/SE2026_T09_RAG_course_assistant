@@ -9,6 +9,8 @@ const classId = '00000000-0000-4000-8000-000000000102';
 const conversationId = '00000000-0000-4000-8000-000000000103';
 const messageId = '00000000-0000-4000-8000-000000000104';
 const documentId = '00000000-0000-4000-8000-000000000105';
+const versionId = '00000000-0000-4000-8000-000000000107';
+const version2Id = '00000000-0000-4000-8000-000000000108';
 const attemptId = '00000000-0000-4000-8000-000000000106';
 const timestamp = '2026-11-30T10:00:00Z';
 
@@ -17,8 +19,15 @@ const classData: WorkspaceData = {
   classSummary: { id: classId, code: '10A', name: 'Lớp 10A', status: 'ACTIVE', metadata: '', teacherName: 'Cô An' },
 };
 
-function harness(options: { outage?: boolean; activeAssessment?: boolean } = {}) {
+function harness(options: { outage?: boolean; activeAssessment?: boolean; citationSourceId?: string; omitCitationVersion?: boolean } = {}) {
   let messageSent = false;
+  const citation = () => ({
+    ...(options.omitCitationVersion ? {} : { source_id: options.citationSourceId ?? versionId }),
+    document_id: documentId,
+    quote: 'Trích dẫn lớp.',
+    source_spans: [{ start: 0, end: 14 }],
+    location: { document_name: 'Sinh học', page: 3 },
+  });
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'https://web.example');
     const method = String(init?.method ?? 'GET');
@@ -31,7 +40,7 @@ function harness(options: { outage?: boolean; activeAssessment?: boolean } = {})
     if (url.pathname === `/api/v1/classes/${classId}/tutor/conversations` && method === 'POST') return Response.json({ id: conversationId }, { status: 201 });
     if (url.pathname === `/api/v1/tutor/conversations/${conversationId}/messages` && method === 'GET') return Response.json(messageSent ? [{
       id: messageId, role: 'ASSISTANT', mode: 'QUICK_QA', status: 'COMPLETED', content: null,
-      rendered: { status: 'answered', claims: [{ text: 'Câu trả lời grounded.', basis: 'source', citations: [{ source_id: 'source-v1', document_id: documentId, quote: 'Trích dẫn lớp.', source_spans: [{ start: 0, end: 14 }], location: { document_name: 'Sinh học', page: 3 } }] }] }, created_at: timestamp,
+      rendered: { status: 'answered', claims: [{ text: 'Câu trả lời grounded.', basis: 'source', citations: [citation()] }] }, created_at: timestamp,
     }] : []);
     if (url.pathname === `/api/v1/tutor/conversations/${conversationId}/messages` && method === 'POST') {
       messageSent = true;
@@ -41,7 +50,7 @@ function harness(options: { outage?: boolean; activeAssessment?: boolean } = {})
       assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer user-token');
       const event = {
         id: messageId, role: 'ASSISTANT', mode: 'QUICK_QA', status: 'COMPLETED', content: null,
-        rendered: { status: 'answered', claims: [{ text: 'Câu trả lời grounded.', basis: 'source', citations: [{ source_id: 'source-v1', document_id: documentId, quote: 'Trích dẫn lớp.', source_spans: [{ start: 0, end: 14 }], location: { document_name: 'Sinh học', page: 3 } }] }] }, created_at: timestamp,
+        rendered: { status: 'answered', claims: [{ text: 'Câu trả lời grounded.', basis: 'source', citations: [citation()] }] }, created_at: timestamp,
       };
       return new Response(`event: start\ndata: {"message_id":"${messageId}"}\n\nevent: message\ndata: ${JSON.stringify(event)}\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
     }
@@ -71,8 +80,34 @@ test('live Tutor loads owner history, preserves citations and streams through au
   assert.equal(answer.id, messageId);
   assert.equal(answer.content, 'Câu trả lời grounded.');
   assert.equal(answer.citations?.[0].documentId, documentId);
+  assert.equal(answer.citations?.[0].sourceVersionId, versionId);
+  assert.equal(answer.citations?.[0].isAccessible, true);
   assert.equal(answer.citations?.[0].pageNumber, 3);
   assert.equal(rendered, 'Câu trả lời grounded.');
+  const history = await tutor.listMessages!(classId, conversationId);
+  assert.equal(history[0].citations?.[0].sourceVersionId, versionId);
+});
+
+test('citation V1 keeps its immutable identity and never falls back to V2', async () => {
+  const { session, tutor } = harness();
+  await session.identity.login({ email: 'student@example.com', password: 'password' });
+  const answer = await tutor.sendMessage({ classId, conversationId, content: 'Giải thích giúp em.', mode: 'QUICK_QA' });
+  assert.equal(answer.citations?.[0].sourceVersionId, versionId);
+  const history = await tutor.listMessages!(classId, conversationId);
+  assert.equal(history[0].citations?.[0].sourceVersionId, versionId);
+  assert.notEqual(history[0].citations?.[0].sourceVersionId, version2Id);
+});
+
+test('citations with missing or malformed source version identity are unavailable', async () => {
+  for (const options of [{ omitCitationVersion: true }, { citationSourceId: 'source-v1' }]) {
+    const { session, tutor } = harness(options);
+    await session.identity.login({ email: 'student@example.com', password: 'password' });
+    const answer = await tutor.sendMessage({ classId, conversationId, content: 'Giải thích giúp em.', mode: 'QUICK_QA' });
+    const citation = answer.citations?.[0];
+    assert.equal(citation?.sourceVersionId, undefined);
+    assert.equal(citation?.isAccessible, false);
+    assert.equal(citation?.readerHref, '#');
+  }
 });
 
 test('live Tutor does not fall back to mock data when AI upstream is unavailable', async () => {

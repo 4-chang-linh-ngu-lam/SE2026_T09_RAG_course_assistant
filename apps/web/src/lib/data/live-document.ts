@@ -11,6 +11,7 @@ const policy: DocumentCapabilityPolicy = {
   allowedExtensions: ['.pdf', '.pptx', '.docx', '.txt', '.md', '.markdown'],
   allowedMimeTypes: ['application/pdf', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'text/markdown'],
 };
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function invalid(): never { throw new ApiError('CONTRACT_MISMATCH', 'Dữ liệu tài liệu từ máy chủ chưa đúng hợp đồng.', 502); }
 function row(value: unknown): Row { return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Row : invalid(); }
@@ -110,6 +111,7 @@ export function createLiveDocument(session: LiveIdentitySession, loadCore: (rout
     classId: string,
     documentId: string,
     versionNumber?: number,
+    expectedVersionId?: string,
     signal?: AbortSignal,
   ) {
     const documents = await pages(request, 'classroomDocuments', { classId }, signal);
@@ -120,7 +122,8 @@ export function createLiveDocument(session: LiveIdentitySession, loadCore: (rout
     const active = row(document.active_rag_version);
     const activeNumber = positiveInt(active.version_number);
     const versionId = text(active.id);
-    if (versionNumber !== undefined && activeNumber !== versionNumber) {
+    if ((expectedVersionId !== undefined && (!UUID_RE.test(expectedVersionId) || versionId !== expectedVersionId))
+      || (versionNumber !== undefined && activeNumber !== versionNumber)) {
       throw new ApiError('NOT_FOUND', 'Phiên bản trích dẫn không còn là nguồn đang hoạt động.', 404);
     }
     const metadata = row(await request('documentVersionRead', {
@@ -233,12 +236,13 @@ export function createLiveDocument(session: LiveIdentitySession, loadCore: (rout
       }, true);
     },
     async deleteDocument(documentId) { await session.authenticated(request => request('documentDelete', { pathParams: { documentId } }), true); },
-    async previewClassSource({ classId, documentId, version }) {
+    async previewClassSource({ classId, documentId, version, versionId }) {
       return session.authenticated(async request => {
-        const active = await activeClassPdf(request, classId, documentId, version);
+        const active = await activeClassPdf(request, classId, documentId, version, versionId);
         return {
           documentId,
           classId,
+          versionId: active.versionId,
           title: active.title,
           format: 'PDF',
           version: active.versionNumber,
@@ -246,9 +250,9 @@ export function createLiveDocument(session: LiveIdentitySession, loadCore: (rout
         };
       });
     },
-    async downloadClassDocument(classId, documentId, version) {
+    async downloadClassDocument(classId, documentId, version, versionId) {
       return session.authenticated(async request => {
-        const active = await activeClassPdf(request, classId, documentId, version);
+        const active = await activeClassPdf(request, classId, documentId, version, versionId);
         const buffer = await request('documentClassVersionPreview', {
           pathParams: {
             classId,

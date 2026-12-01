@@ -73,8 +73,8 @@ export interface DataAdapter {
     delete(id: string): Promise<void>;
   };
   document: {
-    previewClassSource(input: {classId: string; documentId: string; version?: number}): Promise<ClassSourcePreview>;
-    downloadClassDocument?(classId: string, documentId: string, version?: number): Promise<{blob: Blob; filename?: string}>;
+    previewClassSource(input: {classId: string; documentId: string; version?: number; versionId?: string}): Promise<ClassSourcePreview>;
+    downloadClassDocument?(classId: string, documentId: string, version?: number, versionId?: string): Promise<{blob: Blob; filename?: string}>;
     uploadDocument(file: { name: string; size: number; type: string; title: string; description?: string; file?: File }): Promise<DocumentItem>;
     uploadVersion(documentId: string, file: { name: string; size: number; type: string; file?: File }): Promise<DocumentVersion>;
     downloadVersion(documentId: string, versionNumber?: number): Promise<{ name: string; type: string; bytes: Uint8Array }>;

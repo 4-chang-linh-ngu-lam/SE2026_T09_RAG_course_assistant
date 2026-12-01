@@ -12,6 +12,7 @@ export type TutorPreviewTarget = {
   documentId: string;
   documentTitle: string;
   version?: number;
+  versionId?: string;
   pageNumber?: number;
   quote?: string;
   quotes?: string[];
@@ -53,7 +54,7 @@ export function TutorDocumentPreviewPane({
   onBackToList,
   onClose,
 }: Props) {
-  const docIdentity = `${target.classId}:${target.documentId}:${target.version ?? 'serving'}`;
+  const docIdentity = `${target.classId}:${target.documentId}:${target.versionId ?? target.version ?? 'serving'}`;
   const targetSelectionKey = JSON.stringify([
     docIdentity,
     target.pageNumber ?? 1,
@@ -122,6 +123,7 @@ export function TutorDocumentPreviewPane({
         classId: target.classId,
         documentId: target.documentId,
         version: target.version,
+        versionId: target.versionId,
       })
       .then(data => {
         if (!active) return;
@@ -185,7 +187,7 @@ export function TutorDocumentPreviewPane({
     }
     setPdfState({ key: docIdentity, loading: true });
 
-    void downloadClassDocument(target.classId, target.documentId, resolvedVersion)
+    void downloadClassDocument(target.classId, target.documentId, resolvedVersion, target.versionId ?? currentData?.versionId)
       .then(({ blob }) => {
         const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
         if (!active) {
@@ -244,6 +246,7 @@ export function TutorDocumentPreviewPane({
         target.classId,
         target.documentId,
         resolvedVersion,
+        target.versionId ?? currentData?.versionId,
       );
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');

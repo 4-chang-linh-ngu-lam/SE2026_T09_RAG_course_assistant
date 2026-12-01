@@ -149,16 +149,59 @@ test('class preview binds the exact classroom and active PDF version through the
   const { session, adapter } = harness(fetcher);
   await session.identity.login({ email: 'teacher@example.com', password: 'password' });
 
-  const metadata = await adapter.previewClassSource({ classId: classroomId, documentId, version: 1 });
+  const metadata = await adapter.previewClassSource({ classId: classroomId, documentId, versionId });
   assert.equal(metadata.format, 'PDF');
   assert.equal(metadata.version, 1);
   assert.deepEqual(metadata.pages, []);
-  const downloaded = await adapter.downloadClassDocument!(classroomId, documentId, 1);
+  const downloaded = await adapter.downloadClassDocument!(classroomId, documentId, undefined, versionId);
   assert.equal(previewPath, `/api/v1/classrooms/${classroomId}/documents/${documentId}/versions/${versionId}/preview`);
   assert.equal(downloaded.blob.type, 'application/pdf');
   assert.deepEqual([...new Uint8Array(await downloaded.blob.arrayBuffer())], [37, 80, 68, 70]);
   await assert.rejects(
-    () => adapter.previewClassSource({ classId: classroomId, documentId, version: 2 }),
+    () => adapter.previewClassSource({ classId: classroomId, documentId, versionId: '00000000-0000-4000-8000-000000000199' }),
     (error: unknown) => error instanceof Error,
   );
+});
+
+test('citation V1 is unavailable after Document reports V2 active; it never falls back to currentVersion', async () => {
+  const version2 = '00000000-0000-4000-8000-000000000108';
+  let previewCalled = false;
+  const fetcher = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'https://web.example');
+    const auth = authRoutes(url); if (auth) return auth;
+    if (url.pathname === `/api/v1/classrooms/${classroomId}/documents`) {
+      return Response.json({ items: [{ ...document(), owner_id: '00000000-0000-4000-8000-000000000109', active_rag_version: { id: version2, version_number: 2, file_status: 'STORED' } }], next_cursor: null });
+    }
+    if (url.pathname === `/api/v1/documents/${documentId}/versions/${version2}`) return Response.json({ ...versionRead(), id: version2, version_number: 2 });
+    if (url.pathname.endsWith('/preview')) { previewCalled = true; return new Response(new Uint8Array([37, 80, 68, 70]), { headers: { 'Content-Type': 'application/pdf' } }); }
+    return Response.json({ detail: 'NOT_FOUND' }, { status: 404 });
+  }) as typeof fetch;
+  const { session, adapter } = harness(fetcher);
+  await session.identity.login({ email: 'teacher@example.com', password: 'password' });
+  await assert.rejects(
+    () => adapter.previewClassSource({ classId: classroomId, documentId, versionId }),
+    (error: unknown) => error instanceof Error && (error as { status?: number }).status === 404,
+  );
+  assert.equal(previewCalled, false);
+});
+
+test('citation version is unavailable after its classroom grant is revoked', async () => {
+  let previewCalled = false;
+  const fetcher = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), 'https://web.example');
+    const auth = authRoutes(url); if (auth) return auth;
+    if (url.pathname === `/api/v1/classrooms/${classroomId}/documents`) {
+      return Response.json({ items: [], next_cursor: null });
+    }
+    if (url.pathname.endsWith('/preview')) previewCalled = true;
+    return Response.json({ detail: 'NOT_FOUND' }, { status: 404 });
+  }) as typeof fetch;
+  const { session, adapter } = harness(fetcher);
+  await session.identity.login({ email: 'teacher@example.com', password: 'password' });
+
+  await assert.rejects(
+    () => adapter.previewClassSource({ classId: classroomId, documentId, versionId }),
+    (error: unknown) => error instanceof Error && (error as { status?: number }).status === 404,
+  );
+  assert.equal(previewCalled, false);
 });
