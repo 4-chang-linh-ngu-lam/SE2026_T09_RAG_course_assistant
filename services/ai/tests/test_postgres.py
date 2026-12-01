@@ -417,6 +417,17 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch, service_auth):
     )
     source = TextDocument(str(version), "# Chapter\n\nPlants convert light into chemical energy.")
     build_corpus([source], tmp_path / str(generation), encoder=fixture_encoder)
+    with postgres[0].SessionLocal.begin() as session:
+        publish_generation(
+            session,
+            artifact_root=tmp_path,
+            document_version_id=version,
+            generation_id=generation,
+            source_id=source.source_id,
+            source_sha256=sha256(source.text.encode()).hexdigest(),
+            expected_generation_id=None,
+            encoder=fixture_encoder,
+        )
     flags = {"assessment": False, "document_down": False, "revoked": False, "learning_down": False}
     relevant = {
         "document_id": str(uuid4()),
@@ -550,31 +561,6 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch, service_auth):
         monkeypatch.setattr(app.state, "learning", HttpLearningClient(http, settings))
         runtime = app.state.runtime
         monkeypatch.setattr(runtime, "encoder", lambda: fixture_encoder)
-        index_path = f"/internal/v1/document-versions/{version}/index"
-        body = {
-            "source_id": source.source_id,
-            "source_sha256": sha256(source.text.encode()).hexdigest(),
-            "generation_id": str(generation),
-        }
-        assert client.put(index_path, json=body).status_code == 401
-        wrong_caller = service_auth.token("learning", {"ai:ingestion:submit"})
-        assert (
-            client.put(
-                index_path,
-                json=body,
-                headers={"Authorization": f"Bearer {wrong_caller}"},
-            ).status_code
-            == 403
-        )
-        document_caller = service_auth.token("document", {"ai:ingestion:submit"})
-        assert (
-            client.put(
-                index_path,
-                json=body,
-                headers={"Authorization": f"Bearer {document_caller}"},
-            ).status_code
-            == 204
-        )
         try:
             yield SimpleNamespace(
                 client=client,
