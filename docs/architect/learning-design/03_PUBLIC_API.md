@@ -23,4 +23,6 @@ Prefix /api/v1 mục tiêu, đối chiếu frontend hiện có.
 | GET | /classrooms/{id}/analytics, /classrooms/{id}/analytics/me, /classrooms/{id}/analytics/students/{uid}, /classrooms/{id}/recommendations/me |
 | POST | /classrooms/{id}/question-generation-jobs, /attempts/{id}/ai-grading-jobs |
 | GET | /ai-jobs/{id} |
+
+Question-generation requests currently accept `SINGLE_CHOICE`, `MULTIPLE_CHOICE`, `TRUE_FALSE` and difficulty `biet`, `hieu`, `van_dung`; other values are rejected before a durable job is created. `SHORT_ESSAY` remains available for manual authoring/grading; AI generation requires an owner-approved mapping before it can be enabled.
 Kế thừa error envelope, pagination, status/request ID DOC-T03. Actor từ verified JWT, Core membership + local resource authorization. Student DTO không answer_key/rubric bí mật/điểm chưa công bố. Autosave revision conflict 409; async job 202; DTO/OpenAPI chi tiết sau discovery. Practice session mapping và reopening endpoint cần chốt.

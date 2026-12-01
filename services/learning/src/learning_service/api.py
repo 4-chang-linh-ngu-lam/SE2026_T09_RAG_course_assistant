@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from secrets import SystemRandom
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
@@ -212,8 +212,8 @@ class GradeInput(BaseModel):
 
 class QuestionGenerationInput(BaseModel):
     question_count: int = Field(ge=1, le=50)
-    question_types: list[str] = Field(min_length=1)
-    difficulty: str = Field(min_length=1, max_length=40)
+    question_types: list[Literal["SINGLE_CHOICE", "MULTIPLE_CHOICE", "TRUE_FALSE"]] = Field(min_length=1)
+    difficulty: Literal["biet", "hieu", "van_dung"]
     topic: str = Field(min_length=1, max_length=200)
     document_version_ids: list[UUID] = Field(default_factory=list)
 

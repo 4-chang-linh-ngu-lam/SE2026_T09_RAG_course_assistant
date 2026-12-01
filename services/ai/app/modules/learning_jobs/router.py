@@ -1,4 +1,4 @@
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header
@@ -25,6 +25,13 @@ QuestionStatus = Depends(
 GradingSubmit = Depends(require_service_callers("ai:grading:submit", {"learning"}))
 GradingStatus = Depends(require_service_callers("ai:grading:status", {"learning"}))
 
+_QUESTION_TYPE_MAPPING = {
+    "SINGLE_CHOICE": "single_choice",
+    "MULTIPLE_CHOICE": "multiple_choice",
+    "TRUE_FALSE": "true_false_4",
+}
+_GENERATION_DIFFICULTIES = {"biet", "hieu", "van_dung"}
+
 
 class DocumentReference(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -43,8 +50,8 @@ class QuestionGenerationSubmit(BaseModel):
     requested_by: UUID
     grade_level: int = Field(strict=True, ge=6, le=12)
     question_count: int = Field(strict=True, ge=1, le=50)
-    question_types: list[StrictStr] = Field(min_length=1, max_length=5)
-    difficulty: StrictStr = Field(min_length=1, max_length=40)
+    question_types: list[Literal["SINGLE_CHOICE", "MULTIPLE_CHOICE", "TRUE_FALSE"]] = Field(min_length=1, max_length=5)
+    difficulty: Literal["biet", "hieu", "van_dung"]
     topic: StrictStr = Field(min_length=1, max_length=200)
     document_version_ids: list[UUID] = Field(default_factory=list, max_length=100)
     document_sources: list[DocumentReference] = Field(default_factory=list, max_length=100)
@@ -187,20 +194,14 @@ def _enqueue_quiz_job(session, row: LearningAIJob, payload: dict) -> bool:
 
     from app.modules.quiz.models import JobStatus, QuizJob
 
-    type_mapping = {
-        "SINGLE_CHOICE": "single_choice",
-        "MULTIPLE_CHOICE": "multiple_choice",
-        "TRUE_FALSE": "true_false_4",
-    }
-    levels = {"biet", "hieu", "van_dung"}
     types = payload.get("question_types") or []
     difficulty = payload.get("difficulty")
     sources = payload.get("document_sources") or []
     if (
         not sources
         or not types
-        or any(item not in type_mapping for item in types)
-        or difficulty not in levels
+        or any(item not in _QUESTION_TYPE_MAPPING for item in types)
+        or difficulty not in _GENERATION_DIFFICULTIES
     ):
         return False
     count = payload["question_count"]
@@ -212,7 +213,7 @@ def _enqueue_quiz_job(session, row: LearningAIJob, payload: dict) -> bool:
             matrix.append(
                 {
                     "section": payload["topic"],
-                    "type": type_mapping[item_type],
+                    "type": _QUESTION_TYPE_MAPPING[item_type],
                     "level": difficulty,
                     "count": item_count,
                 }

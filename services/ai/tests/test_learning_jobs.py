@@ -121,6 +121,46 @@ def test_learning_question_job_is_durable_idempotent_and_source_scoped(
             client.portal.call(document_http.aclose)
 
 
+def test_question_generation_rejects_unsupported_capabilities_before_enqueue(
+    service_auth, sqlite_db
+):
+    app = create_app(service_auth.settings(ai_database_url=None))
+    local_job_id, classroom_id, school_id, requested_by = (uuid4() for _ in range(4))
+    payload = {
+        "job_id": str(local_job_id),
+        "classroom_id": str(classroom_id),
+        "school_id": str(school_id),
+        "requested_by": str(requested_by),
+        "grade_level": 8,
+        "question_count": 1,
+        "question_types": ["SHORT_ESSAY"],
+        "difficulty": "easy",
+        "topic": "Chương 1",
+        "document_sources": [],
+    }
+    headers = {
+        "Authorization": f"Bearer {service_auth.token('learning', {'ai:question-generation:submit'})}",
+        "Idempotency-Key": str(local_job_id),
+    }
+
+    with TestClient(app) as client:
+        app.state.database = sqlite_db
+        unsupported_type = client.post(
+            "/internal/v1/question-generation-jobs", json=payload, headers=headers
+        )
+        unsupported_difficulty = client.post(
+            "/internal/v1/question-generation-jobs",
+            json={**payload, "question_types": ["SINGLE_CHOICE"]},
+            headers=headers,
+        )
+
+    assert unsupported_type.status_code == 422
+    assert unsupported_difficulty.status_code == 422
+    with sqlite_db.SessionLocal() as session:
+        assert session.scalars(select(LearningAIJob)).all() == []
+        assert session.scalars(select(QuizJob)).all() == []
+
+
 def test_learning_grading_job_is_durable_and_requires_scoped_service_jwt(
     service_auth, sqlite_db
 ):

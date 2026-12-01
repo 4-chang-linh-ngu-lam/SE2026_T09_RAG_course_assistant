@@ -71,7 +71,7 @@ def generation_input(version_id):
     return QuestionGenerationInput(
         question_count=2,
         question_types=["SINGLE_CHOICE"],
-        difficulty="easy",
+        difficulty="hieu",
         topic="linear equations",
         document_version_ids=[version_id],
     )
@@ -126,6 +126,27 @@ def test_question_generation_rejects_revoked_source_without_creating_job(session
     assert session.scalar(select(AIJob.id)) is None
 
 
+def test_generation_input_rejects_unmapped_difficulty_and_short_essay():
+    base = {
+        "question_count": 1,
+        "question_types": ["SINGLE_CHOICE"],
+        "difficulty": "hieu",
+        "topic": "Chương 1",
+    }
+    with pytest.raises(ValueError):
+        QuestionGenerationInput.model_validate({**base, "difficulty": "easy"})
+    with pytest.raises(ValueError):
+        QuestionGenerationInput.model_validate({**base, "question_types": ["SHORT_ESSAY"]})
+
+    schema = QuestionGenerationInput.model_json_schema()
+    assert schema["properties"]["difficulty"]["enum"] == ["biet", "hieu", "van_dung"]
+    assert schema["properties"]["question_types"]["items"]["enum"] == [
+        "SINGLE_CHOICE",
+        "MULTIPLE_CHOICE",
+        "TRUE_FALSE",
+    ]
+
+
 def test_http_ai_mode_accepts_generation_job_only_after_live_document_source_validation(session):
     classroom_id, teacher_id = uuid4(), uuid4()
     source = source_reference()
@@ -172,7 +193,7 @@ def test_worker_revalidates_question_sources_before_dispatch_and_before_persisti
             "requested_by": str(teacher_id),
             "question_count": 1,
             "question_types": ["SINGLE_CHOICE"],
-            "difficulty": "easy",
+            "difficulty": "hieu",
             "topic": "linear equations",
             "document_version_ids": [str(source.version_id)],
             "document_sources": [source.model_dump(mode="json")],
