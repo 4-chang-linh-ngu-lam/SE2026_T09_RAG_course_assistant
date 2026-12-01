@@ -5,7 +5,7 @@ x-ai: &ai
     dockerfile: services/ai/Dockerfile
   env_file: ${AI_ENV_FILE:-.env}
   environment:
-    PYTHONPATH: /srv/rag
+    PYTHONPATH: /srv
   volumes:
     - ai_index:/var/lib/lumi-ai-index
   read_only: true

@@ -1,6 +1,6 @@
 # Lumi AI · Giai đoạn 1
 
-Service FastAPI độc lập cho Tutor, bản nháp câu hỏi AI, index dẫn xuất và tổng hợp chủ đề. Xem OpenAPI ở `/docs` trên cổng container `8001` (ánh xạ ra host cổng `8002` khi chạy chung `compose.yaml` + `compose.full.yaml` để không trùng cổng `8001` của Document) và bộ tài liệu: [API_CONTRACT.md](API_CONTRACT.md), [Architecture Design](../../docs/architect/microservices-v1/ai/DESIGN.md), [Architecture API Contract](../../docs/architect/microservices-v1/ai/API_CONTRACT.md), [Folder Structure](../../docs/architect/microservices-v1/ai/FOLDER_STRUCTURE.md). Core, Document và Learning được kết nối qua HTTP adapter.
+Service FastAPI cho Tutor, bản nháp câu hỏi AI, index dẫn xuất và tổng hợp chủ đề. OpenAPI dùng cổng container `8001`; standalone `services/ai/compose.yaml` bind cổng host vào `127.0.0.1:8001`. Root integrated Compose giữ AI trên internal network và Web BFF gọi qua `AI_API_URL`; Gateway không route thẳng tới AI. Xem [API_CONTRACT.md](API_CONTRACT.md), [Architecture Design](../../docs/architect/microservices-v1/ai/DESIGN.md), [Architecture API Contract](../../docs/architect/microservices-v1/ai/API_CONTRACT.md), [Folder Structure](../../docs/architect/microservices-v1/ai/FOLDER_STRUCTURE.md). Core, Document và Learning được kết nối qua HTTP adapter.
 
 ## Chạy trong workspace
 

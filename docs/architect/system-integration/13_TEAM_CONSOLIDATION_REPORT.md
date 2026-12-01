@@ -161,17 +161,17 @@ Raw pytest logs remained on the rented container and could not be transferred af
 
 ### Decisions requested from Technical Lead
 
-| Decision ID | Vấn đề; phương án A / B / C | Khuyến nghị (chưa phê duyệt) | Lý do; ảnh hưởng MVP / chi phí | Acceptance criteria |
-|---|---|---|---|---|
-| TL-AC-01 | Workload 358 CCU: A) mix đề xuất hiện tại classroom/feed 35%, Document 20%, practice/assignment 25%, Tutor 15%, Notification 5%; B) chỉ CRUD/classroom, loại AI; C) TL cung cấp mix đo từ telemetry/dataset. | A làm baseline có điều kiện, giữ Tutor tách riêng và không đồng nhất CCU với inference concurrency. | Bao phủ các service MVP; B không đại diện tải tích hợp; C có độ tin cậy cao nhất nếu có dữ liệu thực. Chi phí generator tăng theo số VU; real AI có chi phí/quota riêng. | SYS-T05, S-AC21, S-AC22; phải chốt mix, think time, arrival model và tỉ lệ lỗi trước khi tính acceptance. |
-| TL-AC-02 | SLO: A) giữ provisional p95 CRUD ≤500 ms, auth ≤200 ms, analytics ≤2 s, AI timeout 60 s, HTTP 5xx <1%; B) thay bằng ngưỡng TL/QA cung cấp; C) chỉ ghi số đo, chưa kết luận đạt SLO. | A để chuẩn bị harness, nhưng không coi là acceptance khi chưa được duyệt. | A tương thích tài liệu hiện tại; B cần owner và workload tương ứng; C cho số liệu mà không tạo false PASS. Không tăng chi phí đáng kể ngoài thời gian đo. | SYS-T05, S-AC21/S-AC22; chốt percentile, client/server boundary, error denominator, warmup và exclusions. |
-| TL-AC-03 | Thời lượng tải: A) 10 phút warmup + 30 phút steady state; B) 5 + 15 phút smoke; C) thời lượng dài do TL/QA chỉ định. | A cho acceptance chính; B chỉ dùng kiểm tra harness, không chứng minh sustained capacity. | A tăng chi phí thời gian thuê nhưng phát hiện drift/backlog; B rẻ nhưng không đủ cho độ ổn định. | SYS-T05, S-AC21/S-AC22; chốt ramp profile, sample sufficiency, cool-down và tiêu chí dừng sớm. |
-| TL-AC-04 | AI provider/model: A) local model đã pin commit/variant/SHA và inference server; B) provider OpenAI-compatible được TL chọn; C) giữ AI disabled, chỉ chạy non-AI integration. | C cho lần chuẩn bị miễn phí; chọn A/B sau khi xác nhận model/endpoint và owner. | A tránh phí request nhưng cần GPU/model storage; B cần quota và có thể phát sinh phí; C không nghiệm thu Tutor/generation real. Không gọi paid API hiện tại. | S-AC11/S-AC13/S-AC15; ghi model/version/SHA, timeout, deterministic evidence policy, health và real-inference trace. |
-| TL-AC-05 | Embedding/reranking: A) cấu hình tương thích RAG design: BGE-M3 ONNX 1024 chiều cùng identity pin, reranker ONNX nếu artifact được pin; B) dense/embedding-only, không rerank; C) cấu hình do AI owner xác nhận cho corpus. | Cần AI owner xác nhận; A là candidate để tái lập corpus tương thích, không tự áp vào runtime. | A có CPU/RAM và dung lượng model cao hơn; B rẻ/nhanh hơn nhưng thay đổi retrieval behavior; C tránh index incompatibility nhưng cần quyết định. | S-AC11/S-AC12; record model/tokenizer SHA, pooling, chunking version, reranker SHA, index identity và citation evaluation. |
-| TL-AC-06 | AI API quota/cost cap: A) 0 paid quota, local-only; B) quota/cap do TL điền và approve; C) provider key có quota nhưng không giới hạn chi phí. | A cho lượt local; nếu chọn B phải đặt cap, rate limit và alert trước request đầu. C không khuyến nghị vì không giới hạn chi phí. | A không phát sinh phí API; B bounded cost; C có rủi ro chi phí không kiểm soát. | S-AC11/S-AC13/S-AC15; evidence tổng request/token/cost, quota exhaustion handling và no-mock-success. |
-| TL-AC-07 | Corpus recovery owner acceptance: A) AI gọi Document-owned rebuild contract đang có trong candidate; B) Document owner định nghĩa contract thay thế; C) giữ recovery disabled và operator intervention. | C cho đến khi AI + Document owners chấp thuận DTO, scopes, idempotency/reconciliation và test. | A cho recovery tự động nhưng chưa được owner/runtime xác minh; B có thể cần thay đổi source; C hạn chế availability nhưng fail-closed. Chi phí chủ yếu là engineering/test time. | S-AC10/S-AC12/S-AC17/S-AC22; restart, lease expiry/fencing, dedupe, revoked/superseded source, checksum, exact index_ref và PG16 persistence. |
-| TL-AC-08 | SHORT_ESSAY generation: A) giữ manual authoring/grading; B) cho AI tạo draft cần teacher review; C) AI generation + rubric/grade automation. | A đến khi Learning/AI owner chấp thuận semantics và rubric. | A bảo toàn MVP hiện hành; B mở rộng capability nhưng cần DTO/review coverage; C đổi grading risk và scope. Không có API/model cost trong A. | S-AC13 và Learning MVP FRS/Business Rules; owner phải chốt prompt/source provenance, rubric, teacher approval, grade authority và regression. |
-| TL-AC-09 | Difficulty mapping: A) chỉ nhận `biet`, `hieu`, `van_dung`; B) owner duyệt alias mapping tường minh; C) reject input ngoài enum accepted. | A+C như implementation hiện tại; không tự map alias. | Tránh đổi nghĩa giữa Learning và AI; mapping mới cần cập nhật contract/test và review. Chi phí thấp, chủ yếu owner review. | S-AC13; request/schema, persisted draft value, generated question and tests phải chứng minh mapping ổn định hoặc reject trước enqueue. |
+| Decision ID | Vấn đề | Phương án A | Phương án B | Phương án C | Recommended option (chưa phê duyệt) | Lý do | Ảnh hưởng MVP | Chi phí | Acceptance criteria |
+|---|---|---|---|---|---|---|---|---|---|
+| TL-AC-01 | Workload 358 CCU | Mix đề xuất: classroom/feed 35%, Document 20%, practice/assignment 25%, Tutor 15%, Notification 5% | Chỉ CRUD/classroom, loại AI | TL cung cấp mix đo từ telemetry/dataset | A làm baseline có điều kiện, giữ Tutor tách riêng và không đồng nhất CCU với inference concurrency. | C có độ tin cậy cao nhất nếu có dữ liệu thực; B không đại diện tải tích hợp. | A bao phủ các service MVP. | Chi phí generator tăng theo số VU; real AI có quota riêng. | SYS-T05, S-AC21, S-AC22; chốt mix, think time, arrival model và tỉ lệ lỗi trước khi tính acceptance. |
+| TL-AC-02 | Performance SLO | Giữ provisional p95 CRUD ≤500 ms, auth ≤200 ms, analytics ≤2 s, AI timeout 60 s, HTTP 5xx <1% | Thay bằng ngưỡng TL/QA cung cấp | Chỉ ghi số đo, chưa kết luận đạt SLO | A để chuẩn bị harness, nhưng không coi là acceptance khi chưa được duyệt. | A theo tài liệu hiện tại; B cần owner/workload; C tránh false PASS. | Chỉ A/B có ngưỡng nghiệm thu; C chưa thể quyết định đạt. | Không tăng chi phí đáng kể ngoài thời gian đo. | SYS-T05, S-AC21/S-AC22; chốt percentile, client/server boundary, error denominator, warmup và exclusions. |
+| TL-AC-03 | Thời lượng load test | 10 phút warmup + 30 phút steady state | 5 phút warmup + 15 phút smoke | Thời lượng dài do TL/QA chỉ định | A cho acceptance chính; B chỉ dùng kiểm tra harness, không chứng minh sustained capacity. | A phát hiện drift/backlog; B không đủ đánh giá ổn định. | B chỉ chứng minh smoke; A/C có thể hỗ trợ sustained capacity. | A tăng chi phí thuê máy so với B. | SYS-T05, S-AC21/S-AC22; chốt ramp profile, sample sufficiency, cool-down và tiêu chí dừng sớm. |
+| TL-AC-04 | AI provider/model | Local model đã pin commit/variant/SHA và inference server | Provider OpenAI-compatible được TL chọn | Giữ AI disabled, chỉ chạy non-AI integration | C cho lượt chuẩn bị miễn phí; chọn A/B sau khi xác nhận model/endpoint và owner. | A tránh phí request; B cần quota; C giữ fail-closed. | C không nghiệm thu Tutor/generation real. | A cần GPU/model storage; B có thể phát sinh phí; hiện chưa gọi paid API. | S-AC11/S-AC13/S-AC15; ghi model/version/SHA, timeout, deterministic evidence policy, health và real-inference trace. |
+| TL-AC-05 | Embedding/reranking configuration | BGE-M3 ONNX 1024 chiều, identity pin và reranker ONNX với artifact pin | Dense/embedding-only, không rerank | Cấu hình do AI owner xác nhận cho corpus | Cần AI owner xác nhận; A là candidate để tái lập corpus tương thích, không tự áp vào runtime. | C tránh index incompatibility; B đổi retrieval behavior. | C giữ khả năng so sánh đúng corpus. | A cần CPU/RAM và dung lượng model cao hơn; B rẻ/nhanh hơn. | S-AC11/S-AC12; record model/tokenizer SHA, pooling, chunking version, reranker SHA, index identity và citation evaluation. |
+| TL-AC-06 | AI API quota/cost cap | 0 paid quota, local-only | Quota/cap do TL điền và approve | Provider key không giới hạn chi phí | A cho lượt local; nếu chọn B phải đặt cap, rate limit và alert trước request đầu. | C không giới hạn chi phí nên không khuyến nghị. | A/B có cost guard; C tăng rủi ro vận hành. | A không phát sinh API cost; B bounded cost; C không có cap. | S-AC11/S-AC13/S-AC15; evidence tổng request/token/cost, quota exhaustion handling và no-mock-success. |
+| TL-AC-07 | Corpus recovery owner acceptance | AI gọi Document-owned rebuild contract trong candidate | Document owner định nghĩa contract thay thế | Giữ recovery disabled và operator intervention | C đến khi AI + Document owners chấp thuận DTO, scopes, idempotency/reconciliation và test. | A chưa được owner/runtime xác minh; B có thể yêu cầu sửa source; C fail-closed. | C giảm tự phục hồi nhưng tránh kích hoạt contract chưa được chấp thuận. | Chủ yếu engineering/test time; A/B thêm chi phí tích hợp. | S-AC10/S-AC12/S-AC17/S-AC22; restart, lease expiry/fencing, dedupe, revoked/superseded source, checksum, exact index_ref và PG16 persistence. |
+| TL-AC-08 | SHORT_ESSAY generation | Giữ manual authoring/grading | AI tạo draft cần teacher review | AI generation + rubric/grade automation | A đến khi Learning/AI owner chấp thuận semantics và rubric. | A giữ authority hiện tại; B/C cần quyết định về semantics. | A bảo toàn MVP; B mở rộng capability; C đổi grading risk/scope. | A không thêm API/model cost; B/C cần engineering và AI usage. | S-AC13 và Learning MVP FRS/Business Rules; chốt provenance, rubric, teacher approval, grade authority và regression. |
+| TL-AC-09 | Difficulty mapping | Chỉ nhận `biet`, `hieu`, `van_dung` | Owner duyệt alias mapping tường minh | Reject input ngoài enum accepted | A+C như implementation hiện tại; không tự map alias. | Giữ nghĩa nhất quán giữa Learning và AI. | Mapping mới có thể đổi capability MVP. | Thấp, chủ yếu owner review và test. | S-AC13; request/schema, persisted draft value, generated question và tests phải chứng minh mapping ổn định hoặc reject trước enqueue. |
 
 Không phương án nào trong bảng được coi là đã được Technical Lead/service owner phê duyệt; không đánh dấu acceptance là PASS trước approval và kiểm chứng.
 
@@ -198,7 +198,7 @@ Local không có PostgreSQL 16; PostgreSQL 18.3 isolated là diagnostic only. PG
 
 Trên checkout trước, AI PostgreSQL 10 tests pass; không phải exact current HEAD evidence. Core có local PG18 targeted 5 pass nhưng full-suite interaction chưa rõ; Document local PG18 183 pass nhưng PG16 chưa chạy. Không tính skip thành PASS.
 
-### Runtime E2E readiness
+### Runtime E2E readiness at the prior local-preparation checkpoint
 
 Các scenario component-level có thể gọi trực tiếp, độc lập: Core auth/classroom (`services/core/tests/security/test_http_journey.py`, classroom authorization); Document upload/preview/revocation (`services/document/tests/test_public_api.py`, `test_ingestion_worker.py`); AI Tutor/recovery (`services/ai/tests/test_postgres.py`, `test_index_recovery.py`); Learning assignment/practice/D6 (`services/learning/tests/test_assessment_logic.py`, `test_practice_feedback_policy.py`, `test_d6_policy.py`); Notification delivery/dedup (`services/notification/tests/test_worker.py`, `test_public_api.py`); database backup/restore chưa có executable acceptance scenario. Mỗi lệnh chạy bằng `python -m pytest <paths> -q -W error -p no:cacheprovider` từ service tương ứng; PostgreSQL cases cần `TEST_DATABASE_URL`/service-specific disposable URL.
 
@@ -208,9 +208,11 @@ Các scenario component-level có thể gọi trực tiếp, độc lập: Core 
 
 Python 3.12.16 / pytest 8.4.2 / Ruff 0.17.6. Ruff trên Core, Document, AI, Learning và Notification source/tests: **PASS**. Static Alembic heads: Core `0014`, Document `0002`, AI `0006_index_recovery_jobs`, Learning `0002_attempt_submission_reason`, Notification `0001_notification_schema`, không phát hiện nhiều head. Targeted selection chạy tuần tự: Core 13 passed/5 PostgreSQL skipped; Document 20 passed; AI recovery 8 passed; Learning D6/practice 37 passed; Notification worker/API 8 passed. Tổng **86 passed, 5 skipped**; skip Core là do không có PostgreSQL URL trong lượt này, không tính PASS. `git diff --check`: PASS. Không có source thay đổi trong lượt chuẩn bị; không chạy lại full suites. Alembic head check là graph validation, không thay migration-upgrade acceptance trên PostgreSQL 16.
 
-### One-command Testing bootstrap — readiness BLOCKED
+### One-command Testing bootstrap at the prior local-preparation checkpoint — readiness BLOCKED
 
 Compose đã có PostgreSQL 16 image, migration jobs và Core/Document/Learning/Notification/Web/Gateway profiles; có health checks, separate databases/roles (Document/Notification/Learning) và named volumes. Provisioning cần file env ngoài Git, per-service private key file + trusted-key JSON, audience/scope/caller alignment, AI endpoint/model decision và test-only users/data. Compose không build/chạy AI; không được dùng `DOCUMENT_AI_MODE=mock` làm inference acceptance. Lệnh Compose phù hợp sau khi chuẩn bị `.env.testing` và key mounts là `docker compose --env-file .env.testing --profile document --profile learning --profile notification --profile gateway up --build --wait`; đây mới provision service stack hiện có, chưa phải full AI/E2E bootstrap. Không chạy local vì daemon unavailable và không tạo/cam kết secrets.
+
+Đây là trạng thái tại checkpoint chuẩn bị local trước đó. Section 13 dưới đây supersede trạng thái bootstrap/Compose/E2E script bằng implementation và verification mới nhất.
 
 ### Tài nguyên thuê tối thiểu và ước lượng (ước tính, không phải measured acceptance)
 
@@ -225,3 +227,59 @@ Compose đã có PostgreSQL 16 image, migration jobs và Core/Document/Learning/
 | Thời gian | Setup 30–45 phút; targeted PG + recovery 60–90 phút; E2E/backup 60–90 phút; load 30–60 phút sau khi workload được duyệt. Tổng dự trù 3–4 giờ, không gồm model download hoặc lỗi hạ tầng. | Ước tính theo suites tuần tự và lần thuê trước; billing hourly ceiling cần tính 4 giờ ≈ 7.030 VND gồm 30 VND fee ở rate 1.750 VND/giờ; xác minh billing trước khi thuê. |
 
 Không bắt đầu load test trước khi TL chốt TL-AC-01..03; không tải model hoặc gọi paid API trước TL-AC-04..06. Ưu tiên PG16, Core memory/order diagnosis, Document/AI PostgreSQL, rồi functional runtime. Nếu Docker/AI upstream không đạt preflight trong 10–15 phút, chuyển sang native DB và đóng các gates không thể kiểm chứng; không kéo dài phiên thuê.
+
+## 13. Phase 5 deployment readiness — local implementation
+
+### Implementation completed locally
+
+- Root `compose.yaml` có service AI API, AI worker, AI migration và AI database provisioning trên PostgreSQL 16, dưới profile `ai`; dùng root build context và `services/ai/Dockerfile`. Các service AI dùng DB riêng `lumi_ai`; Core dùng DB/role riêng, các service khác giữ provisioning/API boundaries hiện có. AI index có named volume; Document file storage giữ volume hiện hữu.
+- AI Docker image cài `packages/service-auth` và `[rag]` Python extra, copy RAG library vào `/srv/rag`; `PYTHONPATH` được sửa thành `/srv` để `import rag` khớp layout. Compose wiring dùng `http://core`, `document`, `learning`, `notification`, `ai` trên internal bridge. Next BFF nhận `AI_API_URL`; Nginx tiếp tục route về Web/BFF và chặn internal paths.
+- PostgreSQL, Core, Web, Learning, Notification và Gateway host bindings chỉ dùng `127.0.0.1`; Document và AI không publish host ports. Compose config kiểm tra tất cả bindings vẫn ở loopback. AI/Document/Learning/Notification có DB/migration/worker dependencies và health checks; Web/Gateway có health probes. Compose DB/init scripts không mount Production credentials.
+- `tasks/testing/provision_service_jwt.py` tạo RSA-2048 RS256 key riêng cho Core/Document/Learning/Notification/AI, key ID từ public-key fingerprint, 12 caller-service trust edges với 26 scope bindings theo issuer/subject/audience/caller và env file riêng. Private-key files 0600, public directory/files readable, private file owner gắn theo UID container khi chạy root trên Linux. Core user-session HS256 key được tạo riêng; không sinh hoặc truyền `X-Service-Key`/`INTERNAL_SERVICE_SECRET`. Toàn bộ output nằm trong `.testing/`, được ignore. `compose.testing.yaml` bổ sung key/model mounts cho Testing; Compose development mặc định không phụ thuộc file key Testing.
+- `tasks/testing/bootstrap_testing.py` có preflight Ubuntu 24.04/Python 3.12/root/Docker Engine + Compose, CPU/RAM/cgroup/disk/GPU checks, config validation, build tuần tự, `up --wait`, seed synthetic Core fixture và runtime smoke. Mọi lệnh có timeout; structured log đặt dưới `.testing/bootstrap.jsonl`; lỗi dừng bootstrap và giữ synthetic volumes để điều tra. `--cleanup` dừng/xóa containers; `--cleanup --remove-volumes` xóa volumes mang project `lumi-testing`.
+- `tasks/testing/e2e_smoke.py` chạy Gateway health, Core login qua BFF, classroom list và Document internal endpoint không JWT phải từ chối. Script phát rõ BLOCKED/NOT RUN cho Document upload/indexing, Tutor citation, revocation, Learning grading, notification delivery, dependency fault và corpus recovery; không tính mock là runtime evidence.
+- `tasks/testing/run_core_segmented.py` thu actual pytest collect order, rồi chạy từng test module trong process mới, theo đúng thứ tự module; ghi JSON count/RSS/elapsed/JUnit, có timeout và RSS cutoff. Kết quả chỉ được báo segmented, không tuyên bố single-process full-suite PASS.
+
+### Lệnh dùng trên Testing host đã đủ tài nguyên
+
+```sh
+python3.12 -m tasks.testing.bootstrap_testing
+python3.12 tasks/testing/e2e_smoke.py --env-file .testing/testing.env
+# Sau khi export TEST_DATABASE_URL trỏ vào disposable PostgreSQL 16:
+python3.12 -m tasks.testing.run_core_segmented
+python3.12 -m tasks.testing.bootstrap_testing --cleanup
+# Chỉ khi xác nhận xóa synthetic Testing data: thêm --remove-volumes.
+```
+
+E2E command chạy trong bootstrap tự động; lệnh standalone giúp chạy lại sau khi stack đã healthy. Bootstrap tạo profile Testing và không có đường deploy Production. Secret từ `.testing/testing.env` không được đưa vào arguments/log output. GPU không bắt buộc cho DB/service suites; AI image dùng CPU ONNX runtime, còn local GPU LLM server/provider phải được quyết định và pin riêng trước khi cấu hình.
+
+### Verification thực hiện trong lượt này
+
+| Kiểm tra | Kết quả |
+|---|---|
+| Python script syntax (`py_compile`) | PASS — provisioning, bootstrap, smoke E2E, segmented Core runner và tests |
+| Service JWT provisioning/contract tests | **29 passed** — RSA key separation, generated user/service keys, 12 caller-service edges/26 scoped operations, rejection scope binding và generated full Compose config |
+| PostgreSQL 16 database-provisioning smoke | **1 passed** — temporary 512 MiB container, `--network none`, không publish port/volume; tạo/retry Core + AI roles/databases, xác minh Core role non-superuser và bị từ chối kết nối chéo AI DB; container tự xóa sau test |
+| Ruff | PASS trên toàn bộ changed Python scripts/tests |
+| `docker compose config --quiet` | PASS trên Compose mặc định; provisioning test chạy `config --format json` cho mọi profile với generated Testing environment và xác minh service graph/loopback-only published ports |
+| Shell syntax | PASS — `bash -n tasks/testing/provision_database.sh` |
+| Migration graph | PASS — static Alembic heads của năm services được kiểm tra tại mục verification lượt này; không thay migration execution trên PostgreSQL 16 |
+| `git diff --check` | PASS |
+| Docker build, migrations, health/runtime E2E | NOT RUN — Docker Engine hiện kết nối được ở local Windows, nhưng runtime báo Linux Desktop với 16 CPU và khoảng 3.7 GiB RAM; dưới ngưỡng 16 GiB available và không phải Ubuntu 24.04. Không build/start để tránh OOM. |
+
+Local smoke E2E không chạy vì không có full Testing stack/config secrets; không thuê server, không SSH và không gọi AI API trả phí. PostgreSQL 16 smoke chỉ chứng minh logic DB provisioning trong container giới hạn, không phải migration/service integration suite. Python 3.12 JWT tests là implementation evidence; Compose JSON validation là static evidence, không phải Docker build/full-stack acceptance.
+
+### Runtime readiness matrix
+
+| Criterion | Status | Reason |
+|---|---|---|
+| Full-stack Compose model | IMPLEMENTED / STATIC PASS | AI service/migration/worker/DB profile có trong root Compose; mọi profile resolve config, worker dependencies/health checks và loopback-only ports được kiểm tra. Docker image build chưa chạy. |
+| Service JWT provisioner | IMPLEMENTED / STATIC + UNIT PASS | RS256 keys/trust maps/env generation pass 28 tests; actual container UID mount/read test chưa chạy. |
+| One-command bootstrap | IMPLEMENTED / STATIC PASS | Preflight, key/database configuration, serial image build, migrations, readiness, seed, smoke and cleanup flows có executable entrypoint; runtime execution NOT RUN. |
+| E2E login/classroom/JWT negative smoke | IMPLEMENTED / NOT RUN | Script chỉ được chạy khi full stack healthy. |
+| Document upload → indexing / Tutor citation | BLOCKED | Malware scanner chưa được provision; AI provider/model, embedding/reranker identity chưa được owner approve/cấu hình. |
+| Grant revocation / Learning grading / Notification delivery / recovery | NOT RUN | Cần synthetic source/class/teacher fixtures, service-to-service runtime, recovery owner acceptance và worker persistence test. |
+| Core segmented suite | IMPLEMENTED / NOT RUN | Runner chuẩn bị xong; phải chạy trên Testing PG16 với memory đủ. Hai lỗi order-only trước đây vẫn UNKNOWN; không bỏ tests hoặc suy rộng segmented PASS. |
+| PostgreSQL 16 / worker restart / backup restore / load | NOT RUN | Chỉ chạy khi Testing host đủ tài nguyên; SLO/workload/time chưa được TL duyệt. |
+
+Runtime verdict tiếp tục **NOT READY FOR MAIN MERGE**. Cập nhật này không approve TL-AC-01..09. Không tạo acceptance PASS từ Compose validation, unit tests hoặc health scripts chưa chạy.

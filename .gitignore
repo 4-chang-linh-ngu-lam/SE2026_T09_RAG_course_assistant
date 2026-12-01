@@ -46,6 +46,7 @@ desktop.ini
 
 # Local runs and archival artifacts.
 /tmp/
+/.testing/
 /services/rag/idp.zip
 /docs/deepdoc/benchmarks/
 /docs/deepdoc/**/evidence/

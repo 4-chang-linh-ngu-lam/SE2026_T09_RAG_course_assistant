@@ -1,6 +1,8 @@
 # Core FastAPI service
 
-Chuẩn bị môi trường theo `.env.example` tại root repo (chỉ mẫu local, không chứa credential production), rồi chạy tại root: `docker compose up --build -d`. Dùng Docker Compose v2 trở lên, Linux containers. Compose chờ PostgreSQL healthy → chạy service `migrate` một lần → chỉ khởi động Core khi migration thành công → khởi động Web khi Core healthy. Không sửa/xóa volume có sẵn để xử lý lỗi migration.
+Chuẩn bị môi trường theo `.env.example` tại root repo (chỉ mẫu local, không chứa credential production), rồi chạy tại root: `docker compose up --build -d`. Dùng Docker Compose v2 trở lên, Linux containers. Compose chờ PostgreSQL healthy → tạo database/role riêng `lumi_core` qua `core-db-init` → chạy `migrate` một lần → chỉ khởi động Core khi migration thành công → khởi động Web khi Core healthy. `POSTGRES_USER` chỉ dành cho DB bootstrap; ứng dụng và migration dùng `DATABASE_URL` của Core. Không sửa/xóa volume có sẵn để xử lý lỗi migration.
+
+Compose mặc định publish PostgreSQL, Core và Web trên loopback `127.0.0.1`; profile Document/Learning/Notification/AI/Gateway bổ sung service tương ứng. Public authentication cần `SECRET_KEY`; internal Service JWT routes fail closed khi issuer/key/trust chưa provision. Dùng `tasks/testing/bootstrap_testing.py` để tạo riêng cấu hình Testing, không sao chép private keys vào `.env.example`.
 
 - Liveness: http://localhost:8000/health/live
 - Readiness (kiểm tra DB): http://localhost:8000/health/ready
@@ -16,7 +18,7 @@ Common, Identity, Classroom Admin/access, Social và Administration backend đã
 
 - Admin cùng trường tạo môn, lớp hành chính, roster, lớp môn học và phân công PRIMARY/ASSISTING. Học sinh không tự join/leave; giáo viên không tự tạo lớp, mời/chuyển chủ hay sửa roster. API thực tế theo [Core API Contract](../../docs/architect/microservices-v1/core/API_CONTRACT.md).
 - `AUTO` đồng bộ membership từ roster; `MANUAL` do Admin quản lý. Đổi MANUAL→AUTO cần preview và xác nhận đúng `class_version`/`roster_version`, stale trả 409. Chuyển học sinh giữa lớp MANUAL hoặc giữa hai lớp hành chính cùng năm/khối ghi mốc UTC và giữ từng đợt membership; AUTO đi theo roster. Lớp ARCHIVED chỉ đọc hoạt động chung, quyền lịch sử cá nhân vẫn kiểm tra riêng.
-- School row chỉ được tạo từ `school_id` đã có trong Identity của Admin; không tự map user cũ thiếu trường. Backend kiểm tra role/status/trường hiện hành; các service khác dùng `classroom.public.check_class_action` hoặc internal API với `X-Service-Key` và scope `core:check_access`. Document/Learning/AI vẫn phải kiểm tra quyền nguồn, chủ dữ liệu lịch sử và phân công bài nộp tương ứng.
+- School row chỉ được tạo từ `school_id` đã có trong Identity của Admin; không tự map user cũ thiếu trường. Backend kiểm tra role/status/trường hiện hành; các service khác dùng `classroom.public.check_class_action` hoặc internal API với RS256 Service JWT `aud=core`, scope `core:check_access`. Document/Learning/AI vẫn phải kiểm tra quyền nguồn, chủ dữ liệu lịch sử và phân công bài nộp tương ứng.
 - Mutation quản trị quan trọng yêu cầu `X-Admin-Reason` thuộc `ADMIN_INTERVENTION`, `POLICY_VIOLATION`, `USER_REQUEST`; audit ghi reason_code đã kiểm tra. Outbox và snapshot người nhận ghi cùng transaction; worker Notification xử lý sau commit. Classroom HTTP Idempotency-Key hiện dùng RAM một process, còn cần cơ chế bền vững nếu chạy nhiều worker. Import CSV/XLSX đã có durable preview_id; mapping School legacy và policy Learning đối với attempt dở còn pending.
 - Kiểm tra contract/unit: `pytest tests/classroom/test_contract.py -W error`. Integration cần `TEST_DATABASE_URL` trỏ đến PostgreSQL test riêng: `pytest tests/classroom/test_integration.py -W error`; thiếu DB thì test bị skip và không được tính là bằng chứng đã chạy.
 

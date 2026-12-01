@@ -2,9 +2,9 @@
 
 Dự án trợ giảng học tập sử dụng **Microservices trong một GitHub Monorepo**, nhóm 4 thành viên.
 
-**Năm service:** Core, Document, Learning, AI, Learner Intelligence. **Core-first:** hoàn thiện toàn bộ Core (auth, lớp/thành viên, feed, comments, calendar, notifications, quản trị/audit) rồi mới sang Document + AI, Learning và Learner Intelligence.
+**Services:** Core, Document, Learning, Notification, AI/RAG và Learner Intelligence. Core sở hữu Identity/classroom; Document, Learning, Notification và AI/RAG có database/schema, API và worker riêng theo ownership contract.
 
-**Core stack đã chọn:** Next.js (Web), FastAPI (Core), PostgreSQL, Docker Compose. Các service khác chỉ chốt ranh giới và giao tiếp ở giai đoạn này; không suy diễn stack hay schema riêng.
+**Stack:** Next.js (Web/BFF), FastAPI services, PostgreSQL 16 và Docker Compose. Root Compose có Core/PostgreSQL/Web mặc định; service profiles bật Document, Learning, Notification, AI và Gateway. Các mô hình AI/provider, key provisioning và runtime acceptance vẫn cần cấu hình Testing riêng; không dùng mẫu `.env.example` như credentials triển khai.
 
 ## Đọc tài liệu
 

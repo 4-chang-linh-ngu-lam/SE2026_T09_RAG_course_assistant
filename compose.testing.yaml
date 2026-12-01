@@ -1,0 +1,43 @@
+services:
+  core:
+    volumes:
+      - ./.testing/secrets/public:/run/lumi-public-keys:ro
+      - ./.testing/secrets/core.key:/run/lumi-service-private.pem:ro
+  notification-worker:
+    volumes:
+      - ./.testing/secrets/public:/run/lumi-public-keys:ro
+      - ./.testing/secrets/core.key:/run/lumi-service-private.pem:ro
+  document:
+    volumes:
+      - ./.testing/secrets/public:/run/lumi-public-keys:ro
+      - ./.testing/secrets/document.key:/run/lumi-service-private.pem:ro
+  document-worker:
+    volumes:
+      - ./.testing/secrets/public:/run/lumi-public-keys:ro
+      - ./.testing/secrets/document.key:/run/lumi-service-private.pem:ro
+  notification:
+    volumes:
+      - ./.testing/secrets/public:/run/lumi-public-keys:ro
+      - ./.testing/secrets/notification.key:/run/lumi-service-private.pem:ro
+  in-app-notification-worker:
+    volumes:
+      - ./.testing/secrets/public:/run/lumi-public-keys:ro
+      - ./.testing/secrets/notification.key:/run/lumi-service-private.pem:ro
+  learning:
+    volumes:
+      - ./.testing/secrets/public:/run/lumi-public-keys:ro
+      - ./.testing/secrets/learning.key:/run/lumi-service-private.pem:ro
+  learning-worker:
+    volumes:
+      - ./.testing/secrets/public:/run/lumi-public-keys:ro
+      - ./.testing/secrets/learning.key:/run/lumi-service-private.pem:ro
+  ai:
+    volumes:
+      - ./.testing/secrets/public:/run/lumi-public-keys:ro
+      - ./.testing/secrets/ai.key:/run/lumi-service-private.pem:ro
+      - ./.testing/models:/models:ro
+  ai-worker:
+    volumes:
+      - ./.testing/secrets/public:/run/lumi-public-keys:ro
+      - ./.testing/secrets/ai.key:/run/lumi-service-private.pem:ro
+      - ./.testing/models:/models:ro
