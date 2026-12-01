@@ -75,24 +75,24 @@ Package test shared auth ban đầu fail vì isolated venv thiếu pip/setuptool
 - Testing SSH host key ED25519 được đối chiếu với Windows `known_hosts` và fingerprint người dùng xác nhận; mọi kết nối dùng `StrictHostKeyChecking=yes`. Không bypass host-key verification.
 - Server là Ubuntu 24.04.2 trong container/WSL2, 20 CPU nhìn thấy, 23 GiB RAM; cgroup không đặt giới hạn `cpu.max`/`memory.max`. Overlay mount 929 GiB; hai block device 1 TiB chưa xác minh persistent qua vòng đời thuê. GPU nhìn thấy: GTX 1660 SUPER 6 GiB và RTX 2060 6 GiB, driver 621.40. Python 3.12.3, PostgreSQL 16, internet HTTPS hoạt động.
 - Docker CLI, Docker daemon, systemd và Docker Compose không có trong container. PostgreSQL được chạy native trên loopback; không truy cập host infrastructure ngoài container.
-- PostgreSQL được provision trong các DB/role test riêng cho Core, Document, AI và role unrelated; Document destructive tests chỉ bật cho host `127.0.0.1`. Core PostgreSQL full suite ở checkout `15bc819`: **568 passed, 3 failed, 2 errors**. Hai failure là Core tests gọi `/api/v1/notifications`, route này không thuộc Core theo contract hiện hành; một failure là outbox rollback atomicity test, còn là blocker chưa cô lập. Hai error còn lại (`test_crash_after_insert...`, classroom scope roster) chạy riêng đều pass, nhưng full-suite order interaction chưa được giải thích.
-- Document PostgreSQL full suite ở checkout `3c95aca`: **177 passed, 5 failed**. Một failure là schema drift thật: model `DocumentGrant.created_at` chưa có trong migration `0001`; đã thêm revision `0002` mà không sửa migration cũ. Ba setup failures trước đó do test biến đổi `SQLAlchemy URL` thành chuỗi đã che password; đã sửa để render URL dùng đúng credential và vẫn ẩn parameters. Các thay đổi này ở commit `c84f81b` chưa được chạy lại trên Testing server vì SSH tiếp tục timeout.
-- AI PostgreSQL suite **10 passed** ở checkout `4bc6786`, bao gồm migration/schema, durable AI job, worker lease và AI Postgres adapters. Suite trên candidate mới hơn chưa chạy lại sau các test-only edits.
+- Core PostgreSQL full suite ở checkout `15bc819`: **568 passed, 3 failed, 2 errors**. Hai failures cũ gọi Notification public routes qua Core; tests được cập nhật để xác minh route vắng mặt và chuyển inbox API coverage về Notification Service. Failure mang tên “outbox rollback” thực ra nằm ở assertion cuối: test dùng legacy Core notification worker rồi đòi Notification row trong Core DB. Các rollback assertions trước đó đạt; test mới xác minh mutation+outbox rollback cùng nhau, event recipient snapshot được commit sau retry, và replay không duplicate. Năm targeted Core PostgreSQL tests trên local PG18 đạt **5/5**; full Core suite local dừng ở 63% khi RAM khả dụng xuống 0,3 GiB.
+- Document PostgreSQL suite tại checkout `3c95aca`: **177 passed, 5 failed**. Schema compare xác định migration `0001` thiếu `DocumentGrant.created_at`/`updated_at` và `DocumentVersion.updated_at`; revision `0002` bổ sung các TIMESTAMPTZ có default `now()`, không sửa revision cũ. Sửa test DB admin URL/password rendering, permission error assertion và fixture env contamination. Full Document suite trên local PostgreSQL **18.3** đạt **183 passed**, gồm credential/ACL, provisioning, schema parity và backfill hàng tồn tại. Đây là PG18 diagnostic evidence, không thay thế PostgreSQL 16 gate.
+- AI PostgreSQL suite **10 passed** tại checkout `4bc6786`; AI subtree không đổi sau checkout đó. Current exact HEAD chưa chạy lại trên PostgreSQL 16. Các unit/SQLite test không thay thế gate này.
 - Cross-service E2E đầy đủ chưa chạy. Không có Docker; native stack chưa được provision. Real inference chưa chạy: `LLAMA_MODE` mặc định `disabled`, pinned local model/SHA hoặc provider quota chưa được xác minh. Không gọi AI API và không dùng mock làm bằng chứng inference.
 - Load test chưa chạy: SYS-T05/S-AC21 yêu cầu workload/SLO được chốt; không tự dùng provisional workload như acceptance. Backup/restore, restart/fault injection, real notification delivery, 358-user metrics và persistent-volume recovery đều **NOT RUN/BLOCKED**.
-- Không ghi nhận production acceptance. Testing-server PostgreSQL đã phát hiện blocker P1 về Core outbox rollback và schema drift Document; các runtime/owner gates khác vẫn mở.
+- Không ghi nhận production acceptance. Core outbox transaction test đã đạt targeted local PG18; Core full suite/PG16 vẫn còn gate. Document migration drift đã được sửa và full local PG18 suite đạt; PG16/runtime owner gates vẫn mở.
 
 ## 6. Acceptance matrix
 
 | Area | Trạng thái | Ghi chú |
 |---|---|---|
 | Core Service JWT/CORE-10/CORE-04 adapters | LOCAL PASS | Testing fingerprint được xác minh; key rotation/consumer rollout còn gate |
-| Core PostgreSQL/outbox atomicity | PARTIAL — BLOCKING | 568 passed; outbox rollback test fail trong full suite, cần điều tra trước acceptance |
-| Document schema/persistence | PARTIAL — BLOCKED AT CURRENT HEAD | PostgreSQL đã phát hiện thiếu `DocumentGrant.created_at`; revision 0002 đã thêm nhưng chưa chạy trên Testing server ở candidate hiện tại |
-| Document ingestion/source validation/reconciliation hold | LOCAL PASS / RUNTIME BLOCKED | AI owner acceptance, concurrency/restart và PostgreSQL rerun sau migration còn mở |
+| Core PostgreSQL/outbox atomicity | PARTIAL — TARGETED PG18 PASS | Rollback, recipient snapshot, event persistence/replay dedupe và Core Notification ownership tests đạt targeted; full Core suite bị dừng do RAM, PG16 full suite chưa xác minh |
+| Document schema/persistence | LOCAL PG18 PASS / PG16 GATE OPEN | Migration 0002 bổ sung `DocumentGrant.created_at/updated_at` và `DocumentVersion.updated_at`; full Document suite 183 pass trên PG18.3, chưa có PG16 runtime verification |
+| Document ingestion/source validation/reconciliation hold | LOCAL PASS / RUNTIME BLOCKED | AI owner acceptance, concurrency/restart và PostgreSQL 16 durability còn mở |
 | Document class preview | PARTIAL | PDF exact active version đã implement/test; structured preview format khác chưa có accepted DTO |
 | Learning jobs/D6/grading ownership | LOCAL PASS / CAPABILITY PARTIAL | Difficulty/SHORT_ESSAY mapping chưa chốt |
-| Notification delivery/outbox atomicity | PARTIAL — Phase 3 gate | Hai Core test cũ gọi route public Notification qua Core; route không mount đúng ownership. Cross-service Notification persistence/delivery E2E chưa chạy |
+| Notification delivery/outbox atomicity | PARTIAL — Phase 3 gate | Core không mount public Notification routes; equivalent Notification API privacy/read tests ở Notification Service. Cross-service PostgreSQL persistence/delivery E2E chưa chạy |
 | Analytics mở rộng | PARTIAL — Phase 4 scope | Threshold/cohort/recommendation policy còn mở |
 | Tutor/BFF/Frontend | LOCAL PASS | Live PDF preview nối qua BFF; real AI/RAG và owner TutorConfig policy chưa nghiệm thu |
 | PostgreSQL/runtime/E2E/performance | BLOCKED / PARTIAL | Native PostgreSQL đã chạy; failures ở Core/Document nêu trên, Docker/E2E/backup/load còn NOT RUN |
@@ -100,7 +100,7 @@ Package test shared auth ban đầu fail vì isolated venv thiếu pip/setuptool
 
 ## 7. Git closeout
 
-Implementation source checkpoint trước lượt final acceptance là `cd8b9c58a95075cd5f87a24e8a7533c2e5a52a2f`; remediation/test/migration/report commits được push fast-forward, không rewrite original history/authorship. Current HEAD trước report-only closeout: `c84f81ba25c90dd8f5da0c58b21ca6374a821865`; working tree sạch. Không push `main`, không mở/đóng PR, không merge và không deploy.
+Implementation source checkpoint trước lượt final acceptance là `cd8b9c58a95075cd5f87a24e8a7533c2e5a52a2f`; remediation/test/migration/report commits được push fast-forward, không rewrite original history/authorship. Current code/test HEAD trước report-only closeout: `240d224d26c7ab43b11f362a684448420b5ed7f4`; local branch ahead 2 commits chưa push tại thời điểm ghi dòng này. Không push `main`, không mở/đóng PR, không merge và không deploy.
 
 ## 8. Phase 5 targeted remediation — 2026-12-01
 
@@ -115,17 +115,17 @@ Targeted tests Python 3.12: AI recovery/ingestion/Document client **20 passed**;
 
 ## 9. Phase 5 autonomous server execution — 2026-12-01
 
-Baseline trước server `15bc819`; latest local/remote candidate `c84f81ba25c90dd8f5da0c58b21ca6374a821865`, branch `integration/team-consolidation`, working tree sạch trước lần cập nhật báo cáo. Original merge commits vẫn là ancestors. Không sửa worktree gốc, `docs/problem/` hoặc `stitch-rag-consistency.zip`.
+Baseline trước server `15bc819`; latest local code/test candidate trước báo cáo `240d224d26c7ab43b11f362a684448420b5ed7f4`, branch `integration/team-consolidation`. Original merge commits vẫn là ancestors. Không sửa worktree gốc, `docs/problem/` hoặc `stitch-rag-consistency.zip`.
 
 Fingerprint trong Windows `known_hosts` khớp SHA-256 người dùng xác nhận. Server preflight thật: Ubuntu 24.04.2 trong container/WSL2; 20 CPU, 23 GiB RAM, cgroup không giới hạn CPU/RAM; overlay 929 GiB, persistent storage chưa xác minh; GTX 1660 SUPER 6 GiB + RTX 2060 6 GiB, driver 621.40; Python 3.12.3, PostgreSQL 16, HTTPS internet hoạt động. Docker CLI/daemon, Compose và systemd không có. Đã chuyển sang native PostgreSQL; DBs/roles test Core, Document, AI riêng và Document destructive guard giới hạn 127.0.0.1.
 
 Rental start theo thông tin người dùng: 10:25:33 GMT+7. Tại lần kiểm tra cuối 13:31 GMT+7, elapsed khoảng 3 giờ 6 phút. Nếu provider làm tròn từng giờ, ước tính 4 giờ × 1.750 + 30 = **7.030 VND**; billing console chưa xác minh nên đây là estimate, không phải số tiền invoice. Mức 5 giờ là 8.780 VND; mốc 15:25:33 GMT+7 sẽ vượt budget nếu tính sang giờ thứ sáu. Sau nhiều lần SSH timeout, không còn test nào chạy; đã thông báo **SERVER ENVIRONMENT BLOCKED — SAFE TO RELEASE RENTAL**. Tóm tắt và test counts được ghi ở đây; raw logs còn trên container và không đồng bộ được sau timeout. Không có artifact nguồn cần thiết nào chỉ tồn tại trên server.
 
-Kết quả PostgreSQL được phân biệt theo checkout: Core 568 pass/3 fail/2 error ở `15bc819`; Document 177 pass/5 fail ở `3c95aca`; AI 10/10 pass ở `4bc6786`. Không được xem các kết quả này là full PASS của candidate `c84f81b`. Sửa đổi sau các checkout: cập nhật AI PostgreSQL tests theo Service JWT/Document/Learning contract; thêm Document revision `0002` khớp model timestamp và sửa URL rendering trong Document DB tests. SSH timeout ngăn việc pull/kiểm chứng các sửa đổi mới nhất trên server.
+Kết quả PostgreSQL được phân biệt theo checkout: Core full suite 568 pass/3 fail/2 error ở `15bc819`; sau cập nhật ownership/outbox assertions, targeted Core local PG18 5/5 pass. Document server suite 177 pass/5 fail ở `3c95aca`; sau migration/test remediation, local PG18 suite 183/183 pass. AI PG suite 10/10 pass ở `4bc6786`; AI subtree không đổi sau checkout đó. Không xem các kết quả này là full PG16 PASS của candidate `240d224`. SSH timeout ngăn việc chạy lại Core full hoặc PG16 exact-candidate tests trên server.
 
-Acceptance gates ở current candidate: Core outbox rollback **BLOCKED**; Document PostgreSQL migration `0002` **NOT RUN**; AI PG suite gần nhất 10/10 ở checkout trước đó; cross-service E2E, real AI/RAG, notification delivery, backup/restore, worker fault/restart và 358-user load **NOT RUN**. Docker runtime **BLOCKED**. `LLAMA_MODE` mặc định `disabled`; model/provider/quota chưa được xác minh, không gọi API. SYS-T05/S-AC21 workload/SLO chưa được chốt.
+Acceptance gates ở current candidate: Core transactional outbox regression **PASS trên local PG18 targeted**, nhưng full Core suite/PG16 chưa đạt; Document migration `0002` và full suite **PASS trên local PG18**, PG16 runtime verification chưa có; AI PostgreSQL suite 10/10 đã chạy ở checkout trước đó, exact current HEAD/PG16 chưa rerun. Cross-service E2E, real AI/RAG, Notification delivery, backup/restore, worker fault/restart và 358-user load **NOT RUN**. Docker runtime **BLOCKED**. `LLAMA_MODE` mặc định `disabled`; model/provider/quota chưa được xác minh, không gọi API. SYS-T05/S-AC21 workload/SLO chưa được chốt.
 
-**Final verdict: NOT READY FOR MAIN MERGE.** Current local/remote HEAD là commit `c84f81ba25c90dd8f5da0c58b21ca6374a821865`; report update sẽ tạo commit tiếp theo. No PR, merge or deployment.
+**Final verdict: NOT READY FOR MAIN MERGE.** Current code/test HEAD trước report-only closeout là `240d224d26c7ab43b11f362a684448420b5ed7f4`; report commit follows. No PR, merge or deployment.
 
 ## 10. Phase 5 acceptance matrix
 
@@ -134,17 +134,37 @@ Acceptance gates ở current candidate: Core outbox rollback **BLOCKED**; Docume
 | SERVER-01 SSH identity | PASS | ED25519 key in Windows `known_hosts` matched user-confirmed SHA-256; all SSH commands used strict checking. |
 | Testing resources | PARTIAL | Ubuntu 24.04.2 container/WSL2, 20 CPU, 23 GiB RAM, GPUs and overlay observed; persistence across restart not verified. |
 | Native PostgreSQL 16 | PASS — setup | Loopback cluster accepted connections; isolated Core/Document/AI DB roles and Document safety guards were verified. |
-| Core PostgreSQL suite | FAIL / BLOCKED | 568 passed, 3 failed, 2 errors at `15bc819`; outbox rollback failure is unresolved P1. Two Notification route failures are stale Core-owned API tests. Two error cases pass individually. |
-| Document PostgreSQL suite | PARTIAL / NOT VERIFIED AT CURRENT HEAD | 177 passed, 5 failed at `3c95aca`. Confirmed `DocumentGrant.created_at` migration drift was fixed with additive `0002`; current candidate was not rerun on Testing. |
+| Core PostgreSQL suite | PARTIAL | 568 passed, 3 failed, 2 errors at `15bc819`; failures were stale Core Notification route/delivery assertions. Updated atomicity/ownership tests pass 5/5 targeted on local PG18; full Core suite stopped at 63% for RAM. |
+| Document PostgreSQL suite | LOCAL PG18 PASS / PG16 NOT RUN | 183 passed on isolated PostgreSQL 18.3, including migration `0002`, metadata parity, database identity/ACL and existing-row timestamp backfill. |
 | AI PostgreSQL suite | PARTIAL | 10 passed at `4bc6786`; current candidate was not re-run after integration-test updates. |
 | Docker images/runtime | BLOCKED | Docker, Compose and systemd are unavailable in the server container. |
 | Cross-service E2E | NOT RUN | No full native service stack; no end-to-end authentication, document, learning or notification flow. |
 | Real AI/RAG inference | NOT RUN | No real provider call; `LLAMA_MODE` defaults to `disabled`, pinned model/provider quota not verified. |
-| Notification delivery / outbox atomicity | BLOCKED | Core outbox rollback failure; cross-service Notification delivery not exercised. |
+| Notification delivery / outbox atomicity | PARTIAL | Core transactional outbox rollback/commit/replay verified targeted on PG18; cross-service Notification delivery remains untested. |
 | Worker restart/fencing/recovery | PARTIAL | Local tests and prior AI PostgreSQL coverage exist; current-candidate PostgreSQL restart/concurrency/fault evidence is absent. |
 | Backup/restore | NOT RUN | No backup/restore exercise or data-integrity evidence. |
 | Load/SLO 358 users | BLOCKED | SYS-T05/S-AC21 workload/SLO remain unapproved; no load run. |
 | AI/Document owner acceptance | BLOCKED | No owner confirmation for proposed recovery contract. |
-| Final recommendation | **NOT READY FOR MAIN MERGE** | Core atomicity, current Document migration, E2E, real inference, reliability and load gates remain open. |
+| Final recommendation | **NOT READY FOR MAIN MERGE** | Full Core/PG16, cross-service E2E, real inference, Notification delivery, reliability and load gates remain open. |
 
-Raw pytest logs remained on the rented container and could not be transferred after SSH timeouts. Test counts and identified failure names are recorded above; raw-log transfer remains **PARTIAL**. No test/benchmark process was active at the last reachable check. No application data or source fix exists only on the server.
+Raw pytest logs remained on the rented container and could not be transferred after SSH timeouts. Test summaries and failure names are recorded above; raw-log transfer remains **PARTIAL**. No test/benchmark process was active at the last reachable check. The temporary local PostgreSQL 18 cluster was stopped and its test-only directory/credentials removed. No application data or source fix exists only on the server.
+
+## 11. PostgreSQL remediation findings and Technical Lead decisions
+
+| Finding | Root cause / remediation | Evidence / remaining status |
+|---|---|---|
+| P5-RV01 Notification ownership | Core did not mount `/api/v1/notifications`; old Core tests exercised the legacy inbox worker/API after public ownership moved to Notification. Updated Core tests to assert the route is absent and verify the Core outbox producer; Notification's own API tests cover recipient-only read/pagination behavior. | Local PG18 targeted ownership/journey tests **5 passed**; Notification public API tests **2 passed**. Cross-service Notification delivery is still not verified. |
+| P5-RV02 Transactional outbox rollback | Failure was the stale post-retry assertion requiring a Notification row in Core's DB. The transaction-failure assertions already verified import user, roster, membership, preview and outbox rollback. The regression now checks no new outbox row on failure, one correctly scoped event after retry, and no duplicate on replay. | Targeted local PostgreSQL 18 test **1 passed**; no runtime defect identified. Full Core suite/PG16 still remains an acceptance gate. |
+| P5-RV03 Document migration | `Base` provides audit timestamps, but migration `0001` omitted `DocumentGrant.created_at/updated_at` and `DocumentVersion.updated_at`. Added `0002` with timezone-aware, non-null `now()` defaults; added an existing-row backfill test. Test DB URL rendering and DBAPI-vs-SQLAlchemy test connection usage were also corrected. | Local PostgreSQL 18 full Document suite **183 passed**, including upgrade, metadata parity, ACL, provisioning and existing-row timestamp backfill. PG16 server verification did not run. |
+| P5-RV04 Remaining Core errors | Full suite's `test_crash_after_insert...` and classroom scope roster case emitted errors, but both pass in isolation. | Five targeted Core PG18 rollback/ownership/error tests **5 passed**. Full-suite order interaction root cause remains **UNKNOWN** because the Core full run was stopped for RAM pressure and raw logs could not be transferred. |
+| P5-RV05 Local PostgreSQL | Local PostgreSQL 16 is unavailable. PostgreSQL 18.3 binaries were present; Docker daemon is unavailable and WSL exposes only `docker-desktop`. | Used a temporary loopback-only PG18.3 cluster with constrained connections/memory for targeted Core/full Document tests. PG16 was not installed because local free RAM fell to 0.2 GiB; no PG16 PASS is claimed. Cluster, test DB credentials and data were removed after stopping it. |
+
+### Decisions requested from Technical Lead
+
+| Decision | Proposed/known values from current design | Approval needed |
+|---|---|---|
+| SYS-T05 / S-AC21 load acceptance | 358 CCU and provisional mix: classroom/feed 35%, Document 20%, practice/assignment 25%, AI Tutor 15%, Notification 5%; provisional p95 CRUD ≤500 ms, auth ≤200 ms, analytics ≤2 s, AI timeout 60 s, 5xx <1%. Think time, ramp, duration, arrival model, sample count and client-vs-server latency are not set. | Approve exact workload, ramp/duration, metric boundaries and thresholds before any load run is counted. |
+| Real AI/RAG configuration | `LLAMA_MODE=disabled` by default. Local mode requires pinned repo/revision/variant, model SHA, llama-server artifact, context/output limits and GPU profile. Provider mode requires base URL/model and a secret-managed key. | Select local/provider mode and exact model; for a paid provider approve quota, cost cap, rate limits and timeout. No paid API call was made. |
+| Recovery contract | AI durable recovery calls Document-owned re-ingestion operations with scoped authorization and reconciliation. | AI and Document owners still need to accept DTOs/scopes, retry/reconciliation semantics and acceptance tests. |
+
+Do not mark any of these acceptance decisions as PASS until approved and verified.
