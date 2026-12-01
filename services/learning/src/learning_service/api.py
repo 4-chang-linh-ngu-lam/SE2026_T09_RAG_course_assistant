@@ -47,6 +47,14 @@ AI_SERVICE = Depends(
 )
 
 
+def _utc_datetime(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
 class QuestionInput(BaseModel):
     type: str = Field(pattern="^(SINGLE_CHOICE|MULTIPLE_CHOICE|TRUE_FALSE|SHORT_ESSAY)$")
     content: dict[str, Any]
@@ -175,9 +183,12 @@ class AssignmentInput(BaseModel):
 
     @model_validator(mode="after")
     def validate_schedule(self):
-        for timestamp in (self.opens_at, self.due_at):
+        for field_name in ("opens_at", "due_at"):
+            timestamp = getattr(self, field_name)
             if timestamp is not None and timestamp.utcoffset() is None:
                 raise ValueError("Assignment timestamps must include a timezone")
+            if timestamp is not None:
+                setattr(self, field_name, timestamp.astimezone(UTC))
         if self.opens_at and self.due_at and self.due_at <= self.opens_at:
             raise ValueError("Assignment deadline must follow its opening time")
         return self
@@ -728,9 +739,9 @@ def _assessment_status(assessment: Assessment, version: AssessmentVersion | None
 
 
 def _effective_deadline(assignment: Assignment | None, attempt: Attempt) -> datetime | None:
-    deadlines = [attempt.expires_at] if attempt.expires_at else []
+    deadlines = [_utc_datetime(attempt.expires_at)] if attempt.expires_at else []
     if assignment and assignment.due_at and not assignment.allow_late_submission:
-        deadlines.append(assignment.due_at)
+        deadlines.append(_utc_datetime(assignment.due_at))
     return min(deadlines) if deadlines else None
 
 
@@ -1189,8 +1200,8 @@ async def create_and_publish_assignment(
             existing.classroom_id == classroom_id
             and existing_assessment is not None
             and existing_assessment.id == body.assessment_id
-            and existing.opens_at == body.opens_at
-            and existing.due_at == body.due_at
+            and _utc_datetime(existing.opens_at) == _utc_datetime(body.opens_at)
+            and _utc_datetime(existing.due_at) == _utc_datetime(body.due_at)
             and existing.time_limit_seconds == body.time_limit_seconds
             and existing.max_attempts == body.max_attempts
             and existing.allow_late_submission == body.allow_late_submission
@@ -1584,9 +1595,9 @@ async def start_attempt(
             "expires_at": existing.expires_at,
         }
     now = datetime.now(UTC)
-    if assignment.opens_at and now < assignment.opens_at:
+    if assignment.opens_at and now < _utc_datetime(assignment.opens_at):
         fail(409, "NOT_OPEN")
-    if assignment.due_at and now > assignment.due_at:
+    if assignment.due_at and now > _utc_datetime(assignment.due_at):
         fail(409, "DEADLINE_PASSED")
     # The assignment row lock serializes concurrent starts across the same policy.
     count = len(
@@ -1764,13 +1775,13 @@ async def save_answer(
         fail(404, "NOT_FOUND")
     if attempt.user_id != user.sub:
         fail(403, "FORBIDDEN")
-    if attempt.expires_at and now >= attempt.expires_at:
+    if attempt.expires_at and now >= _utc_datetime(attempt.expires_at):
         await _submit_expired(session, attempt, assignment)
         fail(409, "ATTEMPT_EXPIRED")
     if (
         assignment
         and assignment.due_at
-        and now > assignment.due_at
+        and now > _utc_datetime(assignment.due_at)
         and not assignment.allow_late_submission
     ):
         fail(409, "DEADLINE_PASSED")
@@ -1973,13 +1984,13 @@ async def submit_attempt(
     if attempt.status != "IN_PROGRESS":
         return {"id": str(attempt.id), "status": attempt.status}
     now = datetime.now(UTC)
-    timed_out = bool(attempt.expires_at and now > attempt.expires_at)
+    timed_out = bool(attempt.expires_at and now > _utc_datetime(attempt.expires_at))
     if timed_out:
         now = attempt.expires_at
     if (
         assignment
         and assignment.due_at
-        and now > assignment.due_at
+        and now > _utc_datetime(assignment.due_at)
         and not assignment.allow_late_submission
     ):
         fail(409, "DEADLINE_PASSED")

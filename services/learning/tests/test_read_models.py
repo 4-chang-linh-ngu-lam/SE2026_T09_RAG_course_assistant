@@ -9,9 +9,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from learning_service.api import (
-    assessment_submissions,
-    attempt_grading_detail,
+    assignment_submissions,
     attempt_grade_history,
+    attempt_grading_detail,
     create_and_publish_assignment,
     get_assessment,
     list_classroom_assessments,
@@ -29,8 +29,6 @@ from learning_service.models import (
     Assignment,
     Attempt,
     AttemptAnswer,
-    Grade,
-    GradeHistory,
     OutboxEvent,
     Question,
     QuestionVersion,
@@ -98,7 +96,7 @@ def fixture(session, *, assessment_type="PRACTICE", with_assignment=False):
         assignment = Assignment(assessment_version_id=assessment_version.id, classroom_id=classroom_id, due_at=datetime.now(UTC) + timedelta(hours=1), max_attempts=2, status="PUBLISHED")
         session.add(assignment)
         session.flush()
-    attempt = Attempt(user_id=student_id, assignment_id=assignment.id if assignment else None, assessment_version_id=assessment_version.id, idempotency_key=f"test:{uuid4()}", status="SUBMITTED" if with_assignment else "IN_PROGRESS", started_at=datetime.now(UTC) - timedelta(minutes=1), submitted_at=datetime.now(UTC) if with_assignment else None, submission_reason="MANUAL" if with_assignment else None, expires_at=None, question_order=[item.id], option_order={})
+    attempt = Attempt(user_id=student_id, assignment_id=assignment.id if assignment else None, assessment_version_id=assessment_version.id, idempotency_key=f"test:{uuid4()}", status="SUBMITTED" if with_assignment else "IN_PROGRESS", started_at=datetime.now(UTC) - timedelta(minutes=1), submitted_at=datetime.now(UTC) if with_assignment else None, submission_reason="MANUAL" if with_assignment else None, expires_at=None, question_order=[str(item.id)], option_order={})
     session.add(attempt)
     session.flush()
     answer = AttemptAnswer(attempt_id=attempt.id, assessment_item_id=item.id, answer={"value": "a"}, revision=1)
@@ -150,13 +148,13 @@ def test_assignment_attempt_history_is_student_owned_and_grading_views_are_staff
     mine = asyncio.run(own_assignment_attempts(data["assignment"].id, request(core), student, session))
     assert mine["items"][0]["id"] == str(data["attempt"].id)
     assert mine["items"][0]["status"] == "SUBMITTED"
-    queue = asyncio.run(assessment_submissions(data["assignment"].id, request(core), teacher, session))
+    queue = asyncio.run(assignment_submissions(data["assignment"].id, request(core), teacher, session))
     assert queue["items"][0]["student_id"] == str(data["student_id"])
     detail = asyncio.run(attempt_grading_detail(data["attempt"].id, request(core), teacher, session))
     assert detail["items"][0]["answer"] == {"value": "a"}
     assert detail["items"][0]["question"]["rubric"] == {"private": "teacher only"}
     with pytest.raises(HTTPException) as denied_queue:
-        asyncio.run(assessment_submissions(data["assignment"].id, request(CoreAuthorization({"GRADE_MANAGE"})), student, session))
+        asyncio.run(assignment_submissions(data["assignment"].id, request(CoreAuthorization({"GRADE_MANAGE"})), student, session))
     assert denied_queue.value.status_code == 403
     peer_attempts = asyncio.run(own_assignment_attempts(data["assignment"].id, request(core), user("STUDENT"), session))
     assert peer_attempts["items"] == []
@@ -185,6 +183,17 @@ def test_assignment_publish_is_atomic_and_idempotent(session):
     with pytest.raises(HTTPException) as conflict:
         asyncio.run(create_and_publish_assignment(data["classroom_id"], changed, req, actor, session, idempotency_key="publish-op-1"))
     assert conflict.value.status_code == 409
+
+
+def test_assignment_schedule_normalizes_offsets_for_sqlite_and_postgres():
+    from learning_service.api import AssignmentInput
+
+    schedule = AssignmentInput(
+        opens_at=datetime.fromisoformat("2026-12-01T10:00:00+07:00"),
+        due_at=datetime.fromisoformat("2026-12-01T11:00:00+07:00"),
+    )
+    assert schedule.opens_at == datetime.fromisoformat("2026-12-01T03:00:00+00:00")
+    assert schedule.due_at == datetime.fromisoformat("2026-12-01T04:00:00+00:00")
 
 
 def test_practice_history_contains_only_actor_attempts_and_preserves_insufficient_topic_evidence(session):
