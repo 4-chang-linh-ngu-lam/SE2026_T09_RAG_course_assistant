@@ -1,87 +1,98 @@
-# Báo cáo triển khai team consolidation
+# Báo cáo final integration và runtime acceptance
 
-**Ngày:** 2026-11-30  
+**Ngày:** 2026-12-01
 **Branch:** `integration/team-consolidation`
-**Baseline:** `58d3a2fbd953a826fd516aa15db902df073d3b98`  
 **Merge checkpoint:** `66188b4340384d5fc57fade8e79e9f9a8e58090c`
-**Trạng thái:** IMPLEMENTED LOCALLY — chưa push; Phase 4 chưa được nghiệm thu.
+**Trạng thái:** LOCAL IMPLEMENTATION VERIFIED — RUNTIME ACCEPTANCE PARTIAL/BLOCKED.
+**Khuyến nghị:** **NOT READY FOR MAIN MERGE**.
 
-## Phạm vi và bảo toàn contribution
+## 1. Git và bảo toàn contribution
 
-Ba PR đã được merge trước lượt implementation này và không merge lại: PR #50 Landing (`cee6841`), PR #51 RAG/DeepDoc (`5e7ff12`), PR #52 AI/RAG/Core/Web (`53709d7`). Merge commits và lịch sử tác giả được giữ nguyên. Working tree gốc, `docs/problem/` và `stitch-rag-consistency.zip` được bảo toàn; implementation diễn ra trong isolated worktree này. Không pull `main`, truy cập Production, deploy hoặc tạo PR.
+Không merge lại PR #50/#51/#52. Baseline `58d3a2fbd953a826fd516aa15db902df073d3b98` và merge commits gốc `cee6841`, `5e7ff12`, `53709d7` vẫn là ancestors. Không pull `main`. Candidate ở worktree riêng; worktree gốc, `docs/problem/` và `stitch-rag-consistency.zip` được giữ nguyên. SHA-256 của ZIP tại worktree gốc vẫn là `2E2018B8F7107E01066A666DBB4A633211D579A342A5066C80822A74F32DB64C`.
 
-Candidate giữ Core/Document/Learning/Notification ownership baseline, shared Service JWT RS256, RAG contribution và Tutor UI chọn lọc. Các route/API frontend song song không tương thích của PR #52 được loại khỏi candidate; Tutor paths dùng BFF `/api/v1`. Landing page, Document/Learning/Notification live flows và Practice P1 protection được giữ. Tutor citations, split viewer và reasoning UI có mặt; Document hiện chưa có public authorized preview/locator contract nên preview hiển thị unavailable, không giả lập nguồn.
+Giữ AI/RAG source contribution từ PR #51 và thuật toán hiện có; không tạo pipeline RAG default thứ hai. Giữ Landing contribution PR #50. Tutor UI/citation grouping/split viewer/reasoning UI của PR #52 được tích hợp chọn lọc vào BFF `/api/v1`; các parallel proxy families không tương thích không được dùng. Core/Document/Learning/Notification ownership baseline và Practice P1 protection được giữ. Merge history/authorship không bị rewrite.
 
-## Implementation
+## 2. Contract changes đã hoàn tất trong candidate
 
-### Authentication, authorization và BFF
+### Identity, authorization và BFF
 
-- AI dùng shared `lumi_service_auth` RS256 Service JWT, trusted issuer/kid/audience/scope và caller allowlist; AI không cần Core HS256 signing secret hay `X-Service-Key`.
-- User bearer được introspect qua CORE-10, bao gồm trạng thái session hiện tại. Lớp/classroom access gọi CORE-04 `AI_QUERY`; từ chối và dependency failure đều fail closed. Teacher Tutor config chưa có accepted permission mapping nên không được mở.
-- Internal AI routes kiểm audience/scope/caller cụ thể. BFF chỉ chuyển user Authorization qua exact allowlist; không chuyển refresh cookie hoặc service key.
+- AI dùng shared `lumi_service_auth` với RS256 Service JWT, trusted issuer/kid, audience, scopes và caller checks. Không dùng Core HS256 secret hoặc `X-Service-Key` cho route mới.
+- AI kiểm user session qua CORE-10; class action qua CORE-04 `AI_QUERY`; từ chối và dependency failure fail closed. Teacher Tutor config không mở khi Core action chưa cho phép.
+- BFF có exact service allowlist, chuyển user bearer và không chuyển refresh cookie/service key. Tutor streaming errors giữ trạng thái unavailable/unknown thay vì fallback sang mock.
 
-### Document ↔ AI
+### Document ↔ AI và class PDF preview
 
-- Có durable, idempotent ingestion submission/status với local và remote job identity, lease/fencing, worker recovery và bounded retry; Document source retrieval được giới hạn theo job.
-- Worker xác minh Service JWT, job correlation, content type, size và SHA-256; kiểm tra Document classroom scope/source trước xử lý và publish. Index chỉ READY khi ingest/index compatibility và auto-publish checks thành công. AI kiểm `index_ref` hiện hành trước khi phục vụ, và citation source được revalidate.
-- HTTP 409 idempotency conflict được giữ trong durable reconciliation hold, không xác nhận FAILED, không đổi idempotency/execution identity và không tự retry sau backoff. Chưa có upstream reconciliation API: hold cần operator intervention và chỉ có thể tiếp tục sau khi remote state được xác minh.
-- Các route preview/canonical/locator không có trong Document contract hiện tại; adapter fail closed hoặc trả citation location tổng quát, không bịa trang/tựa đề.
+- AI ingestion dùng durable submit/status, idempotency, remote identity, job-scoped file, size/content/checksum verification, fenced worker, recovery và bounded retry. Index chỉ publish sau khi source/index checks qua; source scope được revalidate trước/sau xử lý và trước citation.
+- HTTP 409 chưa xác minh remote execution được giữ trong durable reconciliation hold, không đổi identity/key, không tự retry sau backoff và không đánh dấu FAILED. Chưa có upstream reconciliation API; operator intervention required, không giả success.
+- Bổ sung `GET /api/v1/classrooms/{cid}/documents/{id}/versions/{vid}/preview`: User JWT, Core `DOCUMENT_READ` đúng lớp, grant active đúng document/lớp, document ACTIVE và exact active RAG version. Grant được đọc lại sau Core check. Chỉ PDF STORED được stream; response `no-store`, có document/version identity và SHA-256, không lộ storage key. BFF và Tutor/client dùng đúng version. Các format khác vẫn PARTIAL vì chưa có accepted structured extraction DTO; notes/bookmarks/canonical page locator cũng chưa được chốt.
+- AI source identity dùng version UUID/index ref; AI từ chối phục vụ nếu Document active `index_ref` không khớp. Citation location không bịa page/title.
 
-### Learning ↔ AI
+### Learning ↔ AI, Core và Notification
 
-- Có Learning-owned durable question-generation và grading job adapters, submit/status, idempotency, Service JWT authorization, source revalidation và worker recovery.
-- D6 assessment-policy check chạy trước khi chấp nhận work; AI-generated question là draft cần review. Essay grade là suggestion, yêu cầu teacher confirmation; AI không ghi official grade hoặc publish kết quả.
-- Chưa có accepted mapping cho difficulty tự do sang `biet|hieu|van_dung`; SHORT_ESSAY không được engine hiện tại hỗ trợ. Các trường hợp này kết thúc bằng trạng thái FAILED rõ ràng, không tạo output giả. Tutor config và legacy public quiz/export workflow không khả dụng nếu thiếu permission/contract tương thích.
+- Learning sở hữu durable question-generation/grading jobs, D6 policy check, idempotency, status và source revalidation. Câu hỏi AI là draft cần teacher review; essay grade là suggestion cần teacher confirmation; AI không ghi official grade.
+- SQLite datetime/idempotency mismatch được xử lý bằng UTC normalization cho assignment schedule và DB datetime comparison. Retry cùng key giữ cùng deadline; policy deadline không đổi. PostgreSQL timezone behavior vẫn phải kiểm runtime.
+- Core Notification không còn gọi trực tiếp `ClassroomRepository`; recipient resolution đi qua Classroom public interface. Outbox/inbox/worker baseline được giữ. PostgreSQL atomicity và cross-service delivery chưa được xác minh.
 
-### Core/Notification và frontend
+### RAG dependency packaging và dependency audit
 
-- Core/Document/Learning notification outbox và Notification inbox/job implementation baseline được giữ. Khi verify ownership boundaries, phát hiện Core Notification import trực tiếp `ClassroomRepository`; đã thêm `get_notification_recipient_ids` vào Classroom public interface và chuyển consumer sang boundary đó.
-- Tutor live client/BFF được nối vào AI routes, có streaming/error unavailable state và citation grouping. Document split preview vẫn unavailable do thiếu route được ủy quyền. Không bật mock fallback trong live mode.
+- AI runtime extra nay khai báo các dependency có upper bound mà IDP thực sự dùng: PyMuPDF, Pillow, pdfplumber, OpenCV và pypandoc-binary. RAG runtime compatibility test kiểm đúng AI deployment manifest.
+- `npm audit --audit-level=low`: 0 vulnerabilities sau cập nhật cùng major (Next 15.5.29, PostCSS 8.5.34, Sharp 0.35.6); không dùng `--force`.
 
-### RAG và dependency security
+## 3. AI owner status và capability còn mở
 
-- Không rewrite algorithms. Giữ IDP, canonical text schema, chunking v8/v10, retrieval/generation và compatibility/evaluation contribution của PR #51; runtime AI dùng pipeline đã cấu hình, không bật second default pipeline. Mismatch corpus/index bị từ chối thay vì phục vụ index không tương thích.
-- `npm audit` hiện báo 0 vulnerabilities sau cập nhật tương thích cùng major: Next 15.5.29, PostCSS 8.5.34 và Sharp 0.35.6. Không dùng `--force`.
+- Remote `feat/rag-ai-core-web` hiện vẫn ở `4d71c93a9dcc9f86531eefc586e1fbcebc34f228`; chưa có xác nhận của AI owner về contract mới trong lượt này. Candidate local triển khai/test contract Service JWT, ingestion, Learning jobs và reconciliation hold; remote branch chưa phản ánh các thay đổi đó.
+- Chưa có AI owner confirmation cho exact scopes/callers, durable ingestion DTO/poll/reconciliation semantics và Learning job DTO/error contract. Cần owner review/acceptance trước system acceptance; đây không phải bằng chứng runtime.
+- Learning question mapping hỗ trợ những kiểu engine/schema hiện có. Free-form difficulty chưa có mapping accepted sang `biet|hieu|van_dung`; SHORT_ESSAY chưa được engine generation hỗ trợ. Job kết thúc explicit FAILED, không tạo câu hỏi giả. Không tự đặt mapping.
+- Legacy AI public quiz/export API không thuộc ownership contract hiện hành nên không được mount; regression tests cũ cho public path đã được chuyển thành test kiểm tra route vắng mặt, stale-job recovery và mapping Learning-owned worker. Quiz generation engine vẫn được gọi từ durable Learning job worker; RAG generation suite giữ coverage thuật toán.
+- Analytics mở rộng còn PARTIAL: Learning Design/FRS nêu cohort denominator, điểm/lượt, topic mastery và “đủ dữ liệu” nhưng policy rounding/threshold chưa chốt. Không tự thêm threshold hoặc recommendation. AI analytics export chưa khả dụng nếu thiếu scope/policy được cấp.
+- Teacher `AI_QUERY`/Tutor config chưa có Core policy mapping; fail closed.
 
-## Test evidence trên candidate hiện tại
+## 4. Full local verification
 
-Python 3.12 chạy qua isolated uv environment tại worktree. Kết quả thực chạy:
+Python 3.12 được dùng trong isolated worktree venv. Các test DB PostgreSQL không có URL cấu hình và tự skip; không có Production access.
 
-| Nhóm | Kết quả |
+| Suite/check | Kết quả thực chạy |
 |---|---:|
-| Core CORE-10/CORE-04/service JWT và public contracts | 111 passed |
-| Document auth/internal API/Core identity/authorization/AI client | 38 passed |
-| Learning D6/OpenAPI/AI integration/client/source/JWT | 27 passed |
-| AI service auth, Document ingestion/client, Learning jobs, policy, tutor/runtime | 64 passed |
-| Notification worker/resolver/public/inbox + Core delivery/contracts | 36 passed |
-| RAG canonical/chunking/retrieval/generation/adaptive IDP | 171 passed |
-| RAG legacy multi-hop/text compatibility | 7 passed |
-| Frontend `npm run check` | 286 passed; boundaries và typecheck đạt |
-| Frontend production build | PASS trong lượt xác minh candidate trước đó; source frontend không đổi sau build |
+| Core full suite | 395 passed, 176 skipped (PostgreSQL-dependent) |
+| Document full suite, gồm PDF preview/OpenAPI/security | 165 passed, 13 skipped (PostgreSQL-dependent) |
+| Learning full suite, gồm D6/UTC idempotency/read models | 77 passed |
+| Notification full suite | 16 passed |
+| AI full suite | 102 passed, 9 skipped (PostgreSQL-dependent) |
+| RAG full suite | 332 passed; một FutureWarning từ `fitz` |
+| Shared Service JWT external-consumer package test | 1 passed sau khi bootstrap pip + setuptools trong venv riêng |
+| Frontend `npm run check` | 288 passed; boundary/typecheck/tests đạt |
+| Frontend `npm run build` | PASS; compile, typecheck, prerender và release scan đạt |
+| Ruff trên changed service source/tests | PASS |
+| OpenAPI snapshot/3.1 validator + AI migration graph | PASS; graph `0001` → `0005` tuyến tính |
+| Root/AI Docker Compose `config --quiet` | PASS |
 | `npm audit --audit-level=low` | 0 vulnerabilities |
-| `alembic history` AI migrations | tuyến tính `<base>` → `0001` → `0005` |
-| Root và AI Docker Compose `config --quiet` | PASS |
-| Frontend `npm run build` | PASS; compile/typecheck/static pages/release output đạt |
-| Ruff changed backend/app/test scope | PASS |
 | `git diff --check` | PASS |
 
-Một lần chạy Core test ban đầu thiếu `PYTHONPATH`; chạy lại với Core package path đạt 111/111. Một lần thử RAG dùng tên file test không tồn tại; danh sách đúng được xác định bằng `rg --files` và targeted suite đạt 171/171. Hai lỗi command/collection này không phải test failure của source.
+Package test shared auth ban đầu fail vì isolated venv thiếu pip/setuptools; sau khi cài pip và setuptools chỉ trong `.venv`, test wheel + external-consumer install đạt. Không thay đổi system Python.
 
-## Trạng thái acceptance và gates
+## 5. Runtime, E2E và performance gates
 
-**Phase 4 chưa ACCEPTED. AI/RAG vẫn BLOCKED ở integration acceptance.** Các interface phía candidate đã được cài và test locally, nhưng cần AI owner/các service owner xác nhận và chạy acceptance trên môi trường chia sẻ. Các hạn chế còn lại:
+- Testing SSH endpoint/fingerprint chưa được xác minh. Engineering notes hiện có ghi nhận host key mismatch; không kết nối endpoint chưa tin cậy, không sửa `known_hosts`, không bypass strict verification.
+- Docker CLI có nhưng daemon không chạy. Compose syntax đã kiểm; Docker image build chưa chạy.
+- PostgreSQL migration upgrade, existing-data compatibility, transaction/outbox atomicity, DB isolation/ACL, worker fencing/restart/fault injection và SQLite-vs-PostgreSQL timestamp semantics chưa được runtime verify.
+- Không chạy cross-service E2E (login→class, upload→AI index, Tutor/citation/revoke race, Learning approval/grading, Notification delivery) hoặc real AI provider. Không dùng mock success làm bằng chứng.
+- Không chạy workload 358 users, AI/RAG benchmark, latency/error/resource metrics, backup/restore hay HTTPS/internal-network verification.
+- Không ghi nhận production acceptance. Không có source finding P0/P1 mới xuất hiện trong các test/review cục bộ; external/runtime gates vẫn mở.
 
-- Production/Testing Service JWT keys, trusted key JSON và key rotation cần owner provision; không đưa credential vào repo.
-- AI owner cần xác nhận exact Service JWT scopes/callers, ingestion DTO/status/reconciliation, Learning question/grading job DTO và error/idempotency semantics. Unknown remote execution phải giữ durable hold cho đến khi có reconciliation API/owner xác minh.
-- Document owner cần accepted authorized preview/locator/canonical read API; Learning/AI owner cần chốt mapping question type/difficulty hoặc giữ các capability tương ứng unavailable.
-- Teacher `AI_QUERY`/Tutor permission chưa được Core policy cho phép theo action model hiện tại; không tự cấp quyền.
-- Analytics export chưa khả dụng nếu thiếu Learning-issued scope và policy/cohort semantics được chấp thuận.
-- Notification delivery/outbox atomicity qua PostgreSQL/cross-service vẫn là Phase 3 acceptance gate; local tests không thay thế runtime persistence/delivery evidence.
-- PostgreSQL migration/persistence, restart/fencing/fault injection, end-to-end Core/Document/Learning/AI/Notification và real model inference chưa xác minh. Docker daemon không chạy; image build chưa xác minh. Testing server endpoint/SSH fingerprint chưa được xác nhận, vì vậy không kết nối hoặc bỏ qua host-key checks.
-- Python 3.12 đã được dùng cho local tests; server-runtime Python/deployment verification vẫn là gate.
+## 6. Acceptance matrix
 
-Phase 5 hiện chỉ là chuẩn bị runtime acceptance cho tới khi Phase 4 exit criteria đạt; không có gate chưa kiểm chứng nào được đánh dấu PASS. Không push candidate vì contract/runtime integration gates vẫn mở. Chưa tạo commit trong lượt này; working tree giữ nguyên để tiếp tục review.
+| Area | Trạng thái | Ghi chú |
+|---|---|---|
+| Core Service JWT/CORE-10/CORE-04 adapters | LOCAL PASS | Key provisioning/rotation, Testing verification và consumer rollout còn gate |
+| Document ingestion/source validation/reconciliation hold | LOCAL PASS / RUNTIME BLOCKED | PostgreSQL durability/restart và AI owner confirmation chưa có |
+| Document class preview | PARTIAL | PDF exact active version đã implement/test; structured preview format khác chưa có accepted DTO |
+| Learning jobs/D6/grading ownership | LOCAL PASS / CAPABILITY PARTIAL | Difficulty/SHORT_ESSAY mapping chưa chốt |
+| Notification delivery/outbox atomicity | PARTIAL — Phase 3 gate | Unit tests pass; cross-service PostgreSQL persistence/delivery chưa kiểm |
+| Analytics mở rộng | PARTIAL — Phase 4 scope | Threshold/cohort/recommendation policy còn mở |
+| Tutor/BFF/Frontend | LOCAL PASS | Live PDF preview nối qua BFF; real AI/RAG và owner TutorConfig policy chưa nghiệm thu |
+| PostgreSQL/runtime/E2E/performance | BLOCKED | SERVER-01 và isolated Testing infrastructure chưa xác nhận |
+| Phase 5 | PREPARATION ONLY | Không đạt Phase 4 gates nên chưa bắt đầu final acceptance |
 
-## Git checkpoint
+## 7. Git closeout
 
-Merge checkpoint là `66188b4340384d5fc57fade8e79e9f9a8e58090c`; implementation/report candidate được checkpoint local tại `cd8b9c58a95075cd5f87a24e8a7533c2e5a52a2f`. Remote `codex/rag-technical-discovery` vẫn tại baseline lịch sử và không có `integration/team-consolidation` remote branch. Không có push, PR, merge vào main hoặc deploy.
+Implementation source checkpoint trước lượt final acceptance là `cd8b9c58a95075cd5f87a24e8a7533c2e5a52a2f`; final acceptance, PDF preview và test/document updates được commit sau khi verification đạt. Remote backup `integration/team-consolidation` được cập nhật sau source checks. Không push `main`, không mở/đóng PR, không merge và không deploy. Final local/remote SHA được báo trong closeout chat.
