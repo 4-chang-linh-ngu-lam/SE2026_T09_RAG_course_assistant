@@ -4,10 +4,10 @@ import secrets
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.common.config import settings
-from app.modules.notification.worker import drain_outbox
+from app.common.outbox import OutboxEvent
 
 
 def ok(response, status=200):
@@ -81,15 +81,21 @@ def test_provision_to_social_transfer_archive_and_revocation(backend, caplog):
         item["id"] == event["id"]
         for item in ok(b.client.get(f"/api/v1/classes/{first}/calendar", headers=student))["items"]
     )
-    drain_outbox(session_factory=b.factory, batch_size=1000)
-    inbox = ok(b.client.get("/api/v1/notifications", headers=student))
-    assert inbox["unread_count"] > 0
-    notification = inbox["items"][0]["id"]
-    assert (
-        b.client.patch(f"/api/v1/notifications/{notification}/read", headers=teacher).status_code
-        == 404
-    )
-    ok(b.client.patch(f"/api/v1/notifications/{notification}/read", headers=student))
+    with b.factory() as session:
+        events = list(
+            session.scalars(
+                select(OutboxEvent).where(
+                    OutboxEvent.event_type.in_(
+                        ("SOCIAL_POST_CREATED", "SOCIAL_COMMENT_CREATED")
+                    )
+                )
+            )
+        )
+    by_type = {event.event_type: event.payload_json for event in events}
+    assert by_type["SOCIAL_POST_CREATED"]["post_id"] == post["id"]
+    assert by_type["SOCIAL_COMMENT_CREATED"]["comment_id"] == comment["id"]
+    assert str(student_id) in by_type["SOCIAL_POST_CREATED"]["recipient_ids"]
+    assert b.client.get("/api/v1/notifications", headers=student).status_code == 404
     ok(b.client.delete(f"{comments_path}/{comment['id']}", headers=admin), 204)
     assert ok(b.client.get(comments_path, headers=student))["items"] == []
     ok(
