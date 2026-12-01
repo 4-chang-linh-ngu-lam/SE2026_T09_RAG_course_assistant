@@ -455,7 +455,7 @@ Minimum 8 vCPU / 16 GiB RAM / 100 GiB SSD vẫn là estimate cho các suite ch�
 | Full-stack E2E / real inference / backup-restore / 358 CCU | NOT RUN/BLOCKED |
 | Paid AI spend / Testing host rental | 0 VND |
 
-Local test results trên Python 3.12.16; các runtime/owner gates nêu trên vẫn PARTIAL/BLOCKED/NOT RUN.
+Local test results trên Python 3.12.16. Implementation candidate `26694dc16476a8ccfc8418663f86a4a2a0eddf39` đã được push lên `origin/integration/team-consolidation`; documentation SHA recording là commit hậu duệ riêng. Các runtime/owner gates nêu trên vẫn PARTIAL/BLOCKED/NOT RUN.
 
 **READY FOR FINAL TESTING HOST: NO** — scripts/setup có thể tái sử dụng nhưng load fixture producer, synthetic cross-service resources/scenarios, malware scanner, owner acceptance và provider billing/quota confirmation còn thiếu.
 
