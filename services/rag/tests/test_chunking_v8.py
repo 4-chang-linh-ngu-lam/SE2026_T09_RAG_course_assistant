@@ -18,7 +18,6 @@ from rag.indexing.rag_corpus import TextDocument, build_corpus
 from rag.packing.retrieval_context import expand_context
 from rag.retrieval.corpus import chunking_is_current, load_retriever
 from rag.search.retrieval_plan import SearchRequest, anchors
-
 from test_rag_core import FakeEncoder, WordCounter
 
 
@@ -253,8 +252,8 @@ def test_only_full_level_rederives_boundaries():
     cut = first["parent_end"] - 1
     while not parent["text"][cut - 1].isspace():
         cut -= 1
-    from rag.chunking.chunking import _child_spans
     from rag.chunking.chunk_views import index_text
+    from rag.chunking.chunking import _child_spans
     parents_by_id = {p["id"]: p for p in bundle["parents"]}
     for child, (a, b) in ((first, (first["parent_start"], cut)), (second, (cut, second["parent_end"]))):
         child.update(parent_start=a, parent_end=b, text=parent["text"][a:b],
@@ -350,11 +349,13 @@ def test_chunking_is_current_detects_same_size_same_mtime_atomic_replace_and_ver
     tmp_path, monkeypatch
 ):
     import os
+
     import rag.retrieval.corpus as corpus_mod
+    from rag.chunking.atomic_io import atomic_write_text
 
     manifest_path = tmp_path / "manifest.json"
-    manifest_path.write_text(
-        json.dumps({"chunking_version": CHUNKING_VERSION}), encoding="utf-8"
+    atomic_write_text(
+        manifest_path, json.dumps({"chunking_version": CHUNKING_VERSION})
     )
     assert chunking_is_current(tmp_path)
 
