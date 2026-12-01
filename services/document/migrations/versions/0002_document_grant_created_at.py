@@ -1,4 +1,4 @@
-"""Add the grant creation timestamp already owned by the Document model."""
+"""Add audit timestamps missing from the Document model's initial schema."""
 
 import sqlalchemy as sa
 from alembic import op
@@ -13,6 +13,16 @@ SCHEMA = "document"
 
 def upgrade() -> None:
     op.add_column(
+        "document_versions",
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        schema=SCHEMA,
+    )
+    op.add_column(
         "document_grants",
         sa.Column(
             "created_at",
@@ -22,7 +32,19 @@ def upgrade() -> None:
         ),
         schema=SCHEMA,
     )
+    op.add_column(
+        "document_grants",
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        schema=SCHEMA,
+    )
 
 
 def downgrade() -> None:
+    op.drop_column("document_grants", "updated_at", schema=SCHEMA)
     op.drop_column("document_grants", "created_at", schema=SCHEMA)
+    op.drop_column("document_versions", "updated_at", schema=SCHEMA)

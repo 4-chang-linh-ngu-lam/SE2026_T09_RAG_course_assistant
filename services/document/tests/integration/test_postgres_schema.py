@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 from threading import Barrier
 from uuid import UUID, uuid4
@@ -168,7 +169,12 @@ def _validate_unrelated_role(engine, unrelated_url, document_url) -> None:
 def document_engine():
     assert _TEST_URL is not None
     document_url, core_url, unrelated_url = _validate_test_urls()
-    engine = create_engine(_TEST_URL, pool_pre_ping=True, hide_parameters=True)
+    engine = create_engine(
+        _TEST_URL,
+        pool_pre_ping=True,
+        hide_parameters=True,
+        connect_args={"options": "-c timezone=UTC"},
+    )
     root = Path(__file__).parents[2]
     config = Config(str(root / "alembic.ini"))
     config.set_main_option("script_location", str(root / "migrations"))
@@ -262,6 +268,47 @@ def test_initial_migration_and_metadata_are_consistent(document_engine):
 
     assert revision == "0002"
     assert differences == []
+
+
+def test_audit_timestamps_backfill_existing_rows_from_revision_0001(document_engine):
+    root = Path(__file__).resolve().parents[2]
+    config = Config(str(root / "alembic.ini"))
+    config.set_main_option("script_location", str(root / "migrations"))
+    config.set_main_option("sqlalchemy.url", _TEST_URL.replace("%", "%%"))
+    command.downgrade(config, "0001")
+    document_id = _new_document(document_engine)
+    version_id = _new_version(document_engine, document_id)
+    grant_id = uuid4()
+    with document_engine.begin() as connection:
+        connection.execute(
+            insert(DocumentGrant).values(
+                id=grant_id,
+                document_id=document_id,
+                classroom_id=uuid4(),
+                granted_by=uuid4(),
+            )
+        )
+
+    try:
+        command.upgrade(config, "head")
+        with document_engine.connect() as connection:
+            created_at, updated_at = connection.execute(
+                text(
+                    "SELECT created_at, updated_at FROM document.document_grants WHERE id=:id"
+                ),
+                {"id": grant_id},
+            ).one()
+            version_updated_at = connection.scalar(
+                text("SELECT updated_at FROM document.document_versions WHERE id=:id"),
+                {"id": version_id},
+            )
+        assert created_at is not None and updated_at is not None and version_updated_at is not None
+        assert all(
+            timestamp.utcoffset() == timedelta(0)
+            for timestamp in (created_at, updated_at, version_updated_at)
+        )
+    finally:
+        command.upgrade(config, "head")
 
 
 def test_composite_pointers_reject_a_version_from_another_document(document_engine):
@@ -512,7 +559,12 @@ def test_document_database_credentials_are_separate_from_core(document_engine):
             assert not core_role_has_document_access
             assert not unrelated_role_has_document_access
 
-            grants = bootstrap_database._database_grants(document_connection, document_url.database)
+            with connect(
+                document_url.set(drivername="postgresql").render_as_string(hide_password=False)
+            ) as document_driver_connection:
+                grants = bootstrap_database._database_grants(
+                    document_driver_connection, document_url.database
+                )
             doc_role_oid = document_connection.scalar(
                 text("SELECT oid FROM pg_roles WHERE rolname = current_user")
             )
@@ -525,7 +577,7 @@ def test_document_database_credentials_are_separate_from_core(document_engine):
             ),
         ):
             pass
-        assert unrelated_error.value.sqlstate == "42501"
+        assert "permission denied for database" in str(unrelated_error.value)
 
         with (
             pytest.raises(PsycopgError) as cross_service_error,
@@ -536,7 +588,7 @@ def test_document_database_credentials_are_separate_from_core(document_engine):
             ),
         ):
             pass
-        assert cross_service_error.value.sqlstate == "42501"
+        assert "permission denied for database" in str(cross_service_error.value)
     finally:
         core_engine.dispose()
 
@@ -569,4 +621,5 @@ def test_local_provisioning_is_idempotent_and_does_not_reset_existing_password(
     with pytest.raises(RuntimeError, match="Could not verify the Document database login"):
         provision_local_database(wrong_configuration)
 
-    _assert_database_disposable(document_engine, document_url, _DISPOSABLE_MARKER)
+    with document_engine.connect() as connection:
+        _assert_database_disposable(connection, document_url, _DISPOSABLE_MARKER)

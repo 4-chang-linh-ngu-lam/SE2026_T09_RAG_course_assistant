@@ -607,6 +607,7 @@ def test_bootstrap_rejects_existing_database_with_wrong_owner_before_mutation():
 
 
 def test_wrong_existing_database_owner_causes_no_provisioning_mutation(monkeypatch):
+    monkeypatch.delenv("DOCUMENT_TEST_DATABASE_DISPOSABLE", raising=False)
     statements = []
 
     class Result:
