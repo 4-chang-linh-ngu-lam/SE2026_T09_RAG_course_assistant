@@ -130,6 +130,18 @@ def _validate_existing_configuration() -> None:
     _prepare_openrouter_budget_ledger()
 
 
+def _testing_env_values() -> dict[str, str]:
+    values: dict[str, str] = {}
+    for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+        if not line or line.lstrip().startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[name] = value
+    return values
+
+
 def _prepare_openrouter_key() -> None:
     key_path = TESTING_DIR / "openrouter.key"
     try:
@@ -150,14 +162,28 @@ def _prepare_openrouter_budget_ledger() -> None:
     try:
         from app.runtime.openrouter_budget import OpenRouterBudget
 
+        values = _testing_env_values()
         ledger_path = TESTING_DIR / "openrouter-budget" / "budget.sqlite3"
         OpenRouterBudget(
             ledger_path,
-            budget_usd=Decimal("2.50"),
-            prompt_price_per_million=Decimal("2.50"),
-            completion_price_per_million=Decimal("15.00"),
-            max_concurrent_requests=1,
-            max_requests_per_minute=1,
+            budget_usd=Decimal(values.get("AI_OPENROUTER_BUDGET_USD", "2.50")),
+            prompt_price_per_million=Decimal(values.get("LLM_OPENROUTER_MAX_PROMPT_PRICE", "2.50")),
+            completion_price_per_million=Decimal(values.get("LLM_OPENROUTER_MAX_COMPLETION_PRICE", "15.00")),
+            max_concurrent_requests=int(values.get("AI_OPENROUTER_MAX_CONCURRENT_REQUESTS", "1")),
+            max_requests_per_minute=int(values.get("AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE", "1")),
+            provider_quota_verified=values.get("AI_OPENROUTER_PROVIDER_QUOTA_VERIFIED", "false").lower() == "true",
+            provider_rpm_limit=int(values["AI_OPENROUTER_PROVIDER_RPM_LIMIT"])
+            if values.get("AI_OPENROUTER_PROVIDER_RPM_LIMIT")
+            else None,
+            provider_tpm_limit=int(values["AI_OPENROUTER_PROVIDER_TPM_LIMIT"])
+            if values.get("AI_OPENROUTER_PROVIDER_TPM_LIMIT")
+            else None,
+            billing_safety_confirmed=values.get("AI_OPENROUTER_BILLING_SAFETY_CONFIRMED", "false").lower() == "true",
+            reconcile_limits=(
+                values.get("TESTING_AI_PROFILE") == "bounded-real"
+                and values.get("TESTING_AI_PROVIDER_QUOTA_VERIFIED", "false").lower() == "true"
+                and values.get("TESTING_AI_BILLING_SAFETY_CONFIRMED", "false").lower() == "true"
+            ),
         )
     finally:
         sys.path.pop(0)
@@ -210,7 +236,7 @@ def preflight(*, check_privileges: bool = True) -> dict[str, object]:
     if platform.system() != "Linux":
         raise RuntimeError("Testing bootstrap requires the isolated Ubuntu/Linux host")
     _require_ubuntu_2404()
-    if sys.version_info < (3, 12):  # noqa: UP036 -- preserve an explicit runtime preflight error
+    if sys.version_info < (3, 12):
         raise RuntimeError("Python 3.12 or newer is required")
     if check_privileges and os.geteuid() != 0:
         raise RuntimeError("Run Testing provisioning as root so service keys can use container UID ownership")

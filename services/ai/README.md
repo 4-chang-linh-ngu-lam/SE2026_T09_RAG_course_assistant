@@ -42,11 +42,42 @@ Compose chạy migration trước tiến trình HTTP (`ai`) và worker nền (`a
 | Document | `DOCUMENT_MODE` nhận `disabled`, `http`, `local_dev`; HTTP mode dùng `DOCUMENT_API_URL`. AI đọc `/internal/v1/classrooms/{id}/rag-scope`, xác thực `/internal/v1/rag-scope/validate`, và tải ingestion source qua job-scoped file route. `local_dev` chỉ chạy với `AI_ENVIRONMENT=local_dev`. |
 | Learning | `LEARNING_MODE` nhận `disabled` hoặc `http`; HTTP mode dùng `LEARNING_API_URL`. D6 gọi POST `/internal/v1/assessment-policy/check` bằng Service JWT `aud=learning`, scope `learning:assessment-policy:check`. Learning job API submit/status dùng caller `learning` cùng scopes `ai:question-generation:*` và `ai:grading:*`. |
 | Ingestion jobs | `AI_INGESTION_MAX_FILE_BYTES`, `AI_INGESTION_TIMEOUT_SECONDS`, `AI_INGESTION_BACKOFF_MIN_SECONDS`, `AI_INGESTION_BACKOFF_MAX_SECONDS`. File tải xuống phải khớp checksum Document; quá kích thước, sai checksum hoặc IDP publish gate fail sẽ không tạo index READY. |
-| llama.cpp & LLM | `LLAMA_MODE` nhận `disabled`, `local` hoặc `openai_compatible`. Mode `local` dùng `LLAMA_URL` loopback có cổng cùng `LLAMA_MODEL_PATH`, `LLAMA_SERVER_PATH`, `LLAMA_MODEL_REPO`, `LLAMA_MODEL_REVISION`, `LLAMA_MODEL_VARIANT`, `LLAMA_MODEL_SHA256`, `LLAMA_CONTEXT_TOKENS`, `LLAMA_OUTPUT_CEILING`, `LLAMA_TIMEOUT_SECONDS`. Generic `openai_compatible` dùng `LLM_API_BASE`, một trong `LLM_API_KEY`/`LLM_API_KEY_FILE`, `LLM_MODEL`, `LLM_CONTEXT_TOKENS`. OpenRouter profile của Lumi bị pin cứng vào `https://openrouter.ai/api/v1`, `openai/gpt-5.5`, provider `openai/flex`; không fallback model/provider. `LLM_OPENROUTER_MAX_PROMPT_PRICE` và `LLM_OPENROUTER_MAX_COMPLETION_PRICE` là USD/M-token ceiling. Shared durable ledger đặt trong persistent `AI_INDEX_ROOT` (`AI_OPENROUTER_BUDGET_PATH`), cap tối đa `$2.50` (`AI_OPENROUTER_BUDGET_USD`), giới hạn `AI_OPENROUTER_MAX_CONCURRENT_REQUESTS` và `AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE`; API và worker phải mount cùng volume/ledger. Khi không biết charge hoặc thiếu usage cost, inference dừng và reservation cần operator reconciliation; không tự giải phóng theo thời gian. `AI_LLM_SLOTS` giới hạn slot LLM. `AI_QA_JUDGE_ENABLED` bật/tắt entailment judge cho `QUICK_QA`; `AI_QUIZ_EXTERNAL_VERIFY` (`basic`/`solver`/`full`) cấu hình xác minh quiz trên external API. |
+| llama.cpp & LLM | `LLAMA_MODE` nhận `disabled`, `local` hoặc `openai_compatible`. Mode `local` dùng `LLAMA_URL` loopback có cổng cùng `LLAMA_MODEL_PATH`, `LLAMA_SERVER_PATH`, `LLAMA_MODEL_REPO`, `LLAMA_MODEL_REVISION`, `LLAMA_MODEL_VARIANT`, `LLAMA_MODEL_SHA256`, `LLAMA_CONTEXT_TOKENS`, `LLAMA_OUTPUT_CEILING`, `LLAMA_TIMEOUT_SECONDS`. Generic `openai_compatible` dùng `LLM_API_BASE`, một trong `LLM_API_KEY`/`LLM_API_KEY_FILE`, `LLM_MODEL`, `LLM_CONTEXT_TOKENS`. OpenRouter profile của Lumi bị pin cứng vào `https://openrouter.ai/api/v1`, `openai/gpt-5.5`, provider `openai/flex`; không fallback model/provider. `LLM_OPENROUTER_MAX_PROMPT_PRICE` và `LLM_OPENROUTER_MAX_COMPLETION_PRICE` là USD/M-token ceiling. Shared durable ledger đặt trong persistent `AI_INDEX_ROOT` (`AI_OPENROUTER_BUDGET_PATH`), cap tối đa `$2.50` (`AI_OPENROUTER_BUDGET_USD`), giới hạn `AI_OPENROUTER_MAX_CONCURRENT_REQUESTS` và `AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE`; API và worker phải mount cùng volume/ledger. Paid inference bị block đến khi `AI_OPENROUTER_PROVIDER_QUOTA_VERIFIED=true` và quota RPM/TPM đã xác minh. Khi không biết charge hoặc thiếu usage cost, inference dừng và reservation cần operator reconciliation; không tự giải phóng theo thời gian. `AI_LLM_SLOTS` giới hạn slot LLM. `AI_QA_JUDGE_ENABLED` bật/tắt entailment judge cho `QUICK_QA`; `AI_QUIZ_EXTERNAL_VERIFY` (`basic`/`solver`/`full`) cấu hình xác minh quiz trên external API. |
 | Corpus, embedding & reranker | `AI_INDEX_ROOT` trỏ đến thư mục có các generation hoàn chỉnh. `AI_EMBEDDING_MODEL_PATH`, `AI_EMBEDDING_TOKENIZER_PATH`, `AI_EMBEDDING_REPO`, `AI_EMBEDDING_REVISION`, `AI_EMBEDDING_VARIANT`, `AI_EMBEDDING_THREADS`, `AI_EMBEDDING_MAX_TOKENS` phải khớp profile encoder của corpus. Reranker dùng `AI_RERANKER_MODEL_PATH`, `AI_RERANKER_TOKENIZER_PATH`, `AI_RERANKER_REPO`, `AI_RERANKER_REVISION`, `AI_RERANKER_VARIANT`, `AI_RERANKER_THREADS`, `AI_RERANKER_MAX_TOKENS`. |
-| Tác vụ nền & luồng | `AI_RAG_WORKERS` giới hạn luồng interactive P0/P1; `AI_BACKGROUND_WORKERS` giới hạn luồng nền riêng cho quiz job & index build; `AI_INLINE_QUIZ_EXECUTION` bật/tắt chạy quiz ngay trong API `BackgroundTasks` (đặt `false` khi đã chạy `ai-worker` riêng); `AI_RAG_ADMISSION_SECONDS` là thời gian đợi thread; `AI_WORKER_POLL_SECONDS` đặt chu kỳ nghỉ worker; `AI_STALE_OPERATION_SECONDS` đặt ngưỡng phục hồi `STREAMING`/`RUNNING`. |
+| Tác vụ nền & luồng | `AI_RAG_WORKERS` giới hạn luồng interactive P0/P1; `AI_BACKGROUND_WORKERS` giới hạn luồng nền riêng cho quiz job & index build; `AI_INLINE_QUIZ_EXECUTION` bật/tắt chạy quiz ngay trong API `BackgroundTasks` (đặt `false` khi đã chạy `ai-worker` riêng); `AI_RAG_ADMISSION_SECONDS` là thời gian đợi thread; `AI_WORKER_POLL_SECONDS` đặt chu kỳ nghỉ worker; `AI_STALE_OPERATION_SECONDS` đặt ngưỡng phục hồi `STREAMING`/`RUNNING`. `AI_LEARNING_SHORT_ESSAY_ENABLED` mặc định `false`, phải đồng bộ với Learning gate sau owner acceptance. |
 
-Với Testing OpenRouter, bootstrap đọc API key từ `.testing/openrouter.key` (ignored by Git) và ledger từ `.testing/openrouter-budget/budget.sqlite3` qua mount Linux directory có owner UID `10002`. Không đặt key trong `.env`, arguments hoặc logs. `python tasks/testing/openrouter_provider_smoke.py --confirm-auto-topup-disabled` có thể phát đúng một bounded provider request; chỉ chạy sau khi operator xác minh account auto-recharge tắt và account có prepaid credits. Script không tự xác minh account setting, nên mặc định thiếu cờ và dừng trước khi đọc key/gửi request. Không dùng script này làm bằng chứng nếu nó bị chạy với mock hay khi provider chưa nhận request thật.
+Testing provisioning mặc định profile `safe-smoke` (1 concurrent, 1 RPM, quota chưa verified nên inference bị block). Bounded real profile chỉ tạo được với provider quota RPM/TPM đã được operator xác nhận:
+
+```sh
+python3.12 tasks/testing/provision_service_jwt.py --output-dir .testing --container-owner \
+  --ai-profile bounded-real --ai-max-concurrent-requests 1 --ai-max-requests-per-minute 1 \
+  --provider-rpm-limit <verified-rpm> --provider-tpm-limit <verified-tpm> \
+  --confirm-provider-quota-verified --confirm-billing-safety
+```
+
+Bounded-real cần xác minh bằng chứng RPM/TPM của provider và xác nhận auto-recharge tắt cùng prepaid balance trước khi provision. Không tăng concurrency/RPM chỉ vì ledger cho phép; system-capacity dùng controlled AI dependency, không gửi inference tính phí.
+
+Nếu ledger đã có, đổi giới hạn chỉ được reconciliation khi không còn reservation RESERVED/UNKNOWN; cap/spend không bị reset:
+
+```sh
+docker compose --env-file .testing/testing.env -f compose.yaml -f compose.testing.yaml \
+  --profile ai run --rm --no-deps ai python -m app.runtime.openrouter_budget --reconcile-limits
+```
+
+Reservation UNKNOWN chỉ được gỡ sau khi operator đối chiếu provider activity. Ghi usage thật hoặc xác nhận no-charge cùng reference kiểm toán; không sửa SQLite trực tiếp và không tự giải phóng theo thời gian:
+
+```sh
+docker compose --env-file .testing/testing.env -f compose.yaml -f compose.testing.yaml \
+  --profile ai run --rm --no-deps ai python -m app.runtime.openrouter_budget \
+  --reconcile-reservation <reservation-id> --actual-cost <usd> --provider <provider> \
+  --prompt-tokens <n> --completion-tokens <n> --operator-reference <ticket-or-activity-id>
+```
+
+Nếu provider xác nhận không tính phí, dùng `--confirm-no-charge` cùng `--operator-reference`; không cung cấp `--actual-cost` trong lệnh đó.
+
+Bootstrap đọc API key từ `.testing/openrouter.key` (ignored by Git) và ledger từ `.testing/openrouter-budget/budget.sqlite3` qua mount directory có owner UID `10002`. Không đặt key trong `.env`, arguments hoặc logs. `python tasks/testing/openrouter_provider_smoke.py --confirm-auto-topup-disabled` phát đúng một bounded request, nhưng còn yêu cầu profile có quota verified; chỉ chạy sau khi operator xác minh account auto-recharge tắt và có prepaid credits. Script không tự xác minh account setting; mặc định safe-smoke sẽ block inference. Không dùng script này làm bằng chứng nếu provider chưa nhận request thật.
+
+`AI_LEARNING_SHORT_ESSAY_ENABLED` mặc định `false`. Khi bật generation sau owner acceptance, Learning `LEARNING_AI_SHORT_ESSAY_GENERATION_ENABLED` và Web build flag `NEXT_PUBLIC_LEARNING_AI_SHORT_ESSAY_ENABLED` cũng phải được set `true`; Testing provisioner giữ cả ba flags `false` mặc định.
 
 ## Kiểm thử và CI
 

@@ -29,6 +29,7 @@ _QUESTION_TYPE_MAPPING = {
     "SINGLE_CHOICE": "single_choice",
     "MULTIPLE_CHOICE": "multiple_choice",
     "TRUE_FALSE": "true_false_4",
+    "SHORT_ESSAY": "short_essay",
 }
 _GENERATION_DIFFICULTIES = {"biet", "hieu", "van_dung"}
 
@@ -50,7 +51,7 @@ class QuestionGenerationSubmit(BaseModel):
     requested_by: UUID
     grade_level: int = Field(strict=True, ge=6, le=12)
     question_count: int = Field(strict=True, ge=1, le=50)
-    question_types: list[Literal["SINGLE_CHOICE", "MULTIPLE_CHOICE", "TRUE_FALSE"]] = Field(min_length=1, max_length=5)
+    question_types: list[Literal["SINGLE_CHOICE", "MULTIPLE_CHOICE", "TRUE_FALSE", "SHORT_ESSAY"]] = Field(min_length=1, max_length=5)
     difficulty: Literal["biet", "hieu", "van_dung"]
     topic: StrictStr = Field(min_length=1, max_length=200)
     document_version_ids: list[UUID] = Field(default_factory=list, max_length=100)
@@ -273,6 +274,8 @@ async def submit_question_generation(
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> SubmitAck:
     _validate_idempotency(payload.job_id, idempotency_key)
+    if "SHORT_ESSAY" in payload.question_types and not api.settings.ai_learning_short_essay_enabled:
+        raise AppError(503)
     await _validate_sources(api, payload.classroom_id, payload.school_id, payload.document_sources)
     remote_id = _submit(
         api.require_db(),

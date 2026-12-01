@@ -197,3 +197,60 @@ def test_generated_testing_environment_validates_full_compose():
         assert published and all(host_ip == "127.0.0.1" for _, host_ip in published)
         assert not services["ai"].get("ports")
         assert not services["document"].get("ports")
+
+
+def test_safe_smoke_profile_is_fixed_and_bounded_real_requires_provider_limits(tmp_path):
+    summary = provision(tmp_path / "smoke")
+    values = _env_file(Path(summary["env_file"]))
+    assert values["TESTING_AI_PROFILE"] == "safe-smoke"
+    assert values["AI_OPENROUTER_MAX_CONCURRENT_REQUESTS"] == "1"
+    assert values["AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE"] == "1"
+
+    with pytest.raises(ValueError, match="provider quota confirmation"):
+        provision(
+            tmp_path / "unconfirmed",
+            ai_profile="bounded-real",
+            ai_max_concurrent_requests=2,
+            ai_max_requests_per_minute=2,
+            provider_rpm_limit=3,
+            provider_tpm_limit=50_000,
+        )
+
+    with pytest.raises(ValueError, match="billing safety"):
+        provision(
+            tmp_path / "billing-unconfirmed",
+            ai_profile="bounded-real",
+            ai_max_concurrent_requests=2,
+            ai_max_requests_per_minute=2,
+            provider_rpm_limit=3,
+            provider_tpm_limit=50_000,
+            provider_quota_confirmed=True,
+        )
+
+    with pytest.raises(ValueError, match="billing safety"):
+        provision(
+            tmp_path / "billing-unconfirmed",
+            ai_profile="bounded-real",
+            ai_max_concurrent_requests=2,
+            ai_max_requests_per_minute=2,
+            provider_rpm_limit=3,
+            provider_tpm_limit=50_000,
+            provider_quota_confirmed=True,
+        )
+
+    summary = provision(
+        tmp_path / "bounded",
+        ai_profile="bounded-real",
+        ai_max_concurrent_requests=2,
+        ai_max_requests_per_minute=2,
+        provider_rpm_limit=3,
+        provider_tpm_limit=50_000,
+        provider_quota_confirmed=True,
+            billing_safety_confirmed=True,
+    )
+    values = _env_file(Path(summary["env_file"]))
+    assert values["AI_OPENROUTER_MAX_CONCURRENT_REQUESTS"] == "2"
+    assert values["AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE"] == "2"
+    assert values["AI_LLM_SLOTS"] == "2"
+    assert values["TESTING_AI_PROVIDER_QUOTA_VERIFIED"] == "true"
+    assert values["TESTING_AI_BILLING_SAFETY_CONFIRMED"] == "true"

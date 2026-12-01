@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
     environment: Literal["development", "testing", "production"] = "production"
     ai_mode: Literal["disabled", "http", "mock"] = "disabled"
+    ai_short_essay_generation_enabled: bool = False
     ai_api_url: str | None = None
     ai_timeout_seconds: float = Field(default=10, gt=0)
     worker_lease_seconds: int = Field(default=30, gt=0)

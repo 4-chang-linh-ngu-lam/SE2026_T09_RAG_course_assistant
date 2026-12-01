@@ -5,7 +5,8 @@ import { routeHref } from '@/config/routes';
 // Frontend-only read models. Learning has no approved public wire contract yet.
 export type AssessmentType = 'single_choice' | 'multiple_choice' | 'true_false' | 'short_essay';
 export type AssessmentDifficulty = 'biet' | 'hieu' | 'van_dung';
-export type AssessmentSource = { documentId: string; title: string; version: number; locator: string; accessible: boolean };
+export type AssessmentSourceRef = { documentId: string; versionId: string; indexRef: string };
+export type AssessmentSource = { documentId: string; documentVersionId?: string; title: string; version: number; locator: string; accessible: boolean };
 export function assessmentSourceHref(classId: string, source: AssessmentSource): string | null {
   const path = routeHref('s.reader', { classId, documentId: source.documentId });
   if (!path) return null;
@@ -17,7 +18,7 @@ export type PublicAssessmentQuestion =
  | (QuestionBase & { type:'single_choice'|'multiple_choice'; options:{id:string;text:string}[] })
  | (QuestionBase & { type:'true_false'; statements:{id:string;text:string}[] })
  | (QuestionBase & { type:'short_essay' });
-export type AssessmentQuestion = PublicAssessmentQuestion & { key: string[] | Record<string,boolean> | string; explanation:string; rubric:string; reviewed:boolean; aiProposed:boolean };
+export type AssessmentQuestion = PublicAssessmentQuestion & { key: string[] | Record<string,boolean> | string; explanation:string; rubric:string; sourceRefs?:AssessmentSourceRef[]; reviewed:boolean; aiProposed:boolean };
 export type AssessmentAnswer = { questionId:string; value:string|string[]|Record<string,boolean> };
 export type AssessmentAnswers = Record<string,AssessmentAnswer>;
 export type AssessmentSettings = { title:string; code:string; opensAt:string; closesAt:string; durationMinutes:number|null; maxAttempts:number|null; gradingPolicy:'BEST'|'LATEST'|'AVERAGE'|null; resultsAt:string };
@@ -55,7 +56,7 @@ export interface AssessmentPort {
  propose(input:AssessmentTarget & {expectedRevision:number}):Promise<AssessmentDraft>;
  decide(input:AssessmentTarget & {expectedRevision:number;decision:'APPROVE'|'REJECT';reason:string}):Promise<AssessmentDraft>;
  newVersion(input:AssessmentTarget):Promise<AssessmentDraft>;
- generateQuestions(input:AssessmentTarget & {documentId:string;version:number;instructions:string;type:AssessmentType}):Promise<AssessmentQuestion[]>;
+ generateQuestions(input:AssessmentTarget & {documentId:string;documentVersionId:string;version:number;instructions:string;type:AssessmentType;difficulty:AssessmentDifficulty;count:number;idempotencyKey:string}):Promise<AssessmentQuestion[]>;
  start(input:AssessmentTarget):Promise<{attemptId:string;href:string}>;
  saveAnswers(input:AssessmentAttemptTarget & {expectedRevision:number;answers:AssessmentAnswers}):Promise<AssessmentAttempt>;
  submit(input:AssessmentAttemptTarget & {operationId:string;expectedRevision:number}):Promise<AssessmentSubmission>;

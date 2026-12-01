@@ -14,7 +14,7 @@ from ...runtime.sampling import derive_seed
 from .facts import LEVELS
 from .knowledge_units import KnowledgeUnit, section_matches
 
-ITEM_TYPES = ("single_choice", "multiple_choice", "true_false_4", "short_answer")
+ITEM_TYPES = ("single_choice", "multiple_choice", "true_false_4", "short_answer", "short_essay")
 PURPOSES = ("PRACTICE", "ASSESSMENT_DRAFT")
 MAX_ITEMS_PER_JOB = 100
 LEVEL_LABELS = {"biet": "Biết", "hieu": "Hiểu", "van_dung": "Vận dụng"}

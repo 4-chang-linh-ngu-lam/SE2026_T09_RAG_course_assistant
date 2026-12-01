@@ -163,6 +163,28 @@ def test_ai_question_mapping_rejects_unsupported_types():
         _learning_question({"type": "essay"}, {}, seed=1, difficulty="hieu")
 
 
+def test_learning_short_essay_mapping_has_rubric_but_no_answer_key():
+    mapped = _learning_question(
+        {
+            "type": "short_essay",
+            "stem": "Giải thích mối quan hệ giữa quãng đường và vận tốc.",
+            "rubric": "Giáo viên xem xét giải thích dựa trên nội dung tài liệu.",
+            "explanation": "",
+            "evidence": [],
+        },
+        {},
+        seed=4,
+        difficulty="hieu",
+    )
+
+    assert mapped["type"] == "SHORT_ESSAY"
+    assert mapped["answer_key"] is None
+    assert mapped["rubric"] == {
+        "text": "Giáo viên xem xét giải thích dựa trên nội dung tài liệu."
+    }
+    assert mapped["difficulty"] == "hieu"
+
+
 def test_worker_idle_cycle_does_not_claim_or_export_legacy_jobs(sqlite_db):
     settings = Settings()
     runtime = RagRuntime(settings)

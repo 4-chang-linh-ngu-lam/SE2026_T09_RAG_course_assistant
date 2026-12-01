@@ -150,7 +150,7 @@ def _learning_question(item: dict, refs: dict[str, dict], seed: int, difficulty:
     from rag.generation.tasks.quiz.assemble import assemble
 
     kind = item.get("type")
-    if kind not in {"single_choice", "multiple_choice", "true_false_4"}:
+    if kind not in {"single_choice", "multiple_choice", "true_false_4", "short_essay"}:
         raise ValueError("unsupported_learning_question_type")
     assembled = assemble([{"slot_id": "slot", "item": item}], seed=seed)[0]
     source_refs = []
@@ -174,7 +174,7 @@ def _learning_question(item: dict, refs: dict[str, dict], seed: int, difficulty:
             else {"selected_options": assembled["key"]}
         )
         question_type = "SINGLE_CHOICE" if kind == "single_choice" else "MULTIPLE_CHOICE"
-    else:
+    elif kind == "true_false_4":
         statements = assembled.get("statements") or []
         content = {
             "prompt": assembled["context"],
@@ -191,13 +191,17 @@ def _learning_question(item: dict, refs: dict[str, dict], seed: int, difficulty:
             }
         }
         question_type = "TRUE_FALSE"
+    else:
+        content = {"prompt": assembled["stem"], "explanation": ""}
+        answer_key = None
+        question_type = "SHORT_ESSAY"
     if refs and not source_refs:
         raise ValueError("question_source_reference_missing")
     return {
         "type": question_type,
         "content": content,
         "answer_key": answer_key,
-        "rubric": None,
+        "rubric": {"text": assembled["rubric"]} if kind == "short_essay" else None,
         "source_refs": source_refs,
         "difficulty": difficulty,
         "review_required": True,

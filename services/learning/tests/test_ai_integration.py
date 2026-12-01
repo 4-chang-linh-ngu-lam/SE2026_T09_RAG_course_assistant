@@ -131,7 +131,7 @@ def test_question_generation_rejects_revoked_source_without_creating_job(session
     assert session.scalar(select(AIJob.id)) is None
 
 
-def test_generation_input_rejects_unmapped_difficulty_and_short_essay():
+def test_generation_input_accepts_only_mapped_difficulty_and_supported_question_types():
     base = {
         "question_count": 1,
         "question_types": ["SINGLE_CHOICE"],
@@ -140,8 +140,10 @@ def test_generation_input_rejects_unmapped_difficulty_and_short_essay():
     }
     with pytest.raises(ValueError):
         QuestionGenerationInput.model_validate({**base, "difficulty": "easy"})
-    with pytest.raises(ValueError):
-        QuestionGenerationInput.model_validate({**base, "question_types": ["SHORT_ESSAY"]})
+    essay = QuestionGenerationInput.model_validate(
+        {**base, "question_types": ["SHORT_ESSAY"]}
+    )
+    assert essay.question_types == ["SHORT_ESSAY"]
 
     schema = QuestionGenerationInput.model_json_schema()
     assert schema["properties"]["difficulty"]["enum"] == ["biet", "hieu", "van_dung"]
@@ -149,7 +151,67 @@ def test_generation_input_rejects_unmapped_difficulty_and_short_essay():
         "SINGLE_CHOICE",
         "MULTIPLE_CHOICE",
         "TRUE_FALSE",
+        "SHORT_ESSAY",
     ]
+
+
+def test_short_essay_generation_gate_and_testing_worker_are_durable(session):
+    classroom_id, teacher_id, school_id = uuid4(), uuid4(), uuid4()
+    body = QuestionGenerationInput(
+        question_count=1,
+        question_types=["SHORT_ESSAY"],
+        difficulty="hieu",
+        topic="Hàm số bậc hai",
+    )
+    teacher = CorePrincipal(sub=teacher_id, roles=["LECTURER"], school_id=school_id)
+    request_disabled = request(
+        Settings(environment="testing", ai_mode="mock"), DocumentSource([])
+    )
+
+    with pytest.raises(HTTPException) as disabled:
+        asyncio.run(
+            create_question_generation_job(
+                classroom_id,
+                body,
+                request_disabled,
+                teacher,
+                session,
+                idempotency_key="essay-disabled",
+            )
+        )
+    assert disabled.value.status_code == 503
+    assert disabled.value.detail == "SHORT_ESSAY_GENERATION_DISABLED"
+    assert session.scalar(select(AIJob.id)) is None
+
+    request_enabled = request(
+        Settings(
+            environment="testing",
+            ai_mode="mock",
+            ai_short_essay_generation_enabled=True,
+        ),
+        DocumentSource([]),
+    )
+    created = asyncio.run(
+        create_question_generation_job(
+            classroom_id,
+            body,
+            request_enabled,
+            teacher,
+            session,
+            idempotency_key="essay-enabled",
+        )
+    )
+    job = session.scalar(select(AIJob).where(AIJob.id == UUID(created["id"])))
+    assert job is not None and job.request_payload["question_types"] == ["SHORT_ESSAY"]
+
+    worker = AiJobWorker(request_enabled.app.state.configuration)
+    assert worker.execute_once(session)
+    session.refresh(job)
+    assert job.status == "SUCCEEDED"
+    generated = job.result_payload["questions"][0]
+    assert generated["type"] == "SHORT_ESSAY"
+    assert "answer_key" not in generated or generated["answer_key"] is None
+    assert generated["rubric"]
 
 
 def test_generated_question_difficulty_persists_on_immutable_version(session):

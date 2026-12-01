@@ -10,6 +10,7 @@ from sqlalchemy import select
 from app.integrations.document_client import ActiveGrant, GrantSnapshot
 from app.main import create_app
 from app.modules.learning_jobs.models import LearningAIJob, LearningAIJobStatus
+from app.modules.learning_jobs.router import _enqueue_quiz_job
 from app.modules.learning_jobs.worker import process_next_learning_job
 from app.modules.quiz.models import DraftStatus, JobStatus, QuizItemDraft, QuizJob
 from app.runtime.rag_runtime import RagRuntime
@@ -61,6 +62,7 @@ def test_learning_question_job_is_durable_idempotent_and_source_scoped(
         "Authorization": f"Bearer {service_auth.token('learning', {'ai:question-generation:submit'})}",
         "Idempotency-Key": str(local_job_id),
     }
+    payload["difficulty"] = "hieu"
     with TestClient(app) as client:
         app.state.database = sqlite_db
         document_http = httpx.AsyncClient(transport=httpx.MockTransport(document_handler))
@@ -121,7 +123,7 @@ def test_learning_question_job_is_durable_idempotent_and_source_scoped(
             client.portal.call(document_http.aclose)
 
 
-def test_question_generation_rejects_unsupported_capabilities_before_enqueue(
+def test_question_generation_gate_rejects_essay_before_durable_enqueue(
     service_auth, sqlite_db
 ):
     app = create_app(service_auth.settings(ai_database_url=None))
@@ -134,7 +136,7 @@ def test_question_generation_rejects_unsupported_capabilities_before_enqueue(
         "grade_level": 8,
         "question_count": 1,
         "question_types": ["SHORT_ESSAY"],
-        "difficulty": "easy",
+        "difficulty": "hieu",
         "topic": "Chương 1",
         "document_sources": [],
     }
@@ -145,20 +147,62 @@ def test_question_generation_rejects_unsupported_capabilities_before_enqueue(
 
     with TestClient(app) as client:
         app.state.database = sqlite_db
-        unsupported_type = client.post(
+        disabled_essay = client.post(
             "/internal/v1/question-generation-jobs", json=payload, headers=headers
         )
         unsupported_difficulty = client.post(
             "/internal/v1/question-generation-jobs",
-            json={**payload, "question_types": ["SINGLE_CHOICE"]},
+            json={**payload, "question_types": ["SINGLE_CHOICE"], "difficulty": "easy"},
             headers=headers,
         )
 
-    assert unsupported_type.status_code == 422
+    assert disabled_essay.status_code == 503
     assert unsupported_difficulty.status_code == 422
     with sqlite_db.SessionLocal() as session:
         assert session.scalars(select(LearningAIJob)).all() == []
         assert session.scalars(select(QuizJob)).all() == []
+
+
+def test_enabled_essay_contract_queues_distinct_durable_rag_item(sqlite_db):
+    local_job_id, classroom_id, school_id, requested_by, document_id, version_id = (
+        uuid4() for _ in range(6)
+    )
+    payload = {
+        "classroom_id": str(classroom_id),
+        "school_id": str(school_id),
+        "requested_by": str(requested_by),
+        "grade_level": 8,
+        "question_count": 1,
+        "question_types": ["SHORT_ESSAY"],
+        "difficulty": "hieu",
+        "topic": "Chương 1",
+        "document_sources": [
+            {
+                "document_id": str(document_id),
+                "version_id": str(version_id),
+                "index_ref": "index-v1",
+            }
+        ],
+    }
+    row = LearningAIJob(
+        local_job_id=local_job_id,
+        kind="QUESTION_GENERATION",
+        status=LearningAIJobStatus.ACCEPTED,
+        idempotency_key=str(local_job_id),
+        request_json=payload,
+    )
+    with sqlite_db.SessionLocal.begin() as session:
+        session.add(row)
+        session.flush()
+        remote_id = row.id
+        assert _enqueue_quiz_job(session, row, payload)
+
+    with sqlite_db.SessionLocal() as session:
+        child = session.get(QuizJob, remote_id)
+        assert child is not None and child.status == JobStatus.QUEUED
+        assert child.spec_json["matrix"] == [
+            {"section": "Chương 1", "type": "short_essay", "level": "hieu", "count": 1}
+        ]
 
 
 def test_learning_grading_job_is_durable_and_requires_scoped_service_jwt(

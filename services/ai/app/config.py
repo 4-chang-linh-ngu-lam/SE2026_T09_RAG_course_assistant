@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     ai_reranker_threads: int = Field(default=2, ge=1, le=16)
     ai_reranker_max_tokens: int = Field(default=512, ge=8, le=8192)
     ai_quiz_external_verify: Literal["basic", "solver", "full"] = "solver"
+    ai_learning_short_essay_enabled: bool = False
 
     document_mode: Literal["disabled", "http", "local_dev"] = "disabled"
     document_api_url: AnyHttpUrl | None = None
@@ -95,6 +96,10 @@ class Settings(BaseSettings):
     ai_openrouter_budget_path: Path | None = None
     ai_openrouter_max_concurrent_requests: int = Field(default=1, ge=1, le=8)
     ai_openrouter_max_requests_per_minute: int = Field(default=1, ge=1, le=60)
+    ai_openrouter_provider_quota_verified: bool = False
+    ai_openrouter_provider_rpm_limit: int | None = Field(default=None, ge=1, le=10_000)
+    ai_openrouter_provider_tpm_limit: int | None = Field(default=None, ge=1, le=10_000_000)
+    ai_openrouter_billing_safety_confirmed: bool = False
     llama_model_path: Path | None = None
     llama_server_path: Path | None = None
     llama_model_repo: str | None = Field(default=None, min_length=1)
@@ -203,6 +208,16 @@ class Settings(BaseSettings):
             )
             if not budget_path.resolve().is_relative_to(self.ai_index_root.resolve()):
                 raise ValueError("OpenRouter budget ledger must be inside the persistent AI index volume")
+            if self.ai_openrouter_provider_quota_verified:
+                if self.ai_openrouter_provider_rpm_limit is None or self.ai_openrouter_provider_tpm_limit is None:
+                    raise ValueError("Verified OpenRouter quota requires explicit provider RPM and TPM limits")
+                if self.ai_openrouter_max_requests_per_minute > self.ai_openrouter_provider_rpm_limit:
+                    raise ValueError("Local OpenRouter RPM exceeds verified provider RPM")
+                prompt_limit = self.llm_context_tokens or 16_384
+                if self.ai_openrouter_max_requests_per_minute * (
+                    prompt_limit + self.llama_output_ceiling
+                ) > self.ai_openrouter_provider_tpm_limit:
+                    raise ValueError("Local maximum token rate exceeds verified provider TPM")
         if self.ai_ingestion_backoff_min_seconds > self.ai_ingestion_backoff_max_seconds:
             raise ValueError("AI ingestion backoff minimum must not exceed its maximum")
         if self.llama_mode == "local":

@@ -14,7 +14,7 @@ python -m uvicorn learning_service.main:app --app-dir src --port 8200
 
 Các thiết lập Core/Service JWT dùng prefix `LEARNING_`: `CORE_API_URL`, `CORE_TIMEOUT_SECONDS`, `SERVICE_JWT_IDENTITY`, `SERVICE_JWT_ISSUER`, `SERVICE_JWT_KEY_ID`, `SERVICE_JWT_PRIVATE_KEY_FILE`, `SERVICE_JWT_TRUSTED_KEYS_JSON`, audience và scopes. Core không sẵn sàng hoặc không xác minh được quyền thì request bị từ chối.
 
-`LEARNING_AI_MODE=mock` chỉ được bật với `LEARNING_ENVIRONMENT=testing`. Mock trả nội dung đánh dấu Testing và không tự công bố câu hỏi hay điểm. HTTP AI cần hợp đồng vận chuyển/Service JWT hoàn tất trước khi bật; chế độ mặc định là `disabled`.
+`LEARNING_AI_MODE=mock` chỉ được bật với `LEARNING_ENVIRONMENT=testing`. Mock trả nội dung đánh dấu Testing và không tự công bố câu hỏi hay điểm. `LEARNING_AI_SHORT_ESSAY_GENERATION_ENABLED` mặc định `false`; phải phối hợp với `AI_LEARNING_SHORT_ESSAY_ENABLED` sau owner acceptance. Khi gate tắt, API trả `503 SHORT_ESSAY_GENERATION_DISABLED` trước khi tạo durable job. HTTP AI dùng Service JWT và retry idempotency theo job ID.
 
 Chạy tác vụ nền bằng `python -m learning_service.worker_main`. Worker khôi phục AI lease hết hạn, tự nộp attempt đã hết thời gian và gửi Learning outbox tới Notification bằng Service JWT. Mỗi lần gửi dùng nguyên event ID, request ID ổn định, timeout hữu hạn và trạng thái delivery/attempt generation trong cùng DB riêng; Notification downtime không rollback mutation bài tập, submission hoặc điểm. Bật `LEARNING_NOTIFICATION_API_URL` và provision Service JWT trust entry trước khi bật worker ngoài Testing.
 

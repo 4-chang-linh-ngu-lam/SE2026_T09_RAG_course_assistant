@@ -314,29 +314,149 @@ Local durable spend ledger có hard cap **$2.50**, dùng cùng file path bind-mo
 
 ### Implementation trong lượt này
 
-- OpenRouter transport dùng API key từ `.testing/openrouter.key` (ignored, không được log), exact model/provider pin, structured JSON response, timeout; budget ledger dùng chung AI API/worker/smoke và persistent Testing path. Hard caps: $2.50, 1 concurrent request, 1 request/phút; không gọi provider inference.
+- OpenRouter transport dùng credential trong ignored `.testing/openrouter.key`, exact model/provider pin, structured JSON response và timeout; budget ledger dùng chung AI API/worker/smoke trên persistent Testing path. Overall cap $2.50; `safe-smoke` giữ 1 concurrent/1 RPM nhưng không reserve nếu thiếu quota/billing confirmation; `bounded-real` cấu hình local/provider quota rõ ràng. Không gọi provider inference.
 - Migration AI `0007_openrouter_cost_accounting` thêm `provider_name`, `cost_usd`, reasoning token; provenance giữ cost/token từ usage response. Provider readiness kiểm tra đúng model, exact Flex endpoint, price ceiling, structured output và context/output support.
 - Learning migration `0003_question_difficulty` thêm trường nullable vào immutable `QuestionVersion` cùng check constraint; AI result mang difficulty request vào Learning draft; manual question không đặt difficulty vẫn hợp lệ. Frontend editor/wire/API read giữ `SHORT_ESSAY` đúng tên, không dịch thành `SHORT_ANSWER`; reference-answer field không gửi cho essay và result mock không phát answer key.
-- Difficulty schema/API/AI mapping nhận đúng enum đã duyệt. AI generation transport từ Learning frontend vẫn unavailable; cross-service generation contract chưa đủ để tuyên bố flow implemented end-to-end.
-- SHORT_ESSAY AI generation theo TL-AC-08 **BLOCKED/disabled** đến khi AI/Learning owners chốt structured DTO, rubric/reference guidance, worker durability/idempotency và persistence contract. Manual authoring/grading và teacher-only approval giữ nguyên; không thêm rubric semantics tự quyết.
-- PostgreSQL backup/restore automation, full cross-service E2E, real AI profile, Notification/Recovery E2E và 358-CCU load harness chưa được hoàn thiện/chạy trong môi trường này; không tính readiness script hoặc mock suite là runtime evidence.
+- Difficulty schema/API/AI mapping nhận đúng enum đã duyệt. Learning frontend generation transport đã submit/poll durable job với idempotency và source refs; flow có local tests nhưng DTO/rubric owner acceptance và runtime cross-service chưa đạt.
+- SHORT_ESSAY implementation theo TL-AC-08 đã đi qua structured RAG item, durable `QuizJob`/Learning AI job, Learning response validation, `QuestionVersion` rubric/difficulty persistence, frontend DTO/polling/idempotency và teacher review path. `AI_LEARNING_SHORT_ESSAY_ENABLED`, `LEARNING_AI_SHORT_ESSAY_GENERATION_ENABLED` và Web build flag đều mặc định false. Activation cần AI/Learning owners chấp thuận DTO/rubric semantics; chưa bật trong Testing profile. Không thêm score weight/reference-answer semantics.
+- Backup/restore và load runners, safe/bounded AI profiles, E2E-01/JWT smoke đã có local implementation. Full cross-service E2E, 358-user/resource fixture producer, real AI, Notification/Recovery flows và backup/restore chưa chạy; script/mock không được tính là runtime evidence.
 
 ### Verification exact local candidate
 
 | Kiểm tra | Kết quả thực chạy |
 |---|---|
-| AI Python 3.12 targeted (OpenRouter budget/config/readiness/RPM/concurrent initialization, AI learning jobs, worker/question mapping) | **36 passed** |
-| RAG OpenAI-compatible adapter (including retry/unknown usage/429 hold/cost accounting) | **12 passed** |
-| Learning Python 3.12 targeted (question difficulty/persistence through teacher approval, generation contract, OpenAPI) | **24 passed** |
-| Frontend `npm run check` (boundaries, typecheck, all tests) | **PASS — 293 passed, 0 failed** |
-| Testing Service-JWT provisioning + OpenRouter preflight guard | **30 passed** — 29 JWT/provisioner tests + 1 guard test trả BLOCKED trước khi đọc key/gửi inference nếu thiếu confirmation |
-| Ruff changed Python files | **PASS** — Ruff 0.17.6 trên các file Python đã đổi thuộc AI/RAG/Learning/Testing |
-| Alembic migration graph | AI revision `0007_openrouter_cost_accounting`; Learning revision `0003_question_difficulty`; PostgreSQL upgrade execution **NOT RUN** |
-| Compose config | **PASS** — `docker compose -f compose.yaml -f compose.testing.yaml config --quiet`; Docker daemon không khả dụng nên image build/start/health **NOT RUN** |
-| OpenRouter real inference | **NOT RUN** — account auto-topup chưa xác minh; không phát sinh paid inference |
-| PostgreSQL 16, worker restart/fencing, backup/restore, full cross-service E2E, load | **NOT RUN/BLOCKED** — không thuê server/SSH theo yêu cầu; local Docker daemon unavailable |
-| `git diff --check` | PASS (sẽ chạy lại sau cập nhật báo cáo cuối) |
+| Python 3.12 targeted: AI budget/jobs/worker/OpenAPI, Learning AI/assessment/OpenAPI, RAG SHORT_ESSAY, JWT provisioning, provider guard, E2E/load harness | **122 passed**; 16 pytest warnings cho marker `unit` chưa đăng ký |
+| Frontend `npm run check` | **295 passed**, 0 failed |
+| Ruff changed Python files | **PASS** — Ruff 0.17.6 |
+| Alembic migration graph | **PASS** — AI `0007_openrouter_cost_accounting`; Learning `0003_question_difficulty`; PostgreSQL upgrade execution **NOT RUN** |
+| Compose config | **PASS** — `docker compose -f compose.yaml -f compose.testing.yaml config --quiet`; daemon unavailable nên build/start/health **NOT RUN** |
+| OpenRouter real inference | **NOT RUN** — billing auto-recharge/quota chưa xác minh; không phát sinh paid inference |
+| PostgreSQL 16, worker restart/fencing, backup/restore, full cross-service E2E, load | **NOT RUN/BLOCKED** — local Docker daemon unavailable; không dùng PostgreSQL 18 thay acceptance |
+| `git diff --check` | **PASS** |
 
 Regression evidence trên Windows/Python 3.12 SQLite không thay PostgreSQL 16 integration. Không có inference fixture được tính là real model evidence. Runtime gates giữ nguyên: PG16, Docker Compose runtime, exact AI/Document owner contracts, account auto-topup safety, SHORT_ESSAY owner contract, recovery owner acceptance, Document malware scanner/source revocation, Notification delivery/atomicity, analytics mở rộng, backup/restore và load 358 CCU. Phase 5 verdict: **NOT READY FOR MAIN MERGE**.
 
 Không thuê hoặc truy cập Testing server trong lượt này; rental/server cost phát sinh **0 VND**. Docker daemon local không khởi động được, vì vậy chỉ static Compose validation, không image build/full-stack runtime.
+
+### Owner acceptance package — đã chuẩn bị, chưa được owners ký nhận
+
+| Owner | Contract và implementation hiện có | Evidence local | Checklist cần owner xác nhận |
+|---|---|---|---|
+| AI | `services/rag/generation/tasks/quiz/items.py` có item type `short_essay` riêng: stem, teacher-editable rubric text, evidence; không có answer key, point weights hay automatic grading. `services/ai/app/modules/learning_jobs/router.py` và `worker.py` dùng Learning-owned durable job + QuizJob item rows; `AI_LEARNING_SHORT_ESSAY_ENABLED=false` mặc định. Embedding/reranker hiện giữ nguyên; OpenRouter/GPT-5.5/Flex pin và spend guard nằm ở `services/ai/app/runtime/openrouter_budget.py`/`rag_runtime.py`. | RAG generation test, AI queue/worker mapping test và budget/config tests là unit/contract evidence; real model/provider inference chưa chạy. | Chấp nhận exact DTO, rubric/reference guidance semantics, prompt/evidence behavior, failure/retry/durable identity, model/provider rate quota, embedding/tokenizer/dimension/pooling/normalization/chunking/reranker/index identity. Xác nhận auto-recharge tắt và prepaid balance đủ trước paid request. |
+| Document | Ownership recovery, grant/source checks, exact `index_ref`, job-scoped file fetch, lease/fencing và version transition vẫn ở Document service (`services/document/src/document_service/`). | Source review/service tests trước đó; PG16, worker restart/revocation/supersession E2E và storage restore chưa chạy trong candidate hiện tại. Upload scanner chưa được provision. | Xác nhận recovery DTO/idempotency/reconciliation, revocation trong khi query, superseded-version guard, file authorization/checksum, scanner và restore integrity. |
+| Learning | `QuestionGenerationInput` nhận `SHORT_ESSAY` nhưng `LEARNING_AI_SHORT_ESSAY_GENERATION_ENABLED=false` mặc định. Durable job, idempotent submit/poll, AI result validation, teacher review, immutable `QuestionVersion` difficulty/rubric persistence và manual grading giữ nguyên. Frontend live adapter tạo/poll job, replay unknown submit cùng idempotency key, và thêm gợi ý vào draft chờ teacher review. | Learning gate/Testing-mock worker/difficulty persistence tests; frontend TypeScript + live adapter tests. Không phải inference hoặc PostgreSQL evidence. | Xác nhận response DTO, rubric free-form, nguồn/citation requirements, retry/idempotency, teacher/PRIMARY approval, no auto-publish/grade và manual essay regression. Chỉ bật đồng bộ AI/ Learning/Web flags sau acceptance. |
+
+### Final Testing host runbook (chưa chạy)
+
+1. Tạo isolated Ubuntu 24.04 Testing host; clone checkout và xác minh exact SHA trước khi cài đặt. Kiểm tra host key, cgroup/host RAM, disk, Docker Engine/Compose v2 và PostgreSQL image `postgres:16`; không mở Production endpoint.
+2. Trên checkout sạch, tạo Service JWT + Testing config. Smoke profile mặc định không cho paid inference vì quota chưa verified:
+
+```sh
+python3.12 tasks/testing/provision_service_jwt.py --output-dir .testing --container-owner
+python3.12 -m tasks.testing.bootstrap_testing
+```
+
+`--ai-profile bounded-real` chỉ được tạo sau khi provider RPM/TPM thực tế đã xác minh và bật `--confirm-provider-quota-verified`. Nếu ledger đang tồn tại, bootstrap chỉ reconcile limit trong profile đã xác minh, không reset `spent_usd`; RESERVED/UNKNOWN giữ nguyên và chặn đổi profile.
+
+3. Khi stack healthy, chạy targeted PostgreSQL suites tuần tự và lưu raw logs/JUnit, ví dụ:
+
+```sh
+(cd services/document && python3.12 -m pytest tests/integration/test_postgres_schema.py -q -W error -p no:cacheprovider)
+(cd services/ai && python3.12 -m pytest tests/test_postgres.py tests/test_index_recovery.py tests/test_openrouter_budget.py -q -W error -p no:cacheprovider)
+(cd services/learning && python3.12 -m pytest tests/test_d6_policy.py tests/test_ai_integration.py -q -W error -p no:cacheprovider)
+python3.12 -m tasks.testing.run_core_segmented
+```
+
+4. E2E-01 identity/session smoke đã có executable assertions cho BFF login, classroom list, refresh rotation, logout/revocation replay và Document internal JWT rejection:
+
+```sh
+python3.12 tasks/testing/e2e_smoke.py --env-file .testing/testing.env
+```
+
+Role/classroom isolation cần fixture teacher/student và granted/non-granted class (`E2E_TEACHER_*`, `E2E_STUDENT_*`, `E2E_CLASSROOM_ID`, `E2E_OUTSIDE_CLASSROOM_ID`). E2E-02..09 hiện vẫn BLOCKED/NOT RUN cho tới khi có malware scanner, synthetic service fixtures, owner contract và disposable recovery/restore data.
+
+5. Executable load harness dùng hai profile tách biệt. Nó yêu cầu một ignored `.testing/load-fixture.json` có 358 tài khoản synthetic khác nhau, đủ năm journey, SLO classification, think-time range, exact request body/path, expected status, cleanup và upload files. Chưa có fixture producer trong repo, nên test chưa thể chạy:
+
+```sh
+python3.12 tasks/testing/load_test.py --config .testing/load-fixture.json --profile system-capacity --users 358 --ramp-seconds <ramp-seconds>
+python3.12 tasks/testing/load_test.py --config .testing/load-fixture.json --profile real-ai --users 358 --ramp-seconds <ramp-seconds>
+```
+
+System-capacity yêu cầu controlled AI dependency và được báo `ai_simulation=true`; real-AI yêu cầu provider quota, billing safety, max request/token ceilings và estimate dưới $2.50. AI service ledger tiếp tục là cap cứng cho từng provider call; không coi profile A là real inference.
+
+6. Backup/restore command tạo custom-format dump mỗi PostgreSQL database, restore vào DB tạm riêng rồi so sánh data-only checksum; Document storage archive được restore vào temp directory trong container và so file SHA-256:
+
+```sh
+python3.12 tasks/testing/backup_restore.py --output-dir .testing/artifacts/backup-restore-<run-id>
+```
+
+Script bắt buộc PostgreSQL 16, Docker Testing stack và empty output directory; chưa chạy thực tế. Paid smoke chỉ sau khi verified quota + disabled auto-recharge:
+
+```sh
+python3.12 tasks/testing/openrouter_provider_smoke.py --confirm-auto-topup-disabled
+```
+
+Script vẫn dừng nếu Testing env thiếu provider quota verification. Cuối cùng thu artifacts/logs, xác minh nguồn dữ liệu đã backup, rồi mới `python3.12 -m tasks.testing.bootstrap_testing --cleanup`; chỉ thêm `--remove-volumes` sau khi xác nhận xóa synthetic Testing data.
+
+### Readiness quyết định riêng
+
+**READY FOR FINAL TESTING HOST: NO** — bootstrap và một số runner có thể chạy trên host, nhưng fixture producer/teacher-student dataset, E2E-02..09 execution coverage, service-level controlled AI profile và acceptance runtime evidence chưa đủ cho final host campaign. Có thể provision host cho PostgreSQL targeted work nếu muốn, nhưng chưa coi đó là final acceptance session.
+
+**READY FOR MAIN MERGE: NO** — PostgreSQL 16, full system E2E, real inference, recovery/notification delivery, backup/restore, load 358 CCU và owner acceptance còn mở. Unit, mock, static Compose và migration-head checks không được nâng thành runtime PASS.
+
+## 15. Phase 5 final acceptance preparation closeout (2026-12-02)
+
+### OpenRouter ledger và paid-inference guard
+
+Giữ nguyên OpenRouter `openai/gpt-5.5`, route `openai/flex`, hard cap trong Lumi **$2.50** và overall TL cap **80.000 VND**. OpenRouter catalog khi kiểm tra lượt này xác nhận Flex ở **$2.50/M input, $15/M output, $0.25/M cache-read**; standard OpenAI/Azure là $5/$30 và Fast là $12.50/$75. Structured output được hỗ trợ. AI request vẫn pin provider, tắt fallback và gửi max-price. Nguồn chính thức: [OpenRouter GPT-5.5 endpoints](https://openrouter.ai/api/v1/models/openai/gpt-5.5/endpoints), [GPT-5.5 pricing](https://openrouter.ai/openai/gpt-5.5-20260423?view=api).
+
+Ledger chia `safe-smoke` (1 concurrent/1 RPM nhưng chưa đủ điều kiện gửi request) với `bounded-real` (giới hạn app và provider RPM/TPM khai báo tường minh). Mọi reservation đều bị chặn trừ khi quota provider và billing safety cùng xác nhận; fixture real-AI cũng cần bounded estimate. Không tăng giới hạn, top-up hoặc gọi inference trong lượt này. UNKNOWN usage giữ tiền dự phòng và chặn các request tiếp theo; operator command mới chỉ mở hold sau khi đối chiếu provider activity, nhập actual usage hoặc xác nhận no-charge và lưu audit reference. 429/5xx/timeout không được tự retry khi không rõ charge. Mỗi lần submit lặp có reservation riêng để accounting từng provider attempt; ledger không giả vờ rằng provider request đã được dedupe.
+
+Regression tests hiện bao gồm reservation đồng thời/cap, RPM/concurrency, restart/migration, retry sau known pre-execution rejection, duplicate-attempt accounting, unknown usage hold, provider/billing guards, unknown reservation reconciliation, 429 giữ hold và transaction/database failure. Database failure được bọc thành lỗi budget và inference fail closed. Đây là SQLite unit evidence; shared-volume durability và multi-process PostgreSQL/runtime chưa được chứng minh.
+
+### SHORT_ESSAY và E2E
+
+SHORT_ESSAY generation hiện có RAG item/structured output, durable AI job mapping, Learning validation và immutable question version persistence, frontend submit/poll/idempotency, draft/teacher review, không phát answer key/official grade. AI, Learning và Web gates vẫn mặc định tắt; TL-AC-08 được giữ nguyên, nhưng AI/Learning owner acceptance về DTO/rubric semantics vẫn mở. Manual authoring/grading không bị thay đổi. Đây là implementation + targeted unit/contract evidence, chưa phải runtime integration.
+
+`tasks/testing/e2e_smoke.py` thực thi login, classroom list, refresh rotation, unknown-class denial, logout/revocation replay và Document internal JWT rejection; nó chỉ cho phép Testing loopback và lưu JSON evidence có candidate SHA vào `.testing/artifacts`. HTTP fake-server test là harness test, không phải cross-service E2E. E2E-01 role isolation cần teacher/student và lớp trong/ngoài thực tế. E2E-02..09 (Document V1/V2, Tutor/citation, revocation/isolation, Learning approval, assessment/D6/grading, Notification delivery, recovery/fencing/fault, restore) vẫn BLOCKED/NOT RUN vì scanner, service fixtures, nguồn index, owner acceptance và Testing runtime chưa sẵn sàng. Không có full-stack E2E PASS.
+
+### Load harness và Testing host
+
+`tasks/testing/load_test.py` thực thi loopback-only journeys với mix đã duyệt: 35/20/25/15/5, progressive ramp, warmup 10 phút, steady 30 phút, cooldown, think-time, login/refresh/logout với cookie jar riêng từng virtual user, request timeout, upload fixture, read/write accounting, failed request/business-flow metrics, p50/p95/p99, resource samples và abort thresholds. `system-capacity` yêu cầu controlled AI dependency; `real-ai` có budget estimate/quota/billing gates. Harness và offline accounting tests đã có, nhưng fixture producer/provisioner cho 358 user, resource journeys và cleanup chưa hoàn tất; không chạy 358 CCU local. Load acceptance NOT RUN.
+
+Docker daemon được kiểm tra một lần nhưng không kết nối được named pipe Docker Desktop Linux engine. Máy có client/Compose, không có daemon. Windows chỉ thấy PostgreSQL 18 client và service `postgresql-x64-18` đang dừng; không có PostgreSQL 16. Vì vậy không thử thay bằng PG18: Learning migration `0003`, AI `0007`, budget PostgreSQL, Core regressions, recovery/fencing, Docker build/runtime, full service E2E và backup/restore đều NOT RUN/BLOCKED. Không thuê server/SSH hoặc gọi paid inference; chi phí môi trường và API trong lượt này **0 VND**.
+
+### Owner acceptance package
+
+| Owner | Quyết định và implementation hiện tại | Evidence / giới hạn | Acceptance cần ký |
+|---|---|---|---|
+| AI | Xác nhận exact embedding/reranker/model artifacts, corpus compatibility, OpenRouter Flex contract, SHORT_ESSAY structured result, recovery execution. | `services/rag/generation/`, `services/ai/app/runtime/`, `services/ai/app/modules/learning_jobs/`; targeted tests và default-off gates; không có real inference/PG16. | Artifact identity/checksum/tokenizer/dimension/pooling/normalization/chunk/reranker/index compatibility; DTO/rubric/failure semantics; provider quotas/billing; recovery restart/fencing/source validation. |
+| Document | Chấp nhận recovery orchestration, lease/fencing, job-scoped file authorization, checksum/version/index reconciliation, revocation/supersede behavior. | `services/document/src/document_service/`; source/local tests; scanner chưa provision, PG16/restart/source-revocation tests chưa chạy. | Exact DTO/idempotency, no stale activation/publication, class/grant revalidation, checksum, original-file rebuild, worker restart/fencing, scanner and storage restore. |
+| Learning | Chấp nhận SHORT_ESSAY draft/rubric/reference semantics, difficulty persistence, teacher review/approval, manual grading compatibility. | `services/learning/src/learning_service/`, frontend live adapter; targeted tests; gates off, no PostgreSQL/full-stack run. | Exact DTO/schema, rubric meaning, provenance/source refs, authorized teacher flow, no auto-publish/official grade, immutable version/difficulty, manual essay/grading regression. |
+
+### Final host run sequence
+
+Trên host Testing Ubuntu 24.04 với Python 3.12, Docker/Compose và PostgreSQL image 16: xác minh host/resources và exact Git SHA; tạo ignored secrets/Service JWT keys bằng `python3.12 tasks/testing/provision_service_jwt.py --output-dir .testing --container-owner`; chạy `python3.12 -m tasks.testing.bootstrap_testing`; xác minh Compose health/migrations; chạy lần lượt Core segmented tests, Learning migration/PG tests, AI migration/budget/PG tests, Document recovery/PG tests; chạy `python3.12 tasks.testing.e2e_smoke.py --env-file .testing/testing.env`; chỉ chạy provider smoke nếu account auto-recharge và quota được xác minh; chạy `python3.12 tasks/testing/backup_restore.py --output-dir .testing/artifacts/backup-restore-<run-id>`; sau khi fixture producer/resources được bổ sung, chạy `python3.12 tasks/testing/load_test.py --config .testing/load-fixture.json --profile system-capacity --users 358 --ramp-seconds <N>` và tách riêng profile real-AI. Cuối cùng sync logs/artifacts, kiểm tra exit codes, rồi cleanup Testing volumes sau khi xác nhận dữ liệu đã lưu. Các lệnh E2E/load hiện không chứng minh scenario còn thiếu nếu fixture chưa có.
+
+Minimum 8 vCPU / 16 GiB RAM / 100 GiB SSD vẫn là estimate cho các suite chạy tuần tự; khuyến nghị 10+ vCPU / 24+ GiB / 150 GiB SSD để build và giữ artifacts. GPU không bắt buộc cho GPT-5.5 qua OpenRouter và chưa xác định là gate của current RAG host workload; local embedding/reranker cần đối chiếu model artifacts và benchmark trước khi yêu cầu GPU. Runtime và thời lượng chưa đo trên host hiện tại.
+
+### Evidence và verdict
+
+| Kiểm tra trên local candidate | Kết quả |
+|---|---|
+| Python 3.12 targeted: AI budget/jobs/worker/OpenAPI, Learning AI/assessment/OpenAPI, RAG SHORT_ESSAY, JWT provisioning, provider guard, E2E/load harness | **122 passed**; 16 warning về pytest marker `unit` chưa đăng ký |
+| Ruff trên toàn bộ Python files đã đổi | **PASS** — Ruff 0.17.6 |
+| Frontend `npm run check` | **295 passed**, 0 failed |
+| Compose CLI config | **PASS** — `docker compose -f compose.yaml -f compose.testing.yaml config --quiet`; daemon unavailable, image build/start NOT RUN |
+| Alembic graph | **PASS** — AI `0007_openrouter_cost_accounting` và Learning `0003_question_difficulty` là heads; không chạy migration lên PostgreSQL |
+| Testing scripts | `backup_restore.py`, `load_test.py`, `e2e_smoke.py --help` PASS; syntax/import path exercised by targeted tests; no runtime stack |
+| `git diff --check` | **PASS** |
+| PostgreSQL 16/Core full regression | NOT RUN; không dùng PostgreSQL 18 thay thế |
+| Full-stack E2E / real inference / backup-restore / 358 CCU | NOT RUN/BLOCKED |
+| Paid AI spend / Testing host rental | 0 VND |
+
+Local test results trên Python 3.12.16; các runtime/owner gates nêu trên vẫn PARTIAL/BLOCKED/NOT RUN.
+
+**READY FOR FINAL TESTING HOST: NO** — scripts/setup có thể tái sử dụng nhưng load fixture producer, synthetic cross-service resources/scenarios, malware scanner, owner acceptance và provider billing/quota confirmation còn thiếu.
+
+**READY FOR MAIN MERGE: NO** — PostgreSQL 16, full cross-service E2E, real inference, delivery/recovery durability, restore, 358 CCU và owner acceptance chưa có evidence.

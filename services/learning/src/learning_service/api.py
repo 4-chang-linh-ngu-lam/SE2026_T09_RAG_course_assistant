@@ -220,7 +220,7 @@ class GradeInput(BaseModel):
 
 class QuestionGenerationInput(BaseModel):
     question_count: int = Field(ge=1, le=50)
-    question_types: list[Literal["SINGLE_CHOICE", "MULTIPLE_CHOICE", "TRUE_FALSE"]] = Field(min_length=1)
+    question_types: list[Literal["SINGLE_CHOICE", "MULTIPLE_CHOICE", "TRUE_FALSE", "SHORT_ESSAY"]] = Field(min_length=1, max_length=5)
     difficulty: Literal["biet", "hieu", "van_dung"]
     topic: str = Field(min_length=1, max_length=200)
     document_version_ids: list[UUID] = Field(default_factory=list)
@@ -370,6 +370,8 @@ async def create_question_generation_job(
         {"SINGLE_CHOICE", "MULTIPLE_CHOICE", "TRUE_FALSE", "SHORT_ESSAY"}
     ):
         fail(422, "QUESTION_TYPE_INVALID")
+    if "SHORT_ESSAY" in body.question_types and not request.app.state.configuration.ai_short_essay_generation_enabled:
+        fail(503, "SHORT_ESSAY_GENERATION_DISABLED")
     document_sources = await _resolve_requested_document_sources(
         request, classroom_id, body.document_version_ids
     )

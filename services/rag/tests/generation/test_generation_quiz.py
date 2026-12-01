@@ -86,6 +86,18 @@ def quiz_responder(distractor_entailed=False):
                                "computation": "120 / 2"},
                     "explanation": "v = s / t = 120 / 2 = 60 km/h.",
                     "evidence": [{"id": "S1", "quote": pick(schema, "120 km")}]}
+        if task == "quiz.item.short_essay":
+            return {
+                "stem": "Giải thích cách xác định vận tốc khi biết quãng đường và thời gian.",
+                "rubric": "Giáo viên xem xét việc nêu đúng mối quan hệ giữa quãng đường, thời gian và vận tốc.",
+                "evidence": [{"id": "S1", "quote": pick(schema, "Công thức tính vận tốc")}],
+            }
+        if task == "quiz.item.short_essay":
+            return {
+                "stem": "Giải thích cách xác định vận tốc khi biết quãng đường và thời gian.",
+                "rubric": "Giáo viên xem xét việc nêu đúng mối quan hệ giữa quãng đường, thời gian và vận tốc.",
+                "evidence": [{"id": "S1", "quote": pick(schema, "Công thức tính vận tốc")}],
+            }
         if task == "judge.entailment":
             statement = payload["statement"]
             if "v = s × t" in statement or "40 km/h" in statement:
@@ -221,6 +233,50 @@ def test_assemble_balances_key_positions():
 
 
 @pytest.mark.unit
+def test_short_essay_generation_is_grounded_and_never_contains_an_answer_key(fake_generator, record):
+    generator = fake_generator(quiz_responder())
+    pipeline = GroundedTaskPipeline(generator)
+    spec = parse_quiz_spec(
+        spec_data(
+            matrix=[{"section": "Bài 2", "type": "short_essay", "level": "hieu", "count": 1}]
+        )
+    )
+    job = run_job(pipeline, spec, units(record), job_id="essay-job", verify="full")
+
+    assert job["status_counts"] == {"PASSED": 1}
+    item = job["drafts"][0]["item"]
+    assert item["type"] == "short_essay"
+    assert item["rubric"].startswith("Giáo viên xem xét")
+    assert item["evidence"] and "answer" not in item and "answer_key" not in item
+    layout = job["layouts"][0]
+    assert layout["type"] == "short_essay"
+    assert "key" not in layout and "answer" not in layout
+    assert layout["rubric"] == item["rubric"]
+
+
+@pytest.mark.unit
+def test_short_essay_generation_is_structured_grounded_and_contains_no_answer_key(fake_generator, record):
+    generator = fake_generator(quiz_responder())
+    pipeline = GroundedTaskPipeline(generator)
+    spec = parse_quiz_spec(
+        spec_data(
+            matrix=[{"section": "Bài 2", "type": "short_essay", "level": "hieu", "count": 1}]
+        )
+    )
+    job = run_job(pipeline, spec, units(record), job_id="essay-job", verify="basic")
+
+    assert job["status_counts"] == {"PASSED": 1}
+    item = job["drafts"][0]["item"]
+    assert item["type"] == "short_essay"
+    assert item["rubric"].startswith("Giáo viên xem xét")
+    assert item["evidence"] and "answer" not in item and "answer_key" not in item
+    layout = job["layouts"][0]
+    assert layout["type"] == "short_essay"
+    assert "key" not in layout and "answer" not in layout
+    assert layout["rubric"] == item["rubric"]
+
+
+@pytest.mark.unit
 def test_dedup_and_parallel_forms():
     dups = near_duplicates([("a", "Vận tốc là gì?"), ("b", "Vận tốc là gì ?"), ("c", "Lực là gì?")])
     assert dups and dups[0][:2] == ("b", "a")
@@ -317,6 +373,7 @@ def test_registry_and_metrics():
 def test_run_job_parallel_slots_match_sequential_and_execute_concurrently(record):
     import threading
     import time
+
     from rag.generation.runtime.scheduler import SlotScheduler
     from tests.generation.conftest import FakeGenerator
 
@@ -409,6 +466,7 @@ def test_run_job_parallel_slots_match_sequential_and_execute_concurrently(record
 def test_run_job_parallel_fact_extraction_cancels_remaining_futures_on_error(record):
     import threading
     import time
+
     from rag.generation.contracts.errors import GenerationUnavailable
     from rag.generation.runtime.scheduler import SlotScheduler
     from tests.generation.conftest import FakeGenerator

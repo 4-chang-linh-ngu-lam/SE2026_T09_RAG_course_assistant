@@ -1,4 +1,4 @@
-import { assessmentAttemptHref, type AssessmentAnswer, type AssessmentAnswers, type AssessmentAttempt, type AssessmentDifficulty, type AssessmentDraft, type AssessmentGrading, type AssessmentGradeHistory, type AssessmentLoad, type AssessmentPage, type AssessmentPort, type AssessmentQuestion, type AssessmentReceipt, type AssessmentResult, type AssessmentSettings, type AssessmentSubmission, type AssessmentSummary, type AssessmentTarget, type OfficialCorrectionTarget, type PublicAssessmentQuestion } from '../assessment';
+import { assessmentAttemptHref, type AssessmentAnswer, type AssessmentAnswers, type AssessmentAttempt, type AssessmentDifficulty, type AssessmentDraft, type AssessmentGrading, type AssessmentGradeHistory, type AssessmentLoad, type AssessmentPage, type AssessmentPort, type AssessmentQuestion, type AssessmentReceipt, type AssessmentResult, type AssessmentSettings, type AssessmentSource, type AssessmentSourceRef, type AssessmentSubmission, type AssessmentSummary, type AssessmentTarget, type OfficialCorrectionTarget, type PublicAssessmentQuestion } from '../assessment';
 import { routeHref } from '@/config/routes';
 import { ApiError } from '../api/errors';
 import type { HttpRequest } from '../api/http';
@@ -19,11 +19,34 @@ const rows = (value: unknown): Row[] => { const source = row(value); return Arra
 const uuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const noData = () => new ApiError('UNAVAILABLE', 'Learning chưa có hợp đồng cho thao tác này.', 503);
 const errorNotFound = (): never => { throw new ApiError('NOT_FOUND', 'Không tìm thấy nội dung kiểm tra.', 404); };
+const SHORT_ESSAY_GENERATION_ENABLED = process.env.NEXT_PUBLIC_LEARNING_AI_SHORT_ESSAY_ENABLED === 'true';
 const statusLabel = (status: unknown): TeacherActivityItem['status'] => status === 'PUBLISHED' ? 'PUBLISHED' : status === 'PENDING_APPROVAL' ? 'PENDING_APPROVAL' : 'DRAFT';
 async function thisAssignments(request: HttpRequest, classId: string) { return rows(await request('learningAssignments', { pathParams: { classId } })); }
 function requiredClassSummary(data: WorkspaceData): ClassSummary {
   if (data.kind === 'ready' && data.classSummary) return data.classSummary;
   return errorNotFound();
+}
+
+async function classroomAssessmentSources(request: HttpRequest, classId: string): Promise<AssessmentSource[]> {
+  try {
+    const page = row(await request('classroomDocuments', { pathParams: { classId }, query: { limit: 100 } }));
+    if (!Array.isArray(page.items)) return [];
+    return page.items.flatMap(value => {
+      const document = row(value);
+      if (document.status !== 'ACTIVE' || document.rag_ready !== true || document.active_rag_version == null) return [];
+      const version = row(document.active_rag_version);
+      return [{
+        documentId: str(document.id),
+        documentVersionId: str(version.id),
+        title: str(document.title),
+        version: integer(version.version_number, 1),
+        locator: '',
+        accessible: true,
+      }];
+    });
+  } catch {
+    return [];
+  }
 }
 
 function questionFromRead(value: unknown, itemId?: string): AssessmentQuestion {
@@ -34,6 +57,16 @@ function questionFromRead(value: unknown, itemId?: string): AssessmentQuestion {
   if (difficulty !== undefined && difficulty !== 'biet' && difficulty !== 'hieu' && difficulty !== 'van_dung') return invalid();
   const key = source.answer_key == null ? null : row(source.answer_key);
   const rubric = source.rubric == null ? null : row(source.rubric);
+  const sourceRefs: AssessmentSourceRef[] = Array.isArray(source.source_refs)
+    ? source.source_refs.map(value => {
+        const reference = row(value);
+        return {
+          documentId: str(reference.document_id),
+          versionId: str(reference.version_id),
+          indexRef: str(reference.index_ref),
+        };
+      })
+    : [];
   const opts = Array.isArray(content.options) ? content.options.map(value => { const option = row(value); return { id: str(option.id), text: str(option.text) }; }) : [];
   const statements = Array.isArray(content.statements) ? content.statements.map(value => { const statement = row(value); return { id: str(statement.id), text: str(statement.text) }; }) : [];
   let answerKey: AssessmentQuestion['key'] = '';
@@ -45,7 +78,7 @@ function questionFromRead(value: unknown, itemId?: string): AssessmentQuestion {
     id: itemId ?? str(source.id), type, prompt: str(content.prompt), points: number(source.max_score), difficulty, versionNumber: integer(source.version, 1),
     ...(type === 'single_choice' || type === 'multiple_choice' ? { options: opts } : {}),
     ...(type === 'true_false' ? { statements } : {}),
-    key: answerKey, explanation: optStr(content.explanation) ?? '', rubric: typeof rubric?.text === 'string' ? rubric.text : '',
+    key: answerKey, explanation: optStr(content.explanation) ?? '', rubric: typeof rubric?.text === 'string' ? rubric.text : '', sourceRefs,
     reviewed: source.reviewed === true || source.status === 'ACTIVE', aiProposed: source.status === 'DRAFT',
   } as AssessmentQuestion;
 }
@@ -127,23 +160,51 @@ function submissionState(value: unknown, classId: string, assignmentId: string, 
   return { state: 'CONFIRMED', receipt: { ...receipt, attemptId, id: str(source.id) } };
 }
 function encodeQuestion(question: AssessmentQuestion) {
-  if (question.source) throw new ApiError('UNAVAILABLE', 'Không lưu câu hỏi có nguồn cho đến khi Learning source validation được kết nối.', 503);
   let type: string, content: Row, answer_key: Row | null, rubric: Row | null;
   if (question.type === 'single_choice') { type = 'SINGLE_CHOICE'; content = { prompt: question.prompt, options: question.options.map(item => ({ id: item.id, text: item.text })), explanation: question.explanation }; answer_key = { value: question.key }; rubric = null; }
   else if (question.type === 'multiple_choice') { type = 'MULTIPLE_CHOICE'; content = { prompt: question.prompt, options: question.options.map(item => ({ id: item.id, text: item.text })), explanation: question.explanation }; answer_key = { selected_options: Array.isArray(question.key) ? question.key : [] }; rubric = null; }
   else if (question.type === 'true_false') { type = 'TRUE_FALSE'; content = { prompt: question.prompt, statements: question.statements.map(item => ({ id: item.id, text: item.text })), explanation: question.explanation }; answer_key = { value: question.key }; rubric = null; }
   else { type = 'SHORT_ESSAY'; content = { prompt: question.prompt, explanation: question.explanation }; answer_key = null; rubric = { text: question.rubric }; }
-  return { id: question.id, type, content, answer_key, rubric, source_refs: [], max_score: String(question.points), difficulty: question.difficulty, ai_proposed: question.aiProposed === true };
+  return { id: question.id, type, content, answer_key, rubric, source_refs: (question.sourceRefs ?? []).map(reference => ({ document_id: reference.documentId, version_id: reference.versionId, index_ref: reference.indexRef })), max_score: String(question.points), difficulty: question.difficulty, ai_proposed: question.aiProposed === true };
 }
-function draftFromApi(value: unknown, classSummary: ClassSummary, actorId: string, actorName: string, canApprove: boolean): AssessmentDraft {
+function draftFromApi(value: unknown, classSummary: ClassSummary, actorId: string, actorName: string, canApprove: boolean, availableSources: AssessmentSource[]): AssessmentDraft {
   const assessment = row(value), current = assessment.current == null ? null : row(assessment.current);
   if (!current) return invalid();
   const policy = row(current.policy ?? {}), items = Array.isArray(current.items) ? current.items.map(row) : invalid();
-  const questions = items.map(item => { const question = row(item.question); return { ...questionFromRead(question, str(question.id)), reviewed: item.reviewed === true }; });
+  const questions = items.map(item => {
+    const question = row(item.question);
+    const parsed = questionFromRead(question, str(question.id));
+    const reference = parsed.sourceRefs?.[0];
+    const matched = reference && availableSources.find(source => source.documentVersionId === reference.versionId);
+    return { ...parsed, ...(matched ? { source: { ...matched, locator: 'Nguồn tài liệu', accessible: true } } : {}), reviewed: item.reviewed === true };
+  });
   const pending = assessment.status === 'PENDING_APPROVAL';
   return { classId: classSummary.id, assessmentId: str(assessment.id), revision: integer(current.revision, 1), versionNumber: integer(current.version, 1),
     settings: { title: str(assessment.title), code: optStr(policy.assessment_code) ?? '', opensAt: optIso(policy.opens_at) ?? '', closesAt: optIso(policy.closes_at) ?? '', durationMinutes: policy.duration_minutes == null ? null : integer(policy.duration_minutes), maxAttempts: policy.max_attempts == null ? null : integer(policy.max_attempts), gradingPolicy: policy.attempt_scoring === 'BEST' || policy.attempt_scoring === 'LATEST' || policy.attempt_scoring === 'AVERAGE' ? policy.attempt_scoring : null, resultsAt: optIso(policy.results_at) ?? '' },
-    questions, status: pending ? 'PENDING_APPROVAL' : assessment.status === 'PUBLISHED' ? 'PUBLISHED' : 'DRAFT', authorName: assessment.creator_id === actorId ? actorName : 'Giáo viên lớp', rejectionReason: optStr(current.rejection_reason), availableSources: [], canApprove };
+    questions, status: pending ? 'PENDING_APPROVAL' : assessment.status === 'PUBLISHED' ? 'PUBLISHED' : 'DRAFT', authorName: assessment.creator_id === actorId ? actorName : 'Giáo viên lớp', rejectionReason: optStr(current.rejection_reason), availableSources, canApprove };
+}
+function generatedQuestion(value: unknown, input: Parameters<AssessmentPort['generateQuestions']>[0], selectedSource: AssessmentSource): AssessmentQuestion {
+  const raw = row(value);
+  const type = raw.type;
+  if (type === 'SHORT_ESSAY' && !SHORT_ESSAY_GENERATION_ENABLED) return invalid();
+  const question = questionFromRead({
+    ...raw,
+    id: crypto.randomUUID(),
+    version: 1,
+    status: 'DRAFT',
+    max_score: raw.max_score ?? '1',
+  });
+  if (question.type !== input.type || question.difficulty !== input.difficulty) return invalid();
+  if (!question.sourceRefs?.length || question.sourceRefs.some(reference =>
+    reference.documentId !== selectedSource.documentId || reference.versionId !== selectedSource.documentVersionId
+  )) return invalid();
+  if (question.type === 'short_essay' && (raw.answer_key != null || !question.rubric.trim())) return invalid();
+  return {
+    ...question,
+    source: { ...selectedSource, locator: '', accessible: true },
+    reviewed: false,
+    aiProposed: true,
+  };
 }
 function makeReceipt(attempt: AssessmentAttempt, value: unknown): AssessmentReceipt {
   const source = row(value);
@@ -177,6 +238,10 @@ export function createLiveAssessmentPort(session: LiveIdentitySession, loadCore:
     const value = await loadCore(role === 's' ? 's.overview' : 't.overview', { classId }, signal);
     if (value.kind !== 'ready' || !value.classSummary) return value;
     return value;
+  }
+  async function toDraft(value: unknown, classSummary: ClassSummary, current: { id: string; display_name?: string | null; email?: string | null }) {
+    const availableSources = await session.authenticated(request => classroomAssessmentSources(request, classSummary.id));
+    return draftFromApi(value, classSummary, current.id, current.display_name ?? current.email ?? 'Giáo viên', classSummary.teachingRole === 'PRIMARY', availableSources);
   }
   async function getAttempt(request: HttpRequest, attemptId: string, className: string, ownerId: string) {
     return decodeAttempt(await request('learningAttemptRead', { pathParams: { attemptId } }), className, ownerId);
@@ -282,7 +347,7 @@ export function createLiveAssessmentPort(session: LiveIdentitySession, loadCore:
         if (core.kind !== 'ready' || !core.classSummary) return { kind: 'unavailable', message: core.kind === 'unavailable' ? core.message : 'Không thể xác minh lớp học.' };
         const classSummary = requiredClassSummary(core);
         const assessment = await session.authenticated(request => request('learningAssessmentRead', { pathParams: { assessmentId }, signal: _signal }));
-        const draft = draftFromApi(assessment, classSummary, current.id, current.display_name ?? current.email ?? 'Giáo viên', classSummary.teachingRole === 'PRIMARY');
+        const draft = await toDraft(assessment, classSummary, current);
         return { kind: 'ready', page: { type: routeId === 't.assessmentApproval' ? 'approval' : 'editor', classSummary, draft } };
       }
       if (routeId === 't.examGrading' && classId && assessmentId && attemptId) return { kind: 'ready', page: { type: 'grading', grading: await loadGrading(attemptId, classId, _signal) } };
@@ -339,33 +404,104 @@ export function createLiveAssessmentPort(session: LiveIdentitySession, loadCore:
       const result = await session.authenticated(request => request('learningAssessmentDraftSave', { pathParams: { assessmentId: input.assessmentId }, body: { expected_revision: input.expectedRevision, settings: { title: settings.title, code: settings.code, opens_at: settings.opensAt || null, closes_at: settings.closesAt || null, results_at: settings.resultsAt || null, duration_minutes: settings.durationMinutes, max_attempts: settings.maxAttempts, grading_policy: settings.gradingPolicy, shuffle_questions: false, shuffle_options: false }, questions } }), true);
       const [core, current] = await Promise.all([classData(input.classId, 't'), actor()]);
       const classSummary = requiredClassSummary(core);
-      return draftFromApi(result, classSummary, current.id, current.display_name ?? current.email ?? 'Giáo viên', classSummary.teachingRole === 'PRIMARY');
+      return toDraft(result, classSummary, current);
     },
     async reviewQuestion(input) {
       const assessment = await session.authenticated(request => request('learningAssessmentQuestionReview', { pathParams: { assessmentId: input.assessmentId, questionId: input.questionId }, body: { expected_revision: input.expectedRevision } }), true);
       const [core, current] = await Promise.all([classData(input.classId, 't'), actor()]);
       const classSummary = requiredClassSummary(core);
-      return draftFromApi(assessment, classSummary, current.id, current.display_name ?? current.email ?? 'Giáo viên', classSummary.teachingRole === 'PRIMARY');
+      return toDraft(assessment, classSummary, current);
     },
     async propose(input) {
       const assessment = await session.authenticated(request => request('learningAssessmentSubmitReview', { pathParams: { assessmentId: input.assessmentId }, body: { expected_revision: input.expectedRevision } }), true);
       const [core, current] = await Promise.all([classData(input.classId, 't'), actor()]);
       const classSummary = requiredClassSummary(core);
-      return draftFromApi(assessment, classSummary, current.id, current.display_name ?? current.email ?? 'Giáo viên', classSummary.teachingRole === 'PRIMARY');
+      return toDraft(assessment, classSummary, current);
     },
     async decide(input) {
       const assessment = await session.authenticated(request => request('learningAssessmentReview', { pathParams: { assessmentId: input.assessmentId }, body: { expected_revision: input.expectedRevision, decision: input.decision, reason: input.reason } }), true);
       const [core, current] = await Promise.all([classData(input.classId, 't'), actor()]);
       const classSummary = requiredClassSummary(core);
-      return draftFromApi(assessment, classSummary, current.id, current.display_name ?? current.email ?? 'Giáo viên', classSummary.teachingRole === 'PRIMARY');
+      return toDraft(assessment, classSummary, current);
     },
     async newVersion(input) {
       const assessment = await session.authenticated(request => request('learningAssessmentNewVersion', { pathParams: { assessmentId: input.assessmentId } }), true);
       const [core, current] = await Promise.all([classData(input.classId, 't'), actor()]);
       const classSummary = requiredClassSummary(core);
-      return draftFromApi(assessment, classSummary, current.id, current.display_name ?? current.email ?? 'Giáo viên', classSummary.teachingRole === 'PRIMARY');
+      return toDraft(assessment, classSummary, current);
     },
-    async generateQuestions() { throw new ApiError('UNAVAILABLE', 'AI question generation transport/source validation is not yet compatible with the accepted AI contract.', 503); },
+    async generateQuestions(input) {
+      if (input.type === 'short_essay' && !SHORT_ESSAY_GENERATION_ENABLED) {
+        throw new ApiError('SHORT_ESSAY_GENERATION_DISABLED', 'Tạo câu tự luận bằng AI đang tạm tắt chờ phê duyệt hợp đồng.', 503);
+      }
+      if (!uuid(input.idempotencyKey) || !Number.isSafeInteger(input.count) || input.count < 1 || input.count > 50 || input.instructions.trim().length < 1 || input.instructions.length > 200) {
+        throw new ApiError('VALIDATION_ERROR', 'Nhập chủ đề ngắn và thử lại.', 422);
+      }
+      if (!uuid(input.documentVersionId)) return invalid();
+      const questionType = {
+        single_choice: 'SINGLE_CHOICE',
+        multiple_choice: 'MULTIPLE_CHOICE',
+        true_false: 'TRUE_FALSE',
+        short_essay: 'SHORT_ESSAY',
+      }[input.type];
+      const body = {
+        question_count: input.count,
+        question_types: [questionType],
+        difficulty: input.difficulty,
+        topic: input.instructions.trim(),
+        document_version_ids: [input.documentVersionId],
+      };
+      return session.authenticated(async request => {
+        const selectedSource = (await classroomAssessmentSources(request, input.classId)).find(source =>
+          source.documentId === input.documentId && source.documentVersionId === input.documentVersionId && source.version === input.version
+        );
+        if (!selectedSource) throw new ApiError('DOCUMENT_SOURCE_UNAVAILABLE', 'Tài liệu hoặc phiên bản không còn sẵn sàng trong lớp.', 409);
+        let accepted: Row | null = null;
+        for (let sendAttempt = 0; sendAttempt < 2 && accepted === null; sendAttempt += 1) {
+          try {
+            accepted = row(await request('learningQuestionGenerationCreate', {
+              pathParams: { classId: input.classId },
+              body,
+              headers: { 'Idempotency-Key': input.idempotencyKey },
+              timeoutMs: 15_000,
+            }));
+          } catch (error) {
+            if (error instanceof ApiError && ['AI_UNAVAILABLE', 'DOCUMENT_SOURCE_VALIDATION_UNAVAILABLE', 'SHORT_ESSAY_GENERATION_DISABLED'].includes(error.code)) {
+              throw new ApiError(error.code, error.message, error.status, 'rejected', error.correlationId);
+            }
+            if (!(error instanceof ApiError) || error.outcome !== 'unknown' || sendAttempt === 1) throw error;
+          }
+        }
+        if (!accepted) throw new ApiError('CONNECTION_ERROR', 'Chưa xác định được trạng thái gửi yêu cầu.', 0, 'unknown');
+        const jobId = str(accepted.id);
+        if (!uuid(jobId)) return invalid();
+        for (let poll = 0; poll < 120; poll += 1) {
+          try {
+            const job = row(await request('learningAiJobRead', {
+              pathParams: { jobId },
+              timeoutMs: 10_000,
+            }));
+            if (job.status === 'FAILED') {
+              throw new ApiError(str(job.error_code ?? 'AI_JOB_FAILED'), 'Chưa thể tạo câu hỏi từ nguồn đã chọn.', 422);
+            }
+            if (job.status === 'SUCCEEDED') {
+              try {
+                const result = row(job.result);
+                if (result.review_required !== true || !Array.isArray(result.questions) || result.questions.length !== input.count) return invalid();
+                return result.questions.map(value => generatedQuestion(value, input, selectedSource));
+              } catch {
+                throw new ApiError('GENERATION_RESULT_UNVERIFIED', 'Job đã hoàn tất nhưng kết quả chưa vượt qua kiểm tra hợp đồng; giữ nguyên khóa đối soát.', 0, 'unknown');
+              }
+            }
+          } catch (error) {
+            if (error instanceof ApiError && error.code === 'AI_JOB_FAILED') throw error;
+            throw new ApiError('AI_JOB_STATUS_UNKNOWN', 'Yêu cầu có thể đang chạy. Hãy thử lại với cùng thao tác.', 0, 'unknown');
+          }
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        throw new ApiError('AI_JOB_STATUS_UNKNOWN', 'Yêu cầu vẫn đang chạy; hãy thử kiểm tra lại bằng cùng thao tác.', 0, 'unknown');
+      });
+    },
     async start(input) {
       return session.authenticated(async request => {
         const own = row(await request('learningMineAttempts', { pathParams: { assignmentId: input.assessmentId } }));

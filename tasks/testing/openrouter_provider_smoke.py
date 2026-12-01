@@ -12,9 +12,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "services/ai"))
 sys.path.insert(0, str(ROOT / "services"))
 
-from rag.generation.openai_compatible import OpenAICompatibleGenerator
-
 from app.runtime.openrouter_budget import OpenRouterBudget
+from rag.generation.openai_compatible import OpenAICompatibleGenerator
 
 MODEL = "openai/gpt-5.5"
 PROVIDER = "openai/flex"
@@ -23,6 +22,23 @@ COMPLETION_PRICE = Decimal("15.00")
 BUDGET = Decimal("2.50")
 MAX_PROMPT_TOKENS = 1024
 MAX_COMPLETION_TOKENS = 64
+
+
+def _testing_env() -> dict[str, str]:
+    path = ROOT / ".testing/testing.env"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    values = {}
+    for line in lines:
+        if not line or line.lstrip().startswith("#") or "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[name] = value
+    return values
 
 
 def main() -> int:
@@ -37,6 +53,26 @@ def main() -> int:
         print(
             '{"status":"BLOCKED","reason":"verify disabled auto-topup before paid inference"}'
         )
+        return 2
+
+    testing_env = _testing_env()
+    if (
+        testing_env.get("TESTING_AI_PROFILE") != "bounded-real"
+        or testing_env.get("TESTING_AI_PROVIDER_QUOTA_VERIFIED") != "true"
+        or testing_env.get("TESTING_AI_BILLING_SAFETY_CONFIRMED") != "true"
+    ):
+        print('{"status":"BLOCKED","reason":"bounded-real profile, verified provider quota and billing safety are required"}')
+        return 2
+    try:
+        provider_rpm = int(testing_env["TESTING_AI_PROVIDER_RPM_LIMIT"])
+        provider_tpm = int(testing_env["TESTING_AI_PROVIDER_TPM_LIMIT"])
+        max_concurrent = int(testing_env["AI_OPENROUTER_MAX_CONCURRENT_REQUESTS"])
+        max_rpm = int(testing_env["AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE"])
+    except (KeyError, ValueError):
+        print('{"status":"BLOCKED","reason":"Testing provider quota and local caps are missing"}')
+        return 2
+    if max_rpm > provider_rpm or max_rpm * (16_384 + 768) > provider_tpm:
+        print('{"status":"BLOCKED","reason":"configured Testing caps exceed provider quota"}')
         return 2
 
     secret_path = ROOT / ".testing/openrouter.key"
@@ -55,7 +91,12 @@ def main() -> int:
         budget_usd=BUDGET,
         prompt_price_per_million=PROMPT_PRICE,
         completion_price_per_million=COMPLETION_PRICE,
-        max_requests_per_minute=1,
+        max_concurrent_requests=max_concurrent,
+        max_requests_per_minute=max_rpm,
+        provider_quota_verified=True,
+        provider_rpm_limit=provider_rpm,
+        provider_tpm_limit=provider_tpm,
+        billing_safety_confirmed=True,
     )
     generator = OpenAICompatibleGenerator(
         "https://openrouter.ai/api/v1",

@@ -47,9 +47,11 @@ def assemble(drafts, *, seed: int) -> list[dict]:
             layout.update(context=item["context"],
                           statements=[{"label": "abcd"[i], "text": s["text"], "truth": s["truth"]}
                                       for i, s in enumerate(item["statements"])])
+        elif item["type"] == "short_essay":
+            layout.update(stem=item["stem"], rubric=item["rubric"])
         else:
             layout.update(stem=item["stem"], answer=item["answer"])
-        layout["explanation"] = item["explanation"]
+        layout["explanation"] = item.get("explanation", "")
         out.append(layout)
     return out
 

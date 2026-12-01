@@ -14,6 +14,9 @@ const attemptId = '00000000-0000-4000-8000-000000000305';
 const versionId = '00000000-0000-4000-8000-000000000306';
 const itemId = '00000000-0000-4000-8000-000000000307';
 const questionId = '00000000-0000-4000-8000-000000000308';
+const documentId = '00000000-0000-4000-8000-000000000313';
+const documentVersionId = '00000000-0000-4000-8000-000000000314';
+const generationJobId = '00000000-0000-4000-8000-000000000315';
 const now = '2026-11-20T09:00:00Z';
 const due = '2026-11-20T10:00:00Z';
 type Row = Record<string, unknown>;
@@ -22,13 +25,17 @@ const assignment = { id: assignmentId, classroom_id: classId, assessment_id: ass
 function coreLoader(): (routeId: string, params: Record<string, string>) => Promise<WorkspaceData> {
   return async () => ({ kind: 'ready', classSummary: { id: classId, code: '10A', name: 'Lớp 10A', status: 'ACTIVE', metadata: '', teachingRole: 'PRIMARY' } });
 }
-function harness(attemptQuestionType = 'SINGLE_CHOICE') {
+function harness(attemptQuestionType = 'SINGLE_CHOICE', userRole = 'STUDENT', loseFirstGenerationResponse = false) {
   let started = false, saved: Row | null = null, submitted = false;
+  const generationRequests: { body: Row; idempotencyKey: string | null }[] = [];
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'https://web.example'), method = String(init?.method ?? 'GET');
     if (url.pathname === '/api/v1/auth/login') return Response.json({ token_type: 'bearer', access_token: 'access-test', expires_in: 900 });
-    if (url.pathname === '/api/v1/users/me') return Response.json({ id: userId, email: 'student@example.com', username: null, school_id: classId, display_name: 'Học sinh', roles: ['STUDENT'], status: 'ACTIVE' });
+    if (url.pathname === '/api/v1/users/me') return Response.json({ id: userId, email: userRole === 'LECTURER' ? 'teacher@example.com' : 'student@example.com', username: null, school_id: classId, display_name: userRole === 'LECTURER' ? 'Cô An' : 'Học sinh', roles: [userRole], status: 'ACTIVE' });
     if (url.pathname === `/api/v1/classes/${classId}`) return Response.json({ id: classId, school_id: classId, name: 'Lớp 10A', grade_level: 10, enrollment_mode: 'AUTO', status: 'ACTIVE', version: 1, teaching_role: null, student_count: null, primary_teacher_name: 'Cô An' });
+    if (url.pathname === `/api/v1/classrooms/${classId}/documents`) return Response.json({ items: [{ id: documentId, title: 'Hàm số bậc hai', status: 'ACTIVE', rag_ready: true, active_rag_version: { id: documentVersionId, version_number: 3 } }] });
+    if (url.pathname === `/api/v1/classrooms/${classId}/question-generation-jobs` && method === 'POST') { generationRequests.push({ body: JSON.parse(String(init?.body)) as Row, idempotencyKey: new Headers(init?.headers).get('Idempotency-Key') }); if (loseFirstGenerationResponse && generationRequests.length === 1) throw new TypeError('simulated lost response after durable acceptance'); return Response.json({ id: '00000000-0000-4000-8000-000000000316', status: 'PENDING' }, { status: 202 }); }
+    if (url.pathname === `/api/v1/ai-jobs/${generationJobId}` || url.pathname === '/api/v1/ai-jobs/00000000-0000-4000-8000-000000000316') return Response.json({ id: generationJobId, status: 'SUCCEEDED', result: { review_required: true, questions: [{ type: 'SINGLE_CHOICE', content: { prompt: 'Đỉnh parabol nằm ở đâu?', explanation: 'Dựa vào dạng chuẩn.', options: [{ id: 'a', text: 'I(1; -1)' }, { id: 'b', text: 'I(-1; 1)' }] }, answer_key: { value: 'a' }, rubric: null, source_refs: [{ document_id: documentId, version_id: documentVersionId, index_ref: 'idx-v3' }], difficulty: 'hieu' }] }, error_code: null });
     if (url.pathname === `/api/v1/classrooms/${classId}/assignments`) return Response.json({ server_now: now, items: [assignment, assignedTask] });
     if (url.pathname.endsWith('/attempts/mine')) return Response.json({ assignment_id: url.pathname.split('/')[4], server_now: now, attempts_remaining: started ? 1 : 2, active_attempt_ids: started && !submitted ? [attemptId] : [], items: started ? [{ id: attemptId, status: submitted ? 'SUBMITTED' : 'IN_PROGRESS', started_at: now, expires_at: due, effective_deadline: due, submitted_at: submitted ? now : null }] : [] });
     if (url.pathname === `/api/v1/assignments/${assignmentId}`) return Response.json(assignment);
@@ -43,7 +50,7 @@ function harness(attemptQuestionType = 'SINGLE_CHOICE') {
   }) as typeof fetch;
   const session = createLiveIdentitySession({ fetcher, onLost() {} });
   const port = createLiveAssessmentPort(session, coreLoader());
-  return { session, port, assignments: createLiveAssignmentPort(session, port, coreLoader()) };
+  return { session, port, assignments: createLiveAssignmentPort(session, port, coreLoader()), generationRequests };
 }
 
 test('student assessment list and detail use server policy and authoritative server time', async () => {
@@ -91,6 +98,57 @@ test('Learning SHORT_ESSAY keeps its exact type and accepted difficulty in the f
   if (read.kind !== 'ready' || read.page.type !== 'attempt') return;
   assert.equal(read.page.attempt.questions[0].type, 'short_essay');
   assert.equal(read.page.attempt.questions[0].difficulty, 'hieu');
+});
+
+test('question generation retries an unknown submission with the same durable idempotency key', async () => {
+  const { session, port, generationRequests } = harness('SINGLE_CHOICE', 'LECTURER', true);
+  await session.identity.login({ email: 'teacher@example.com', password: 'password' });
+  const suggestions = await port.generateQuestions({
+    classId,
+    assessmentId,
+    documentId,
+    documentVersionId,
+    version: 3,
+    instructions: 'Hàm số bậc hai',
+    type: 'single_choice',
+    difficulty: 'hieu',
+    count: 1,
+    idempotencyKey: '00000000-0000-4000-8000-000000000317',
+  });
+
+  assert.equal(generationRequests.length, 2);
+  assert.equal(generationRequests[0].idempotencyKey, generationRequests[1].idempotencyKey);
+  assert.deepEqual(generationRequests[0].body, generationRequests[1].body);
+  assert.deepEqual(generationRequests[0].body.question_types, ['SINGLE_CHOICE']);
+  assert.equal(generationRequests[0].body.difficulty, 'hieu');
+  assert.deepEqual(generationRequests[0].body.document_version_ids, [documentVersionId]);
+  assert.equal(generationRequests[0].idempotencyKey, '00000000-0000-4000-8000-000000000317');
+  assert.equal(suggestions.length, 1);
+  assert.equal(suggestions[0].aiProposed, true);
+  assert.equal(suggestions[0].reviewed, false);
+  assert.equal(suggestions[0].sourceRefs?.[0].indexRef, 'idx-v3');
+  assert.equal(suggestions[0].source?.documentVersionId, documentVersionId);
+});
+
+test('SHORT_ESSAY AI generation stays disabled in the frontend when owner activation flag is off', async () => {
+  const { session, port, generationRequests } = harness('SINGLE_CHOICE', 'LECTURER');
+  await session.identity.login({ email: 'teacher@example.com', password: 'password' });
+  await assert.rejects(
+    port.generateQuestions({
+      classId,
+      assessmentId,
+      documentId,
+      documentVersionId,
+      version: 3,
+      instructions: 'Hàm số bậc hai',
+      type: 'short_essay',
+      difficulty: 'hieu',
+      count: 1,
+      idempotencyKey: '00000000-0000-4000-8000-000000000318',
+    }),
+    error => error instanceof Error && 'code' in error && error.code === 'SHORT_ESSAY_GENERATION_DISABLED',
+  );
+  assert.equal(generationRequests.length, 0);
 });
 
 test('lecturer assessment draft persists question version, explicit review, submission and primary publication', async () => {

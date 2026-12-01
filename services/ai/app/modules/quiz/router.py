@@ -27,7 +27,7 @@ router = APIRouter(prefix="/api/v1/classes/{class_id}", tags=["Quiz"], responses
 JobLimit = Annotated[int, Query(ge=1, le=50)]
 Section = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
 SectionPath = Annotated[list[Section], Field(min_length=1, max_length=12)]
-ItemType = Literal["single_choice", "multiple_choice", "true_false_4", "short_answer"]
+ItemType = Literal["single_choice", "multiple_choice", "true_false_4", "short_answer", "short_essay"]
 Level = Literal["biet", "hieu", "van_dung"]
 
 

@@ -80,7 +80,70 @@ def _dotenv(name: str, value: str) -> str:
     return f"{name}={value}"
 
 
-def provision(output_dir: Path, *, set_container_owner: bool = False) -> dict[str, object]:
+def _openrouter_limits(
+    profile: str,
+    *,
+    max_concurrent_requests: int | None,
+    max_requests_per_minute: int | None,
+    provider_rpm_limit: int | None,
+    provider_tpm_limit: int | None,
+    provider_quota_confirmed: bool,
+    billing_safety_confirmed: bool,
+) -> tuple[int, int]:
+    if profile == "safe-smoke":
+        if (
+            max_concurrent_requests not in (None, 1)
+            or max_requests_per_minute not in (None, 1)
+        ):
+            raise ValueError("safe-smoke profile is fixed at 1 concurrent request and 1 RPM")
+        return 1, 1
+    if profile != "bounded-real":
+        raise ValueError("AI profile must be safe-smoke or bounded-real")
+    if not provider_quota_confirmed:
+        raise ValueError("bounded-real requires explicit verified provider quota confirmation")
+    if not billing_safety_confirmed:
+        raise ValueError("bounded-real requires billing safety confirmation: disabled auto-recharge and funded account")
+    if (
+        type(max_concurrent_requests) is not int
+        or not 1 <= max_concurrent_requests <= 8
+        or type(max_requests_per_minute) is not int
+        or not 1 <= max_requests_per_minute <= 60
+        or type(provider_rpm_limit) is not int
+        or provider_rpm_limit < 1
+        or type(provider_tpm_limit) is not int
+        or provider_tpm_limit < 1
+    ):
+        raise ValueError("bounded-real requires explicit positive app and provider quota limits")
+    max_tokens_per_request = 16_384 + 768
+    if (
+        max_requests_per_minute > provider_rpm_limit
+        or max_requests_per_minute * max_tokens_per_request > provider_tpm_limit
+    ):
+        raise ValueError("bounded-real app request/token limits exceed the verified provider quota")
+    return max_concurrent_requests, max_requests_per_minute
+
+
+def provision(
+    output_dir: Path,
+    *,
+    set_container_owner: bool = False,
+    ai_profile: str = "safe-smoke",
+    ai_max_concurrent_requests: int | None = None,
+    ai_max_requests_per_minute: int | None = None,
+    provider_rpm_limit: int | None = None,
+    provider_tpm_limit: int | None = None,
+    provider_quota_confirmed: bool = False,
+    billing_safety_confirmed: bool = False,
+) -> dict[str, object]:
+    max_concurrent, max_rpm = _openrouter_limits(
+        ai_profile,
+        max_concurrent_requests=ai_max_concurrent_requests,
+        max_requests_per_minute=ai_max_requests_per_minute,
+        provider_rpm_limit=provider_rpm_limit,
+        provider_tpm_limit=provider_tpm_limit,
+        provider_quota_confirmed=provider_quota_confirmed,
+        billing_safety_confirmed=billing_safety_confirmed,
+    )
     output_dir = output_dir.resolve()
     secrets_dir = output_dir / "secrets"
     public_dir = secrets_dir / "public"
@@ -194,11 +257,23 @@ def provision(output_dir: Path, *, set_container_owner: bool = False) -> dict[st
         "LLM_CONTEXT_TOKENS": "16384",
         "LLAMA_OUTPUT_CEILING": "768",
         "LLAMA_TIMEOUT_SECONDS": "60",
-        "AI_LLM_SLOTS": "1",
         "AI_OPENROUTER_BUDGET_USD": "2.50",
         "AI_OPENROUTER_BUDGET_PATH": "/var/lib/lumi-ai-index/openrouter-budget/budget.sqlite3",
-        "AI_OPENROUTER_MAX_CONCURRENT_REQUESTS": "1",
-        "AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE": "1",
+        "AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE": str(max_rpm),
+        "AI_OPENROUTER_MAX_CONCURRENT_REQUESTS": str(max_concurrent),
+        "AI_LLM_SLOTS": str(max_concurrent),
+        "AI_OPENROUTER_PROVIDER_QUOTA_VERIFIED": str(provider_quota_confirmed).lower(),
+        "AI_OPENROUTER_PROVIDER_RPM_LIMIT": str(provider_rpm_limit or ""),
+        "AI_OPENROUTER_PROVIDER_TPM_LIMIT": str(provider_tpm_limit or ""),
+        "AI_OPENROUTER_BILLING_SAFETY_CONFIRMED": str(billing_safety_confirmed).lower(),
+        "TESTING_AI_PROFILE": ai_profile,
+        "TESTING_AI_PROVIDER_QUOTA_VERIFIED": str(provider_quota_confirmed).lower(),
+        "TESTING_AI_BILLING_SAFETY_CONFIRMED": str(billing_safety_confirmed).lower(),
+        "TESTING_AI_PROVIDER_RPM_LIMIT": str(provider_rpm_limit or ""),
+        "TESTING_AI_PROVIDER_TPM_LIMIT": str(provider_tpm_limit or ""),
+        "AI_LEARNING_SHORT_ESSAY_ENABLED": "false",
+        "LEARNING_AI_SHORT_ESSAY_GENERATION_ENABLED": "false",
+        "NEXT_PUBLIC_LEARNING_AI_SHORT_ESSAY_ENABLED": "false",
     }
     values["AI_DATABASE_URL"] = (
         f"postgresql+psycopg://lumi_ai:{values['AI_DATABASE_PASSWORD']}@db:5432/lumi_ai"
@@ -247,6 +322,13 @@ def provision(output_dir: Path, *, set_container_owner: bool = False) -> dict[st
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--ai-profile", choices=("safe-smoke", "bounded-real"), default="safe-smoke")
+    parser.add_argument("--ai-max-concurrent-requests", type=int)
+    parser.add_argument("--ai-max-requests-per-minute", type=int)
+    parser.add_argument("--provider-rpm-limit", type=int)
+    parser.add_argument("--provider-tpm-limit", type=int)
+    parser.add_argument("--confirm-provider-quota-verified", action="store_true")
+    parser.add_argument("--confirm-billing-safety", action="store_true")
     parser.add_argument(
         "--container-owner",
         action="store_true",
@@ -255,7 +337,17 @@ def main() -> int:
     args = parser.parse_args()
     if args.container_owner and (os.name != "posix" or os.geteuid() != 0):
         parser.error("--container-owner requires root on the Linux Testing host")
-    print(json.dumps(provision(args.output_dir, set_container_owner=args.container_owner), sort_keys=True))
+    print(json.dumps(provision(
+        args.output_dir,
+        set_container_owner=args.container_owner,
+        ai_profile=args.ai_profile,
+        ai_max_concurrent_requests=args.ai_max_concurrent_requests,
+        ai_max_requests_per_minute=args.ai_max_requests_per_minute,
+        provider_rpm_limit=args.provider_rpm_limit,
+        provider_tpm_limit=args.provider_tpm_limit,
+        provider_quota_confirmed=args.confirm_provider_quota_verified,
+        billing_safety_confirmed=args.confirm_billing_safety,
+    ), sort_keys=True))
     return 0
 
 
