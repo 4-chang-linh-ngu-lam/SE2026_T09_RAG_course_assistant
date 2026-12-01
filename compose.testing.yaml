@@ -36,8 +36,12 @@ services:
       - ./.testing/secrets/public:/run/lumi-public-keys:ro
       - ./.testing/secrets/ai.key:/run/lumi-service-private.pem:ro
       - ./.testing/models:/models:ro
+      - ./.testing/openrouter.key:/run/secrets/openrouter.key:ro
+      - ./.testing/openrouter-budget:/var/lib/lumi-ai-index/openrouter-budget
   ai-worker:
     volumes:
       - ./.testing/secrets/public:/run/lumi-public-keys:ro
       - ./.testing/secrets/ai.key:/run/lumi-service-private.pem:ro
       - ./.testing/models:/models:ro
+      - ./.testing/openrouter.key:/run/secrets/openrouter.key:ro
+      - ./.testing/openrouter-budget:/var/lib/lumi-ai-index/openrouter-budget

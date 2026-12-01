@@ -184,7 +184,21 @@ def provision(output_dir: Path, *, set_container_owner: bool = False) -> dict[st
         "DOCUMENT_API_URL": "http://document:8100",
         "LEARNING_MODE": "http",
         "LEARNING_API_URL": "http://learning:8200",
-        "LLAMA_MODE": "disabled",
+        "LLAMA_MODE": "openai_compatible",
+        "LLM_API_BASE": "https://openrouter.ai/api/v1",
+        "LLM_API_KEY_FILE": "/run/secrets/openrouter.key",
+        "LLM_MODEL": "openai/gpt-5.5",
+        "LLM_OPENROUTER_PROVIDER": "openai/flex",
+        "LLM_OPENROUTER_MAX_PROMPT_PRICE": "2.50",
+        "LLM_OPENROUTER_MAX_COMPLETION_PRICE": "15.00",
+        "LLM_CONTEXT_TOKENS": "16384",
+        "LLAMA_OUTPUT_CEILING": "768",
+        "LLAMA_TIMEOUT_SECONDS": "60",
+        "AI_LLM_SLOTS": "1",
+        "AI_OPENROUTER_BUDGET_USD": "2.50",
+        "AI_OPENROUTER_BUDGET_PATH": "/var/lib/lumi-ai-index/openrouter-budget/budget.sqlite3",
+        "AI_OPENROUTER_MAX_CONCURRENT_REQUESTS": "1",
+        "AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE": "1",
     }
     values["AI_DATABASE_URL"] = (
         f"postgresql+psycopg://lumi_ai:{values['AI_DATABASE_PASSWORD']}@db:5432/lumi_ai"

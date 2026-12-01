@@ -28,6 +28,7 @@ from app.modules.indexing.recovery import (
 from app.modules.learning_jobs.worker import process_next_learning_job, recover_stale_learning_jobs
 from app.modules.quiz.models import JobStatus, QuizJob
 from app.modules.tutor.models import Message, MessageRole, MessageStatus
+from app.runtime.openrouter_budget import create_openrouter_budget
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -125,7 +126,7 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
     if config.ai_environment != "local_dev" and config.document_mode == "local_dev":
         raise ValueError("DOCUMENT_MODE=local_dev requires AI_ENVIRONMENT=local_dev")
     database = Database(config)
-    runtime = RagRuntime(config)
+    runtime = RagRuntime(config, openrouter_budget=create_openrouter_budget(config))
     try:
         async with httpx.AsyncClient(
             timeout=config.ai_dependency_timeout_seconds, trust_env=False

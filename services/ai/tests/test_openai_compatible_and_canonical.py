@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+from decimal import Decimal
 from uuid import uuid4
 
 import httpx
@@ -13,6 +14,7 @@ from app.common.errors import AppError
 from app.config import Settings
 from app.integrations.document_client import ActiveGrant
 from app.modules.tutor.canonical_fallback import parse_canonical_records, rank_canonical_records
+from app.runtime.openrouter_budget import OpenRouterBudget
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -40,6 +42,56 @@ def test_openai_compatible_settings_require_base_and_key():
     )
     assert settings.llama_mode == "openai_compatible"
     assert settings.llm_model == "deepseek-chat"
+
+
+def test_openrouter_settings_load_secret_file_and_require_budget_caps(tmp_path):
+    secret_file = tmp_path / "openrouter.key"
+    secret_file.write_text("sk-or-v1-" + "a" * 64, encoding="ascii")
+    settings = _base_settings(
+        llama_mode="openai_compatible",
+        llm_api_base="https://openrouter.ai/api/v1",
+        llm_api_key_file=secret_file,
+        llm_model="openai/gpt-5.5",
+        llm_openrouter_provider="openai/flex",
+        llm_openrouter_max_prompt_price=Decimal("2.50"),
+        llm_openrouter_max_completion_price=Decimal("15.00"),
+        llm_context_tokens=16_384,
+        ai_openrouter_budget_usd=Decimal("2.50"),
+        ai_index_root=tmp_path / "index",
+    )
+    assert settings.llm_api_key.get_secret_value() == "sk-or-v1-" + "a" * 64
+    assert "a" * 64 not in repr(settings)
+
+    with pytest.raises(ValueError, match="per-token price caps"):
+        _base_settings(
+            llama_mode="openai_compatible",
+            llm_api_base="https://openrouter.ai/api/v1",
+            llm_api_key_file=secret_file,
+            llm_model="openai/gpt-5.5",
+            llm_openrouter_provider="openai/flex",
+            ai_index_root=tmp_path / "index",
+        )
+
+
+def test_openrouter_settings_refuse_model_provider_or_ephemeral_budget_substitution(tmp_path):
+    base = {
+        "llama_mode": "openai_compatible",
+        "llm_api_base": "https://openrouter.ai/api/v1",
+        "llm_api_key": "sk-or-v1-" + "d" * 64,
+        "llm_model": "openai/gpt-5.5",
+        "llm_openrouter_provider": "openai/flex",
+        "llm_openrouter_max_prompt_price": Decimal("2.50"),
+        "llm_openrouter_max_completion_price": Decimal("15.00"),
+        "ai_openrouter_budget_usd": Decimal("2.50"),
+        "ai_index_root": tmp_path / "persistent-index",
+    }
+    for overrides in (
+        {"llm_model": "openai/gpt-5.4"},
+        {"llm_openrouter_provider": "openai"},
+        {"ai_openrouter_budget_path": tmp_path / "ephemeral.sqlite3"},
+    ):
+        with pytest.raises(ValueError):
+            _base_settings(**(base | overrides))
 
 
 @pytest.mark.parametrize(
@@ -151,6 +203,86 @@ async def test_rag_runtime_openai_compatible_probe_and_pipeline():
     with pytest.raises(AppError) as exc:
         disabled_runtime.pipeline()
     assert exc.value.status_code == 503
+
+
+@pytest.mark.anyio
+async def test_openrouter_readiness_checks_exact_model_provider_and_price_caps(tmp_path):
+    settings = _base_settings(
+        llama_mode="openai_compatible",
+        llm_api_base="https://openrouter.ai/api/v1",
+        llm_api_key="sk-or-v1-" + "b" * 64,
+        llm_model="openai/gpt-5.5",
+        llm_openrouter_provider="openai/flex",
+        llm_openrouter_max_prompt_price=Decimal("2.50"),
+        llm_openrouter_max_completion_price=Decimal("15.00"),
+        llm_context_tokens=16_384,
+        ai_openrouter_budget_usd=Decimal("2.50"),
+        ai_index_root=tmp_path / "index",
+    )
+    budget = OpenRouterBudget(
+        tmp_path / "index" / "budget.sqlite3",
+        budget_usd=settings.ai_openrouter_budget_usd,
+        prompt_price_per_million=settings.llm_openrouter_max_prompt_price,
+        completion_price_per_million=settings.llm_openrouter_max_completion_price,
+    )
+    runtime = RagRuntime(settings, openrouter_budget=budget)
+
+    def endpoint(request):
+        assert request.url.path == "/api/v1/models/openai/gpt-5.5/endpoints"
+        assert request.headers["Authorization"] == "Bearer sk-or-v1-" + "b" * 64
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "endpoints": [
+                        {
+                            "tag": "openai/flex",
+                            "pricing": {"prompt": "0.0000025", "completion": "0.000015"},
+                            "supported_parameters": ["structured_outputs"],
+                            "max_prompt_tokens": 922_000,
+                            "max_completion_tokens": 128_000,
+                        }
+                    ]
+                }
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(endpoint)) as client:
+        assert await runtime.probe_llama(client) == "connected"
+    await runtime.close()
+
+
+@pytest.mark.anyio
+async def test_openrouter_readiness_fails_closed_when_pinned_provider_is_absent(tmp_path):
+    settings = _base_settings(
+        llama_mode="openai_compatible",
+        llm_api_base="https://openrouter.ai/api/v1",
+        llm_api_key="sk-or-v1-" + "c" * 64,
+        llm_model="openai/gpt-5.5",
+        llm_openrouter_provider="openai/flex",
+        llm_openrouter_max_prompt_price=Decimal("2.50"),
+        llm_openrouter_max_completion_price=Decimal("15.00"),
+        llm_context_tokens=16_384,
+        ai_openrouter_budget_usd=Decimal("2.50"),
+        ai_index_root=tmp_path / "index",
+    )
+    budget = OpenRouterBudget(
+        tmp_path / "index" / "budget.sqlite3",
+        budget_usd=settings.ai_openrouter_budget_usd,
+        prompt_price_per_million=settings.llm_openrouter_max_prompt_price,
+        completion_price_per_million=settings.llm_openrouter_max_completion_price,
+    )
+    runtime = RagRuntime(settings, openrouter_budget=budget)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(200, json={"data": {"endpoints": []}})
+        )
+    ) as client:
+        with pytest.raises(AppError) as unavailable:
+            await runtime.probe_llama(client)
+    assert unavailable.value.status_code == 503
+    await runtime.close()
 
 
 def test_canonical_fallback_parses_and_prioritizes_requested_page():

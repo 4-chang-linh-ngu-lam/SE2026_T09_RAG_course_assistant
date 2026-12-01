@@ -50,12 +50,17 @@ class QuestionVersion(Base):
         ForeignKeyConstraint(["question_id"], ["learning.questions.id"], ondelete="RESTRICT"),
         CheckConstraint("version_number > 0", name="ck_question_versions_number"),
         CheckConstraint("max_score > 0", name="ck_question_versions_max_score"),
+        CheckConstraint(
+            "difficulty IS NULL OR difficulty IN ('biet','hieu','van_dung')",
+            name="ck_question_versions_difficulty",
+        ),
     )
     question_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[dict[str, Any]] = mapped_column(_JSON, nullable=False)
     answer_key: Mapped[dict[str, Any] | None] = mapped_column(_JSON)
     rubric: Mapped[dict[str, Any] | None] = mapped_column(_JSON)
+    difficulty: Mapped[str | None] = mapped_column(String(16))
     source_refs: Mapped[list[dict[str, Any]]] = mapped_column(
         _JSON, nullable=False, server_default=text("'[]'")
     )

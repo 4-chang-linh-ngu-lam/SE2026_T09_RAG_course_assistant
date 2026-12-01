@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -76,11 +77,24 @@ class Settings(BaseSettings):
     llama_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8080")
     llm_api_base: AnyHttpUrl | None = None
     llm_api_key: SecretStr | None = None
+    llm_api_key_file: Path | None = None
     llm_model: str = Field(default="deepseek-chat", min_length=1, max_length=128)
     llm_openrouter_provider: str | None = Field(
         default=None, max_length=128, pattern=r"^[a-z0-9-]+(?:/[a-z0-9-]+)*$"
     )
+    llm_openrouter_max_prompt_price: Decimal | None = Field(
+        default=None, gt=0, le=Decimal("2.50")
+    )
+    llm_openrouter_max_completion_price: Decimal | None = Field(
+        default=None, gt=0, le=Decimal("15.00")
+    )
     llm_context_tokens: int | None = Field(default=None, ge=833, le=131072)
+    ai_openrouter_budget_usd: Decimal = Field(
+        default=Decimal("2.50"), gt=0, le=Decimal("2.50")
+    )
+    ai_openrouter_budget_path: Path | None = None
+    ai_openrouter_max_concurrent_requests: int = Field(default=1, ge=1, le=8)
+    ai_openrouter_max_requests_per_minute: int = Field(default=1, ge=1, le=60)
     llama_model_path: Path | None = None
     llama_server_path: Path | None = None
     llama_model_repo: str | None = Field(default=None, min_length=1)
@@ -140,6 +154,21 @@ class Settings(BaseSettings):
     def check_modes(self) -> "Settings":
         if self.document_mode == "local_dev" and self.ai_environment != "local_dev":
             raise ValueError("Local Document fixtures require AI_ENVIRONMENT=local_dev")
+        if self.llm_api_key_file is not None:
+            try:
+                api_key = self.llm_api_key_file.read_text(encoding="ascii").strip()
+            except (OSError, UnicodeError):
+                raise ValueError("LLM_API_KEY_FILE is unavailable or unreadable") from None
+            if not api_key or self.llm_api_key is not None:
+                raise ValueError("Configure exactly one OpenRouter API key source")
+            self.llm_api_key = SecretStr(api_key)
+        if self.llm_api_base is not None and (
+            self.llm_api_base.username
+            or self.llm_api_base.password
+            or self.llm_api_base.query
+            or self.llm_api_base.fragment
+        ):
+            raise ValueError("LLM_API_BASE must not contain credentials or URL parameters")
         if self.llama_mode == "openai_compatible" and (
             self.llm_api_base is None
             or self.llm_api_key is None
@@ -148,6 +177,32 @@ class Settings(BaseSettings):
             raise ValueError(
                 "LLM_API_BASE and LLM_API_KEY are required when LLAMA_MODE=openai_compatible"
             )
+        if (
+            self.llama_mode == "openai_compatible"
+            and self.llm_api_base is not None
+            and self.llm_api_base.host == "openrouter.ai"
+        ):
+            if self.llm_api_base.scheme != "https":
+                raise ValueError("OpenRouter must use HTTPS")
+            if (
+                self.llm_model != "openai/gpt-5.5"
+                or self.llm_openrouter_provider != "openai/flex"
+            ):
+                raise ValueError("OpenRouter model and provider must remain pinned to GPT-5.5 Flex")
+            if (
+                self.llm_openrouter_provider is None
+                or self.llm_openrouter_max_prompt_price is None
+                or self.llm_openrouter_max_completion_price is None
+                or self.ai_index_root is None
+            ):
+                raise ValueError(
+                    "OpenRouter requires an explicit provider, per-token price caps, and a persistent budget directory"
+                )
+            budget_path = self.ai_openrouter_budget_path or (
+                self.ai_index_root / ".openrouter-budget.sqlite3"
+            )
+            if not budget_path.resolve().is_relative_to(self.ai_index_root.resolve()):
+                raise ValueError("OpenRouter budget ledger must be inside the persistent AI index volume")
         if self.ai_ingestion_backoff_min_seconds > self.ai_ingestion_backoff_max_seconds:
             raise ValueError("AI ingestion backoff minimum must not exceed its maximum")
         if self.llama_mode == "local":

@@ -3,9 +3,11 @@ from collections import OrderedDict
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from threading import Event, Lock
 from typing import Any, Literal
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
@@ -21,6 +23,7 @@ from rag.search.text_reranking import OnnxCrossEncoder
 from app.common.errors import AppError
 from app.config import Settings
 from app.runtime.executor import RagExecutor
+from app.runtime.openrouter_budget import OpenRouterBudget
 
 
 class CancelRegistry:
@@ -59,8 +62,9 @@ class RagRuntime:
     MAX_CACHED_CANONICAL = 64
     MAX_CACHED_QUERY_VECTORS = 256
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, openrouter_budget: OpenRouterBudget | None = None):
         self.settings = settings
+        self.openrouter_budget = openrouter_budget
         self.scheduler = SlotScheduler(settings.effective_llm_slots)
         self.executor = RagExecutor(settings.ai_rag_workers, settings.ai_rag_admission_seconds)
         self.background_executor = RagExecutor(
@@ -164,6 +168,9 @@ class RagRuntime:
                     if settings.llama_mode == "openai_compatible":
                         if settings.llm_api_base is None or settings.llm_api_key is None:
                             raise ValueError("LLM_API_BASE and LLM_API_KEY are required")
+                        openrouter = settings.llm_api_base.host == "openrouter.ai"
+                        if openrouter and self.openrouter_budget is None:
+                            raise ValueError("OpenRouter calls require the persistent spend guard")
                         api_context_tokens = (
                             settings.llm_context_tokens
                             if settings.llm_context_tokens is not None
@@ -178,6 +185,15 @@ class RagRuntime:
                             max_new_tokens=min(settings.llama_output_ceiling, 1024),
                             output_ceiling=settings.llama_output_ceiling,
                             timeout=settings.llama_timeout_seconds,
+                            openrouter_max_price=(
+                                {
+                                    "prompt": float(settings.llm_openrouter_max_prompt_price),
+                                    "completion": float(settings.llm_openrouter_max_completion_price),
+                                }
+                                if openrouter
+                                else None
+                            ),
+                            budget_guard=self.openrouter_budget if openrouter else None,
                         )
                     else:
                         generator = LlamaGenerator(
@@ -370,6 +386,44 @@ class RagRuntime:
                 if base is None or key is None or not key.get_secret_value().strip():
                     raise AppError(503)
                 base_url = str(base).rstrip("/").removesuffix("/chat/completions")
+                if base.host == "openrouter.ai":
+                    model_path = quote(self.settings.llm_model, safe="/")
+                    response = await client.get(
+                        f"{base_url}/models/{model_path}/endpoints",
+                        headers={"Authorization": f"Bearer {key.get_secret_value()}"},
+                        follow_redirects=False,
+                    )
+                    if response.status_code != 200:
+                        raise AppError(503)
+                    payload = response.json()
+                    endpoints = payload.get("data", {}).get("endpoints") if isinstance(payload, dict) else None
+                    if not isinstance(endpoints, list):
+                        raise AppError(503)
+                    for endpoint in endpoints:
+                        if not isinstance(endpoint, dict) or endpoint.get("tag") != self.settings.llm_openrouter_provider:
+                            continue
+                        supported = endpoint.get("supported_parameters")
+                        pricing = endpoint.get("pricing")
+                        if not isinstance(supported, list) or not isinstance(pricing, dict):
+                            continue
+                        try:
+                            prompt_price = Decimal(str(pricing["prompt"])) * Decimal(1_000_000)
+                            completion_price = Decimal(str(pricing["completion"])) * Decimal(1_000_000)
+                        except (KeyError, TypeError, InvalidOperation):
+                            continue
+                        max_prompt = endpoint.get("max_prompt_tokens")
+                        max_completion = endpoint.get("max_completion_tokens")
+                        if (
+                            "structured_outputs" in supported
+                            and prompt_price <= self.settings.llm_openrouter_max_prompt_price
+                            and completion_price <= self.settings.llm_openrouter_max_completion_price
+                            and type(max_prompt) is int
+                            and max_prompt >= (self.settings.llm_context_tokens or 16_384)
+                            and type(max_completion) is int
+                            and max_completion >= self.settings.llama_output_ceiling
+                        ):
+                            return "connected"
+                    raise AppError(503)
                 response = await client.get(
                     f"{base_url}/models",
                     headers={"Authorization": f"Bearer {key.get_secret_value()}"},
@@ -382,7 +436,10 @@ class RagRuntime:
                     if (
                         isinstance(payload, dict)
                         and isinstance(payload.get("data"), list)
-                        and payload["data"]
+                        and any(
+                            isinstance(model, dict) and model.get("id") == self.settings.llm_model
+                            for model in payload["data"]
+                        )
                     ):
                         return "connected"
                 raise AppError(503)

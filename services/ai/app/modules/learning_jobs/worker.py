@@ -146,7 +146,7 @@ async def _validate_sources(
     return ref_by_version, tuple(selected)
 
 
-def _learning_question(item: dict, refs: dict[str, dict], seed: int) -> dict:
+def _learning_question(item: dict, refs: dict[str, dict], seed: int, difficulty: str) -> dict:
     from rag.generation.tasks.quiz.assemble import assemble
 
     kind = item.get("type")
@@ -199,11 +199,14 @@ def _learning_question(item: dict, refs: dict[str, dict], seed: int) -> dict:
         "answer_key": answer_key,
         "rubric": None,
         "source_refs": source_refs,
+        "difficulty": difficulty,
         "review_required": True,
     }
 
 
-def _question_result(database: Database, job_id: UUID, refs: dict[str, dict]) -> dict:
+def _question_result(
+    database: Database, job_id: UUID, refs: dict[str, dict], difficulty: str
+) -> dict:
     with database.SessionLocal() as session:
         job = session.get(QuizJob, job_id)
         if job is None or job.status != JobStatus.COMPLETED:
@@ -214,7 +217,7 @@ def _question_result(database: Database, job_id: UUID, refs: dict[str, dict]) ->
             .order_by(QuizItemDraft.created_at, QuizItemDraft.id)
         ).all()
         suggestions = [
-            _learning_question(row.item_json, refs, seed=job_id.int + index)
+            _learning_question(row.item_json, refs, seed=job_id.int + index, difficulty=difficulty)
             for index, row in enumerate(rows)
             if row.item_json is not None and row.status not in {DraftStatus.REJECTED_AUTO, DraftStatus.BLOCKED}
         ]
@@ -385,7 +388,9 @@ async def process_next_learning_job(
                 )
             elif quiz_job.status != JobStatus.COMPLETED:
                 raise ValueError("quiz_generation_incomplete")
-            result = await run_in_threadpool(_question_result, database, remote_id, refs)
+            result = await run_in_threadpool(
+                _question_result, database, remote_id, refs, payload["difficulty"]
+            )
             current_refs, _ = await _validate_sources(runtime, document, payload, correlation_id)
             if refs and current_refs != refs:
                 raise AppError(403)

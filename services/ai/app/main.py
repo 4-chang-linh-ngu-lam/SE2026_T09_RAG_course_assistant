@@ -29,6 +29,7 @@ from app.modules.indexing.ingestion_router import router as ingestion_router
 from app.modules.learning_jobs.router import router as learning_jobs_router
 from app.modules.tutor.learning_internal import router as learning_internal_router
 from app.modules.tutor.router import router as tutor_router
+from app.runtime.openrouter_budget import create_openrouter_budget
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -56,7 +57,7 @@ def create_app(
                 database.close()
                 logger.error("startup_failed")
                 raise
-        runtime = RagRuntime(config)
+        runtime = RagRuntime(config, openrouter_budget=create_openrouter_budget(config))
         try:
             async with httpx.AsyncClient(
                 timeout=config.ai_dependency_timeout_seconds,

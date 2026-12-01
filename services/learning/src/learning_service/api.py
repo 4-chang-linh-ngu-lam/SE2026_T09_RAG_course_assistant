@@ -60,6 +60,7 @@ class QuestionInput(BaseModel):
     content: dict[str, Any]
     answer_key: dict[str, Any] | None = None
     rubric: dict[str, Any] | None = None
+    difficulty: Literal["biet", "hieu", "van_dung"] | None = None
     source_refs: list[dict[str, Any]] = Field(default_factory=list)
     max_score: Decimal = Field(gt=0, le=Decimal(1000))
 
@@ -171,7 +172,14 @@ def _assessment_policy(settings: AssessmentDraftSettings, previous: dict[str, An
 
 
 def _same_question_version(version: QuestionVersion, body: AssessmentDraftQuestion) -> bool:
-    return version.content == body.content and version.answer_key == body.answer_key and version.rubric == body.rubric and version.source_refs == body.source_refs and version.max_score == body.max_score
+    return (
+        version.content == body.content
+        and version.answer_key == body.answer_key
+        and version.rubric == body.rubric
+        and version.source_refs == body.source_refs
+        and version.max_score == body.max_score
+        and version.difficulty == body.difficulty
+    )
 
 
 class AssignmentInput(BaseModel):
@@ -533,6 +541,7 @@ async def approve_generated_questions(
                 content=item.content,
                 answer_key=item.answer_key,
                 rubric=item.rubric,
+                difficulty=item.difficulty,
                 source_refs=item.source_refs,
                 max_score=item.max_score,
             )
@@ -557,6 +566,7 @@ def question_data(q: Question, v: QuestionVersion, *, reveal: bool) -> dict[str,
         "version": v.version_number,
         "content": v.content,
         "max_score": str(v.max_score),
+        "difficulty": v.difficulty,
     }
     if reveal:
         result.update(answer_key=v.answer_key, rubric=v.rubric)
@@ -594,6 +604,7 @@ async def create_question(
             content=body.content,
             answer_key=body.answer_key,
             rubric=body.rubric,
+            difficulty=body.difficulty,
             source_refs=body.source_refs,
             max_score=body.max_score,
         )
@@ -654,6 +665,7 @@ async def create_question_version(
             content=body.content,
             answer_key=body.answer_key,
             rubric=body.rubric,
+            difficulty=body.difficulty,
             source_refs=body.source_refs,
             max_score=body.max_score,
         )
@@ -884,6 +896,7 @@ async def save_assessment_draft(
                         question_id=question.id, version_number=(latest.version_number + 1 if latest else 1),
                         content=item.content, answer_key=item.answer_key, rubric=item.rubric,
                         source_refs=item.source_refs, max_score=item.max_score,
+                        difficulty=item.difficulty,
                     )
                     session.add(question_version)
                     session.flush()

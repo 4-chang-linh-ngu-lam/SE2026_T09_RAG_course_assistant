@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -125,6 +126,46 @@ def _validate_existing_configuration() -> None:
             raise RuntimeError("Generated Testing Service JWT key set is incomplete")
         if private_key.stat().st_mode & 0o777 != 0o600 or private_key.stat().st_uid != uid:
             raise RuntimeError("Generated Testing private-key ownership or mode is invalid")
+    _prepare_openrouter_key()
+    _prepare_openrouter_budget_ledger()
+
+
+def _prepare_openrouter_key() -> None:
+    key_path = TESTING_DIR / "openrouter.key"
+    try:
+        key = key_path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        raise RuntimeError("Testing OpenRouter key file is missing or unreadable") from None
+    if not re.fullmatch(r"sk-or-v1-[0-9a-f]{64}", key):
+        raise RuntimeError("Testing OpenRouter key file has an invalid format")
+    if os.name == "posix":
+        os.chmod(key_path, 0o400)
+        os.chown(key_path, 10002, -1)
+
+
+def _prepare_openrouter_budget_ledger() -> None:
+    from decimal import Decimal
+
+    sys.path.insert(0, str(ROOT / "services/ai"))
+    try:
+        from app.runtime.openrouter_budget import OpenRouterBudget
+
+        ledger_path = TESTING_DIR / "openrouter-budget" / "budget.sqlite3"
+        OpenRouterBudget(
+            ledger_path,
+            budget_usd=Decimal("2.50"),
+            prompt_price_per_million=Decimal("2.50"),
+            completion_price_per_million=Decimal("15.00"),
+            max_concurrent_requests=1,
+            max_requests_per_minute=1,
+        )
+    finally:
+        sys.path.pop(0)
+    if os.name == "posix":
+        os.chmod(ledger_path, 0o600)
+        os.chown(ledger_path, 10002, -1)
+        os.chmod(ledger_path.parent, 0o700)
+        os.chown(ledger_path.parent, 10002, -1)
 
 
 def _available_memory_bytes() -> int:
@@ -169,7 +210,7 @@ def preflight(*, check_privileges: bool = True) -> dict[str, object]:
     if platform.system() != "Linux":
         raise RuntimeError("Testing bootstrap requires the isolated Ubuntu/Linux host")
     _require_ubuntu_2404()
-    if sys.version_info < (3, 12):
+    if sys.version_info < (3, 12):  # noqa: UP036 -- preserve an explicit runtime preflight error
         raise RuntimeError("Python 3.12 or newer is required")
     if check_privileges and os.geteuid() != 0:
         raise RuntimeError("Run Testing provisioning as root so service keys can use container UID ownership")
@@ -230,6 +271,7 @@ def main() -> int:
         resources = preflight()
         _run("docker_daemon", ["docker", "info", "--format", "{{.ServerVersion}}"], timeout=20, env=os.environ.copy())
         _run("compose_version", ["docker", "compose", "version", "--short"], timeout=10, env=os.environ.copy())
+        _prepare_openrouter_key()
         TESTING_DIR.mkdir(mode=0o750, exist_ok=True)
         if ENV_FILE.exists():
             _validate_existing_configuration()

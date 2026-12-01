@@ -144,10 +144,12 @@ def test_ai_question_mapping_preserves_source_and_requires_learning_review():
         },
         {source_id: reference},
         seed=15,
+        difficulty="hieu",
     )
 
     assert mapped["type"] == "SINGLE_CHOICE"
     assert mapped["source_refs"] == [reference]
+    assert mapped["difficulty"] == "hieu"
     assert mapped["review_required"] is True
     assert mapped["answer_key"]["value"] in {
         option["id"] for option in mapped["content"]["options"]
@@ -158,7 +160,7 @@ def test_ai_question_mapping_rejects_unsupported_types():
     import pytest
 
     with pytest.raises(ValueError, match="unsupported_learning_question_type"):
-        _learning_question({"type": "essay"}, {}, seed=1)
+        _learning_question({"type": "essay"}, {}, seed=1, difficulty="hieu")
 
 
 def test_worker_idle_cycle_does_not_claim_or_export_legacy_jobs(sqlite_db):

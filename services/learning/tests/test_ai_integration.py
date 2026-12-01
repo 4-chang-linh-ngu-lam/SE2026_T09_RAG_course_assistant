@@ -9,12 +9,17 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from learning_service.ai_client import AIClientUnavailable, AIJobPoll, AIJobState
-from learning_service.api import QuestionGenerationInput, create_question_generation_job
+from learning_service.api import (
+    QuestionGenerationInput,
+    approve_generated_questions,
+    create_question_generation_job,
+    question_data,
+)
 from learning_service.config import Settings
 from learning_service.core_clients import CorePrincipal
 from learning_service.db import Base
 from learning_service.document_source_client import DocumentSourceReference
-from learning_service.models import AIJob
+from learning_service.models import AIJob, Question, QuestionVersion
 from learning_service.workers import AiJobWorker
 
 
@@ -145,6 +150,82 @@ def test_generation_input_rejects_unmapped_difficulty_and_short_essay():
         "MULTIPLE_CHOICE",
         "TRUE_FALSE",
     ]
+
+
+def test_generated_question_difficulty_persists_on_immutable_version(session):
+    question = Question(
+        classroom_id=uuid4(), author_id=uuid4(), type="SINGLE_CHOICE", status="DRAFT"
+    )
+    session.add(question)
+    session.flush()
+    version = QuestionVersion(
+        question_id=question.id,
+        version_number=1,
+        content={"prompt": "p", "options": [{"id": "a", "text": "A"}, {"id": "b", "text": "B"}]},
+        answer_key={"value": "a"},
+        rubric=None,
+        difficulty="van_dung",
+        source_refs=[],
+        max_score=1,
+    )
+    session.add(version)
+    session.flush()
+
+    persisted = session.get(QuestionVersion, version.id)
+    assert persisted is not None
+    assert question_data(question, persisted, reveal=False)["difficulty"] == "van_dung"
+
+
+def test_teacher_approval_persists_generated_question_difficulty(session):
+    classroom_id, teacher_id, school_id = uuid4(), uuid4(), uuid4()
+    settings = Settings(environment="testing", ai_mode="mock")
+    req = request(settings, DocumentSource([]))
+    teacher = CorePrincipal(sub=teacher_id, roles=["LECTURER"], school_id=school_id)
+    created = asyncio.run(
+        create_question_generation_job(
+            classroom_id,
+            QuestionGenerationInput(
+                question_count=1,
+                question_types=["SINGLE_CHOICE"],
+                difficulty="hieu",
+                topic="linear equations",
+            ),
+            req,
+            teacher,
+            session,
+            idempotency_key="difficulty-generation-1",
+        )
+    )
+    job = session.scalar(select(AIJob).where(AIJob.id == UUID(created["id"])))
+    assert job is not None
+    job.status = "SUCCEEDED"
+    job.result_payload = {
+        "questions": [
+            {
+                "type": "SINGLE_CHOICE",
+                "content": {
+                    "prompt": "2+2?",
+                    "options": [{"id": "a", "text": "4"}, {"id": "b", "text": "5"}],
+                },
+                "answer_key": {"value": "a"},
+                "rubric": None,
+                "source_refs": [],
+                "difficulty": "hieu",
+            }
+        ],
+        "review_required": True,
+    }
+    session.commit()
+
+    approved = asyncio.run(
+        approve_generated_questions(UUID(created["id"]), req, teacher, session)
+    )
+    question = session.get(Question, UUID(approved["question_ids"][0]))
+    assert question is not None and question.status == "ACTIVE"
+    version = session.scalar(
+        select(QuestionVersion).where(QuestionVersion.question_id == question.id)
+    )
+    assert version is not None and version.difficulty == "hieu"
 
 
 def test_http_ai_mode_accepts_generation_job_only_after_live_document_source_validation(session):

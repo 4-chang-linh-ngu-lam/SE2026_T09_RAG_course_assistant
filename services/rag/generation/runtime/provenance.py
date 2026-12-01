@@ -18,6 +18,8 @@ def generation_record(*, task: str, task_version: str, schema: dict, messages: l
     raw = raw or {}
     usage = raw.get("usage")
     usage = usage if isinstance(usage, dict) else {}
+    completion_details = usage.get("completion_tokens_details")
+    completion_details = completion_details if isinstance(completion_details, dict) else {}
     text = raw.get("text")
     record = {
         "task": task, "task_version": task_version, "attempt": attempt,
@@ -28,6 +30,7 @@ def generation_record(*, task: str, task_version: str, schema: dict, messages: l
         "sampling": sampling, "max_new_tokens": max_new_tokens,
         "prompt_tokens": prompt_tokens if prompt_tokens is not None else usage.get("prompt_tokens"),
         "completion_tokens": usage.get("completion_tokens"),
+        "reasoning_tokens": completion_details.get("reasoning_tokens"),
         "seconds": raw.get("seconds"), "queue_wait_seconds": waited_seconds,
         "finish_reason": raw.get("finish_reason"),
         "raw_response_sha256": hashlib.sha256(text.encode()).hexdigest() if isinstance(text, str) else None,

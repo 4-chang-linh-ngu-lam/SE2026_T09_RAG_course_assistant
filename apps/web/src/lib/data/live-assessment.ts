@@ -1,4 +1,4 @@
-import { assessmentAttemptHref, type AssessmentAnswer, type AssessmentAnswers, type AssessmentAttempt, type AssessmentDraft, type AssessmentGrading, type AssessmentGradeHistory, type AssessmentLoad, type AssessmentPage, type AssessmentPort, type AssessmentQuestion, type AssessmentReceipt, type AssessmentResult, type AssessmentSettings, type AssessmentSubmission, type AssessmentSummary, type AssessmentTarget, type OfficialCorrectionTarget, type PublicAssessmentQuestion } from '../assessment';
+import { assessmentAttemptHref, type AssessmentAnswer, type AssessmentAnswers, type AssessmentAttempt, type AssessmentDifficulty, type AssessmentDraft, type AssessmentGrading, type AssessmentGradeHistory, type AssessmentLoad, type AssessmentPage, type AssessmentPort, type AssessmentQuestion, type AssessmentReceipt, type AssessmentResult, type AssessmentSettings, type AssessmentSubmission, type AssessmentSummary, type AssessmentTarget, type OfficialCorrectionTarget, type PublicAssessmentQuestion } from '../assessment';
 import { routeHref } from '@/config/routes';
 import { ApiError } from '../api/errors';
 import type { HttpRequest } from '../api/http';
@@ -28,8 +28,10 @@ function requiredClassSummary(data: WorkspaceData): ClassSummary {
 
 function questionFromRead(value: unknown, itemId?: string): AssessmentQuestion {
   const source = row(value), content = row(source.content);
-  const type = ({ SINGLE_CHOICE: 'single_choice', MULTIPLE_CHOICE: 'multiple_choice', TRUE_FALSE: 'true_false', SHORT_ESSAY: 'short_answer' } as Record<string, AssessmentQuestion['type']>)[str(source.type)];
+  const type = ({ SINGLE_CHOICE: 'single_choice', MULTIPLE_CHOICE: 'multiple_choice', TRUE_FALSE: 'true_false', SHORT_ESSAY: 'short_essay' } as Record<string, AssessmentQuestion['type']>)[str(source.type)];
   if (!type) return invalid();
+  const difficulty: AssessmentDifficulty | undefined = source.difficulty == null ? undefined : source.difficulty as AssessmentDifficulty;
+  if (difficulty !== undefined && difficulty !== 'biet' && difficulty !== 'hieu' && difficulty !== 'van_dung') return invalid();
   const key = source.answer_key == null ? null : row(source.answer_key);
   const rubric = source.rubric == null ? null : row(source.rubric);
   const opts = Array.isArray(content.options) ? content.options.map(value => { const option = row(value); return { id: str(option.id), text: str(option.text) }; }) : [];
@@ -38,9 +40,9 @@ function questionFromRead(value: unknown, itemId?: string): AssessmentQuestion {
   if (type === 'single_choice') answerKey = optStr(key?.value) ?? '';
   else if (type === 'multiple_choice') answerKey = Array.isArray(key?.selected_options) ? key!.selected_options as string[] : [];
   else if (type === 'true_false') answerKey = key?.value == null ? {} : row(key.value) as Record<string, boolean>;
-  else answerKey = typeof rubric?.text === 'string' ? rubric.text : '';
+  else answerKey = '';
   return {
-    id: itemId ?? str(source.id), type, prompt: str(content.prompt), points: number(source.max_score), versionNumber: integer(source.version, 1),
+    id: itemId ?? str(source.id), type, prompt: str(content.prompt), points: number(source.max_score), difficulty, versionNumber: integer(source.version, 1),
     ...(type === 'single_choice' || type === 'multiple_choice' ? { options: opts } : {}),
     ...(type === 'true_false' ? { statements } : {}),
     key: answerKey, explanation: optStr(content.explanation) ?? '', rubric: typeof rubric?.text === 'string' ? rubric.text : '',
@@ -49,9 +51,11 @@ function questionFromRead(value: unknown, itemId?: string): AssessmentQuestion {
 }
 function attemptQuestion(value: unknown): PublicAssessmentQuestion {
   const source = row(value), content = row(source.content), itemId = str(source.item_id);
-  const type = ({ SINGLE_CHOICE: 'single_choice', MULTIPLE_CHOICE: 'multiple_choice', TRUE_FALSE: 'true_false', SHORT_ESSAY: 'short_answer' } as Record<string, PublicAssessmentQuestion['type']>)[str(source.type)];
+  const type = ({ SINGLE_CHOICE: 'single_choice', MULTIPLE_CHOICE: 'multiple_choice', TRUE_FALSE: 'true_false', SHORT_ESSAY: 'short_essay' } as Record<string, PublicAssessmentQuestion['type']>)[str(source.type)];
   if (!type) return invalid();
-  const base = { id: itemId, prompt: str(content.prompt), points: number(source.max_score) };
+  const difficulty: AssessmentDifficulty | undefined = source.difficulty == null ? undefined : source.difficulty as AssessmentDifficulty;
+  if (difficulty !== undefined && difficulty !== 'biet' && difficulty !== 'hieu' && difficulty !== 'van_dung') return invalid();
+  const base = { id: itemId, prompt: str(content.prompt), points: number(source.max_score), difficulty };
   if (type === 'single_choice' || type === 'multiple_choice') {
     if (!Array.isArray(content.options)) return invalid();
     return { ...base, type, options: content.options.map(value => { const item = row(value); return { id: str(item.id), text: str(item.text) }; }) };
@@ -60,7 +64,7 @@ function attemptQuestion(value: unknown): PublicAssessmentQuestion {
     if (!Array.isArray(content.statements)) return invalid();
     return { ...base, type, statements: content.statements.map(value => { const item = row(value); return { id: str(item.id), text: str(item.text) }; }) };
   }
-  return { ...base, type: 'short_answer' };
+  return { ...base, type: 'short_essay' };
 }
 function answerFromApi(question: PublicAssessmentQuestion, value: unknown): AssessmentAnswer {
   const raw = row(value), answer = row(raw.answer);
@@ -129,7 +133,7 @@ function encodeQuestion(question: AssessmentQuestion) {
   else if (question.type === 'multiple_choice') { type = 'MULTIPLE_CHOICE'; content = { prompt: question.prompt, options: question.options.map(item => ({ id: item.id, text: item.text })), explanation: question.explanation }; answer_key = { selected_options: Array.isArray(question.key) ? question.key : [] }; rubric = null; }
   else if (question.type === 'true_false') { type = 'TRUE_FALSE'; content = { prompt: question.prompt, statements: question.statements.map(item => ({ id: item.id, text: item.text })), explanation: question.explanation }; answer_key = { value: question.key }; rubric = null; }
   else { type = 'SHORT_ESSAY'; content = { prompt: question.prompt, explanation: question.explanation }; answer_key = null; rubric = { text: question.rubric }; }
-  return { id: question.id, type, content, answer_key, rubric, source_refs: [], max_score: String(question.points), ai_proposed: question.aiProposed === true };
+  return { id: question.id, type, content, answer_key, rubric, source_refs: [], max_score: String(question.points), difficulty: question.difficulty, ai_proposed: question.aiProposed === true };
 }
 function draftFromApi(value: unknown, classSummary: ClassSummary, actorId: string, actorName: string, canApprove: boolean): AssessmentDraft {
   const assessment = row(value), current = assessment.current == null ? null : row(assessment.current);

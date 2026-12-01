@@ -1,6 +1,7 @@
 import math
 import re
 from collections.abc import Iterable, Mapping
+from decimal import Decimal, InvalidOperation
 
 from rag.generation.registry import catalog
 from sqlalchemy.orm import Session
@@ -82,6 +83,22 @@ def _milliseconds(value: object) -> int | None:
     return None
 
 
+def _cost_usd(value: object) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    if not amount.is_finite() or amount < 0:
+        return None
+    return amount.quantize(Decimal("0.000000000001"))
+
+
+def _provider_name(value: object) -> str | None:
+    return value[:128] if isinstance(value, str) and value.strip() else None
+
+
 def _safe_code(value: object) -> str:
     return value if isinstance(value, str) and value in _CODES else "unclassified"
 
@@ -123,7 +140,10 @@ def save_provenance(session: Session, records: Iterable[Mapping]) -> None:
                 else [],
                 prompt_tokens=_counter(record.get("prompt_tokens")),
                 completion_tokens=_counter(record.get("completion_tokens")),
+                reasoning_tokens=_counter(record.get("reasoning_tokens")),
                 waited_ms=_milliseconds(record.get("queue_wait_seconds")),
                 latency_ms=_milliseconds(record.get("seconds")),
+                provider_name=_provider_name(record.get("provider")),
+                cost_usd=_cost_usd(record.get("cost_usd")),
             )
         )

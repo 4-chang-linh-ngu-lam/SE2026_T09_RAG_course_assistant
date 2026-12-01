@@ -44,4 +44,4 @@ Các public routes dưới `/api/v1` dùng Bearer user token đã introspect qua
 
 `main.py` tắt route `/openapi.json` trên public runtime. FastAPI OpenAPI schema được kiểm tra qua `app.openapi()` trong `tests/test_openapi_contract.py`; static contract test xác nhận các read/write paths mới, không tạo public docs endpoint.
 
-Migration `0002_attempt_submission_reason` thêm ba trường tối thiểu: receipt reason (`MANUAL`/`TIMEOUT`), optimistic revision cho draft assessment, và unique assignment idempotency key. Upgrade dùng `IF NOT EXISTS` vì migration `0001` dựng schema từ model metadata hiện tại; do Testing PostgreSQL chưa xác minh, migration vẫn là runtime gate.
+Migration `0002_attempt_submission_reason` thêm receipt reason (`MANUAL`/`TIMEOUT`), optimistic revision cho draft assessment và unique assignment idempotency key. Migration `0003_question_difficulty` thêm difficulty nullable vào question version; chỉ `biet`, `hieu`, `van_dung` được lưu, câu hỏi thủ công không đặt difficulty vẫn hợp lệ. Upgrade từ PostgreSQL hiện hữu và cài mới chưa được xác minh trên Testing PostgreSQL, vẫn là runtime gate.

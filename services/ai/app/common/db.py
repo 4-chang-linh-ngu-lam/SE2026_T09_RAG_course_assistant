@@ -12,7 +12,7 @@ from app.common.errors import AppError
 from app.config import Settings
 
 SCHEMA = "ai"
-AI_SCHEMA_REVISION = "0006_index_recovery_jobs"
+AI_SCHEMA_REVISION = "0007_openrouter_cost_accounting"
 MIGRATION_LOCK = 41_900_281_055
 
 

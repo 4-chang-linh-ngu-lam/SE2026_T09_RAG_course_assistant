@@ -40,6 +40,25 @@ def test_question_input_requires_answer_key_or_essay_rubric():
         QuestionInput(type="SHORT_ESSAY", content={}, answer_key={"value": "x"}, max_score=1)
 
 
+def test_question_difficulty_accepts_only_accepted_optional_values():
+    question = QuestionInput(
+        type="SINGLE_CHOICE",
+        content={"prompt": "2+2?", "options": [{"id": "a", "text": "4"}, {"id": "b", "text": "5"}]},
+        answer_key={"value": "a"},
+        difficulty="van_dung",
+        max_score=1,
+    )
+    assert question.difficulty == "van_dung"
+    with pytest.raises(ValidationError):
+        QuestionInput(
+            type="SINGLE_CHOICE",
+            content={"prompt": "2+2?", "options": [{"id": "a", "text": "4"}, {"id": "b", "text": "5"}]},
+            answer_key={"value": "a"},
+            difficulty="easy",
+            max_score=1,
+        )
+
+
 def test_true_false_question_snapshot_rejects_duplicate_statement_ids():
     with pytest.raises(ValidationError):
         QuestionInput(

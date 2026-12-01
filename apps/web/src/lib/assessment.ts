@@ -3,7 +3,8 @@ import type { CalendarEvent, ClassSummary, RouteParams, TeacherActivityItem } fr
 import { routeHref } from '@/config/routes';
 
 // Frontend-only read models. Learning has no approved public wire contract yet.
-export type AssessmentType = 'single_choice' | 'multiple_choice' | 'true_false' | 'short_answer';
+export type AssessmentType = 'single_choice' | 'multiple_choice' | 'true_false' | 'short_essay';
+export type AssessmentDifficulty = 'biet' | 'hieu' | 'van_dung';
 export type AssessmentSource = { documentId: string; title: string; version: number; locator: string; accessible: boolean };
 export function assessmentSourceHref(classId: string, source: AssessmentSource): string | null {
   const path = routeHref('s.reader', { classId, documentId: source.documentId });
@@ -11,11 +12,11 @@ export function assessmentSourceHref(classId: string, source: AssessmentSource):
   const query = new URLSearchParams({ version: String(source.version), locator: source.locator });
   return `${path}?${query.toString()}`;
 }
-type QuestionBase = { id: string; type: AssessmentType; prompt: string; points: number; versionNumber?:number; source?: AssessmentSource };
+type QuestionBase = { id: string; type: AssessmentType; prompt: string; points: number; difficulty?: AssessmentDifficulty; versionNumber?:number; source?: AssessmentSource };
 export type PublicAssessmentQuestion =
  | (QuestionBase & { type:'single_choice'|'multiple_choice'; options:{id:string;text:string}[] })
  | (QuestionBase & { type:'true_false'; statements:{id:string;text:string}[] })
- | (QuestionBase & { type:'short_answer' });
+ | (QuestionBase & { type:'short_essay' });
 export type AssessmentQuestion = PublicAssessmentQuestion & { key: string[] | Record<string,boolean> | string; explanation:string; rubric:string; reviewed:boolean; aiProposed:boolean };
 export type AssessmentAnswer = { questionId:string; value:string|string[]|Record<string,boolean> };
 export type AssessmentAnswers = Record<string,AssessmentAnswer>;
@@ -69,10 +70,10 @@ export interface AssessmentPort {
 }
 export function assessmentAttemptHref(t:AssessmentAttemptTarget,suffix=''):string { return `/student/classes/${encodeURIComponent(t.classId)}/assessments/${encodeURIComponent(t.assessmentId)}/attempts/${encodeURIComponent(t.attemptId)}${suffix}`; }
 export function publicAssessmentQuestion(q:AssessmentQuestion):PublicAssessmentQuestion {
- const base={id:q.id,type:q.type,prompt:q.prompt,points:q.points};
+ const base={id:q.id,type:q.type,prompt:q.prompt,points:q.points,difficulty:q.difficulty};
  if(q.type==='single_choice'||q.type==='multiple_choice')return {...base,type:q.type,options:q.options.map(o=>({id:o.id,text:o.text}))};
  if(q.type==='true_false')return {...base,type:q.type,statements:q.statements.map(s=>({id:s.id,text:s.text}))};
- return {...base,type:'short_answer'};
+ return {...base,type:'short_essay'};
 }
 export function hasAssessmentAnswer(q:PublicAssessmentQuestion,a:AssessmentAnswer|undefined):boolean {
  if(!a||a.questionId!==q.id)return false;

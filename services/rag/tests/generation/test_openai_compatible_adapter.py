@@ -433,9 +433,12 @@ def test_openai_compatible_stream_aborts_early_and_closed_client_fails_closed():
 
 def test_openai_compatible_budget_preflight_nonstring_content_and_nonfinite_json():
     import pytest
-    from rag.generation.contracts.errors import ContractError, parse_json_object
+    from rag.generation.contracts.errors import (
+        ContractError,
+        GenerationUnavailable,
+        parse_json_object,
+    )
     from rag.generation.contracts.schema_subset import SchemaViolation, check
-    from rag.generation.contracts.errors import GenerationUnavailable
 
     # Reject NaN/Infinity in JSON parsing and schema checks.
     with pytest.raises(ContractError, match="invalid_json"):
@@ -537,6 +540,203 @@ def test_openai_compatible_retries_transient_429_and_respects_retry_after(monkey
         assert sleep_calls == [0.25, 0.25]
     finally:
         gen.close()
+
+
+def test_openrouter_budget_holds_unknown_429_and_never_retries(monkeypatch):
+    import httpx
+    import pytest
+    import rag.generation.openai_compatible as oa_mod
+
+    sleep_calls = []
+    monkeypatch.setattr(oa_mod.time, "sleep", sleep_calls.append)
+    requests = []
+
+    class Budget:
+        def __init__(self):
+            self.reservations = []
+            self.settled = []
+            self.rejected = []
+            self.unknown = []
+
+        def reserve(self, **limits):
+            reservation = f"r{len(self.reservations) + 1}"
+            self.reservations.append((reservation, limits))
+            return reservation
+
+        def settle(self, reservation_id, usage, *, provider):
+            self.settled.append((reservation_id, dict(usage), provider))
+
+        def reject(self, reservation_id, *, status_code):
+            self.rejected.append((reservation_id, status_code))
+
+        def mark_unknown(self, reservation_id, *, reason):
+            self.unknown.append((reservation_id, reason))
+
+    budget = Budget()
+
+    def handler(request: httpx.Request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(429, headers={"Retry-After": "0.25"})
+
+    gen = OpenAICompatibleGenerator(
+        "https://openrouter.ai/api/v1",
+        "sk-test",
+        model="openai/gpt-5.5",
+        context_tokens=4096,
+        max_new_tokens=128,
+        output_ceiling=256,
+        openrouter_provider="openai/flex",
+        openrouter_max_price={"prompt": 2.5, "completion": 15},
+        budget_guard=budget,
+    )
+    gen._http_client.close()
+    gen._http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(OSError, match="HTTP 429"):
+            gen.generate([{"role": "user", "content": "test"}], {"type": "object"})
+    finally:
+        gen.close()
+
+    assert len(budget.reservations) == 1
+    assert budget.reservations[0][1]["model"] == "openai/gpt-5.5"
+    assert budget.reservations[0][1]["provider"] == "openai/flex"
+    assert budget.rejected == []
+    assert budget.settled == []
+    assert budget.unknown == [("r1", "http_429")]
+    assert sleep_calls == []
+    assert len(requests) == 1
+    assert requests[0]["provider"] == {
+        "only": ["openai/flex"],
+        "allow_fallbacks": False,
+        "max_price": {"prompt": 2.5, "completion": 15.0},
+    }
+    assert requests[0]["usage"] == {"include": True}
+
+
+def test_openrouter_budget_accounts_successful_attempt_cost_and_tokens(monkeypatch):
+    import httpx
+
+    class Budget:
+        def __init__(self):
+            self.reservations = []
+            self.settled = []
+            self.unknown = []
+
+        def reserve(self, **limits):
+            self.reservations.append(limits)
+            return "r1"
+
+        def settle(self, reservation_id, usage, *, provider):
+            self.settled.append((reservation_id, dict(usage), provider))
+
+        def reject(self, *_args, **_kwargs):
+            raise AssertionError("successful request must not be rejected")
+
+        def mark_unknown(self, reservation_id, *, reason):
+            self.unknown.append((reservation_id, reason))
+
+    budget = Budget()
+    requests = []
+
+    def handler(request: httpx.Request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "provider": "OpenAI",
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"ok":true}'}}],
+                "usage": {
+                    "prompt_tokens": 12,
+                    "completion_tokens": 3,
+                    "completion_tokens_details": {"reasoning_tokens": 2},
+                    "cost": 0.000075,
+                },
+            },
+        )
+
+    gen = OpenAICompatibleGenerator(
+        "https://openrouter.ai/api/v1",
+        "sk-test",
+        model="openai/gpt-5.5",
+        context_tokens=4096,
+        max_new_tokens=128,
+        output_ceiling=256,
+        openrouter_provider="openai/flex",
+        openrouter_max_price={"prompt": 2.5, "completion": 15},
+        budget_guard=budget,
+    )
+    gen._http_client.close()
+    gen._http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        result = gen.generate([{"role": "user", "content": "test"}], {"type": "object"})
+    finally:
+        gen.close()
+
+    assert result["cost_usd"] == 0.000075
+    assert result["provider"] == "OpenAI"
+    assert len(budget.reservations) == 1
+    assert budget.reservations[0]["model"] == "openai/gpt-5.5"
+    assert budget.reservations[0]["provider"] == "openai/flex"
+    assert budget.settled == [
+        (
+            "r1",
+            {
+                "prompt_tokens": 12,
+                "completion_tokens": 3,
+                "completion_tokens_details": {"reasoning_tokens": 2},
+                "cost": 0.000075,
+            },
+            "OpenAI",
+        )
+    ]
+    assert budget.unknown == []
+    assert requests[0]["usage"] == {"include": True}
+
+
+def test_openrouter_unknown_usage_stops_and_never_retries(monkeypatch):
+    import httpx
+    import pytest
+
+    class Budget:
+        def __init__(self):
+            self.unknown = []
+
+        def reserve(self, **_limits):
+            return "reserved"
+
+        def settle(self, *_args, **_kwargs):
+            raise AssertionError("missing cost must not settle")
+
+        def reject(self, *_args, **_kwargs):
+            raise AssertionError("5xx must not be treated as known zero cost")
+
+        def mark_unknown(self, reservation_id, *, reason):
+            self.unknown.append((reservation_id, reason))
+
+    budget = Budget()
+    calls = []
+
+    def handler(_request):
+        calls.append(1)
+        return httpx.Response(503)
+
+    gen = OpenAICompatibleGenerator(
+        "https://openrouter.ai/api/v1",
+        "sk-test",
+        model="openai/gpt-5.5",
+        openrouter_provider="openai/flex",
+        openrouter_max_price={"prompt": 2.5, "completion": 15},
+        budget_guard=budget,
+    )
+    gen._http_client.close()
+    gen._http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(OSError, match="usage requires reconciliation"):
+            gen.generate([{"role": "user", "content": "test"}], {"type": "object"})
+    finally:
+        gen.close()
+    assert calls == [1]
+    assert budget.unknown == [("reserved", "http_503")]
 
 
 def test_openai_compatible_sentence_id_prompt_compaction_and_bracket_normalization():

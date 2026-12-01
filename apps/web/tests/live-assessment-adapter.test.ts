@@ -22,7 +22,7 @@ const assignment = { id: assignmentId, classroom_id: classId, assessment_id: ass
 function coreLoader(): (routeId: string, params: Record<string, string>) => Promise<WorkspaceData> {
   return async () => ({ kind: 'ready', classSummary: { id: classId, code: '10A', name: 'Lớp 10A', status: 'ACTIVE', metadata: '', teachingRole: 'PRIMARY' } });
 }
-function harness() {
+function harness(attemptQuestionType = 'SINGLE_CHOICE') {
   let started = false, saved: Row | null = null, submitted = false;
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'https://web.example'), method = String(init?.method ?? 'GET');
@@ -36,7 +36,7 @@ function harness() {
       started = true; assert.ok(new Headers(init?.headers).get('Idempotency-Key'));
       return Response.json({ id: attemptId, status: 'IN_PROGRESS', classroom_id: classId, assignment_id: assignmentId, assessment_id: assessmentId, assessment_title: assignment.title, assessment_code: 'KT1', assessment_version_id: versionId, assessment_version_number: 1, attempt_number: 1, server_now: now, effective_deadline: due, expires_at: due, items: [{ item_id: itemId, type: 'SINGLE_CHOICE', content: { prompt: '2+2?', options: [{ id: 'a', text: '4' }, { id: 'b', text: '5' }] }, max_score: '1' }], answers: {} }, { status: 201 });
     }
-    if (url.pathname === `/api/v1/attempts/${attemptId}` && method === 'GET') return Response.json({ id: attemptId, status: submitted ? 'SUBMITTED' : 'IN_PROGRESS', classroom_id: classId, assignment_id: assignmentId, assessment_id: assessmentId, assessment_title: assignment.title, assessment_code: 'KT1', assessment_version_id: versionId, assessment_version_number: 1, attempt_number: 1, server_now: now, effective_deadline: due, started_at: now, expires_at: due, submitted_at: submitted ? now : null, receipt: submitted ? { id: attemptId, status: 'SUBMITTED', submitted_at: now, saved_answer_count: 1, total_question_count: 1, saved_revision: 1, result_released: false, reason: 'MANUAL' } : null, items: [{ item_id: itemId, type: 'SINGLE_CHOICE', content: { prompt: '2+2?', options: [{ id: 'a', text: '4' }, { id: 'b', text: '5' }, { id: 'secret', text: 'hidden', is_correct: true }] }, max_score: '1' }], answers: saved ? { [itemId]: saved } : {} });
+    if (url.pathname === `/api/v1/attempts/${attemptId}` && method === 'GET') return Response.json({ id: attemptId, status: submitted ? 'SUBMITTED' : 'IN_PROGRESS', classroom_id: classId, assignment_id: assignmentId, assessment_id: assessmentId, assessment_title: assignment.title, assessment_code: 'KT1', assessment_version_id: versionId, assessment_version_number: 1, attempt_number: 1, server_now: now, effective_deadline: due, started_at: now, expires_at: due, submitted_at: submitted ? now : null, receipt: submitted ? { id: attemptId, status: 'SUBMITTED', submitted_at: now, saved_answer_count: 1, total_question_count: 1, saved_revision: 1, result_released: false, reason: 'MANUAL' } : null, items: [{ item_id: itemId, type: attemptQuestionType, difficulty: 'hieu', content: { prompt: '2+2?', options: [{ id: 'a', text: '4' }, { id: 'b', text: '5' }, { id: 'secret', text: 'hidden', is_correct: true }] }, max_score: '1' }], answers: saved ? { [itemId]: saved } : {} });
     if (url.pathname === `/api/v1/attempts/${attemptId}/answers/${itemId}` && method === 'PUT') { saved = { answer: JSON.parse(String(init?.body)).answer, revision: 1, saved_at: now }; return Response.json({ item_id: itemId, revision: 1, saved_at: now }); }
     if (url.pathname === `/api/v1/attempts/${attemptId}/submit` && method === 'POST') { submitted = true; return Response.json({ id: attemptId, status: 'SUBMITTED', submitted_at: now, saved_answer_count: 1, total_question_count: 1, saved_revision: 1, result_released: false, reason: 'MANUAL' }); }
     return Response.json({ error: { code: 'NOT_FOUND', message: 'not found' } }, { status: 404 });
@@ -82,18 +82,30 @@ test('official attempt start/resume/autosave/submit read only public questions a
   assert.equal(submission.state, 'CONFIRMED'); if (submission.state === 'CONFIRMED') { assert.equal(submission.receipt.reason, 'MANUAL'); assert.equal(submission.receipt.resultReleased, false); }
 });
 
+test('Learning SHORT_ESSAY keeps its exact type and accepted difficulty in the frontend model', async () => {
+  const { session, port } = harness('SHORT_ESSAY');
+  await session.identity.login({ email: 'student@example.com', password: 'password' });
+  await port.start({ classId, assessmentId: assignmentId });
+  const read = await port.load('s.examAttempt', { classId, assessmentId: assignmentId, attemptId });
+  assert.equal(read.kind, 'ready');
+  if (read.kind !== 'ready' || read.page.type !== 'attempt') return;
+  assert.equal(read.page.attempt.questions[0].type, 'short_essay');
+  assert.equal(read.page.attempt.questions[0].difficulty, 'hieu');
+});
+
 test('lecturer assessment draft persists question version, explicit review, submission and primary publication', async () => {
   const draftId = '00000000-0000-4000-8000-000000000309';
   const qid = '00000000-0000-4000-8000-000000000310';
-  let status = 'DRAFT', revision = 1, reviewed = false, saveBody: Row | null = null;
-  const detail = () => ({ id: draftId, creator_id: userId, classroom_id: classId, type: 'ASSESSMENT', title: 'Kiểm tra mới', status, current_version_id: versionId, versions: [], current: { version_id: versionId, version: 1, revision, policy: { attempt_scoring: 'BEST', assessment_code: 'KT1' }, rejection_reason: null, items: saveBody ? [{ id: itemId, position: 0, max_score: '1', reviewed, question: { id: qid, classroom_id: classId, type: 'SINGLE_CHOICE', status: 'ACTIVE', version_id: questionId, version: 1, content: { prompt: '2+2?', options: [{ id: 'a', text: '4' }, { id: 'b', text: '5' }] }, answer_key: { value: 'a' }, rubric: null, max_score: '1', reviewed } }] : [] } });
+  let status = 'DRAFT', revision = 1, reviewed = false;
+  const saveState: { body: Row | null } = { body: null };
+  const detail = () => ({ id: draftId, creator_id: userId, classroom_id: classId, type: 'ASSESSMENT', title: 'Kiểm tra mới', status, current_version_id: versionId, versions: [], current: { version_id: versionId, version: 1, revision, policy: { attempt_scoring: 'BEST', assessment_code: 'KT1' }, rejection_reason: null, items: saveState.body ? [{ id: itemId, position: 0, max_score: '1', reviewed, question: { id: qid, classroom_id: classId, type: 'SINGLE_CHOICE', status: 'ACTIVE', version_id: questionId, version: 1, content: { prompt: '2+2?', options: [{ id: 'a', text: '4' }, { id: 'b', text: '5' }] }, answer_key: { value: 'a' }, rubric: null, max_score: '1', reviewed } }] : [] } });
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'https://web.example'), method = String(init?.method ?? 'GET');
     if (url.pathname === '/api/v1/auth/login') return Response.json({ token_type: 'bearer', access_token: 'access-test', expires_in: 900 });
     if (url.pathname === '/api/v1/users/me') return Response.json({ id: userId, email: 'teacher@example.com', username: null, school_id: classId, display_name: 'Cô An', roles: ['LECTURER'], status: 'ACTIVE' });
     if (url.pathname === `/api/v1/classrooms/${classId}/assessments/drafts` && method === 'POST') { assert.equal(JSON.parse(String(init?.body)).title, 'Kiểm tra mới'); return Response.json({ id: draftId }, { status: 201 }); }
     if (url.pathname === `/api/v1/assessments/${draftId}` && method === 'GET') return Response.json(detail());
-    if (url.pathname === `/api/v1/assessments/${draftId}/draft` && method === 'PUT') { saveBody = JSON.parse(String(init?.body)) as Row; assert.equal((saveBody.questions as Row[])[0].type, 'SINGLE_CHOICE'); revision++; return Response.json(detail()); }
+    if (url.pathname === `/api/v1/assessments/${draftId}/draft` && method === 'PUT') { saveState.body = JSON.parse(String(init?.body)) as Row; revision++; return Response.json(detail()); }
     if (url.pathname === `/api/v1/assessments/${draftId}/questions/${qid}/review` && method === 'POST') { reviewed = true; revision++; return Response.json(detail()); }
     if (url.pathname === `/api/v1/assessments/${draftId}/submit-for-approval` && method === 'POST') { status = 'PENDING_APPROVAL'; revision++; return Response.json(detail()); }
     if (url.pathname === `/api/v1/assessments/${draftId}/review` && method === 'POST') { assert.equal(JSON.parse(String(init?.body)).decision, 'APPROVE'); status = 'PUBLISHED'; revision++; return Response.json(detail()); }
@@ -104,8 +116,10 @@ test('lecturer assessment draft persists question version, explicit review, subm
   const port = createLiveAssessmentPort(session, async () => ({ kind: 'ready', classSummary: { id: classId, code: '10A', name: 'Lớp 10A', status: 'ACTIVE', metadata: '', teachingRole: 'PRIMARY' } }));
   const created = await port.createDraft(classId, 'Kiểm tra mới');
   const question: AssessmentQuestion = { id: qid, type: 'single_choice', prompt: '2+2?', points: 1, options: [{ id: 'a', text: '4' }, { id: 'b', text: '5' }], key: 'a', explanation: '', rubric: '', reviewed: false, aiProposed: false };
+  const essay: AssessmentQuestion = { id: '00000000-0000-4000-8000-000000000312', type: 'short_essay', prompt: 'Giải thích vì sao 2+2=4.', points: 2, difficulty: 'van_dung', key: '', explanation: '', rubric: 'Nêu tính chất phép cộng.', reviewed: false, aiProposed: true };
   const settings: AssessmentSettings = { title: 'Kiểm tra mới', code: 'KT1', opensAt: '', closesAt: '', durationMinutes: null, maxAttempts: 2, gradingPolicy: 'BEST', resultsAt: '' };
   let draft = await port.saveDraft({ classId, assessmentId: created.assessmentId, expectedRevision: 1, settings, questions: [question] });
+  assert.equal((saveState.body?.questions as Row[])[0].type, 'SINGLE_CHOICE');
   assert.equal(draft.revision, 2); assert.equal(draft.questions[0].reviewed, false);
   draft = await port.reviewQuestion({ classId, assessmentId: draft.assessmentId, expectedRevision: draft.revision, questionId: qid });
   assert.equal(draft.questions[0].reviewed, true);
@@ -113,4 +127,10 @@ test('lecturer assessment draft persists question version, explicit review, subm
   assert.equal(draft.status, 'PENDING_APPROVAL');
   draft = await port.decide({ classId, assessmentId: draft.assessmentId, expectedRevision: draft.revision, decision: 'APPROVE', reason: 'Đã rà soát.' });
   assert.equal(draft.status, 'PUBLISHED');
+  await port.saveDraft({ classId, assessmentId: draft.assessmentId, expectedRevision: draft.revision, settings, questions: [essay] });
+  const encodedEssay = (saveState.body?.questions as Row[])[0];
+  assert.equal(encodedEssay.type, 'SHORT_ESSAY');
+  assert.equal(encodedEssay.answer_key, null);
+  assert.equal(encodedEssay.difficulty, 'van_dung');
+  assert.deepEqual(encodedEssay.rubric, { text: 'Nêu tính chất phép cộng.' });
 });
