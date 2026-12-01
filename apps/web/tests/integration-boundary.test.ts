@@ -113,6 +113,7 @@ test('missing configuration, cross-origin mutation and uncontracted paths are cl
 test('service routing keeps classroom ownership explicit and rejects internal or unknown endpoints', () => {
   const id = '00000000-0000-4000-8000-000000000101';
   assert.equal(findServiceRoute('GET', `/classrooms/${id}/documents`)?.service, 'document');
+  assert.equal(findServiceRoute('GET', `/classrooms/${id}/documents/${id}/versions/${id}/preview`)?.service, 'document');
   assert.equal(findServiceRoute('GET', `/classrooms/${id}/assignments`)?.service, 'learning');
   assert.equal(findServiceRoute('GET', `/classrooms/${id}/practice-questions`)?.service, 'learning');
   assert.equal(findServiceRoute('GET', `/classrooms/${id}/practice-sessions/history`)?.service, 'learning');
@@ -194,6 +195,32 @@ test('BFF routes Document multipart bytes without text conversion and preserves 
   assert.equal(destination, 'http://document:8100/api/v1/documents');
   assert.deepEqual([...new Uint8Array(requestBody!)], [...bytes]);
   assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="lesson.pdf"');
+});
+
+test('BFF routes the exact class PDF preview and preserves only source identity headers', async () => {
+  const classId = '00000000-0000-4000-8000-000000000101';
+  const documentId = '00000000-0000-4000-8000-000000000102';
+  const versionId = '00000000-0000-4000-8000-000000000103';
+  const bytes = new Uint8Array([37, 80, 68, 70]);
+  let destination = '';
+  const proxy = createCoreProxy(() => 'http://core:8000', (async (url, init) => {
+    destination = String(url);
+    assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer user-jwt');
+    return new Response(bytes, { status: 200, headers: {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': 'inline; filename*=UTF-8\'\'lesson.pdf',
+      'X-Document-ID': documentId,
+      'X-Document-Version-ID': versionId,
+    } });
+  }) as typeof fetch, () => 'https://school.example', service => service === 'document' ? 'http://document:8100' : undefined);
+  const response = await proxy(new Request(`https://school.example/api/v1/classrooms/${classId}/documents/${documentId}/versions/${versionId}/preview`, {
+    headers: { Origin: 'https://school.example', Authorization: 'Bearer user-jwt', Cookie: 'refresh_token=core-only', 'X-Service-Key': 'must-not-forward' },
+  }), ['classrooms', classId, 'documents', documentId, 'versions', versionId, 'preview']);
+  assert.equal(destination, `http://document:8100/api/v1/classrooms/${classId}/documents/${documentId}/versions/${versionId}/preview`);
+  assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [...bytes]);
+  assert.equal(response.headers.get('X-Document-ID'), documentId);
+  assert.equal(response.headers.get('X-Document-Version-ID'), versionId);
+  assert.equal(response.headers.get('Content-Type'), 'application/pdf');
 });
 
 test('Notification public endpoints no longer fall through the legacy Core operation map', async () => {

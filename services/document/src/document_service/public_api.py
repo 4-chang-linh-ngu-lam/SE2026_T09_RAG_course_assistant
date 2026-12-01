@@ -363,6 +363,84 @@ def download_document_version(
     )
 
 
+@router.get("/classrooms/{cid}/documents/{id}/versions/{vid}/preview")
+def preview_classroom_document_version(
+    cid: UUID,
+    id: UUID,
+    vid: UUID,
+    actor: Annotated[CoreUserPrincipal, Depends(require_document_user)],
+    session: DatabaseSession,
+    core: CoreAuthorization,
+    storage: Storage,
+) -> StreamingResponse:
+    repository = _document_repository(session)
+    document = repository.get_document(id)
+    grant = repository.active_class_grant(id, cid)
+    if (
+        document is None
+        or document.status != "ACTIVE"
+        or document.active_rag_version_id != vid
+        or grant is None
+    ):
+        raise HTTPException(status_code=404, detail="NOT_FOUND")
+    session.rollback()
+    if not _core_action(core, actor, cid, DocumentAuthorizationAction.DOCUMENT_READ):
+        raise HTTPException(status_code=404, detail="NOT_FOUND")
+
+    session.rollback()
+    document = repository.get_document(id)
+    grant = repository.active_class_grant(id, cid)
+    version = repository.get_version(id, vid)
+    if (
+        document is None
+        or document.status != "ACTIVE"
+        or document.active_rag_version_id != vid
+        or grant is None
+        or version is None
+        or version.file_status != "STORED"
+        or not version.storage_key
+    ):
+        raise HTTPException(status_code=404, detail="NOT_FOUND")
+    if version.mime_type != "application/pdf":
+        raise HTTPException(status_code=415, detail="PREVIEW_FORMAT_UNSUPPORTED")
+
+    storage_key = version.storage_key
+    size_bytes = version.size_bytes
+    sha256 = version.sha256
+    filename = version.original_filename or "document.pdf"
+    session.rollback()
+    if size_bytes is None or sha256 is None:
+        raise HTTPException(status_code=503, detail="DOCUMENT_UNAVAILABLE")
+    try:
+        stream = storage.open_read(storage_key)
+    except (ObjectNotFound, StorageError):
+        raise HTTPException(status_code=503, detail="STORAGE_UNAVAILABLE") from None
+
+    def chunks() -> Iterator[bytes]:
+        try:
+            while block := stream.read(64 * 1024):
+                yield block
+        finally:
+            stream.close()
+
+    return StreamingResponse(
+        chunks(),
+        media_type="application/pdf",
+        headers={
+            "Content-Length": str(size_bytes),
+            "X-Content-SHA256": sha256,
+            "X-Document-ID": str(id),
+            "X-Document-Version-ID": str(vid),
+            "Content-Disposition": (
+                "inline; filename*=UTF-8''"
+                f"{quote(filename, safe='', encoding='utf-8', errors='strict')}"
+            ),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.post("/documents/{id}/grants", response_model=GrantRead)
 def create_document_grant(
     id: UUID,

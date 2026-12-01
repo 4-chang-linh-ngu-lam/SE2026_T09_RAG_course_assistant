@@ -1,3 +1,4 @@
+from io import BytesIO
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -126,3 +127,172 @@ def test_document_read_fails_closed_for_core_denial_and_dependency_failure(tmp_p
         failure = client.get(f"/api/v1/documents/{document_id}")
     assert failure.status_code == 503
     assert "Core timeout" not in failure.text
+
+
+def test_class_preview_is_bound_to_active_class_grant_and_exact_pdf_version(
+    tmp_path, monkeypatch
+):
+    from document_service import public_api
+
+    document_id, classroom_id, version_id = uuid4(), uuid4(), uuid4()
+    actor = CoreUserPrincipal(sub=uuid4(), roles=["STUDENT"], school_id=uuid4())
+    document = SimpleNamespace(
+        id=document_id,
+        owner_id=uuid4(),
+        status="ACTIVE",
+        active_rag_version_id=version_id,
+    )
+    version = SimpleNamespace(
+        id=version_id,
+        document_id=document_id,
+        file_status="STORED",
+        storage_key="storage-secret-never-returned",
+        size_bytes=12,
+        sha256="a" * 64,
+        mime_type="application/pdf",
+        original_filename="Tài liệu.pdf",
+    )
+    grant = SimpleNamespace(classroom_id=classroom_id)
+
+    class Repository:
+        grant_reads = 0
+
+        def get_document(self, _document_id):
+            return document
+
+        def active_class_grant(self, _document_id, _classroom_id):
+            self.grant_reads += 1
+            return grant
+
+        def get_version(self, _document_id, _version_id):
+            return version
+
+    class Session:
+        def rollback(self):
+            pass
+
+    class Core:
+        async def check_class_action(self, **kwargs):
+            assert kwargs == {
+                "user_id": actor.sub,
+                "classroom_id": classroom_id,
+                "action": public_api.DocumentAuthorizationAction.DOCUMENT_READ,
+            }
+            return True
+
+    class Storage:
+        def __init__(self):
+            self.opened = []
+
+        def open_read(self, storage_key):
+            self.opened.append(storage_key)
+            return BytesIO(b"%PDF-1.7\nEOF")
+
+    repository, storage = Repository(), Storage()
+    monkeypatch.setattr(public_api, "_document_repository", lambda _session: repository)
+    app = create_app(Database(Settings(_env_file=None)))
+    app.dependency_overrides[get_db] = lambda: Session()
+    app.dependency_overrides[require_document_user] = lambda: actor
+    app.dependency_overrides[get_core_authorization_client] = lambda: Core()
+    app.dependency_overrides[get_storage_backend] = lambda: storage
+
+    with TestClient(app) as client:
+        response = client.get(
+            f"/api/v1/classrooms/{classroom_id}/documents/{document_id}/versions/{version_id}/preview"
+        )
+
+    assert response.status_code == 200
+    assert response.content == b"%PDF-1.7\nEOF"
+    assert response.headers["X-Document-ID"] == str(document_id)
+    assert response.headers["X-Document-Version-ID"] == str(version_id)
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "inline" in response.headers["Content-Disposition"]
+    assert "storage-secret" not in response.text
+    assert repository.grant_reads == 2
+    assert storage.opened == [version.storage_key]
+
+
+def test_class_preview_denies_wrong_class_and_revocation_before_opening_storage(
+    tmp_path, monkeypatch
+):
+    from document_service import public_api
+
+    document_id, classroom_id, version_id = uuid4(), uuid4(), uuid4()
+    actor = CoreUserPrincipal(sub=uuid4(), roles=["STUDENT"], school_id=uuid4())
+    document = SimpleNamespace(
+        id=document_id,
+        owner_id=uuid4(),
+        status="ACTIVE",
+        active_rag_version_id=version_id,
+    )
+    version = SimpleNamespace(
+        id=version_id,
+        document_id=document_id,
+        file_status="STORED",
+        storage_key="storage-secret",
+        size_bytes=12,
+        sha256="a" * 64,
+        mime_type="application/pdf",
+        original_filename="file.pdf",
+    )
+
+    class Repository:
+        grant_reads = 0
+
+        def get_document(self, _document_id):
+            return document
+
+        def active_class_grant(self, _document_id, requested_classroom_id):
+            if requested_classroom_id != classroom_id:
+                return None
+            self.grant_reads += 1
+            return SimpleNamespace(classroom_id=classroom_id) if self.grant_reads == 1 else None
+
+        def get_version(self, _document_id, _version_id):
+            return version
+
+    class Session:
+        def rollback(self):
+            pass
+
+    class Core:
+        allowed = False
+
+        async def check_class_action(self, **_kwargs):
+            return self.allowed
+
+    class Storage:
+        opened = False
+
+        def open_read(self, _storage_key):
+            self.opened = True
+            return BytesIO(b"private PDF bytes")
+
+    repository, storage, core = Repository(), Storage(), Core()
+    monkeypatch.setattr(public_api, "_document_repository", lambda _session: repository)
+    app = create_app(Database(Settings(_env_file=None)))
+    app.dependency_overrides[get_db] = lambda: Session()
+    app.dependency_overrides[require_document_user] = lambda: actor
+    app.dependency_overrides[get_core_authorization_client] = lambda: core
+    app.dependency_overrides[get_storage_backend] = lambda: storage
+    other_classroom_id = uuid4()
+
+    with TestClient(app) as client:
+        wrong_class = client.get(
+            f"/api/v1/classrooms/{other_classroom_id}/documents/{document_id}/versions/{version_id}/preview"
+        )
+        denied = client.get(
+            f"/api/v1/classrooms/{classroom_id}/documents/{document_id}/versions/{version_id}/preview"
+        )
+        core.allowed = True
+        repository.grant_reads = 0
+        revoked = client.get(
+            f"/api/v1/classrooms/{classroom_id}/documents/{document_id}/versions/{version_id}/preview"
+        )
+
+    assert wrong_class.status_code == 404
+    assert denied.status_code == 404
+    assert revoked.status_code == 404
+    assert b"private PDF bytes" not in wrong_class.content + denied.content + revoked.content
+    assert repository.grant_reads == 2
+    assert storage.opened is False

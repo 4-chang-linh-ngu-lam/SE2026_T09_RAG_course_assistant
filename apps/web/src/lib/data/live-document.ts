@@ -105,6 +105,39 @@ export function createLiveDocument(session: LiveIdentitySession, loadCore: (rout
     for (const [versionId, values] of jobPages) jobs.set(versionId, values.sort((a, b) => date(b.created_at).localeCompare(date(a.created_at))));
     return { versions, jobs };
   }
+  async function activeClassPdf(
+    request: HttpRequest,
+    classId: string,
+    documentId: string,
+    versionNumber?: number,
+    signal?: AbortSignal,
+  ) {
+    const documents = await pages(request, 'classroomDocuments', { classId }, signal);
+    const document = documents.find(item => item.id === documentId);
+    if (!document || document.status !== 'ACTIVE' || !document.active_rag_version) {
+      throw new ApiError('NOT_FOUND', 'Nguồn tài liệu không còn được chia sẻ trong lớp.', 404);
+    }
+    const active = row(document.active_rag_version);
+    const activeNumber = positiveInt(active.version_number);
+    const versionId = text(active.id);
+    if (versionNumber !== undefined && activeNumber !== versionNumber) {
+      throw new ApiError('NOT_FOUND', 'Phiên bản trích dẫn không còn là nguồn đang hoạt động.', 404);
+    }
+    const metadata = row(await request('documentVersionRead', {
+      pathParams: { documentId, versionId },
+      signal,
+    }));
+    if (metadata.document_id !== documentId || metadata.id !== versionId) invalid();
+    if (metadata.mime_type !== 'application/pdf') {
+      throw new ApiError('UNAVAILABLE', 'Bản xem trước hiện chỉ hỗ trợ PDF.', 503);
+    }
+    return {
+      versionId,
+      versionNumber: activeNumber,
+      title: text(document.title),
+      filename: maybeText(metadata.original_filename),
+    };
+  }
   async function classes(signal?: AbortSignal): Promise<ClassSummary[]> {
     const data = await loadCore('t.classes', {}, signal);
     return data.kind === 'ready' ? data.classes ?? [] : [];
@@ -200,7 +233,38 @@ export function createLiveDocument(session: LiveIdentitySession, loadCore: (rout
       }, true);
     },
     async deleteDocument(documentId) { await session.authenticated(request => request('documentDelete', { pathParams: { documentId } }), true); },
-    async previewClassSource() { throw new ApiError('UNAVAILABLE', 'Document có tải tệp được cấp quyền nhưng chưa có API tạo bản xem trước có cấu trúc cho trình đọc lớp.', 503); },
+    async previewClassSource({ classId, documentId, version }) {
+      return session.authenticated(async request => {
+        const active = await activeClassPdf(request, classId, documentId, version);
+        return {
+          documentId,
+          classId,
+          title: active.title,
+          format: 'PDF',
+          version: active.versionNumber,
+          pages: [],
+        };
+      });
+    },
+    async downloadClassDocument(classId, documentId, version) {
+      return session.authenticated(async request => {
+        const active = await activeClassPdf(request, classId, documentId, version);
+        const buffer = await request('documentClassVersionPreview', {
+          pathParams: {
+            classId,
+            documentId,
+            versionId: active.versionId,
+          },
+          responseType: 'arrayBuffer',
+          timeoutMs: 120_000,
+        });
+        if (!(buffer instanceof ArrayBuffer)) invalid();
+        return {
+          blob: new Blob([buffer], { type: 'application/pdf' }),
+          filename: active.filename,
+        };
+      }, true);
+    },
     async saveNote() { throw new ApiError('UNAVAILABLE', 'API ghi chú tài liệu chưa được triển khai trong Document Service.', 503); },
     async deleteNote() { throw new ApiError('UNAVAILABLE', 'API ghi chú tài liệu chưa được triển khai trong Document Service.', 503); },
     async toggleBookmark() { throw new ApiError('UNAVAILABLE', 'API dấu trang tài liệu chưa được triển khai trong Document Service.', 503); },

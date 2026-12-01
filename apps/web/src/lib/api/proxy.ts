@@ -50,7 +50,7 @@ export function createCoreProxy(getOrigin: () => string | undefined, fetcher: ty
       const upstream = await fetcher(target, { method, headers, body: ['GET', 'HEAD'].includes(method) ? undefined : await request.arrayBuffer(), cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout((serviceRoute?.timeoutSeconds ?? 15) * 1000) });
       if (upstream.status >= 300 && upstream.status < 400) return failure('UPSTREAM_ERROR', 'Dịch vụ chưa sẵn sàng.', 502);
       const responseHeaders = new Headers({ 'Cache-Control': 'no-store' });
-      for (const name of ['content-type', 'content-disposition', 'content-length', 'cache-control', 'x-accel-buffering', 'x-content-sha256', 'x-content-type-options', 'x-correlation-id', 'retry-after', 'x-token-delivery-status']) { const value = upstream.headers.get(name); if (value) responseHeaders.set(name, value); }
+      for (const name of ['content-type', 'content-disposition', 'content-length', 'cache-control', 'x-accel-buffering', 'x-content-sha256', 'x-content-type-options', 'x-document-id', 'x-document-version-id', 'x-correlation-id', 'retry-after', 'x-token-delivery-status']) { const value = upstream.headers.get(name); if (value) responseHeaders.set(name, value); }
       for (const cookie of upstream.headers.getSetCookie()) responseHeaders.append('Set-Cookie', cookie);
       const body = upstream.status === 204 ? null : serviceRoute?.streaming ? upstream.body : await upstream.arrayBuffer();
       return new Response(body, { status: upstream.status, headers: responseHeaders });

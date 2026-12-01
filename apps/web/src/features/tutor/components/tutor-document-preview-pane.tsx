@@ -158,8 +158,9 @@ export function TutorDocumentPreviewPane({
 
   // Clamp currentPage when totalPages loads
   useEffect(() => {
-    if (currentData && currentData.totalPages > 0) {
-      setCurrentPage(prev => Math.max(1, Math.min(prev, currentData.totalPages)));
+    const pageCount = currentData?.totalPages;
+    if (pageCount && pageCount > 0) {
+      setCurrentPage(prev => Math.max(1, Math.min(prev, pageCount)));
     }
   }, [currentData]);
 
@@ -342,14 +343,14 @@ export function TutorDocumentPreviewPane({
               >
                 PDF gốc
               </button>
-              <button
+              {currentData?.pages.length ? <button
                 type="button"
                 className={`tutor-preview-mode-btn ${viewMode === 'extracted' ? 'active' : ''}`}
                 aria-pressed={viewMode === 'extracted'}
                 onClick={() => handleSelectViewMode('extracted')}
               >
                 Bản trích xuất
-              </button>
+              </button> : null}
             </div>
           )}
 

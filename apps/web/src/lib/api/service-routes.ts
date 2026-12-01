@@ -9,6 +9,7 @@ const routes: ServiceRoute[] = [
   { service: 'document', methods: ['GET'], pattern: new RegExp(`^/documents/${id}/versions$`), query: ['cursor', 'limit'] },
   { service: 'document', methods: ['GET'], pattern: new RegExp(`^/documents/${id}/versions/${id}$`) },
   { service: 'document', methods: ['GET'], pattern: new RegExp(`^/documents/${id}/versions/${id}/download$`), timeoutSeconds: 120 },
+  { service: 'document', methods: ['GET'], pattern: new RegExp(`^/classrooms/${id}/documents/${id}/versions/${id}/preview$`), timeoutSeconds: 120 },
   { service: 'document', methods: ['GET'], pattern: new RegExp(`^/documents/${id}/versions/${id}/jobs$`), query: ['cursor', 'limit'] },
   { service: 'document', methods: ['POST'], pattern: new RegExp(`^/documents/${id}/versions/${id}/jobs$`) },
   { service: 'document', methods: ['GET'], pattern: new RegExp(`^/documents/${id}/versions/${id}/jobs/${id}$`) },

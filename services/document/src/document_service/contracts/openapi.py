@@ -44,6 +44,7 @@ class Operation:
     request_model: type[BaseModel] | None = None
     body_kind: str | None = None
     binary_response: bool = False
+    media_type: str = "application/octet-stream"
     pending_fields: tuple[str, ...] = ()
     service_scope: str | None = None
 
@@ -145,6 +146,17 @@ PUBLIC_OPERATIONS = (
         200,
         "accepted",
         binary_response=True,
+    ),
+    Operation(
+        "get",
+        "/api/v1/classrooms/{cid}/documents/{id}/versions/{vid}/preview",
+        "previewClassroomDocumentVersion",
+        "Xem trước PDF của phiên bản đang được cấp quyền trong lớp",
+        "UserJWT",
+        200,
+        "accepted",
+        binary_response=True,
+        media_type="application/pdf",
     ),
     Operation(
         "post",
@@ -445,6 +457,7 @@ def _operation(operation: Operation) -> dict[str, Any]:
         "requestDocumentDeletion": "202 records DELETING and revokes grants; it does not mean physical deletion or retention cleanup is complete.",
         "retryVersionIngestion": "202 acknowledges a retry request; it does not mean ingestion succeeded.",
         "revokeDocumentGrant": "204 acknowledges grant revocation; it does not mean derived index cleanup is complete.",
+        "previewClassroomDocumentVersion": "Streams the exact active RAG PDF version only after the current class permission and active grant have both been rechecked.",
     }
     response: dict[str, Any] = {
         "description": success_descriptions.get(
@@ -454,7 +467,7 @@ def _operation(operation: Operation) -> dict[str, Any]:
     }
     if operation.binary_response:
         response["content"] = {
-            "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+            operation.media_type: {"schema": {"type": "string", "format": "binary"}}
         }
     elif operation.response_model is not None:
         response["content"] = {"application/json": {"schema": _reference(operation.response_model)}}
@@ -463,6 +476,13 @@ def _operation(operation: Operation) -> dict[str, Any]:
             "Content-Length": {"schema": {"type": "integer", "minimum": 0}},
             "Content-Type": {"schema": {"type": "string"}},
             "X-Content-SHA256": {"schema": {"type": "string", "pattern": "^[0-9A-Fa-f]{64}$"}},
+        }
+    elif operation.operation_id == "previewClassroomDocumentVersion":
+        response["headers"] = {
+            "X-Document-ID": {"schema": {"type": "string", "format": "uuid"}},
+            "X-Document-Version-ID": {"schema": {"type": "string", "format": "uuid"}},
+            "X-Content-SHA256": {"schema": {"type": "string", "pattern": "^[0-9A-Fa-f]{64}$"}},
+            "Cache-Control": {"schema": {"type": "string", "const": "no-store"}},
         }
 
     result: dict[str, Any] = {

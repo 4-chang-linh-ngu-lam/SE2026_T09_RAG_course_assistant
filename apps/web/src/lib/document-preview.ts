@@ -15,6 +15,6 @@ export type ClassSourcePreview = {
   title: string;
   format?: DocumentFormat;
   version: number;
-  totalPages: number;
+  totalPages?: number;
   pages: NonNullable<DocumentReaderModel['pageContents']>;
 };

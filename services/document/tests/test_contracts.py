@@ -38,7 +38,7 @@ def test_openapi_snapshot_matches_builder_and_marks_runtime_state_per_operation(
     assert snapshot == build_openapi_document_contract()
     assert snapshot["x-runtime-status"] == "partial"
     assert snapshot["x-contract-status"].startswith("mixed")
-    assert len(PUBLIC_OPERATIONS) == 16
+    assert len(PUBLIC_OPERATIONS) == 17
     assert len(INTERNAL_OPERATIONS) == 3
     assert (
         len(
@@ -47,7 +47,7 @@ def test_openapi_snapshot_matches_builder_and_marks_runtime_state_per_operation(
                 for operation in (*PUBLIC_OPERATIONS, *INTERNAL_OPERATIONS)
             }
         )
-        == 19
+        == 20
     )
     operations = {
         item["operationId"]: item for path in snapshot["paths"].values() for item in path.values()
@@ -93,12 +93,16 @@ def test_openapi_upload_binary_and_internal_file_contracts_are_distinct():
     create = spec["paths"]["/api/v1/documents"]["post"]
     upload = spec["paths"]["/api/v1/documents/{id}/versions"]["post"]
     public_download = spec["paths"]["/api/v1/documents/{id}/versions/{vid}/download"]["get"]
+    classroom_preview = spec["paths"]["/api/v1/classrooms/{cid}/documents/{id}/versions/{vid}/preview"]["get"]
     internal_file = spec["paths"]["/internal/v1/versions/{version_id}/file"]["get"]
 
     assert "multipart/form-data" in create["requestBody"]["content"]
     assert create["requestBody"]["x-max-file-size-bytes"] == 50_000_000
     assert "multipart/form-data" in upload["requestBody"]["content"]
     assert "application/octet-stream" in public_download["responses"]["200"]["content"]
+    assert "application/pdf" in classroom_preview["responses"]["200"]["content"]
+    assert classroom_preview["security"] == [{"UserJWT": []}]
+    assert classroom_preview["x-resource-authorization-owner"] == "Document (local resource) + Core (class gate)"
     assert "application/octet-stream" in internal_file["responses"]["200"]["content"]
     assert "ServiceJWT" in internal_file["security"][0]
     assert "UserJWT" in public_download["security"][0]

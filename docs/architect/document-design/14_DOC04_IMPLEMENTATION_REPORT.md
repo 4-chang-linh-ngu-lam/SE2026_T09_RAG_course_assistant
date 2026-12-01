@@ -5,6 +5,18 @@
 **Design:** DOC-T02–T07, DOC-D06/D07, CORE-T03/T04, SYS-D02/D05 và FRS Document.
 **Giới hạn:** Tạo DTO/OpenAPI/error foundation và compatibility mapping. Không có persistence/API business route, CRUD, grant, upload flow, gateway route, RAG behavior hoặc live Web adapter.
 
+## Current implementation addendum — 2026-12-01
+
+DOC-04 là báo cáo lịch sử về contract foundation. Sau giai đoạn đó, runtime đã triển khai public Document APIs và bổ sung operation thứ 17 theo integration acceptance:
+
+| Method / path | Quyền hiện hành | Resource/version checks | Response |
+|---|---|---|---|
+| `GET /api/v1/classrooms/{cid}/documents/{id}/versions/{vid}/preview` | User JWT + Core `DOCUMENT_READ` cho đúng `cid` | Active grant đúng `document_id + classroom_id`; document còn ACTIVE; `vid` đúng active RAG version; grant được đọc lại sau Core authorization; chỉ PDF STORED | Binary PDF inline, `no-store`, document/version IDs và SHA-256 headers; không trả `storage_key` |
+
+Không có owner bypass cho route lớp học. Lớp khác, grant bị thu hồi, document/version stale hoặc unauthorized đều trả 404; Core outage fail closed. Format không phải PDF trả 415, vì accepted structured extraction DTO cho TXT/Markdown/PPTX/DOCX chưa được chốt. Route được mở qua BFF `/api/v1`; viewer dùng exact active version và citation page, không tự tìm latest khác. Tests `test_class_preview_is_bound_to_active_class_grant_and_exact_pdf_version`, `test_class_preview_denies_wrong_class_and_revocation_before_opening_storage`, OpenAPI snapshot/validator và frontend route/client tests là bằng chứng local; PostgreSQL revocation race/runtime vẫn là gate.
+
+Contract inventory hiện có **17 public + 3 internal** operations. Các bảng DOC-04 bên dưới mô tả inventory lúc baseline DOC-04 (16 public); addendum này là trạng thái runtime/contract mới hơn.
+
 ## 1. Discovery findings và accepted-design mapping
 
 | Source | Accepted/current fact | DOC-04 implementation |
