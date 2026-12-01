@@ -260,7 +260,7 @@ def test_initial_migration_and_metadata_are_consistent(document_engine):
             MigrationContext.configure(connection, opts=comparison_options), Base.metadata
         )
 
-    assert revision == "0001"
+    assert revision == "0002"
     assert differences == []
 
 
