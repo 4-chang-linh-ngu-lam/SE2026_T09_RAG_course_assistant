@@ -504,6 +504,6 @@ OpenRouter giữ nguyên exact `openai/gpt-5.5`/`openai/flex`, không fallback, 
 
 Targeted Python 3.12 verification: **126 passed, 2 skipped** (Core PostgreSQL fixture test thiếu PostgreSQL; POSIX mode-bit test không áp dụng Windows). Ruff trên Python files đã đổi: PASS. Docker Compose config: PASS; Docker build/runtime chưa chạy. OpenAPI regression nằm trong targeted set: PASS. Alembic static heads: AI `0007_openrouter_cost_accounting`, Learning `0003_question_difficulty`; migration execution NOT RUN. `git diff --check`: PASS. RAG marker được đăng ký ở `services/rag/pytest.ini`; lần verify bằng config này không báo UnknownMarkWarning, nhưng full suite có 3 dependency failures `tokenizers` và 1 skip như đã nêu, nên RAG full-suite status là PARTIAL, không PASS.
 
-`docs/problem/` và `stitch-rag-consistency.zip` không bị sửa. Branch vẫn là `integration/team-consolidation`; commit/report SHA và remote SHA được ghi nhận ở closeout sau khi commit/push.
+`docs/problem/` và `stitch-rag-consistency.zip` không bị sửa. Implementation checkpoint `303f1eb38db104ce9b5ec54cd7075aca5a4e1bb8` đã được commit và push lên `integration/team-consolidation`; HEAD sau phần documentation closeout là descendant của checkpoint này và được xác nhận trong kết quả chat.
 
 **READY FOR MAIN MERGE: NO** — PostgreSQL 16, full cross-service E2E, real inference, delivery/recovery durability, restore, 358 CCU và owner acceptance chưa có evidence.
