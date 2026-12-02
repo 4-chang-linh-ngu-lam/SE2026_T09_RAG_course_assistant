@@ -125,5 +125,6 @@ def test_missing_system_manifest_reports_recovery_and_backup_suites_as_blocked(t
     )
 
     by_name = {item["scenario"]: item for item in reports}
+    assert by_name["E2E-03_controlled_ai_system_capacity_readiness"]["status"] == "BLOCKED"
     assert by_name["E2E-08_recovery_restart_fencing_dependency_fault"]["status"] == "BLOCKED"
     assert by_name["E2E-09_backup_restore_integrity"]["status"] == "BLOCKED"

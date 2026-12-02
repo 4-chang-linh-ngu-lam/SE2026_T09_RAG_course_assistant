@@ -89,8 +89,19 @@ def test_load_fixture_requires_loopback_web_origin_and_explicit_read_write_steps
         "web_origin": "http://127.0.0.1:8080",
         "ai_dependency_mode": "controlled",
         "controlled_ai_ready": True,
+        "controlled_ai_readiness": {
+            "ready": True,
+            "provider": "testing-controlled-grounded-generator-v1",
+            "active_document_version_id": "version-2",
+            "citation_source_ids": ["version-2"],
+            "source_revalidation_verified": True,
+        },
         "think_time_seconds": {"min": 1, "max": 3},
-        "users": [{"username": "synthetic_student", "password": "fixture-only"}],
+        "users": [{
+            "username": "synthetic_student",
+            "password": "fixture-only",
+            "variables": {"document_version_id": "version-2"},
+        }],
         "workflows": {name: [step] for name in (
             "classroom", "document", "practice_assignment", "tutor", "notification"
         )},
@@ -154,6 +165,83 @@ def test_system_capacity_load_blocks_without_a_healthy_controlled_ai_runtime(tmp
 
     with pytest.raises(LoadConfigError, match="controlled AI runtime health confirmation"):
         load_config(path, profile="system-capacity", user_count=1)
+
+
+def test_controlled_ai_runtime_probe_rejects_real_provider_configuration(monkeypatch):
+    from types import SimpleNamespace
+
+    from tasks.testing.load_test import verify_controlled_ai_runtime
+
+    monkeypatch.setattr(
+        "tasks.testing.load_test.subprocess.run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=b'{"testing":false,"enabled":false,"disabled_external":false,"provider":"openrouter"}',
+        ),
+    )
+
+    with pytest.raises(LoadConfigError, match="keyless Testing-only provider"):
+        verify_controlled_ai_runtime()
+
+
+def test_real_ai_profile_is_one_openrouter_request_and_cannot_reuse_controlled_profile(tmp_path, monkeypatch):
+    testing_dir = tmp_path / ".testing"
+    testing_dir.mkdir()
+    monkeypatch.setattr("tasks.testing.load_test.ROOT", tmp_path)
+    workflow = {
+        name: [{"method": "GET", "path": "/api/v1/classes", "slo_class": "crud", "operation": "read", "expected_status": [200]}]
+        for name in ("classroom", "document", "practice_assignment", "tutor", "notification")
+    }
+    workflow["tutor"] = [{
+        "method": "POST",
+        "path": "/api/v1/tutor/conversations/c-test/messages",
+        "slo_class": "ai",
+        "operation": "write",
+        "timeout_seconds": 60,
+        "expected_status": [200],
+    }]
+    config = {
+        "base_url": "http://127.0.0.1:8080",
+        "web_origin": "http://127.0.0.1:8080",
+        "ai_dependency_mode": "openrouter",
+        "users": [{
+            "role": "STUDENT",
+            "username": "synthetic_tutor",
+            "password": "fixture-only",
+            "variables": {"conversation_id": "c-test", "document_version_id": "v2"},
+        }],
+        "workflows": workflow,
+        "real_ai_source_readiness": {
+            "ready": True,
+            "active_document_version_id": "v2",
+            "source_authorized": True,
+            "paid_inference_invoked": False,
+        },
+        "real_ai": {
+            "billing_safety_confirmed": True,
+            "model": "openai/gpt-5.5",
+            "provider": "openai/flex",
+            "provider_quota_verified": True,
+            "provider_rpm_limit": 1,
+            "provider_tpm_limit": 20_000,
+            "planned_requests_per_minute": 1,
+            "local_ledger_requests_per_minute": 1,
+            "max_inference_requests": 1,
+            "max_input_tokens_per_request": 1024,
+            "max_output_tokens_per_request": 64,
+            "estimated_cost_usd": 0.01,
+        },
+    }
+    path = testing_dir / "load-fixture-real-ai.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+
+    loaded = load_config(path, profile="real-ai", user_count=1)
+    assert loaded["ai_dependency_mode"] == "openrouter"
+
+    config["ai_dependency_mode"] = "controlled"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(LoadConfigError, match="accepted OpenRouter route"):
+        load_config(path, profile="real-ai", user_count=1)
 
 
 def test_metrics_separate_warmup_steady_cooldown_and_abort_on_5xx():

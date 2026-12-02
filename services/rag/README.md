@@ -7,6 +7,7 @@ Kiến trúc chi tiết toàn bộ engine (IDP → chunking → embedding → re
 Run the test suite from `services/rag` on Windows:
 
 ```powershell
+.venv\Scripts\python.exe -m pip install -r requirements-test.txt
 .venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
 ```
 

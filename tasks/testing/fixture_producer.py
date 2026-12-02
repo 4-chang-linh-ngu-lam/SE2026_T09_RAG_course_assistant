@@ -7,30 +7,36 @@ import hashlib
 import json
 import os
 import random
+import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
+import httpx
+
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-try:
-    import httpx
-except ImportError as exc:
-    raise SystemExit(f"BLOCKED: install Testing requirements ({type(exc).__name__})") from None
-
-from tasks.testing.load_test import MIX, distribute_users
+from tasks.testing.load_test import (
+    INPUT_PRICE_USD_PER_MILLION,
+    MIX,
+    OUTPUT_PRICE_USD_PER_MILLION,
+    distribute_users,
+)
 
 TESTING_DIR = ROOT / ".testing"
 FIXTURES_DIR = TESTING_DIR / "fixtures"
 CORE_MANIFEST = FIXTURES_DIR / "core-manifest.json"
 SYSTEM_MANIFEST = FIXTURES_DIR / "system-manifest.json"
 LOAD_FIXTURE = TESTING_DIR / "load-fixture.json"
+REAL_AI_LOAD_FIXTURE = TESTING_DIR / "load-fixture-real-ai.json"
 CORE_SEED_PASSWORD_FILE = TESTING_DIR / "testing.env"
 MAX_SETUP_SECONDS = 900
+INDEX_READY_WAIT_SECONDS = 300
+PROJECT = "lumi-testing"
 
 
 class FixtureError(RuntimeError):
@@ -86,7 +92,9 @@ def validate_core_manifest(manifest: object, *, minimum_users: int = 358) -> dic
     return manifest
 
 
-def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
+def _atomic_json(
+    path: Path, payload: dict[str, Any], *, replace_same_namespace: bool = False
+) -> None:
     if not path.resolve().is_relative_to(TESTING_DIR.resolve()):
         raise FixtureError("Fixture output must remain inside the ignored Testing directory")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -94,7 +102,12 @@ def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
         previous = json.loads(path.read_text(encoding="utf-8"))
         if previous == payload:
             return
-        raise FixtureError("Refusing to overwrite a different existing fixture manifest")
+        if (
+            not replace_same_namespace
+            or not isinstance(previous, dict)
+            or previous.get("namespace") != payload.get("namespace")
+        ):
+            raise FixtureError("Refusing to overwrite a different existing fixture manifest")
     temporary = path.with_name(path.name + f".{os.urandom(4).hex()}.tmp")
     descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
@@ -258,6 +271,7 @@ def _ensure_document(api: TestingApi, teacher_token: str, classroom_id: str, nam
             expected=(201, 200),
             json_body={"classroom_id": classroom_id},
         )
+    versions.sort(key=lambda item: item.get("version_number", 0))
     jobs_by_version = {}
     for version in versions:
         version_id = str(version["id"])
@@ -274,6 +288,228 @@ def _ensure_document(api: TestingApi, teacher_token: str, classroom_id: str, nam
         "grant_id": str(grant["id"]),
         "ingestion_job_ids": jobs_by_version,
     }
+
+
+def _testing_ai_provider_status() -> dict[str, Any]:
+    code = (
+        "import asyncio,json; from app.config import Settings; "
+        "from app.runtime.rag_runtime import RagRuntime; s=Settings(); "
+        "r=RagRuntime(s); p=r.pipeline() if s.ai_testing_controlled_generator_enabled else None; "
+        "print(json.dumps({'lumi_environment':s.lumi_environment,'ai_environment':s.ai_environment,"
+        "'enabled':s.ai_testing_controlled_generator_enabled,'llama_mode':s.llama_mode,"
+        "'provider':(p.generator.identity.get('adapter') if p else None),"
+        "'external_llm_configured':bool(s.llm_api_base or s.llm_api_key)})); "
+        "asyncio.run(r.close())"
+    )
+    command = [
+        "docker", "compose", "--project-name", PROJECT, "--env-file", str(TESTING_DIR / "testing.env"),
+        "-f", str(ROOT / "compose.yaml"), "-f", str(ROOT / "compose.testing.yaml"),
+        "--profile", "ai", "exec", "-T", "ai", "python", "-c", code,
+    ]
+    try:
+        result = subprocess.run(
+            command, cwd=ROOT, capture_output=True, timeout=25, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {"ready": False, "reason": "AI Testing provider status could not be verified"}
+    if result.returncode:
+        return {"ready": False, "reason": "AI Testing provider is not active"}
+    try:
+        provider = json.loads(result.stdout.decode("utf-8").splitlines()[-1])
+    except (UnicodeDecodeError, IndexError, json.JSONDecodeError):
+        return {"ready": False, "reason": "AI Testing provider status response was invalid"}
+    ready = (
+        provider.get("lumi_environment") == "testing"
+        and provider.get("ai_environment") == "testing"
+        and provider.get("enabled") is True
+        and provider.get("llama_mode") == "disabled"
+        and provider.get("provider") == "testing-controlled-grounded-generator-v1"
+        and provider.get("external_llm_configured") is False
+    )
+    return {
+        "ready": ready,
+        "provider": provider.get("provider"),
+        "reason": None if ready else "AI provider is not the keyless Testing-only implementation",
+    }
+
+
+def _source_ids(value: Any) -> set[str]:
+    found: set[str] = set()
+    if isinstance(value, dict):
+        if isinstance(value.get("source_id"), str):
+            found.add(value["source_id"])
+        for child in value.values():
+            found.update(_source_ids(child))
+    elif isinstance(value, list):
+        for child in value:
+            found.update(_source_ids(child))
+    return found
+
+
+def _controlled_tutor_probe(
+    core: dict[str, Any], manifest: dict[str, Any], *, gateway_origin: str, web_origin: str
+) -> dict[str, Any]:
+    provider = _testing_ai_provider_status()
+    if not provider.get("ready"):
+        return {"ready": False, "provider": provider.get("provider"), "reason": provider.get("reason")}
+    version_ids = manifest.get("version_ids")
+    if not isinstance(version_ids, list) or not version_ids:
+        return {"ready": False, "provider": provider["provider"], "reason": "Synthetic version identity is missing"}
+    version_id = str(version_ids[-1])
+    owner = next(
+        (user for user in core["users"] if str(user.get("user_id")) == str(manifest.get("document_owner_user_id"))),
+        None,
+    )
+    if owner is None:
+        return {"ready": False, "provider": provider["provider"], "reason": "Synthetic document owner is missing"}
+    owner_api = TestingApi(gateway_origin, web_origin)
+    owner_token = None
+    deadline = time.monotonic() + INDEX_READY_WAIT_SECONDS
+    try:
+        owner_token = owner_api.login(owner)
+        active = None
+        while time.monotonic() < deadline:
+            document = owner_api.request(
+                "GET", f"/api/v1/documents/{manifest['document_id']}", owner_token
+            )
+            rag_version = document.get("active_rag_version") if isinstance(document, dict) else None
+            if document.get("rag_ready") is True and isinstance(rag_version, dict) and str(rag_version.get("id")) == version_id:
+                active = version_id
+                break
+            time.sleep(2)
+        if active is None:
+            return {
+                "ready": False,
+                "provider": provider["provider"],
+                "reason": "Exact synthetic V2 has no verified active RAG index",
+            }
+    except (FixtureError, httpx.HTTPError):
+        return {"ready": False, "provider": provider["provider"], "reason": "Synthetic source readiness could not be verified"}
+    finally:
+        if owner_token:
+            try:
+                owner_api.logout(owner_token)
+            except (FixtureError, httpx.HTTPError):
+                pass
+        owner_api.close()
+
+    tutor_map = manifest.get("tutor_conversations")
+    tutor_user_id = next(iter(tutor_map), None) if isinstance(tutor_map, dict) else None
+    student = next(
+        (user for user in core["users"] if str(user.get("user_id")) == str(tutor_user_id)),
+        None,
+    )
+    if student is None:
+        return {"ready": False, "provider": provider["provider"], "reason": "Synthetic Tutor identity is missing"}
+    api = TestingApi(gateway_origin, web_origin, timeout_seconds=65)
+    token = None
+    cited_sources: set[str] = set()
+    question = f"Controlled Testing readiness probe {manifest['namespace']}: find the central idea in the synthetic course notes."
+    try:
+        token = api.login(student)
+        conversation_id = tutor_map[tutor_user_id]
+        history = api.request(
+            "GET", f"/api/v1/tutor/conversations/{conversation_id}/messages?limit=100", token
+        )
+        probe_index = next(
+            (
+                index for index, message in enumerate(history)
+                if isinstance(message, dict)
+                and message.get("role") == "USER"
+                and message.get("content") == question
+            ),
+            None,
+        ) if isinstance(history, list) else None
+        if probe_index is not None:
+            assistant = next(
+                (
+                    message for message in history[probe_index + 1:]
+                    if isinstance(message, dict) and message.get("role") == "ASSISTANT"
+                ),
+                None,
+            )
+            if assistant is not None:
+                cited_sources = _source_ids(assistant.get("rendered"))
+        else:
+            response = api.client.post(
+                f"{api.origin}/api/v1/tutor/conversations/{conversation_id}/messages",
+                headers={"Authorization": f"Bearer {token}", "Origin": api.web_origin, "Accept": "text/event-stream"},
+                json={"operation": "ASK", "text": question},
+            )
+            if response.status_code != 200:
+                return {"ready": False, "provider": provider["provider"], "reason": "Authorized controlled Tutor probe failed"}
+            for line in response.text.splitlines():
+                if not line.startswith("data:"):
+                    continue
+                try:
+                    cited_sources.update(_source_ids(json.loads(line[5:].strip())))
+                except json.JSONDecodeError:
+                    continue
+    except (FixtureError, httpx.HTTPError):
+        return {"ready": False, "provider": provider["provider"], "reason": "Authorized controlled Tutor probe failed"}
+    finally:
+        if token:
+            try:
+                api.logout(token)
+            except (FixtureError, httpx.HTTPError):
+                pass
+        api.close()
+    ready = version_id in cited_sources
+    return {
+        "ready": ready,
+        "provider": provider["provider"],
+        "active_document_version_id": version_id,
+        "citation_source_ids": sorted(cited_sources),
+        "source_revalidation_verified": ready,
+        "reason": None if ready else "Tutor response did not cite an authorized immutable synthetic version",
+    }
+
+
+def _real_ai_source_probe(
+    core: dict[str, Any], manifest: dict[str, Any], *, gateway_origin: str, web_origin: str
+) -> dict[str, Any]:
+    versions = manifest.get("version_ids")
+    owner = next(
+        (user for user in core["users"] if str(user.get("user_id")) == str(manifest.get("document_owner_user_id"))),
+        None,
+    )
+    if not isinstance(versions, list) or not versions or owner is None:
+        return {"ready": False, "reason": "Synthetic source identity or owner is missing"}
+    expected_version = str(versions[-1])
+    api = TestingApi(gateway_origin, web_origin)
+    token = None
+    deadline = time.monotonic() + INDEX_READY_WAIT_SECONDS
+    try:
+        token = api.login(owner)
+        grants = _items(api.request("GET", f"/api/v1/documents/{manifest['document_id']}/grants?limit=100", token))
+        authorized = any(
+            str(grant.get("classroom_id")) == str(manifest.get("classroom_id"))
+            and grant.get("revoked_at") is None
+            for grant in grants
+        )
+        if not authorized:
+            return {"ready": False, "reason": "Synthetic course source has no current classroom grant"}
+        while time.monotonic() < deadline:
+            document = api.request("GET", f"/api/v1/documents/{manifest['document_id']}", token)
+            active = document.get("active_rag_version") if isinstance(document, dict) else None
+            if document.get("rag_ready") is True and isinstance(active, dict) and str(active.get("id")) == expected_version:
+                return {
+                    "ready": True,
+                    "active_document_version_id": expected_version,
+                    "source_authorized": True,
+                    "paid_inference_invoked": False,
+                }
+            time.sleep(2)
+    except (FixtureError, httpx.HTTPError):
+        return {"ready": False, "reason": "Exact synthetic source readiness could not be verified"}
+    finally:
+        if token:
+            try:
+                api.logout(token)
+            except (FixtureError, httpx.HTTPError):
+                pass
+        api.close()
+    return {"ready": False, "reason": "Exact synthetic V2 has no verified active RAG index"}
 
 
 def _ensure_question_and_assignment(
@@ -542,8 +778,36 @@ def build_load_fixture(
     base_url: str,
     web_origin: str,
     user_count: int = 358,
+    controlled_ai_readiness: dict[str, Any] | None = None,
+    ai_profile: str = "controlled",
 ) -> dict[str, Any]:
-    assignment = _load_user_assignment(core_manifest, user_count)
+    if ai_profile not in {"controlled", "real-ai"}:
+        raise FixtureError("AI load profile must be controlled or real-ai")
+    if ai_profile == "real-ai":
+        if user_count != 1:
+            raise FixtureError("Real-AI inference profile is a single bounded Tutor request")
+        assignment = [
+            entry
+            for entry in _load_user_assignment(core_manifest, 358)
+            if entry["category"] == "tutor"
+        ][:1]
+        if len(assignment) != 1:
+            raise FixtureError("A synthetic Tutor fixture is required for real-AI inference")
+    else:
+        assignment = _load_user_assignment(core_manifest, user_count)
+    version_ids = system_manifest.get("document_version_ids")
+    verified_version = str(version_ids[-1]) if isinstance(version_ids, list) and version_ids else None
+    readiness = controlled_ai_readiness or {"ready": False}
+    controlled_ready = (
+        ai_profile == "controlled"
+        and isinstance(readiness, dict)
+        and readiness.get("ready") is True
+        and readiness.get("provider") == "testing-controlled-grounded-generator-v1"
+        and readiness.get("active_document_version_id") == verified_version
+        and isinstance(readiness.get("citation_source_ids"), list)
+        and verified_version in readiness["citation_source_ids"]
+        and readiness.get("source_revalidation_verified") is True
+    )
     classroom_id = core_manifest["student_classroom_id"]
     users = []
     for entry in assignment:
@@ -571,11 +835,14 @@ def build_load_fixture(
         })
 
     return {
+        "namespace": core_manifest["namespace"],
         "base_url": base_url,
         "web_origin": web_origin,
         "mix": MIX,
-        "ai_dependency_mode": "controlled",
-        "controlled_ai_ready": False,
+        "ai_dependency_mode": "openrouter" if ai_profile == "real-ai" else "controlled",
+        "controlled_ai_ready": controlled_ready,
+        "controlled_ai_readiness": readiness,
+        "real_ai_source_readiness": system_manifest.get("real_ai_source_readiness", {"ready": False}),
         "think_time_seconds": {"min": 1, "max": 5},
         "timeout_seconds": 15,
         "cooldown_seconds": 60,
@@ -610,10 +877,43 @@ def build_load_fixture(
                 {"method": "DELETE", "path": "/api/v1/classes/{class_id}/posts/{post_id}", "slo_class": "crud", "operation": "write", "expected_status": [204]}
             ]
         },
+        **({"real_ai": _real_ai_budget_profile(user_count)} if ai_profile == "real-ai" else {}),
     }
 
 
-def run_setup(*, gateway_origin: str, web_origin: str, user_count: int) -> dict[str, Any]:
+def _real_ai_budget_profile(request_count: int) -> dict[str, Any]:
+    values = _read_env(CORE_SEED_PASSWORD_FILE)
+    try:
+        local_rpm = int(values.get("AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE", "1"))
+        provider_rpm = int(values.get("AI_OPENROUTER_PROVIDER_RPM_LIMIT", "0"))
+        provider_tpm = int(values.get("AI_OPENROUTER_PROVIDER_TPM_LIMIT", "0"))
+        max_input = int(values.get("LLM_CONTEXT_TOKENS", "16384"))
+        max_output = int(values.get("LLAMA_OUTPUT_CEILING", "768"))
+    except ValueError:
+        local_rpm, provider_rpm, provider_tpm, max_input, max_output = 0, 0, 0, 16384, 768
+    estimate = request_count * (
+        max_input * INPUT_PRICE_USD_PER_MILLION
+        + max_output * OUTPUT_PRICE_USD_PER_MILLION
+    ) / 1_000_000
+    return {
+        "billing_safety_confirmed": values.get("AI_OPENROUTER_BILLING_SAFETY_CONFIRMED", "false").lower() == "true",
+        "model": values.get("LLM_MODEL", "openai/gpt-5.5"),
+        "provider": values.get("LLM_OPENROUTER_PROVIDER", "openai/flex"),
+        "provider_quota_verified": values.get("AI_OPENROUTER_PROVIDER_QUOTA_VERIFIED", "false").lower() == "true",
+        "provider_rpm_limit": provider_rpm,
+        "provider_tpm_limit": provider_tpm,
+        "planned_requests_per_minute": min(local_rpm, provider_rpm) if provider_rpm > 0 else 1,
+        "local_ledger_requests_per_minute": local_rpm,
+        # One Tutor HTTP request can trigger a bounded retrieval expansion, retry,
+        # and per-claim judge calls. Reserve against the full conservative call ceiling.
+        "max_inference_requests": 32 * request_count,
+        "max_input_tokens_per_request": max_input,
+        "max_output_tokens_per_request": max_output,
+        "estimated_cost_usd": estimate,
+    }
+
+
+def run_setup(*, gateway_origin: str, web_origin: str, user_count: int, ai_profile: str = "controlled") -> dict[str, Any]:
     deadline = time.monotonic() + MAX_SETUP_SECONDS
     values = _read_env(CORE_SEED_PASSWORD_FILE)
     if values.get("LUMI_ENVIRONMENT") != "testing":
@@ -733,6 +1033,45 @@ def run_setup(*, gateway_origin: str, web_origin: str, user_count: int) -> dict[
             != hashlib.sha256(CORE_MANIFEST.read_bytes()).hexdigest()
         ):
             raise FixtureError("Existing system fixture manifest belongs to another Core seed")
+        owner = next(
+            (user for user in core["users"] if str(user.get("user_id")) == str(manifest.get("document_owner_user_id"))),
+            None,
+        )
+        if owner is None:
+            raise FixtureError("Existing synthetic Document owner is missing")
+        owner_api = TestingApi(gateway_origin, web_origin)
+        owner_token = None
+        try:
+            owner_token = owner_api.login(owner)
+            manifest.update(
+                _ensure_document(
+                    owner_api,
+                    owner_token,
+                    str(manifest["classroom_id"]),
+                    str(manifest["namespace"]),
+                )
+            )
+        finally:
+            if owner_token:
+                try:
+                    owner_api.logout(owner_token)
+                except (FixtureError, httpx.HTTPError):
+                    pass
+            owner_api.close()
+    if ai_profile == "controlled":
+        controlled_readiness = _controlled_tutor_probe(
+            core, manifest, gateway_origin=gateway_origin, web_origin=web_origin
+        )
+        real_source_readiness = {"ready": False, "paid_inference_invoked": False}
+    else:
+        controlled_readiness = {"ready": False, "reason": "Real-AI is gated separately by OpenRouter budget and billing verification"}
+        real_source_readiness = _real_ai_source_probe(
+            core, manifest, gateway_origin=gateway_origin, web_origin=web_origin
+        )
+    manifest["controlled_ai_readiness"] = controlled_readiness
+    manifest["controlled_ai_ready"] = controlled_readiness.get("ready") is True
+    manifest["real_ai_source_readiness"] = real_source_readiness
+    _atomic_json(SYSTEM_MANIFEST, manifest, replace_same_namespace=True)
     base_url = gateway_origin.rstrip("/")
     load_fixture = build_load_fixture(
         core,
@@ -740,13 +1079,17 @@ def run_setup(*, gateway_origin: str, web_origin: str, user_count: int) -> dict[
         base_url=base_url,
         web_origin=web_origin,
         user_count=user_count,
+        controlled_ai_readiness=controlled_readiness,
+        ai_profile=ai_profile,
     )
     load_fixture_path = (
-        LOAD_FIXTURE
+        REAL_AI_LOAD_FIXTURE
+        if ai_profile == "real-ai"
+        else LOAD_FIXTURE
         if user_count == 358
         else TESTING_DIR / f"load-fixture-{user_count}.json"
     )
-    _atomic_json(load_fixture_path, load_fixture)
+    _atomic_json(load_fixture_path, load_fixture, replace_same_namespace=True)
     return {
         "status": "OFFLINE_FIXTURE_READY",
         "user_count": user_count,
@@ -767,7 +1110,8 @@ def run_setup(*, gateway_origin: str, web_origin: str, user_count: int) -> dict[
             )
         },
         "load_fixture_path": str(load_fixture_path),
-        "controlled_ai_dependency_ready": False,
+        "controlled_ai_dependency_ready": controlled_readiness.get("ready") is True,
+        "controlled_ai_readiness": controlled_readiness,
     }
 
 
@@ -775,22 +1119,25 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gateway-origin", default="http://127.0.0.1:8080")
     parser.add_argument("--web-origin", default="http://127.0.0.1:8080")
-    parser.add_argument("--users", type=int, default=358)
+    parser.add_argument("--users", type=int)
+    parser.add_argument("--ai-profile", choices=("controlled", "real-ai"), default="controlled")
     parser.add_argument("--validate-only", action="store_true")
     args = parser.parse_args()
     try:
-        if not 1 <= args.users <= 358:
+        user_count = args.users if args.users is not None else (1 if args.ai_profile == "real-ai" else 358)
+        if not 1 <= user_count <= 358:
             raise FixtureError("Fixture user count must be between 1 and the accepted 358 CCU")
         core = validate_core_manifest(
-            json.loads(CORE_MANIFEST.read_text(encoding="utf-8")), minimum_users=args.users
+            json.loads(CORE_MANIFEST.read_text(encoding="utf-8")), minimum_users=user_count
         )
         if args.validate_only:
-            print(json.dumps({"status": "VALID", "requested_users": args.users, "role_counts": core["roles"]}, sort_keys=True))
+            print(json.dumps({"status": "VALID", "requested_users": user_count, "ai_profile": args.ai_profile, "role_counts": core["roles"]}, sort_keys=True))
             return 0
         result = run_setup(
             gateway_origin=args.gateway_origin,
             web_origin=args.web_origin,
-            user_count=args.users,
+            user_count=user_count,
+            ai_profile=args.ai_profile,
         )
     except (OSError, RuntimeError, ValueError, httpx.HTTPError) as error:
         print(json.dumps({"status": "BLOCKED", "reason": str(error)}, sort_keys=True))

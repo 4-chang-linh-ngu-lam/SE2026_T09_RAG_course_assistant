@@ -89,12 +89,20 @@ def test_load_fixture_provisions_every_virtual_user_with_role_appropriate_creden
         if entry["category"] == "tutor"
     ]
     system["tutor_conversations"] = {user["user_id"]: str(uuid.uuid4()) for user in tutors}
+    readiness = {
+        "ready": True,
+        "provider": "testing-controlled-grounded-generator-v1",
+        "active_document_version_id": system["document_version_ids"][-1],
+        "citation_source_ids": [system["document_version_ids"][-1]],
+        "source_revalidation_verified": True,
+    }
 
     fixture = build_load_fixture(
         core,
         system,
         base_url="http://127.0.0.1:8080",
         web_origin="http://127.0.0.1:8080",
+        controlled_ai_readiness=readiness,
     )
 
     counts = distribute_users(358)
@@ -102,6 +110,52 @@ def test_load_fixture_provisions_every_virtual_user_with_role_appropriate_creden
     assert [user["role"] for user in fixture["users"]].count("LECTURER") == counts["document"]
     assert [user["role"] for user in fixture["users"]].count("ADMIN") == 1
     assert [user["role"] for user in fixture["users"]].count("STUDENT") == 285
-    assert fixture["controlled_ai_ready"] is False
+    assert fixture["controlled_ai_ready"] is True
+    assert fixture["controlled_ai_readiness"] == readiness
     assert fixture["teardown"]["classroom"][0]["method"] == "DELETE"
     assert fixture["workflows"]["tutor"][-1]["slo_class"] == "ai"
+
+
+def test_real_ai_fixture_is_separate_openrouter_profile_and_bounded_to_one_tutor(tmp_path, monkeypatch):
+    core = validate_core_manifest(_core_manifest())
+    assignment = _load_user_assignment(core, 358)
+    tutor_users = [entry["account"] for entry in assignment if entry["category"] == "tutor"]
+    system = _system_manifest()
+    system["tutor_conversations"] = {
+        user["user_id"]: str(uuid.uuid4()) for user in tutor_users
+    }
+    system["real_ai_source_readiness"] = {
+        "ready": True,
+        "active_document_version_id": system["document_version_ids"][-1],
+        "source_authorized": True,
+        "paid_inference_invoked": False,
+    }
+    env_path = tmp_path / "testing.env"
+    env_path.write_text(
+        "AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE=1\n"
+        "AI_OPENROUTER_PROVIDER_RPM_LIMIT=1\n"
+        "AI_OPENROUTER_PROVIDER_TPM_LIMIT=20000\n"
+        "LLM_CONTEXT_TOKENS=16384\n"
+        "LLAMA_OUTPUT_CEILING=768\n"
+        "AI_OPENROUTER_PROVIDER_QUOTA_VERIFIED=true\n"
+        "AI_OPENROUTER_BILLING_SAFETY_CONFIRMED=true\n"
+        "LLM_MODEL=openai/gpt-5.5\n"
+        "LLM_OPENROUTER_PROVIDER=openai/flex\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("tasks.testing.fixture_producer.CORE_SEED_PASSWORD_FILE", env_path)
+
+    fixture = build_load_fixture(
+        core,
+        system,
+        base_url="http://127.0.0.1:8080",
+        web_origin="http://127.0.0.1:8080",
+        user_count=1,
+        ai_profile="real-ai",
+    )
+
+    assert fixture["ai_dependency_mode"] == "openrouter"
+    assert fixture["controlled_ai_ready"] is False
+    assert len(fixture["users"]) == 1
+    assert fixture["real_ai"]["max_inference_requests"] == 32
+    assert fixture["real_ai"]["estimated_cost_usd"] < 2.50

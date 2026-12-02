@@ -13,6 +13,7 @@ import asyncio
 import json
 import math
 import random
+import subprocess
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -277,6 +278,15 @@ def load_config(path: Path, *, profile: str, user_count: int) -> dict[str, Any]:
     profile = profile.lower()
     if profile not in {"system-capacity", "real-ai"}:
         raise LoadConfigError("profile must be system-capacity or real-ai")
+    if profile == "real-ai" and user_count != 1:
+        raise LoadConfigError("real-AI profile is bounded to a single inference request")
+    real_user_variables = users[0].get("variables") or {} if profile == "real-ai" else {}
+    if profile == "real-ai" and (
+        users[0].get("role") != "STUDENT"
+        or not isinstance(real_user_variables, dict)
+        or not isinstance(real_user_variables.get("conversation_id"), str)
+    ):
+        raise LoadConfigError("real-AI profile requires one authorized synthetic Tutor student")
     dependency = config.get("ai_dependency_mode")
     if profile == "system-capacity" and dependency != "controlled":
         raise LoadConfigError("system-capacity profile requires an explicit controlled AI dependency")
@@ -293,8 +303,43 @@ def load_config(path: Path, *, profile: str, user_count: int) -> dict[str, Any]:
         raise LoadConfigError("Tutor journey must execute an actual public BFF inference request")
     if profile == "real-ai":
         estimate_real_ai_cost(config)
+        readiness = config.get("real_ai_source_readiness")
+        active_version = readiness.get("active_document_version_id") if isinstance(readiness, dict) else None
+        if (
+            not isinstance(readiness, dict)
+            or readiness.get("ready") is not True
+            or readiness.get("source_authorized") is not True
+            or not isinstance(active_version, str)
+            or str((users[0].get("variables") or {}).get("document_version_id")) != active_version
+        ):
+            raise LoadConfigError("real-AI inference requires the exact authorized active synthetic version")
     elif config.get("controlled_ai_ready") is not True:
         raise LoadConfigError("controlled AI runtime health confirmation is required for system-capacity tests")
+    else:
+        readiness = config.get("controlled_ai_readiness")
+        active_version = readiness.get("active_document_version_id") if isinstance(readiness, dict) else None
+        cited_sources = readiness.get("citation_source_ids") if isinstance(readiness, dict) else None
+        if (
+            not isinstance(readiness, dict)
+            or readiness.get("ready") is not True
+            or readiness.get("provider") != "testing-controlled-grounded-generator-v1"
+            or readiness.get("source_revalidation_verified") is not True
+            or not isinstance(active_version, str)
+            or not isinstance(cited_sources, list)
+            or active_version not in cited_sources
+        ):
+            raise LoadConfigError(
+                "system-capacity requires a successful authorized Tutor citation for the active synthetic version"
+            )
+        fixture_versions = {
+            str((user.get("variables") or {}).get("document_version_id"))
+            for user in users[:user_count]
+            if isinstance(user.get("variables") or {}, dict)
+        }
+        if active_version not in fixture_versions:
+            raise LoadConfigError(
+                "controlled readiness citation does not match the load fixture's immutable source version"
+            )
     config["fixture_dir"] = str(path.resolve().parent)
     return config
 
@@ -483,7 +528,7 @@ def summarize(metrics: Metrics, *, profile: str, users: int, estimate: float | N
 async def execute(config: dict[str, Any], *, profile: str, user_count: int, ramp_seconds: int) -> dict[str, Any]:
     if type(ramp_seconds) is not int or not 1 <= ramp_seconds <= 3600:
         raise LoadConfigError("linear progressive ramp must be between 1 and 3600 seconds")
-    allocation = distribute_users(user_count)
+    allocation = distribute_users(user_count) if profile == "system-capacity" else {"tutor": user_count}
     categories = [category for category, count in allocation.items() for _ in range(count)]
     random.Random(20261201).shuffle(categories)
     think = config.get("think_time_seconds")
@@ -501,9 +546,15 @@ async def execute(config: dict[str, Any], *, profile: str, user_count: int, ramp
     metrics = Metrics(abort_5xx_rate=abort_rate)
     estimate = estimate_real_ai_cost(config) if profile == "real-ai" else None
     start = time.monotonic()
-    warmup_end = ramp_seconds + 600
-    steady_end = warmup_end + 1800
-    end = steady_end + int(config.get("cooldown_seconds", 60))
+    if profile == "real-ai":
+        end = int(config.get("real_ai_smoke_timeout_seconds", 90))
+        if not 10 <= end <= 120:
+            raise LoadConfigError("real-AI single-request window must be between 10 and 120 seconds")
+        warmup_end, steady_end = 0, end
+    else:
+        warmup_end = ramp_seconds + 600
+        steady_end = warmup_end + 1800
+        end = steady_end + int(config.get("cooldown_seconds", 60))
     limits = httpx.Limits(max_connections=user_count + 16, max_keepalive_connections=user_count)
     abort_event = asyncio.Event()
     async with httpx.AsyncClient(limits=limits, follow_redirects=False, trust_env=False) as client:
@@ -648,6 +699,8 @@ async def execute(config: dict[str, Any], *, profile: str, user_count: int, ramp
                         warmup=warmup,
                         cooldown=cooldown,
                     )
+                    if profile == "real-ai":
+                        break
                     if context.get("last_step_failed"):
                         await asyncio.sleep(max(think_min, 1.0))
                 elapsed = time.monotonic() - start
@@ -710,18 +763,99 @@ async def execute(config: dict[str, Any], *, profile: str, user_count: int, ramp
     return summary
 
 
+def verify_controlled_ai_runtime() -> None:
+    command = [
+        "docker", "compose", "--project-name", "lumi-testing",
+        "--env-file", str(ROOT / ".testing" / "testing.env"),
+        "-f", str(ROOT / "compose.yaml"),
+        "-f", str(ROOT / "compose.testing.yaml"),
+        "--profile", "ai", "exec", "-T", "ai", "python", "-c",
+        (
+        "import asyncio,json; from app.config import Settings; from app.runtime.rag_runtime import RagRuntime; "
+        "s=Settings(); r=RagRuntime(s); p=r.pipeline(); "
+        "print(json.dumps({'testing':s.lumi_environment=='testing' and s.ai_environment=='testing',"
+        "'enabled':s.ai_testing_controlled_generator_enabled,'disabled_external':s.llama_mode=='disabled' "
+        "and s.llm_api_base is None and s.llm_api_key is None,"
+        "'provider':p.generator.identity.get('adapter')})); asyncio.run(r.close())"
+        ),
+    ]
+    try:
+        result = subprocess.run(
+            command, cwd=ROOT, capture_output=True, timeout=30, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise LoadConfigError("controlled Testing AI runtime could not be verified") from None
+    if result.returncode:
+        raise LoadConfigError("controlled Testing AI runtime is unavailable")
+    try:
+        status = json.loads(result.stdout.decode("utf-8").splitlines()[-1])
+    except (UnicodeDecodeError, IndexError, json.JSONDecodeError):
+        raise LoadConfigError("controlled Testing AI runtime status is invalid") from None
+    if (
+        status.get("testing") is not True
+        or status.get("enabled") is not True
+        or status.get("disabled_external") is not True
+        or status.get("provider") != "testing-controlled-grounded-generator-v1"
+    ):
+        raise LoadConfigError("system-capacity requires the keyless Testing-only provider with no external fallback")
+
+
+def verify_openrouter_runtime() -> None:
+    command = [
+        "docker", "compose", "--project-name", "lumi-testing",
+        "--env-file", str(ROOT / ".testing" / "testing.env"),
+        "-f", str(ROOT / "compose.yaml"),
+        "-f", str(ROOT / "compose.testing.yaml"),
+        "-f", str(ROOT / "compose.testing.real-ai.yaml"),
+        "--profile", "ai", "exec", "-T", "ai", "python", "-c",
+        (
+        "import json; from app.config import Settings; s=Settings(); "
+        "print(json.dumps({'testing':s.lumi_environment=='testing' and s.ai_environment=='testing',"
+        "'mode':s.llama_mode,'host':s.llm_api_base.host if s.llm_api_base else None,"
+        "'model':s.llm_model,'provider':s.llm_openrouter_provider,"
+        "'quota':s.ai_openrouter_provider_quota_verified,"
+        "'billing':s.ai_openrouter_billing_safety_confirmed,'key_loaded':s.llm_api_key is not None}))"
+        ),
+    ]
+    try:
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise LoadConfigError("OpenRouter Testing runtime could not be verified") from None
+    if result.returncode:
+        raise LoadConfigError("OpenRouter Testing runtime is unavailable")
+    try:
+        status = json.loads(result.stdout.decode("utf-8").splitlines()[-1])
+    except (UnicodeDecodeError, IndexError, json.JSONDecodeError):
+        raise LoadConfigError("OpenRouter Testing runtime status is invalid") from None
+    if (
+        status.get("testing") is not True
+        or status.get("mode") != "openai_compatible"
+        or status.get("host") != "openrouter.ai"
+        or status.get("model") != "openai/gpt-5.5"
+        or status.get("provider") != "openai/flex"
+        or status.get("quota") is not True
+        or status.get("billing") is not True
+        or status.get("key_loaded") is not True
+    ):
+        raise LoadConfigError("real-AI runtime is not pinned to verified Testing GPT-5.5 Flex")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True, help="ignored synthetic Testing fixture JSON")
     parser.add_argument("--profile", choices=("system-capacity", "real-ai"), required=True)
     parser.add_argument("--users", type=int, default=358)
-    parser.add_argument("--ramp-seconds", type=int, required=True)
+    parser.add_argument("--ramp-seconds", type=int, default=600)
     parser.add_argument("--output", type=Path, default=ROOT / ".testing/load-results.json")
     args = parser.parse_args()
     try:
         if not args.output.resolve().is_relative_to((ROOT / ".testing").resolve()):
             raise LoadConfigError("load evidence output must remain inside the ignored Testing directory")
         config = load_config(args.config, profile=args.profile, user_count=args.users)
+        if args.profile == "system-capacity":
+            verify_controlled_ai_runtime()
+        else:
+            verify_openrouter_runtime()
         summary = asyncio.run(execute(config, profile=args.profile, user_count=args.users, ramp_seconds=args.ramp_seconds))
     except (LoadConfigError, OSError, KeyError, ValueError, httpx.HTTPError) as exc:
         print(json.dumps({"status": "BLOCKED", "reason": str(exc)}, sort_keys=True))

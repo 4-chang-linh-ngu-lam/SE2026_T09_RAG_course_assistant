@@ -506,4 +506,158 @@ Targeted Python 3.12 verification: **126 passed, 2 skipped** (Core PostgreSQL fi
 
 `docs/problem/` và `stitch-rag-consistency.zip` không bị sửa. Implementation checkpoint `303f1eb38db104ce9b5ec54cd7075aca5a4e1bb8` đã được commit và push lên `integration/team-consolidation`; HEAD sau phần documentation closeout là descendant của checkpoint này và được xác nhận trong kết quả chat.
 
+## 17. Phase 5 final three-blocker closeout — 2026-12-02
+
+Mục này là trạng thái hiện hành; readiness ở Section 16 là checkpoint trước ba fix.
+
+### P5-F01 — Controlled AI/RAG Testing
+
+`services/ai/app/runtime/testing_generator.py` thêm deterministic, extractive `qa.quick` generator. `RagRuntime.pipeline()` chỉ chọn adapter này khi `AI_TESTING_CONTROLLED_GENERATOR_ENABLED=true`, `LUMI_ENVIRONMENT=testing`, `AI_ENVIRONMENT=testing`, `LLAMA_MODE=disabled` và không có external LLM config. Tất cả điều kiện mặc định an toàn; config Production/Service từ chối mọi Testing control. Không có fallback giữa provider. Fault/timeout giả lập và latency tối đa 2 giây được điều khiển trong Testing settings.
+
+Adapter tạo answer từ sentence/text và evidence ID được pipeline cung cấp; schema/citation validation, citation mapping và source revalidation chạy qua pipeline/Tutor bình thường. Retrieval không bị mock: Document ingestion, index build, corpus identity check, authorization và D6 tiếp tục đi qua service owners hiện tại. `fixture_producer` chỉ đặt `controlled_ai_ready=true` sau khi kiểm tra Testing provider đang chạy, exact immutable V2 đã active, rồi thực hiện một Tutor request qua Gateway/BFF và xác nhận citation trỏ đúng V2 sau source revalidation. Nếu thiếu model artifact/index/grant/provider, readiness giữ false và load harness từ chối bắt đầu.
+
+`load_test.py` xác minh adapter thật bên trong AI container trước system-capacity; profile này chỉ chấp nhận `controlled`. Real-AI profile tách riêng, một synthetic Tutor request, kiểm tra OpenRouter/Flex/GPT-5.5 cùng provider quota/billing và ước lượng worst-case 32 inference calls dưới local cap $2.50; load harness không ghép profile này vào 358 CCU. Không thực hiện inference có phí trong lượt này.
+
+### P5-F02 — E2E-08 recovery fault injection
+
+`tasks/testing/fault_injection.py` điều phối sáu scenario trên synthetic version qua public Tutor/Document APIs và Docker Compose project `lumi-testing`: worker restart, lease expiry/reclaim, stale-worker fencing, duplicate recovery, revoke và supersede/source revalidation. Nó chỉ đọc bảng AI-owned recovery/index state trong read-only transaction; business state được tạo qua API. Fault được tiêm bằng cách làm hỏng checksum manifest của exact synthetic corpus, với backup file có mode hạn chế và khôi phục ở cleanup/restart sau gián đoạn. Không có test-control HTTP endpoint hoặc DB mutation. Recovery delay chỉ cho phép `LUMI_ENVIRONMENT=testing` + `AI_ENVIRONMENT=testing`.
+
+Trước runtime faults, runner chạy AI recovery contracts và Document recovery/ingestion worker contracts. Runtime scenarios chỉ chạy khi `.testing/acceptance.env` có cả `AI_OWNER_RECOVERY_ACCEPTED=true` và `DOCUMENT_OWNER_RECOVERY_ACCEPTED=true`; nếu thiếu, từng scenario ghi BLOCKED, không tác động worker/index. `final_testing_campaign.py` gọi runner sau load; mọi PASS checkpoint gắn SHA, environment fingerprint đã loại credentials và fingerprint synthetic fixtures. Thay đổi commit, env hoặc fixture làm mất hiệu lực checkpoint.
+
+### P5-F03 — RAG verification dependencies
+
+Nguyên nhân được xác minh tại ba test ID:
+
+- `test_reranker_retries_raw_query_on_pair_budget_and_cross_encoder_accepts_8192`
+- `test_neighbor_context_fast_bounds_matches_exact_local_tokenizer`
+- `test_p1_retrieval_search_packing_and_claim_verification_regressions`
+
+`services/rag/requirements-test.txt` thiếu `tokenizers`, dù ba test trên import package và `requirements-rag-models.lock.txt` đã pin `tokenizers==0.22.2`. Manifest test cũng chưa tự khai báo `onnxruntime`, vốn chỉ có trong phase-0 lock và bị môi trường cũ cung cấp gián tiếp. Đã thêm pins khớp existing manifests: `tokenizers==0.22.2`, `onnxruntime==1.32.0`. Không sửa assertion hay RAG behavior. README RAG ghi lệnh cài test dependencies.
+
+### Lệnh dùng trên Testing host
+
+```sh
+sudo python3.12 -m tasks.testing.final_testing_campaign --resume --ramp-seconds 600
+sudo python3.12 -m tasks.testing.bootstrap_testing --controlled-ai
+python3.12 -m tasks.testing.fixture_producer --ai-profile controlled --users 358
+python3.12 tasks/testing/load_test.py --config .testing/load-fixture.json --profile system-capacity --users 358 --ramp-seconds 600
+python3.12 tasks/testing/fault_injection.py --gateway-origin http://127.0.0.1:8080
+```
+
+Real inference chuẩn bị fixture riêng, không dùng system-capacity profile:
+
+```sh
+python3.12 -m tasks.testing.fixture_producer --ai-profile real-ai --users 1
+python3.12 tasks/testing/load_test.py --config .testing/load-fixture-real-ai.json --profile real-ai --users 1 --ramp-seconds 1
+```
+
+Lệnh cuối chỉ được gọi sau khi account xác nhận prepaid balance, key/account spending limit, auto-recharge OFF, GPT-5.5 Flex access và RPM/TPM quota. `load_test` còn kiểm budget estimate, 32-request conservative ceiling, shared ledger, exact model/provider và source identity trước request. Không chạy lệnh real-AI ở lượt closeout này.
+
+### Verification
+
+| Kiểm tra | Bằng chứng thực chạy | Trạng thái |
+|---|---|---|
+| Ba P5-F03 failed IDs sau khi cài exact `tokenizers==0.22.2` | 3 passed | PASS |
+| Full RAG suite, `services/rag/pytest.ini` | 337 passed; 0 skipped; một existing PyMuPDF `fitz` FutureWarning; không có marker warning | PASS |
+| AI controlled generator + recovery regressions | 20 passed | PASS |
+| Fixture/load/E2E/bootstrap/fault/campaign/JWT tests | 57 passed | PASS |
+| Document recovery/ingestion/ClamAV/API/OpenAPI targeted tests | 86 passed | PASS |
+| Core fixture manifest/seed tests | 1 passed, 2 skipped (PostgreSQL fixture unavailable; POSIX mode assertion trên Windows) | PARTIAL |
+| Ruff changed Python files; Python syntax validation | PASS | PASS |
+| Compose Testing + real-AI override config | PASS (static config only) | PASS |
+| `git diff --check` | PASS | PASS |
+| PostgreSQL 16, Docker runtime, ClamAV runtime, indexed-model E2E, six recovery faults, backup/restore, 358 CCU, real inference | Chưa chạy trên isolated Testing host | NOT RUN |
+
+Không dùng PostgreSQL 18 làm evidence PG16. Static Compose không chứng minh image build/health. Controlled retrieval cần chính xác BGE embedding/tokenizer và optional reranker hiện hành trong `.testing/models`; không đổi model identity, dimension, pooling, normalization, chunking hay corpus compatibility. Nếu assets chưa được provision, fixture báo BLOCKED và không tuyên bố capacity PASS.
+
+### Testing host và gates bên ngoài
+
+Local chưa có Testing runtime evidence trong lượt này; không thuê/SSH server, không gọi paid AI; chi phí lượt này **0 VND**. Ước tính tối thiểu 8 vCPU, 16 GiB RAM, 100 GiB SSD trống; khuyến nghị 10+ vCPU, 24+ GiB RAM và 150–200 GiB SSD để chứa images, isolated PostgreSQL, RAG models/index và artifacts. ClamAV container bị giới hạn 2 CPU/4 GiB RAM, cần disk cho signature database. GPU không bắt buộc cho cấu hình ONNX CPU hiện tại; chưa có benchmark tài nguyên thực tế.
+
+Ước tính 45–75 phút setup/build, 90–150 phút cho PostgreSQL/service suites, RAG/index + E2E/recovery/backup khoảng 60–150 phút và accepted 10 phút warmup + 30 phút steady load + cooldown/ramp. Tổng dự trù **4–6 giờ**, estimate chứ không phải đo.
+
+External prerequisites: PostgreSQL 16 isolated URLs/privileges; Docker Engine/Compose trên Ubuntu 24.04; ClamAV signatures ready; exact AI embedding/reranker assets + corpus identity; AI và Document owner recovery acceptance qua hai cờ runner; OpenRouter billing/quota cho real-AI. Owner acceptance là runtime gate, không còn là offline source-code blocker. AI/Learning SHORT_ESSAY/difficulty và TL-AC-01..09 giữ nguyên trạng thái đã duyệt/pending hiện tại.
+
+**OFFLINE IMPLEMENTATION READY: YES.** Ba blocker đã có implementation và offline regression coverage. **READY FOR NON-PAID TESTING CAMPAIGN: NO** cho tới khi provision Testing host, PostgreSQL 16, ClamAV/RAG artifacts và owner recovery acceptance; campaign sẽ đánh dấu gated scenario BLOCKED thay vì giả PASS. **READY FOR FULL REAL-AI ACCEPTANCE: NO** cho tới khi xác minh billing/quota và chạy real inference riêng. **READY FOR MAIN MERGE: NO** vì runtime/PostgreSQL/E2E/recovery/load acceptance chưa có evidence.
+
+`docs/problem/` và `stitch-rag-consistency.zip` không thay đổi. Git SHA/remote và working tree được xác nhận trong closeout chat sau khi push.
+
+## 18. P5-F01/F02/F03 final three-blocker closeout — 2026-12-02
+
+Section 18 là trạng thái hiện hành; Section 16–17 ghi các checkpoint trước.
+
+### P5-F01 — Controlled AI/RAG Testing
+
+`services/ai/app/runtime/testing_generator.py` cung cấp deterministic, extractive `qa.quick` và exact-quote `judge.entailment`. Adapter chỉ được chọn bằng `AI_TESTING_CONTROLLED_GENERATOR_ENABLED=true` và đồng thời `LUMI_ENVIRONMENT=testing`, `AI_ENVIRONMENT=testing`; cấu hình tắt external LLM/LLAMA trước khi khởi động, không cần OpenRouter key và không có fallback. Error/timeout có mode Testing-only; latency giới hạn 0–2 giây. Production/Service Settings từ chối bật Test controls.
+
+Adapter thay phần generation; Tutor/BFF, login/session, Core classroom authorization, Document grants, Learning D6 policy, actual AI active-corpus loading/retrieval, corpus compatibility, schema/citation mapping, conversation persistence và source revalidation giữ luồng service hiện hành. Provider chỉ dùng evidence thật đã được retrieve, lấy quote và citation ID trực tiếp từ prompt/schema rồi để pipeline kiểm tra. Đây là controlled generation cho capacity test, không phải LLM quality evidence. Retrieval không được mô phỏng.
+
+`fixture_producer` chỉ đặt `controlled_ai_ready=true` sau khi xác minh provider đang chạy keyless, version immutable chính xác đã active/indexed, và một Tutor request được authorize qua Gateway/BFF trả citation cho đúng version sau source revalidation. Index/model/grant/query không đạt thì readiness false. `load_test.py` re-check adapter thật trong AI container ngay trước khi khởi động system-capacity. Profile OpenRouter tách riêng, chỉ một Tutor request, exact GPT-5.5 Flex, verified billing/quota, source V2 readiness và worst-case 32 internal inference reservations ($1.67936 ước tính với trần 16,384 input/768 output), vẫn dưới shared $2.50 ledger cap. Không gọi inference ở lượt này.
+
+Controlled profile không cần API key: Testing safe-smoke provision mặc định `LLAMA_MODE=disabled`, không mount OpenRouter secret; `bootstrap_testing --controlled-ai` chỉ bật provider trong tiến trình Compose Testing hiện hành và vô hiệu hóa external LLM config. Real-AI profile giữ riêng Compose secret mount và `Settings` kiểm tra pin/quota/billing.
+
+### P5-F02 — E2E-08 recovery fault injection
+
+`tasks/testing/fault_injection.py` tích hợp với campaign và có sáu scenario có assertion/timeout/structured evidence: worker restart; lease expiry/reclaim; stale-run fencing; duplicate request dedup; source revoke; source supersede. Trigger qua authenticated public Tutor request, authorization/source changes qua Document public API, worker control chỉ với Compose project `lumi-testing`. Recovery/index rows được đọc bằng transaction read-only trên AI-owned DB; không có business DB writes từ runner. Corpus fault chỉ làm hỏng manifest của đúng synthetic index version, lưu backup dưới ignored `.testing/artifacts` trước khi tiêm, restore trong `finally` hoặc ở lần chạy kế tiếp sau worker/process restart. Không có public test-control endpoint.
+
+Runner chạy AI/Document recovery contract tests trước runtime cases. Runtime faults chỉ thực thi sau khi `.testing/acceptance.env` khai báo `AI_OWNER_RECOVERY_ACCEPTED=true` và `DOCUMENT_OWNER_RECOVERY_ACCEPTED=true`; nếu owner chưa chấp thuận, sáu scenario được ghi BLOCKED, không tiêm lỗi. `final_testing_campaign` bind checkpoint vào clean commit SHA, sanitized environment fingerprint, ramp/load lựa chọn và hash synthetic fixtures; sau source/lifecycle/config thay đổi, PASS cũ không được tái sử dụng.
+
+### P5-F03 — RAG verification dependency
+
+Root cause nằm ở test dependency scope: `services/rag/requirements-test.txt` thiếu `tokenizers`, dù các test trực tiếp import tokenizer. Ba failed IDs ở checkpoint trước:
+
+- `test_reranker_retries_raw_query_on_pair_budget_and_cross_encoder_accepts_8192`
+- `test_neighbor_context_fast_bounds_matches_exact_local_tokenizer`
+- `test_p1_retrieval_search_packing_and_claim_verification_regressions`
+
+`onnxruntime` cũng bị lấy gián tiếp từ phase-0 environment dù chính test file khởi tạo `OnnxCrossEncoder`; manifest test giờ tự khai báo cả hai theo pins đang có: `onnxruntime==1.32.0` từ phase-0 lock và `tokenizers==0.22.2` từ RAG model lock. README RAG có lệnh cài manifest. Không thay tests, tokenizer version, model hoặc runtime behavior.
+
+### Lệnh thực hiện trên Testing host
+
+```sh
+sudo python3.12 -m tasks.testing.final_testing_campaign --resume --ramp-seconds 600
+sudo python3.12 -m tasks.testing.bootstrap_testing --controlled-ai
+python3.12 -m tasks.testing.fixture_producer --ai-profile controlled --users 358
+python3.12 tasks/testing/load_test.py --config .testing/load-fixture.json --profile system-capacity --users 358 --ramp-seconds 600
+python3.12 tasks/testing/fault_injection.py --gateway-origin http://127.0.0.1:8080
+```
+
+Profile real-AI riêng (không chạy ở lượt này):
+
+```sh
+python3.12 -m tasks.testing.fixture_producer --ai-profile real-ai --users 1
+python3.12 tasks/testing/load_test.py --config .testing/load-fixture-real-ai.json --profile real-ai --users 1 --ramp-seconds 1
+```
+
+Profile real-AI chỉ chạy sau khi người phụ trách xác minh balance, spending limit, auto-recharge OFF, model/provider access và RPM/TPM quota. Loader xác minh Testing OpenRouter runtime trước request, giới hạn đúng một Tutor request, hard cap $2.50 và không fallback.
+
+### Verification hiện tại
+
+| Kiểm tra | Kết quả thực chạy | Trạng thái |
+|---|---|---|
+| Ba RAG regression IDs đã fail | 3 passed sau khi khôi phục `tokenizers==0.22.2` | PASS |
+| Full RAG (`services/rag/pytest.ini`) | 337 passed, 0 skipped; một FutureWarning từ thư viện `fitz`, không có unknown-marker warning | PASS |
+| AI Testing generator + recovery contracts | 20 passed | PASS |
+| Fixture/load/E2E/campaign/fault harness/JWT tests | 57 passed | PASS |
+| Document recovery/ingestion/ClamAV/API/OpenAPI targeted tests | 86 passed | PASS |
+| Core fixture/manifest targeted tests | 1 passed, 2 skipped (PG fixture không có; POSIX mode assertion không chạy trên Windows) | PARTIAL |
+| Python syntax, changed-file Ruff | PASS | PASS |
+| Compose Testing và real-AI override `config --quiet` | PASS; chỉ static model validation | PASS |
+| `git diff --check` | PASS | PASS |
+| PG16 migration/tests, Docker image/runtime, real indexing/Tutor E2E, ClamAV runtime, sáu recovery faults, backup/restore, 358 CCU, real inference | Chưa chạy trên Testing host | NOT RUN |
+
+Không tuyên bố Docker/PG16/cross-service runtime PASS từ unit/static evidence. Không dùng PG18 làm thay thế PG16.
+
+### Host requirements và external prerequisites
+
+Server không được thuê/SSH trong lượt này; AI API không được gọi; chi phí phát sinh **0 VND**. Ước tính tối thiểu 8 vCPU, 16 GiB RAM, 100 GiB SSD trống; khuyến nghị 10+ vCPU, 24+ GiB RAM, 150–200 GiB SSD để chứa isolated PostgreSQL, Docker images, ClamAV signature DB, index, model artifacts và evidence. ClamAV được giới hạn 2 CPU/4 GiB RAM. GPU không bắt buộc cho đường ONNX CPU hiện tại. Chưa có số đo resource/runtime thực tế.
+
+Thời lượng là estimate: 45–75 phút setup/build; 90–150 phút PG/service suites; 60–150 phút RAG indexing/E2E/recovery/backup; cộng ramp, accepted 10 phút warmup + 30 phút steady state + cooldown. Dự trù **4–6 giờ**.
+
+Prerequisites còn mở: Ubuntu 24.04 + Python 3.12 + Docker/Compose; isolated PostgreSQL 16 URLs/privileges; ClamAV signature readiness; đúng embedding/tokenizer/reranker artifacts và identity đã chấp thuận (không tự đổi), để fixture V2 indexing và authorization probe đạt readiness; AI/Document owner recovery acceptance; dashboard xác minh OpenRouter balance/spending limit/auto-recharge/model access/RPM/TPM nếu chạy real profile. Nếu model assets/PG16/runtime thiếu, fixture/campaign báo BLOCKED/NOT RUN, không fake PASS.
+
+**OFFLINE IMPLEMENTATION READY: YES.** Ba blocker đều có implementation và offline verification. **READY FOR NON-PAID TESTING CAMPAIGN: NO** cho tới khi Testing host, PG16/ClamAV/RAG artifacts sẵn sàng; recovery runtime chỉ chạy nếu hai owner chấp thuận. **READY FOR FULL REAL-AI ACCEPTANCE: NO** cho tới khi billing/quota được xác minh và có inference evidence. **READY FOR MAIN MERGE: NO** vì runtime acceptance chưa thực hiện.
+
+TL-AC-01..09 giữ nguyên. `docs/problem/` và `stitch-rag-consistency.zip` không đổi; local/remote SHA và working tree được ghi trong chat closeout.
+
 **READY FOR MAIN MERGE: NO** — PostgreSQL 16, full cross-service E2E, real inference, delivery/recovery durability, restore, 358 CCU và owner acceptance chưa có evidence.

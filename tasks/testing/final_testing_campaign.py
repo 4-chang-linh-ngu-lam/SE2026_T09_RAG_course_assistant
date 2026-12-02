@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -35,6 +36,12 @@ def _candidate_sha() -> str:
         ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True,
         timeout=5, check=True,
     )
+    status = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=ROOT, capture_output=True,
+        text=True, timeout=5, check=True,
+    )
+    if status.stdout.strip():
+        raise RuntimeError("Final campaign requires a clean checkout so evidence binds to an exact commit")
     return result.stdout.strip()
 
 
@@ -131,7 +138,8 @@ def _stage(name: str, command: list[str], timeout: int, *, env: dict[str, str], 
         return {"stage": name, "status": "TIMEOUT", "timeout_seconds": timeout, "elapsed_seconds": round(time.monotonic() - started, 2)}
     output = result.stdout.decode("utf-8", errors="replace") + result.stderr.decode("utf-8", errors="replace")
     skipped = sum(int(value) for value in re.findall(r"\b(\d+) skipped\b", output))
-    blocked_records = []
+    nonpass_records = []
+    record_statuses = []
     structured_skipped = 0
     for line in output.splitlines():
         try:
@@ -141,62 +149,143 @@ def _stage(name: str, command: list[str], timeout: int, *, env: dict[str, str], 
         if isinstance(record, dict):
             if type(record.get("skipped")) is int:
                 structured_skipped += record["skipped"]
+            if record.get("status") in {"PASS", "FAIL", "BLOCKED", "NOT_RUN", "PARTIAL", "TIMEOUT"}:
+                record_statuses.append(str(record["status"]))
             if record.get("status") in {"BLOCKED", "NOT_RUN", "PARTIAL", "FAIL", "TIMEOUT"}:
-                blocked_records.append(str(record.get("status")))
+                nonpass_records.append(str(record.get("status")))
     skipped += structured_skipped
-    status = "PASS" if result.returncode == 0 else "FAIL"
-    if result.returncode == 0 and (skipped or blocked_records):
+    has_blocked = any(item in {"BLOCKED", "NOT_RUN", "PARTIAL"} for item in nonpass_records)
+    has_failed = any(item in {"FAIL", "TIMEOUT"} for item in nonpass_records)
+    if has_failed or (result.returncode != 0 and not has_blocked):
+        status = "FAIL"
+    elif has_blocked and (any(item == "PASS" for item in record_statuses) or skipped):
         status = "PARTIAL"
+    elif has_blocked:
+        status = "BLOCKED"
+    elif skipped:
+        status = "PARTIAL"
+    else:
+        status = "PASS" if result.returncode == 0 else "FAIL"
     return {
         "stage": name,
         "status": status,
         "exit_code": result.returncode,
         "elapsed_seconds": round(time.monotonic() - started, 2),
         "skipped": skipped,
-        "nonpass_records": blocked_records,
+        "nonpass_records": nonpass_records,
     }
 
 
-def _load_evidence(candidate: str) -> dict[str, Any]:
+def _redacted_environment(path: Path) -> dict[str, str]:
+    output = {}
+    for name, value in _read_env(path).items():
+        upper = name.upper()
+        if any(secret in upper for secret in ("PASSWORD", "TOKEN", "SECRET", "API_KEY")):
+            continue
+        if "PRIVATE_KEY" in upper and not upper.endswith("_PRIVATE_KEY_FILE"):
+            continue
+        if "URL" in name.upper():
+            parsed = urlsplit(value)
+            username = f"{parsed.username}@" if parsed.username else ""
+            value = f"{parsed.scheme}://{username}{parsed.hostname or ''}:{parsed.port or ''}{parsed.path}"
+        output[name] = value
+    return output
+
+
+def _fixture_payload(path: Path) -> Any:
+    if not path.is_file():
+        return None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"invalid": True}
+    def redact(item: Any) -> Any:
+        if isinstance(item, dict):
+            return {
+                key: redact(child)
+                for key, child in item.items()
+                if key.casefold() not in {"password", "email", "username", "access_token", "api_key"}
+            }
+        if isinstance(item, list):
+            return [redact(child) for child in item]
+        return item
+    return redact(value)
+
+
+def _environment_fingerprint(*, ramp_seconds: int, skip_load: bool) -> str:
+    identity = {
+        "testing": _redacted_environment(ENV_FILE),
+        "acceptance": _redacted_environment(ACCEPTANCE_ENV),
+        "campaign_mode": "controlled-ai-system-capacity-with-openrouter-disabled",
+        "ramp_seconds": ramp_seconds,
+        "skip_load": skip_load,
+    }
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _fixture_fingerprint() -> str:
+    identity = {
+        name: _fixture_payload(TESTING_DIR / relative)
+        for name, relative in (
+            ("core", "fixtures/core-manifest.json"),
+            ("system", "fixtures/system-manifest.json"),
+            ("load", "load-fixture.json"),
+        )
+    }
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _load_evidence(candidate: str, environment_fingerprint: str) -> dict[str, Any]:
     try:
         evidence = json.loads(EVIDENCE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {"candidate_sha": candidate, "stages": []}
-    if evidence.get("candidate_sha") != candidate:
+    if (
+        evidence.get("candidate_sha") != candidate
+        or evidence.get("environment_fingerprint") != environment_fingerprint
+    ):
         return {"candidate_sha": candidate, "stages": []}
     return evidence
 
 
-def run(*, resume: bool, skip_load: bool) -> int:
+def run(*, resume: bool, skip_load: bool, ramp_seconds: int = 600) -> int:
     candidate = _candidate_sha()
+    environment_fingerprint = _environment_fingerprint(ramp_seconds=ramp_seconds, skip_load=skip_load)
     resources = _validate_host()
     test_env_dir = TESTING_DIR / "provision-venv"
     test_env_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not (test_env_dir / "bin/python").is_file():
         venv.EnvBuilder(with_pip=True).create(test_env_dir)
     test_python = str(test_env_dir / "bin/python")
-    evidence = _load_evidence(candidate) if resume else {"candidate_sha": candidate, "stages": []}
+    evidence = (
+        _load_evidence(candidate, environment_fingerprint)
+        if resume
+        else {"candidate_sha": candidate, "stages": []}
+    )
     rerun_each_time = {
         "compose_bootstrap_and_fixtures",
         "verify_postgresql_16",
         "cross_service_e2e",
         "backup_restore",
         "system_capacity_358_ccu",
+        "recovery_fault_injection",
         "stop_testing_stack_preserve_volumes",
+        "remove_completed_testing_volumes",
     }
     completed = {
-        item["stage"]
+        item["stage"]: item
         for item in evidence["stages"]
         if item.get("status") == "PASS" and item["stage"] not in rerun_each_time
     }
-    verified_pg16 = "verify_postgresql_16" in completed
+    verified_pg16 = False
     env = os.environ.copy()
     env.update(_read_env(ENV_FILE))
     env.update(_read_env(ACCEPTANCE_ENV))
     env["DOCUMENT_TEST_DATABASE_DISPOSABLE"] = "true"
     stages = [
-        ("compose_bootstrap_and_fixtures", [sys.executable, "-m", "tasks.testing.bootstrap_testing"], 3600, ROOT),
-        ("install_test_dependencies", [test_python, "-m", "pip", "install", "--disable-pip-version-check", "-e", str(ROOT / "packages/service-auth"), "-e", str(ROOT / "services/core") + "[dev]", "-e", str(ROOT / "services/document") + "[dev]", "-e", str(ROOT / "services/notification") + "[dev]", "-e", str(ROOT / "services/ai") + "[dev]", "-e", str(ROOT / "services/learning") + "[dev]"], 900, ROOT),
+        ("compose_bootstrap_and_fixtures", [sys.executable, "-m", "tasks.testing.bootstrap_testing", "--controlled-ai"], 3600, ROOT),
+        ("install_test_dependencies", [test_python, "-m", "pip", "install", "--disable-pip-version-check", "-r", str(ROOT / "services/rag/requirements-test.txt"), "-e", str(ROOT / "packages/service-auth"), "-e", str(ROOT / "services/core") + "[dev]", "-e", str(ROOT / "services/document") + "[dev]", "-e", str(ROOT / "services/notification") + "[dev]", "-e", str(ROOT / "services/ai") + "[dev]", "-e", str(ROOT / "services/learning") + "[dev]"], 1200, ROOT),
+        ("rag_full_suite", [test_python, "-m", "pytest", "-c", str(ROOT / "services/rag/pytest.ini"), str(ROOT / "services/rag/tests"), "-q", "-p", "no:cacheprovider"], 1800, ROOT),
         ("verify_postgresql_16", [test_python, str(ROOT / "tasks/testing/final_testing_campaign.py"), "--verify-postgresql-16"], 120, ROOT),
         ("core_segmented_postgres", [test_python, str(ROOT / "tasks/testing/run_core_segmented.py"), "--max-rss-gib", "12"], 7200, ROOT),
         ("document_tests_postgres", [test_python, "-m", "pytest", "tests", "-q", "-p", "no:cacheprovider"], 3600, ROOT / "services/document"),
@@ -207,16 +296,26 @@ def run(*, resume: bool, skip_load: bool) -> int:
         ("backup_restore", [test_python, str(ROOT / "tasks/testing/backup_restore.py")], 1800, ROOT),
     ]
     if not skip_load:
-        stages.append(("system_capacity_358_ccu", [test_python, str(ROOT / "tasks/testing/load_test.py"), "--config", str(TESTING_DIR / "load-fixture.json"), "--profile", "system-capacity", "--users", "358"], 5400, ROOT))
+        stages.append(("system_capacity_358_ccu", [test_python, str(ROOT / "tasks/testing/load_test.py"), "--config", str(TESTING_DIR / "load-fixture.json"), "--profile", "system-capacity", "--users", "358", "--ramp-seconds", str(ramp_seconds)], 5400, ROOT))
+    stages.append(("recovery_fault_injection", [test_python, str(ROOT / "tasks/testing/fault_injection.py")], 2400, ROOT))
     stages.append(("stop_testing_stack_preserve_volumes", [sys.executable, "-m", "tasks.testing.bootstrap_testing", "--cleanup"], 120, ROOT))
     evidence["host"] = resources
+    evidence["environment_fingerprint"] = environment_fingerprint
     failure_seen = False
     for name, command, timeout, workdir in stages:
-        if name in completed:
+        cached = completed.get(name)
+        if cached is not None and cached.get("fixture_fingerprint") == _fixture_fingerprint():
             print(json.dumps({"stage": name, "status": "RESUMED_PASS"}, sort_keys=True), flush=True)
+            if name == "verify_postgresql_16":
+                verified_pg16 = True
             continue
         if name in {"core_segmented_postgres", "document_tests_postgres", "ai_postgres"} and not verified_pg16:
-            record = {"stage": name, "status": "BLOCKED", "reason": "PostgreSQL 16 server versions were not verified"}
+            record = {
+                "stage": name,
+                "status": "BLOCKED",
+                "reason": "PostgreSQL 16 server versions were not verified",
+                "fixture_fingerprint": _fixture_fingerprint(),
+            }
             evidence["stages"].append(record)
             print(json.dumps(record, sort_keys=True), flush=True)
             EVIDENCE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -227,6 +326,7 @@ def run(*, resume: bool, skip_load: bool) -> int:
             failure_seen = True
             continue
         record = _stage(name, command, timeout, env=env, cwd=workdir)
+        record["fixture_fingerprint"] = _fixture_fingerprint()
         if name == "verify_postgresql_16" and record["status"] == "PASS":
             verified_pg16 = True
             record["database_versions"] = {name: 16 for name in REQUIRED_ENV_KEYS if name.endswith("DATABASE_URL")}
@@ -241,6 +341,23 @@ def run(*, resume: bool, skip_load: bool) -> int:
         if record["status"] != "PASS":
             failure_seen = True
             # Continue independent suites so one failure does not discard unrelated evidence.
+    if not failure_seen:
+        cleanup = _stage(
+            "remove_completed_testing_volumes",
+            [sys.executable, "-m", "tasks.testing.bootstrap_testing", "--cleanup", "--remove-volumes"],
+            120,
+            env=env,
+            cwd=ROOT,
+        )
+        cleanup["fixture_fingerprint"] = _fixture_fingerprint()
+        evidence["stages"].append(cleanup)
+        print(json.dumps(cleanup, sort_keys=True), flush=True)
+        temporary = EVIDENCE.with_suffix(".tmp")
+        temporary.write_text(json.dumps(evidence, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        os.chmod(temporary, 0o600)
+        temporary.replace(EVIDENCE)
+        if cleanup["status"] != "PASS":
+            failure_seen = True
     return 1 if failure_seen else 0
 
 
@@ -248,6 +365,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resume", action="store_true", help="skip stages passed for the same candidate SHA")
     parser.add_argument("--skip-load", action="store_true", help="do not start the 358-user, 40-minute acceptance profile")
+    parser.add_argument("--ramp-seconds", type=int, default=600, help="progressive load ramp duration; default 10 minutes")
     parser.add_argument("--verify-postgresql-16", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
@@ -256,7 +374,9 @@ def main() -> int:
             result = _verify_postgresql_16()
             print(json.dumps({"stage": "verify_postgresql_16", "status": "PASS", "databases": result}, sort_keys=True))
             return 0
-        return run(resume=args.resume, skip_load=args.skip_load)
+        if not 1 <= args.ramp_seconds <= 3600:
+            parser.error("--ramp-seconds must be between 1 and 3600")
+        return run(resume=args.resume, skip_load=args.skip_load, ramp_seconds=args.ramp_seconds)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print(json.dumps({"stage": "preflight", "status": "BLOCKED", "reason": str(exc)}, sort_keys=True))
         return 2

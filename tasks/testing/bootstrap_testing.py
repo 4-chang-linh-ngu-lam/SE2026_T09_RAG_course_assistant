@@ -57,6 +57,8 @@ def _compose_base(env_file: Path, *, include_testing: bool = True) -> list[str]:
         "-f",
         str(ROOT / "compose.testing.yaml"),
     ]
+    if env_file.is_file() and _testing_env_values(env_file).get("TESTING_AI_PROFILE") == "bounded-real":
+        command.extend(("-f", str(ROOT / "compose.testing.real-ai.yaml")))
     profiles = PROFILES if include_testing else tuple(
         profile for profile in PROFILES if profile != "testing"
     )
@@ -148,13 +150,14 @@ def _validate_existing_configuration() -> None:
             raise RuntimeError("Generated Testing Service JWT key set is incomplete")
         if private_key.stat().st_mode & 0o777 != 0o600 or private_key.stat().st_uid != uid:
             raise RuntimeError("Generated Testing private-key ownership or mode is invalid")
-    _prepare_openrouter_key()
+    if _testing_env_values().get("TESTING_AI_PROFILE") == "bounded-real":
+        _prepare_openrouter_key()
     _prepare_openrouter_budget_ledger()
 
 
-def _testing_env_values() -> dict[str, str]:
+def _testing_env_values(path: Path = ENV_FILE) -> dict[str, str]:
     values: dict[str, str] = {}
-    for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         if not line or line.lstrip().startswith("#") or "=" not in line:
             continue
         name, value = line.split("=", 1)
@@ -302,6 +305,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cleanup", action="store_true", help="Stop and remove the isolated Testing stack")
     parser.add_argument("--remove-volumes", action="store_true", help="Also remove this Compose project's synthetic database/index volumes")
+    parser.add_argument("--controlled-ai", action="store_true", help="Explicitly enable the keyless deterministic AI provider for Testing only")
     args = parser.parse_args()
 
     if args.remove_volumes and not args.cleanup:
@@ -321,7 +325,14 @@ def main() -> int:
         resources = preflight()
         _run("docker_daemon", ["docker", "info", "--format", "{{.ServerVersion}}"], timeout=20, env=os.environ.copy())
         _run("compose_version", ["docker", "compose", "version", "--short"], timeout=10, env=os.environ.copy())
-        _prepare_openrouter_key()
+        if args.controlled_ai:
+            os.environ["AI_TESTING_CONTROLLED_GENERATOR_ENABLED"] = "true"
+            os.environ["AI_TESTING_GENERATOR_FAULT_MODE"] = "none"
+            os.environ["AI_TESTING_LLAMA_MODE"] = "disabled"
+            os.environ["AI_TESTING_LLM_API_BASE"] = ""
+            os.environ["AI_TESTING_LLM_API_KEY"] = ""
+            os.environ["AI_TESTING_LLM_API_KEY_FILE"] = ""
+        compose_env = os.environ.copy()
         TESTING_DIR.mkdir(mode=0o750, exist_ok=True)
         fixture_dir = TESTING_DIR / "fixtures"
         fixture_dir.mkdir(mode=0o700, exist_ok=True)
@@ -338,10 +349,10 @@ def main() -> int:
             _validate_existing_configuration()
             _log("testing_configuration", "PASS", action="generated")
         (TESTING_DIR / "models").mkdir(mode=0o750, exist_ok=True)
-        env = os.environ.copy()
+        env = compose_env
         env["COMPOSE_PARALLEL_LIMIT"] = "1"
         compose = _compose_base(ENV_FILE)
-        _log("preflight", "PASS", **resources)
+        _log("preflight", "PASS", controlled_ai=args.controlled_ai, **resources)
         _run("compose_config", compose + ["config", "--quiet"], timeout=30, env=env)
         _run("build_images", compose + ["build"], timeout=1500, env=env)
         _run(

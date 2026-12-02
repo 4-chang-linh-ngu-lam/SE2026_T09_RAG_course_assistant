@@ -17,7 +17,7 @@ The code records model/config identities to prevent silent artifact/index drift.
 
 ## Dependency sets
 
-- requirements-test.txt pins pytest, jsonschema, numpy, opencv-python-headless, Pillow and PyMuPDF for CI tests.
+- requirements-test.txt pins pytest, jsonschema, numpy, onnxruntime, tokenizers, opencv-python-headless, Pillow and PyMuPDF for CI tests. `onnxruntime` and `tokenizers` are required by retrieval/reranker contract tests even when no model artifact is loaded.
 - requirements-phase0.lock.txt pins OCR/PDF/native processing, ONNX Runtime, image, Office and parser dependencies for local phase 0.
 - requirements-rag-models.lock.txt pins tokenizers/Hugging Face support libraries; model files remain externally supplied.
 - Optional model Dockerfiles install large Marker/Paddle/Torch stacks. They are experimental stages, not an AI Service image.

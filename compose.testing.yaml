@@ -35,16 +35,38 @@ services:
       - ./.testing/secrets/public:/run/lumi-public-keys:ro
       - ./.testing/secrets/learning.key:/run/lumi-service-private.pem:ro
   ai:
+    environment:
+      LUMI_ENVIRONMENT: testing
+      AI_ENVIRONMENT: testing
+      AI_TESTING_CONTROLLED_GENERATOR_ENABLED: ${AI_TESTING_CONTROLLED_GENERATOR_ENABLED:-false}
+      AI_TESTING_GENERATOR_LATENCY_MS: ${AI_TESTING_GENERATOR_LATENCY_MS:-0}
+      AI_TESTING_GENERATOR_FAULT_MODE: ${AI_TESTING_GENERATOR_FAULT_MODE:-none}
+      AI_TESTING_RECOVERY_DELAY_SECONDS: ${AI_TESTING_RECOVERY_DELAY_SECONDS:-0}
+      AI_QA_JUDGE_ENABLED: ${AI_QA_JUDGE_ENABLED:-true}
+      LLAMA_MODE: ${AI_TESTING_LLAMA_MODE-${LLAMA_MODE:-disabled}}
+      LLM_API_BASE: ${AI_TESTING_LLM_API_BASE-${LLM_API_BASE-}}
+      LLM_API_KEY: ${AI_TESTING_LLM_API_KEY-${LLM_API_KEY-}}
+      LLM_API_KEY_FILE: ${AI_TESTING_LLM_API_KEY_FILE-${LLM_API_KEY_FILE-}}
     volumes:
       - ./.testing/secrets/public:/run/lumi-public-keys:ro
       - ./.testing/secrets/ai.key:/run/lumi-service-private.pem:ro
       - ./.testing/models:/models:ro
-      - ./.testing/openrouter.key:/run/secrets/openrouter.key:ro
       - ./.testing/openrouter-budget:/var/lib/lumi-ai-index/openrouter-budget
   ai-worker:
+    environment:
+      LUMI_ENVIRONMENT: testing
+      AI_ENVIRONMENT: testing
+      AI_TESTING_CONTROLLED_GENERATOR_ENABLED: ${AI_TESTING_CONTROLLED_GENERATOR_ENABLED:-false}
+      AI_TESTING_GENERATOR_LATENCY_MS: ${AI_TESTING_GENERATOR_LATENCY_MS:-0}
+      AI_TESTING_GENERATOR_FAULT_MODE: ${AI_TESTING_GENERATOR_FAULT_MODE:-none}
+      AI_TESTING_RECOVERY_DELAY_SECONDS: ${AI_TESTING_RECOVERY_DELAY_SECONDS:-0}
+      AI_QA_JUDGE_ENABLED: ${AI_QA_JUDGE_ENABLED:-true}
+      LLAMA_MODE: ${AI_TESTING_LLAMA_MODE-${LLAMA_MODE:-disabled}}
+      LLM_API_BASE: ${AI_TESTING_LLM_API_BASE-${LLM_API_BASE-}}
+      LLM_API_KEY: ${AI_TESTING_LLM_API_KEY-${LLM_API_KEY-}}
+      LLM_API_KEY_FILE: ${AI_TESTING_LLM_API_KEY_FILE-${LLM_API_KEY_FILE-}}
     volumes:
       - ./.testing/secrets/public:/run/lumi-public-keys:ro
       - ./.testing/secrets/ai.key:/run/lumi-service-private.pem:ro
       - ./.testing/models:/models:ro
-      - ./.testing/openrouter.key:/run/secrets/openrouter.key:ro
       - ./.testing/openrouter-budget:/var/lib/lumi-ai-index/openrouter-budget

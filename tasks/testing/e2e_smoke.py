@@ -163,6 +163,7 @@ def _fixture_scenario_results(
             {"scenario": "E2E-02_document_v1_v2_lifecycle", "status": "BLOCKED", "reason": "System resource fixture manifest is missing"},
             {"scenario": "E2E-04_document_revocation_and_class_isolation", "status": "BLOCKED", "reason": "System resource fixture manifest is missing"},
             {"scenario": "E2E-03_real_tutor_citation_preview", "status": "BLOCKED", "reason": "System resource fixture manifest is missing"},
+            {"scenario": "E2E-03_controlled_ai_system_capacity_readiness", "status": "BLOCKED", "reason": "System resource fixture manifest is missing"},
             {"scenario": "E2E-05_short_essay_disabled_gate", "status": "BLOCKED", "reason": "System resource fixture manifest is missing"},
             {"scenario": "E2E-06_attempt_submission_grading_and_d6", "status": "BLOCKED", "reason": "System resource fixture manifest is missing"},
             {"scenario": "E2E-07_notification_delivery_and_dedup", "status": "BLOCKED", "reason": "System resource fixture manifest is missing"},
@@ -202,6 +203,21 @@ def _fixture_scenario_results(
         "scenario": "E2E-02_active_rag_version",
         "status": "PASS" if rag_ready else "BLOCKED",
         "reason": "Latest immutable version has no verified active RAG index" if not rag_ready else "Exact V2 is active",
+    })
+    controlled_readiness = system.get("controlled_ai_readiness")
+    controlled_ready = (
+        isinstance(controlled_readiness, dict)
+        and controlled_readiness.get("ready") is True
+        and controlled_readiness.get("provider") == "testing-controlled-grounded-generator-v1"
+        and controlled_readiness.get("active_document_version_id") == system["version_ids"][-1]
+        and isinstance(controlled_readiness.get("citation_source_ids"), list)
+        and system["version_ids"][-1] in controlled_readiness["citation_source_ids"]
+        and controlled_readiness.get("source_revalidation_verified") is True
+    )
+    results.append({
+        "scenario": "E2E-03_controlled_ai_system_capacity_readiness",
+        "status": "PASS" if controlled_ready else "BLOCKED",
+        "reason": None if controlled_ready else controlled_readiness.get("reason", "Controlled AI/RAG fixture readiness was not verified") if isinstance(controlled_readiness, dict) else "Controlled AI/RAG fixture readiness is missing",
     })
 
     tutor_user_id = next(iter(system.get("tutor_conversations", {})), None)
@@ -640,6 +656,7 @@ def run(
         "E2E-02_document_v1_v2_lifecycle",
         "E2E-02_active_rag_version",
         "E2E-03_real_tutor_citation_preview",
+        "E2E-03_controlled_ai_system_capacity_readiness",
         "E2E-04_document_revocation_and_class_isolation",
         "E2E-05_short_essay_disabled_gate",
         "E2E-05_generation_disabled_gate",

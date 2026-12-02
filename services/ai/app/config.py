@@ -18,7 +18,12 @@ class Settings(BaseSettings):
     ai_database_pool_timeout_seconds: float = Field(default=3, gt=0, le=30)
     ai_database_connect_timeout_seconds: int = Field(default=3, ge=1, le=15)
     ai_cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
-    ai_environment: Literal["service", "local_dev"] = "service"
+    ai_environment: Literal["service", "testing", "local_dev"] = "service"
+    lumi_environment: Literal["development", "testing", "production"] = "development"
+    ai_testing_controlled_generator_enabled: bool = False
+    ai_testing_generator_latency_ms: int = Field(default=0, ge=0, le=2000)
+    ai_testing_generator_fault_mode: Literal["none", "error", "timeout"] = "none"
+    ai_testing_recovery_delay_seconds: float = Field(default=0, ge=0, le=120)
 
     core_api_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8000")
     service_jwt_identity: str = "ai"
@@ -159,6 +164,35 @@ class Settings(BaseSettings):
     def check_modes(self) -> "Settings":
         if self.document_mode == "local_dev" and self.ai_environment != "local_dev":
             raise ValueError("Local Document fixtures require AI_ENVIRONMENT=local_dev")
+        testing_options_used = (
+            self.ai_testing_controlled_generator_enabled
+            or self.ai_testing_generator_latency_ms > 0
+            or self.ai_testing_generator_fault_mode != "none"
+            or self.ai_testing_recovery_delay_seconds > 0
+        )
+        if testing_options_used and (
+            self.lumi_environment != "testing" or self.ai_environment != "testing"
+        ):
+            raise ValueError("AI Testing controls are available only in the isolated Testing environment")
+        if not self.ai_testing_controlled_generator_enabled and (
+            self.ai_testing_generator_latency_ms > 0
+            or self.ai_testing_generator_fault_mode != "none"
+        ):
+            raise ValueError("Testing generator controls require the explicit controlled-provider gate")
+        if self.ai_testing_controlled_generator_enabled and (
+            self.lumi_environment != "testing"
+            or self.ai_environment != "testing"
+            or self.llama_mode != "disabled"
+            or self.llm_api_base is not None
+            or self.llm_api_key is not None
+        ):
+            raise ValueError(
+                "The controlled generator requires isolated Testing mode and forbids external LLM configuration"
+            )
+        if self.ai_testing_recovery_delay_seconds and (
+            self.lumi_environment != "testing" or self.ai_environment != "testing"
+        ):
+            raise ValueError("Recovery fault delay is Testing-only")
         if self.llm_api_key_file is not None:
             try:
                 api_key = self.llm_api_key_file.read_text(encoding="ascii").strip()

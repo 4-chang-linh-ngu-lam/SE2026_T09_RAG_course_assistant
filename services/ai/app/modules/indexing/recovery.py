@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
@@ -282,6 +283,8 @@ async def process_next_index_recovery_job(
         return {"index_recovery_completed": 0, "index_recovery_failed": 0, "index_recovery_retried": 0}
     counts = {"index_recovery_completed": 0, "index_recovery_failed": 0, "index_recovery_retried": 0}
     try:
+        if runtime.settings.ai_testing_recovery_delay_seconds:
+            await asyncio.sleep(runtime.settings.ai_testing_recovery_delay_seconds)
         if claim.document_job_id is None:
             result = await document.request_index_rebuild(
                 claim.document_id,

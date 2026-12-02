@@ -226,6 +226,8 @@ def test_safe_smoke_profile_is_fixed_and_bounded_real_requires_provider_limits(t
     summary = provision(tmp_path / "smoke")
     values = _env_file(Path(summary["env_file"]))
     assert values["TESTING_AI_PROFILE"] == "safe-smoke"
+    assert values["LLAMA_MODE"] == "disabled"
+    assert values["LLM_API_KEY_FILE"] == ""
     assert values["AI_OPENROUTER_MAX_CONCURRENT_REQUESTS"] == "1"
     assert values["AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE"] == "1"
     assert int(values["CORE_SEED_FIXTURE_TEACHER_COUNT"]) + int(
@@ -276,6 +278,8 @@ def test_safe_smoke_profile_is_fixed_and_bounded_real_requires_provider_limits(t
             billing_safety_confirmed=True,
     )
     values = _env_file(Path(summary["env_file"]))
+    assert values["LLAMA_MODE"] == "openai_compatible"
+    assert values["LLM_API_KEY_FILE"] == "/run/secrets/openrouter.key"
     assert values["AI_OPENROUTER_MAX_CONCURRENT_REQUESTS"] == "2"
     assert values["AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE"] == "2"
     assert values["AI_LLM_SLOTS"] == "2"

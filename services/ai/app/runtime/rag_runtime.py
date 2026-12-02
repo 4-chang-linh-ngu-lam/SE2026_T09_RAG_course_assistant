@@ -160,6 +160,17 @@ class RagRuntime:
 
     def pipeline(self) -> GroundedTaskPipeline:
         settings = self.settings
+        if settings.ai_testing_controlled_generator_enabled:
+            from app.runtime.testing_generator import ControlledTestingGenerator
+
+            with self._pipeline_lock:
+                if self._pipeline is None:
+                    generator = ControlledTestingGenerator(
+                        latency_ms=settings.ai_testing_generator_latency_ms,
+                        fault_mode=settings.ai_testing_generator_fault_mode,
+                    )
+                    self._pipeline = GroundedTaskPipeline(generator, scheduler=self.scheduler)
+                return self._pipeline
         if settings.llama_mode == "disabled":
             raise AppError(503)
         with self._pipeline_lock:
