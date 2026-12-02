@@ -134,7 +134,17 @@ def provision(
     provider_tpm_limit: int | None = None,
     provider_quota_confirmed: bool = False,
     billing_safety_confirmed: bool = False,
+    fixture_teacher_count: int = 72,
+    fixture_student_count: int = 285,
 ) -> dict[str, object]:
+    if (
+        type(fixture_teacher_count) is not int
+        or type(fixture_student_count) is not int
+        or fixture_teacher_count < 2
+        or fixture_student_count < 1
+        or 1 + fixture_teacher_count + fixture_student_count > 358
+    ):
+        raise ValueError("Testing fixture identities require at least two teachers and at most 358 total accounts")
     max_concurrent, max_rpm = _openrouter_limits(
         ai_profile,
         max_concurrent_requests=ai_max_concurrent_requests,
@@ -199,6 +209,9 @@ def provision(
         "CORE_SEED_ADMIN_PASSWORD": secrets.token_urlsafe(32),
         "CORE_SEED_SCHOOL_ID": str(uuid5(NAMESPACE_DNS, "lumi-testing-school")),
         "CORE_SEED_SCHOOL_NAME": "Lumi Isolated Testing School",
+        "CORE_SEED_FIXTURE_TEACHER_COUNT": str(fixture_teacher_count),
+        "CORE_SEED_FIXTURE_STUDENT_COUNT": str(fixture_student_count),
+        "CORE_SEED_FIXTURE_MANIFEST": "/run/lumi-testing-fixtures/core-manifest.json",
         "SECRET_KEY": secrets.token_hex(48),
         "COOKIE_SECURE": "false",
         "PUBLIC_WEB_URL": "http://localhost:8080",
@@ -214,6 +227,10 @@ def provision(
         "DOCUMENT_DATABASE_USER": "lumi_document",
         "DOCUMENT_DATABASE_PASSWORD": secrets.token_hex(32),
         "DOCUMENT_ENVIRONMENT": "testing",
+        "DOCUMENT_MALWARE_SCANNER_HOST": "clamav",
+        "DOCUMENT_MALWARE_SCANNER_PORT": "3310",
+        "DOCUMENT_MALWARE_SCANNER_CONNECT_TIMEOUT_SECONDS": "3",
+        "DOCUMENT_MALWARE_SCANNER_READ_TIMEOUT_SECONDS": "180",
         "DOCUMENT_AI_MODE": "http",
         "DOCUMENT_AI_API_URL": "http://ai:8001",
         "DOCUMENT_INTERNAL_URL": "http://document:8100",
@@ -329,6 +346,8 @@ def main() -> int:
     parser.add_argument("--provider-tpm-limit", type=int)
     parser.add_argument("--confirm-provider-quota-verified", action="store_true")
     parser.add_argument("--confirm-billing-safety", action="store_true")
+    parser.add_argument("--fixture-teachers", type=int, default=72)
+    parser.add_argument("--fixture-students", type=int, default=285)
     parser.add_argument(
         "--container-owner",
         action="store_true",
@@ -347,6 +366,8 @@ def main() -> int:
         provider_tpm_limit=args.provider_tpm_limit,
         provider_quota_confirmed=args.confirm_provider_quota_verified,
         billing_safety_confirmed=args.confirm_billing_safety,
+        fixture_teacher_count=args.fixture_teachers,
+        fixture_student_count=args.fixture_students,
     ), sort_keys=True))
     return 0
 

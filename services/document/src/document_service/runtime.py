@@ -3,6 +3,7 @@ from typing import Annotated
 import httpx
 from fastapi import Depends, HTTPException, Request
 
+from document_service.clamav_scanner import ClamAVScanner
 from document_service.config import settings
 from document_service.core_authorization import CoreAuthorizationClient
 from document_service.core_identity import CoreIdentityClient
@@ -47,3 +48,15 @@ def get_upload_scanner(request: Request) -> MalwareScanner:
     if scanner is None:
         raise HTTPException(status_code=503, detail="UPLOAD_SECURITY_UNAVAILABLE")
     return scanner
+
+
+def create_upload_scanner() -> MalwareScanner | None:
+    if settings.malware_scanner_host is None:
+        return None
+    return ClamAVScanner(
+        settings.malware_scanner_host,
+        settings.malware_scanner_port,
+        connect_timeout_seconds=settings.malware_scanner_connect_timeout_seconds,
+        read_timeout_seconds=settings.malware_scanner_read_timeout_seconds,
+        max_file_bytes=settings.max_upload_size_bytes,
+    )

@@ -459,4 +459,51 @@ Local test results trên Python 3.12.16. Implementation candidate `26694dc16476a
 
 **READY FOR FINAL TESTING HOST: NO** — scripts/setup có thể tái sử dụng nhưng load fixture producer, synthetic cross-service resources/scenarios, malware scanner, owner acceptance và provider billing/quota confirmation còn thiếu.
 
+## 16. Phase 5 final offline blocker closeout — 2026-12-02
+
+Phần này là trạng thái hiện hành sau mục 15; các dòng readiness ở các checkpoint trước được giữ làm lịch sử.
+
+### Implementation hoàn thành offline
+
+- `tasks/testing/fixture_producer.py` dùng Core seed manifest và public Gateway/BFF để provision tài khoản synthetic 1 Admin + 72 Lecturer + 285 Student, lớp/membership, feed, Document V1/V2 + grant, Question/Assessment/Assignment/Practice/Attempt và Tutor conversations cho đúng user journey. Identity assignment, UUID5 idempotency, namespace và manifest deterministic; thông tin đăng nhập nằm trong `.testing/` bị ignore; reset được thực hiện bằng xóa riêng volume của project `lumi-testing`. Lệnh sau khi Testing stack healthy: `python3.12 -m tasks.testing.fixture_producer --users 358`; `--validate-only` kiểm manifest không gọi service.
+- `services/document/src/document_service/clamav_scanner.py` tích hợp ClamD qua mạng nội bộ, giới hạn stream/file và timeout, kiểm tra scanner/signature readiness, fail closed khi unavailable/invalid/timeout và từ chối EICAR. `tasks/testing/clamav_smoke.py` cùng `document_service.clamav_smoke` kiểm clean PDF + standard EICAR trên container thật. Scanner port không publish ra host; volume signature riêng, giới hạn 2 CPU/4 GiB và stream cap theo Document policy. Unit/API regression bao phủ unavailable, timeout, malformed response, malware và không ghi Document/version/job/storage khi bị từ chối. Chưa có ClamAV runtime nên không tuyên bố scanner runtime PASS.
+- `tasks/testing/e2e_smoke.py` tiêu thụ Core/system manifests và ghi JSON evidence gắn candidate SHA. Có live assertions cho login/session/refresh/logout/classroom, Document version lifecycle/active RAG state, grant revocation/class isolation, SHORT_ESSAY default-off, attempt submission/publication, practice feedback, D6 và Notification count. Missing prerequisites được báo BLOCKED/NOT_RUN; real Tutor chỉ chạy một request khi có cờ opt-in cùng quota/billing flags, do đó smoke/mock không được tính là real inference. E2E-08 recovery/fencing cần owner acceptance + PostgreSQL 16 fault runtime; E2E-09 có runner độc lập `tasks/testing/backup_restore.py`.
+- `tasks/testing/load_test.py` lấy 358 user identities/resources từ manifest, giữ mix TL-AC-01, journeys qua Gateway/BFF, session isolation, think time, read/write accounting, request/business errors, latency/resource metrics, abort gates và evidence export. System-capacity yêu cầu controlled AI runtime health; real-AI profile riêng yêu cầu giới hạn token/RPM/quota/billing. Không chạy 358 VU local.
+- `tasks/testing/final_testing_campaign.py` điều phối Compose bootstrap/fixtures, cài test dependencies trong venv Testing, xác thực từng PostgreSQL URL chỉ trỏ loopback + database `lumi_test_*`, xác minh server version 16 trước PG tests, chạy tuần tự Core segmented/Document/AI PostgreSQL/Notification/Learning, E2E, backup/restore và load; timeout mỗi stage, evidence không chứa output/credentials, resume theo candidate SHA. `--skip-load` bỏ riêng profile 358 VU. Database credentials đặt trong ignored `.testing/acceptance.env` mode 0600; lệnh chuẩn: `sudo python3.12 -m tasks.testing.final_testing_campaign --resume`.
+
+### Offline implementation blockers và verdict
+
+**OFFLINE IMPLEMENTATION READY: NO.** Còn hai implementation gap cụ thể, tách khỏi runtime/owner gates:
+
+1. `tasks/testing/fixture_producer.py` hiện đặt `controlled_ai_ready=false`; `services/ai/app/runtime/rag_runtime.py` chỉ khởi tạo OpenRouter hoặc local Llama provider. Chưa có Testing-only controlled mock provider cùng indexed synthetic corpus để chạy thành công Tutor journey trong system-capacity profile mà không dùng paid inference. Vì vậy runner chặn ở `tasks/testing/load_test.py` thay vì đưa kết quả mock hoặc lỗi 503 thành capacity PASS.
+2. `tasks/testing/e2e_smoke.py` ghi E2E-08 là BLOCKED; hiện chưa có fault-injection runner tự động nào thực hiện worker restart, lease expiry/fencing, stale-worker publish rejection, recovery dedup/checksum/source authorization và dependency isolation theo thứ tự. Các service tests riêng không thay thế được scenario orchestration.
+
+Các gap trên phải được triển khai dưới Testing-only feature/config gate và regression tests trước khi trạng thái offline được nâng lên YES. Không mở rộng public lifecycle hoặc tự activate recovery contract. Fixture/scanner/basic E2E/load/bootstrap code trên đã được bổ sung nhưng không xóa hai gap này.
+
+**READY FOR FINAL TESTING HOST: NO** — ngoài hai implementation blocker, cần PostgreSQL 16 Testing URLs/privileges, Docker runtime, owner acceptance cho recovery và SHORT_ESSAY, OpenRouter billing/quota verification, rồi chạy campaign trên host. Đây là gates riêng; không thay bằng PostgreSQL 18, unit tests hay mock inference.
+
+**READY FOR MAIN MERGE: NO** — chưa có PostgreSQL 16/full-stack E2E, real inference/citation, recovery fault proof, restore, Notification redelivery/dedup fault test hoặc 358 CCU evidence.
+
+### Testing host, thời lượng và cost prerequisites
+
+Measured: lần chạy offline hiện tại không thuê/SSH Testing server và không gọi AI API; chi phí phát sinh **0 VND**. Trên local Windows, Docker CLI tồn tại nhưng daemon không khả dụng; chỉ PostgreSQL 18 client/service tắt, nên PostgreSQL 16, Docker build/runtime và host memory/GPU chưa đo. RAG project suite chạy với Python 3.12 venv: 333 passed, 3 failed vì venv thiếu package `tokenizers`, 1 skipped; đây là dependency setup failure của lần chạy này, không phải bằng chứng PASS. Không thay dependency hoặc rerun full suite ngoài phạm vi thay đổi.
+
+Estimate theo Docker/ClamAV yêu cầu (chưa đo trên Testing host): tối thiểu 8 vCPU, 16 GiB RAM, 100 GiB SSD trống; khuyến nghị 10+ vCPU, 24 GiB RAM, 150+ GiB SSD. GPU không bắt buộc cho OpenRouter GPT-5.5; không gộp VRAM hoặc tự thêm local model. ClamAV container được giới hạn 4 GiB RAM/2 CPU. Ước tính 45–75 phút setup/build, 90–150 phút tuần tự hóa PG/E2E/restore, tối thiểu 40 phút load profile cộng cooldown; nên đặt khoảng 3–4 giờ host trước khi có kết quả đo thực. Có thể skip load để tách một lượt runtime acceptance ngắn hơn; không được giảm mix/SLO.
+
+OpenRouter giữ nguyên exact `openai/gpt-5.5`/`openai/flex`, không fallback, local cap $2.50 và TL cap 80.000 VND. Chưa gửi inference có phí. Trước khi opt-in, TL cần xác nhận trong dashboard: **available prepaid balance; key-level spending limit; auto-recharge OFF; GPT-5.5 Flex access; provider RPM/TPM quota**. Nếu dashboard không có key-level cap, yêu cầu là giới hạn account/quota thay thế và người chịu trách nhiệm giám sát; local ledger không giới hạn việc key bị dùng ngoài service.
+
+### Acceptance requests cần owner trả lời
+
+| Owner | Nội dung gửi để quyết định ACCEPT/REJECT | Source và bằng chứng | Runtime gate còn lại |
+|---|---|---|---|
+| AI | Chấp nhận embedding/reranker artifacts + corpus identity; GPT-5.5 Flex DTO/quota; SHORT_ESSAY output/schema; recovery request/result semantics và no fallback. | `services/rag/`, `services/ai/app/runtime/`, `services/ai/app/modules/learning_jobs/`; RAG/AI contract tests, AI gates mặc định tắt. | Artifact checksum/index compatibility, real inference/citation, PG16 job persistence và recovery worker restart. |
+| Document | Chấp nhận Document-owned recovery orchestration, job-scoped source authorization, checksum, lease/fencing, version/grant revalidation và stale-worker fencing. | `services/document/src/document_service/`; recovery/unit/API tests và ClamAV adapter tests. | PostgreSQL 16, fault injection, restart, source revocation và storage restore. |
+| Learning | Chấp nhận SHORT_ESSAY draft DTO/rubric/provenance, teacher approval, no auto-publish/official grade, accepted difficulty, manual authoring/grading compatibility. | `services/learning/src/learning_service/`, `apps/web/`; feature gates mặc định OFF, targeted tests. | Owner-enabled isolated integration, migration và teacher/student end-to-end. |
+
+### Verification của candidate hiện tại
+
+Targeted Python 3.12 verification: **126 passed, 2 skipped** (Core PostgreSQL fixture test thiếu PostgreSQL; POSIX mode-bit test không áp dụng Windows). Ruff trên Python files đã đổi: PASS. Docker Compose config: PASS; Docker build/runtime chưa chạy. OpenAPI regression nằm trong targeted set: PASS. Alembic static heads: AI `0007_openrouter_cost_accounting`, Learning `0003_question_difficulty`; migration execution NOT RUN. `git diff --check`: PASS. RAG marker được đăng ký ở `services/rag/pytest.ini`; lần verify bằng config này không báo UnknownMarkWarning, nhưng full suite có 3 dependency failures `tokenizers` và 1 skip như đã nêu, nên RAG full-suite status là PARTIAL, không PASS.
+
+`docs/problem/` và `stitch-rag-consistency.zip` không bị sửa. Branch vẫn là `integration/team-consolidation`; commit/report SHA và remote SHA được ghi nhận ở closeout sau khi commit/push.
+
 **READY FOR MAIN MERGE: NO** — PostgreSQL 16, full cross-service E2E, real inference, delivery/recovery durability, restore, 358 CCU và owner acceptance chưa có evidence.

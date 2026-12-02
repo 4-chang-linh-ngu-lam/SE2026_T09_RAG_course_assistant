@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     max_ooxml_uncompressed_bytes: int = Field(default=DEFAULT_OOXML_MAX_UNCOMPRESSED_BYTES, gt=0)
     max_ooxml_entry_bytes: int = Field(default=DEFAULT_OOXML_MAX_ENTRY_BYTES, gt=0)
     max_ooxml_compression_ratio: int = Field(default=DEFAULT_OOXML_MAX_COMPRESSION_RATIO, gt=0)
+    malware_scanner_host: str | None = None
+    malware_scanner_port: int = Field(default=3310, ge=1, le=65535)
+    malware_scanner_connect_timeout_seconds: float = Field(default=3, gt=0, le=30)
+    malware_scanner_read_timeout_seconds: float = Field(default=180, gt=0, le=600)
     environment: Literal["development", "testing", "production"] = "production"
     ai_mode: Literal["disabled", "http", "mock"] = "disabled"
     ai_api_url: str | None = None
@@ -147,11 +151,22 @@ class Settings(BaseSettings):
         "service_jwt_expected_audience",
         "core_authorization_timeout_seconds",
         "ai_timeout_seconds",
+        "malware_scanner_host",
         mode="before",
     )
     @classmethod
     def blank_optional_auth_setting_is_unconfigured(cls, value):
         return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("malware_scanner_host")
+    @classmethod
+    def validate_scanner_host(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        host = value.strip()
+        if not host or any(character in host for character in "/\\@?#"):
+            raise ValueError("DOCUMENT_MALWARE_SCANNER_HOST must be a hostname or IP address")
+        return host
 
     @field_validator("core_authorization_timeout_seconds")
     @classmethod
@@ -164,6 +179,10 @@ class Settings(BaseSettings):
     def validate_runtime_mode(self):
         if not math.isfinite(self.ai_timeout_seconds) or self.ai_timeout_seconds <= 0:
             raise ValueError("AI timeout must be a finite positive number")
+        if not math.isfinite(self.malware_scanner_connect_timeout_seconds) or not math.isfinite(
+            self.malware_scanner_read_timeout_seconds
+        ):
+            raise ValueError("Malware scanner timeouts must be finite")
         if self.ai_mode == "mock" and self.environment == "production":
             raise ValueError("Mock AI is not allowed in Production")
         if self.ai_mode == "http" and (

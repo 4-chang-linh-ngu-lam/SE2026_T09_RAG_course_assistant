@@ -8,8 +8,10 @@ from document_service.ai_client import AIConfigurationError, HttpAIClient, MockA
 from document_service.config import settings
 from document_service.db import DatabaseConfigurationError, database
 from document_service.ingestion_worker import IngestionWorker, SqlAlchemyIngestionStore
+from document_service.runtime import create_upload_scanner
 from document_service.storage.interface import StorageError
 from document_service.storage.local import LocalFileStorage
+from document_service.upload_security import MalwareScannerUnavailable
 
 _LOGGER = logging.getLogger("document_service.worker")
 
@@ -46,8 +48,18 @@ async def run_worker() -> None:
         ai_client = build_ai_client(client)
         store = SqlAlchemyIngestionStore(database)
         storage = LocalFileStorage(settings.storage_root)
+        upload_scanner = create_upload_scanner()
+        if upload_scanner is None:
+            raise MalwareScannerUnavailable("Document worker requires a malware scanner")
+        await upload_scanner.check_ready()
         workers = [
-            IngestionWorker(store, ai_client, settings, storage=storage)
+            IngestionWorker(
+                store,
+                ai_client,
+                settings,
+                storage=storage,
+                upload_scanner=upload_scanner,
+            )
             for _ in range(settings.worker_max_concurrency)
         ]
         async with asyncio.TaskGroup() as task_group:
@@ -59,7 +71,13 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     try:
         asyncio.run(run_worker())
-    except (AIConfigurationError, DatabaseConfigurationError, SQLAlchemyError, StorageError):
+    except (
+        AIConfigurationError,
+        DatabaseConfigurationError,
+        MalwareScannerUnavailable,
+        SQLAlchemyError,
+        StorageError,
+    ):
         _LOGGER.error("Document ingestion worker could not start or reach its database/dependency")
         raise SystemExit(1) from None
     finally:

@@ -30,7 +30,30 @@ from app.maintenance.database import (
     validate_staging_database_url,
 )
 
+_LOAD_FIXTURE_ROOT = Path("/run/lumi-testing-fixtures")
 
+
+def _write_load_fixture_manifest(path: Path, payload: dict) -> None:
+    root = _LOAD_FIXTURE_ROOT.resolve()
+    target = path.resolve()
+    if not target.is_relative_to(root) or target.name != "core-manifest.json":
+        raise ValueError("Load-fixture manifest path must stay in the protected Testing volume")
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if target.exists():
+        raise FileExistsError("Refusing to overwrite an existing Core fixture manifest")
+    temporary = target.with_suffix(".pending")
+    descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, sort_keys=True, ensure_ascii=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+        os.chmod(target, 0o600)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 @contextmanager
 def _session_scope(args):
     engine = None
@@ -119,6 +142,9 @@ def main(argv=None) -> int:
     seed.add_argument("--expected-database", required=True)
     seed.add_argument("--school-id", type=UUID, required=True)
     seed.add_argument("--school-name", required=True)
+    seed.add_argument("--fixture-teachers", type=int, default=0)
+    seed.add_argument("--fixture-students", type=int, default=0)
+    seed.add_argument("--fixture-manifest", default="")
     staging = commands.add_parser(
         "bootstrap-staging-admin", help="Tạo lời mời Admin một lần cho cơ sở dữ liệu staging trống"
     )
@@ -144,6 +170,7 @@ def main(argv=None) -> int:
     correction.add_argument("--confirm-staging-admin-email-correction", action="store_true")
     args = parser.parse_args(argv)
     try:
+        fixture_manifest_to_write = None
         with _session_scope(args) as session:
             if args.command == "seed-dev":
                 password = os.environ.get("CORE_SEED_ADMIN_PASSWORD")
@@ -151,6 +178,26 @@ def main(argv=None) -> int:
                     raise ValueError(
                         "Cần đặt CORE_SEED_ADMIN_PASSWORD bằng mật khẩu riêng do người vận hành cung cấp."
                     )
+                fixture_path = Path(args.fixture_manifest) if args.fixture_manifest.strip() else None
+                fixture_counts = None
+                if fixture_path is not None:
+                    if (
+                        args.environment != "test"
+                        or args.fixture_teachers < 2
+                        or args.fixture_students < 1
+                    ):
+                        raise ValueError(
+                            "Load fixture requires Testing, at least two teachers and one student"
+                        )
+                    resolved_path = fixture_path.resolve()
+                    if (
+                        not resolved_path.is_relative_to(_LOAD_FIXTURE_ROOT.resolve())
+                        or resolved_path.name != "core-manifest.json"
+                    ):
+                        raise ValueError("Load fixture output must use the protected Testing manifest path")
+                    fixture_counts = (args.fixture_teachers, args.fixture_students)
+                elif args.fixture_teachers or args.fixture_students:
+                    raise ValueError("Fixture counts require a protected manifest output path")
                 result = seed_development(
                     session,
                     environment=args.environment,
@@ -158,7 +205,18 @@ def main(argv=None) -> int:
                     school_id=args.school_id,
                     school_name=args.school_name,
                     admin_password=SecretStr(password),
+                    fixture_counts=fixture_counts,
                 )
+                fixture_payload = result.pop("fixture_manifest", None)
+                if fixture_path is not None:
+                    if fixture_payload is not None:
+                        if fixture_path.exists():
+                            raise FileExistsError("A Core fixture manifest already exists for this Testing database")
+                        fixture_manifest_to_write = (fixture_path, fixture_payload)
+                    elif not fixture_path.is_file():
+                        raise FileNotFoundError(
+                            "Seeded Testing database has no Core fixture manifest; recreate the isolated database"
+                        )
             elif args.command == "bootstrap-staging-admin":
                 if not args.confirm_staging_bootstrap:
                     raise ValueError(
@@ -237,6 +295,9 @@ def main(argv=None) -> int:
                     # A consistent multi-query report; never mixes snapshots.
                     session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
                     result = mapping_plan(session, manifest)
+        if fixture_manifest_to_write is not None:
+            _write_load_fixture_manifest(*fixture_manifest_to_write)
+            result["fixture_manifest"] = str(fixture_manifest_to_write[0])
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
     except ValidationError:

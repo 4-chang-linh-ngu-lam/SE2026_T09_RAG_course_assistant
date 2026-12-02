@@ -175,9 +175,18 @@ services:
       - ${CORE_SEED_SCHOOL_ID:-00000000-0000-4000-8000-000000000001}
       - --school-name
       - ${CORE_SEED_SCHOOL_NAME:-Lumi Testing School}
+      - --fixture-teachers
+      - ${CORE_SEED_FIXTURE_TEACHER_COUNT:-0}
+      - --fixture-students
+      - ${CORE_SEED_FIXTURE_STUDENT_COUNT:-0}
+      - --fixture-manifest
+      - ${CORE_SEED_FIXTURE_MANIFEST:-}
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://lumi_core:change-me-core-local-only@db:5432/lumi_core}
       CORE_SEED_ADMIN_PASSWORD: ${CORE_SEED_ADMIN_PASSWORD:-}
+      CORE_SEED_FIXTURE_TEACHER_COUNT: ${CORE_SEED_FIXTURE_TEACHER_COUNT:-0}
+      CORE_SEED_FIXTURE_STUDENT_COUNT: ${CORE_SEED_FIXTURE_STUDENT_COUNT:-0}
+      CORE_SEED_FIXTURE_MANIFEST: ${CORE_SEED_FIXTURE_MANIFEST:-}
     depends_on:
       core:
         condition: service_healthy
@@ -260,6 +269,19 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+  clamav:
+    image: ${CLAMAV_IMAGE:-clamav/clamav:1.4.7_base-debian}
+    environment:
+      CLAMD_CONF_StreamMaxLength: ${CLAMD_CONF_STREAM_MAX_LENGTH:-60M}
+      CLAMD_CONF_ReadTimeout: ${CLAMD_CONF_READ_TIMEOUT:-180}
+      CLAMD_CONF_CommandReadTimeout: ${CLAMD_CONF_COMMAND_READ_TIMEOUT:-10}
+      CLAMD_STARTUP_TIMEOUT: ${CLAMD_STARTUP_TIMEOUT:-1800}
+    volumes:
+      - clamav-db:/var/lib/clamav
+    mem_limit: ${CLAMAV_MEMORY_LIMIT:-4g}
+    cpus: ${CLAMAV_CPU_LIMIT:-2.0}
+    profiles: ["document"]
+    restart: unless-stopped
   document:
     image: ${DOCUMENT_IMAGE:-lumi-document:local}
     build:
@@ -302,11 +324,17 @@ services:
       DOCUMENT_MAX_OOXML_UNCOMPRESSED_BYTES: ${DOCUMENT_MAX_OOXML_UNCOMPRESSED_BYTES:-250000000}
       DOCUMENT_MAX_OOXML_ENTRY_BYTES: ${DOCUMENT_MAX_OOXML_ENTRY_BYTES:-64000000}
       DOCUMENT_MAX_OOXML_COMPRESSION_RATIO: ${DOCUMENT_MAX_OOXML_COMPRESSION_RATIO:-200}
+      DOCUMENT_MALWARE_SCANNER_HOST: ${DOCUMENT_MALWARE_SCANNER_HOST:-clamav}
+      DOCUMENT_MALWARE_SCANNER_PORT: ${DOCUMENT_MALWARE_SCANNER_PORT:-3310}
+      DOCUMENT_MALWARE_SCANNER_CONNECT_TIMEOUT_SECONDS: ${DOCUMENT_MALWARE_SCANNER_CONNECT_TIMEOUT_SECONDS:-3}
+      DOCUMENT_MALWARE_SCANNER_READ_TIMEOUT_SECONDS: ${DOCUMENT_MALWARE_SCANNER_READ_TIMEOUT_SECONDS:-180}
     volumes:
       - document-files:/var/lib/lumi-document
     depends_on:
       document-migrate:
         condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
     profiles: ["document"]
     read_only: true
     tmpfs:
@@ -350,6 +378,10 @@ services:
       DOCUMENT_MAX_OOXML_UNCOMPRESSED_BYTES: ${DOCUMENT_MAX_OOXML_UNCOMPRESSED_BYTES:-250000000}
       DOCUMENT_MAX_OOXML_ENTRY_BYTES: ${DOCUMENT_MAX_OOXML_ENTRY_BYTES:-64000000}
       DOCUMENT_MAX_OOXML_COMPRESSION_RATIO: ${DOCUMENT_MAX_OOXML_COMPRESSION_RATIO:-200}
+      DOCUMENT_MALWARE_SCANNER_HOST: ${DOCUMENT_MALWARE_SCANNER_HOST:-clamav}
+      DOCUMENT_MALWARE_SCANNER_PORT: ${DOCUMENT_MALWARE_SCANNER_PORT:-3310}
+      DOCUMENT_MALWARE_SCANNER_CONNECT_TIMEOUT_SECONDS: ${DOCUMENT_MALWARE_SCANNER_CONNECT_TIMEOUT_SECONDS:-3}
+      DOCUMENT_MALWARE_SCANNER_READ_TIMEOUT_SECONDS: ${DOCUMENT_MALWARE_SCANNER_READ_TIMEOUT_SECONDS:-180}
       DOCUMENT_SERVICE_JWT_IDENTITY: ${DOCUMENT_SERVICE_JWT_IDENTITY:-document}
       DOCUMENT_SERVICE_JWT_ISSUER: ${DOCUMENT_SERVICE_JWT_ISSUER:-}
       DOCUMENT_SERVICE_JWT_KEY_ID: ${DOCUMENT_SERVICE_JWT_KEY_ID:-}
@@ -363,6 +395,8 @@ services:
     depends_on:
       document-migrate:
         condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
     profiles: ["document"]
     volumes:
       - document-files:/var/lib/lumi-document
@@ -894,3 +928,4 @@ volumes:
   pgdata:
   document-files:
   ai-index:
+  clamav-db:

@@ -187,7 +187,7 @@ def test_generated_testing_environment_validates_full_compose():
         assert result.returncode == 0, "Generated Testing settings must validate the full Compose model"
         model = json.loads(result.stdout)
         services = model["services"]
-        assert {"core", "document", "learning", "notification", "ai", "db", "web", "gateway"} <= set(services)
+        assert {"core", "clamav", "document", "learning", "notification", "ai", "db", "web", "gateway"} <= set(services)
         assert services["ai"]["build"]["context"] == str(repo)
         published = [
             (name, port.get("host_ip"))
@@ -197,6 +197,29 @@ def test_generated_testing_environment_validates_full_compose():
         assert published and all(host_ip == "127.0.0.1" for _, host_ip in published)
         assert not services["ai"].get("ports")
         assert not services["document"].get("ports")
+        assert not services["clamav"].get("ports")
+        assert any(
+            volume.get("source") == "clamav-db"
+            and volume.get("target") == "/var/lib/clamav"
+            for volume in services["clamav"]["volumes"]
+        )
+        assert services["document"]["depends_on"]["clamav"]["condition"] == "service_healthy"
+        fixture_env = services["core-seed"]["environment"]
+        assert fixture_env["CORE_SEED_FIXTURE_TEACHER_COUNT"] == "72"
+        assert fixture_env["CORE_SEED_FIXTURE_STUDENT_COUNT"] == "285"
+        assert fixture_env["CORE_SEED_FIXTURE_MANIFEST"] == "/run/lumi-testing-fixtures/core-manifest.json"
+        assert any(
+            volume.get("target") == "/run/lumi-testing-fixtures"
+            for volume in services["core-seed"].get("volumes", [])
+        )
+        fixture_env = services["core-seed"]["environment"]
+        assert fixture_env["CORE_SEED_FIXTURE_TEACHER_COUNT"] == "72"
+        assert fixture_env["CORE_SEED_FIXTURE_STUDENT_COUNT"] == "285"
+        assert fixture_env["CORE_SEED_FIXTURE_MANIFEST"] == "/run/lumi-testing-fixtures/core-manifest.json"
+        assert any(
+            volume.get("target") == "/run/lumi-testing-fixtures"
+            for volume in services["core-seed"].get("volumes", [])
+        )
 
 
 def test_safe_smoke_profile_is_fixed_and_bounded_real_requires_provider_limits(tmp_path):
@@ -205,6 +228,10 @@ def test_safe_smoke_profile_is_fixed_and_bounded_real_requires_provider_limits(t
     assert values["TESTING_AI_PROFILE"] == "safe-smoke"
     assert values["AI_OPENROUTER_MAX_CONCURRENT_REQUESTS"] == "1"
     assert values["AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE"] == "1"
+    assert int(values["CORE_SEED_FIXTURE_TEACHER_COUNT"]) + int(
+        values["CORE_SEED_FIXTURE_STUDENT_COUNT"]
+    ) + 1 == 358
+    assert values["CORE_SEED_FIXTURE_MANIFEST"] == "/run/lumi-testing-fixtures/core-manifest.json"
 
     with pytest.raises(ValueError, match="provider quota confirmation"):
         provision(

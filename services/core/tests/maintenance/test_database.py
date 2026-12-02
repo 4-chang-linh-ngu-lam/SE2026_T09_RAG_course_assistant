@@ -502,3 +502,29 @@ def test_maintenance_requires_current_head(database):
     command.upgrade(database.config, "0004")
     with pytest.raises(ValueError, match="upgrade head"), database.factory() as session:
         mapping_plan(session, MappingManifest())
+
+
+
+
+def test_load_fixture_seed_returns_synthetic_roles_and_owned_classroom_manifest(current):
+    args = profile(current)
+    with current.factory() as session, session.begin():
+        result = seed_development(session, **args, fixture_counts=(3, 3))
+
+    manifest = result["fixture_manifest"]
+    assert result["created"] is True
+    assert manifest["roles"] == {"admins": 1, "teachers": 3, "students": 3}
+    assert len(manifest["users"]) == 7
+    assert {user["role"] for user in manifest["users"]} == {"ADMIN", "LECTURER", "STUDENT"}
+    assert all(len(user["password"]) >= 12 for user in manifest["users"])
+    assert len(manifest["classrooms"]) == 14
+    assert manifest["student_classroom_id"] != manifest["student_outside_classroom_id"]
+    assert len({user["user_id"] for user in manifest["users"]}) == 7
+
+    with current.engine.connect() as connection:
+        assert connection.scalar(text("SELECT count(*) FROM core.users WHERE status='ACTIVE'")) == 7
+        assert connection.scalar(text("SELECT count(*) FROM core.class_memberships WHERE status='ACTIVE'")) == 6
+        assert connection.scalar(
+            text("SELECT count(*) FROM core.teaching_assignments WHERE lecturer_id=:teacher AND class_id=:class_id AND ended_at IS NULL"),
+            {"teacher": manifest["users"][3]["user_id"], "class_id": manifest["classrooms"]["grade_6_manual"]},
+        ) == 0

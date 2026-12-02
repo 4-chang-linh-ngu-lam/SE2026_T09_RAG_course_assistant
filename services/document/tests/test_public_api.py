@@ -2,6 +2,7 @@ from io import BytesIO
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from document_service.auth import require_document_user
@@ -16,12 +17,16 @@ from document_service.runtime import (
     get_upload_scanner,
 )
 from document_service.storage.local import LocalFileStorage
+from document_service.upload_security import MalwareDetected, MalwareScannerUnavailable
 
 
 class _Scanner:
     async def scan(self, stream, *, filename, mime_type):
         assert filename
         assert mime_type
+
+    async def check_ready(self):
+        return None
 
 
 def _app(tmp_path, *, scanner=None):
@@ -52,6 +57,22 @@ def test_upload_stays_closed_when_no_malware_scanner_is_configured(tmp_path):
     assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
 
 
+def test_readiness_stays_closed_when_database_is_ready_but_scanner_is_missing(monkeypatch):
+    from document_service import main
+
+    database = Database(Settings(_env_file=None))
+    monkeypatch.setattr(database, "ping", lambda: None)
+    monkeypatch.setattr(main, "create_upload_scanner", lambda: None)
+    app = create_app(database)
+
+    with TestClient(app) as client:
+        response = client.get("/health/ready")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+    assert "Document malware scanner unavailable" not in response.text
+
+
 def test_malformed_upload_is_rejected_before_scanner_or_database_work(tmp_path):
     scanner = _Scanner()
     app = _app(tmp_path, scanner=scanner)
@@ -63,6 +84,38 @@ def test_malformed_upload_is_rejected_before_scanner_or_database_work(tmp_path):
         )
     assert response.status_code == 415
     assert response.json()["error"]["code"] == "HTTP_ERROR"
+
+
+@pytest.mark.parametrize(
+    ("scanner_error", "expected_status"),
+    [(MalwareDetected(), 422), (MalwareScannerUnavailable(), 503)],
+)
+def test_rejected_or_unscannable_upload_never_creates_document_or_file(
+    tmp_path, monkeypatch, scanner_error, expected_status
+):
+    from document_service import public_api
+
+    class RejectingScanner:
+        async def scan(self, _stream, *, filename, mime_type):
+            raise scanner_error
+
+        async def check_ready(self):
+            return None
+
+    def no_document_write(_session):
+        pytest.fail("a rejected upload must not begin a document/version/job write")
+
+    monkeypatch.setattr(public_api, "_document_repository", no_document_write)
+    app = _app(tmp_path, scanner=RejectingScanner())
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/documents",
+            data={"title": "Synthetic scanner regression"},
+            files={"file": ("safe.pdf", b"%PDF-1.7\n%%EOF", "application/pdf")},
+        )
+
+    assert response.status_code == expected_status
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_public_routes_require_user_authentication_before_reaching_dependencies():

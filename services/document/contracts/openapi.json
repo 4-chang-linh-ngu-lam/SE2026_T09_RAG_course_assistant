@@ -39,7 +39,7 @@
         ],
         "responses": {
           "201": {
-            "description": "201 after file, version and ingestion job are durable; uploads are gated until a malware scanner is configured.",
+            "description": "201 after the configured ClamAV scanner accepts the bytes and the file, version and ingestion job are durable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -114,7 +114,7 @@
               }
             }
           },
-          "x-contract-status": "accepted-DOC04-D02; content-signature/quarantine pending",
+          "x-contract-status": "accepted-DOC04-D02; ClamAV scan before persistence",
           "x-max-file-size-bytes": 50000000,
           "x-max-file-size-configurable": true,
           "x-size-limit-source": "actual streamed bytes; do not trust Content-Length",
@@ -134,8 +134,8 @@
             ".markdown"
           ],
           "x-content-signature-validation": "implemented: PDF signature/EOF, UTF-8 text, OOXML manifest and package bounds",
-          "x-ooxml-archive-and-quarantine-gate": "metadata bounds implemented; no extraction; malware quarantine remains external",
-          "x-malware-scan-and-quarantine": "mandatory scanner adapter; no scanner is configured, so uploads return 503"
+          "x-ooxml-archive-and-quarantine-gate": "metadata bounds implemented; no extraction; uploaded bytes are streamed to the configured ClamAV scanner before persistence",
+          "x-malware-scan-and-quarantine": "ClamAV INSTREAM scan is required before document/version/job writes; scanner errors fail closed"
         }
       },
       "get": {
@@ -574,7 +574,7 @@
         ],
         "responses": {
           "201": {
-            "description": "201 after file and version are durable; uploads are gated until a malware scanner is configured.",
+            "description": "201 after the configured ClamAV scanner accepts the bytes and the file and version are durable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -647,7 +647,7 @@
               }
             }
           },
-          "x-contract-status": "accepted-DOC04-D02; content-signature/quarantine pending",
+          "x-contract-status": "accepted-DOC04-D02; ClamAV scan before persistence",
           "x-max-file-size-bytes": 50000000,
           "x-max-file-size-configurable": true,
           "x-size-limit-source": "actual streamed bytes; do not trust Content-Length",
@@ -667,8 +667,8 @@
             ".markdown"
           ],
           "x-content-signature-validation": "implemented: PDF signature/EOF, UTF-8 text, OOXML manifest and package bounds",
-          "x-ooxml-archive-and-quarantine-gate": "metadata bounds implemented; no extraction; malware quarantine remains external",
-          "x-malware-scan-and-quarantine": "mandatory scanner adapter; no scanner is configured, so uploads return 503"
+          "x-ooxml-archive-and-quarantine-gate": "metadata bounds implemented; no extraction; uploaded bytes are streamed to the configured ClamAV scanner before persistence",
+          "x-malware-scan-and-quarantine": "ClamAV INSTREAM scan is required before document/version/job writes; scanner errors fail closed"
         }
       },
       "get": {

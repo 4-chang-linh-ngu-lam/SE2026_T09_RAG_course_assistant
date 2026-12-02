@@ -57,7 +57,7 @@ def maintenance_provision_schools(schools: dict[UUID, str], *, session: Session)
     session.flush()
 
 
-def seed_dev_classroom(*, identities: dict, session: Session) -> None:
+def seed_dev_classroom(*, identities: dict, session: Session) -> dict:
     from app.modules.classroom.schemas import (
         ClassCreateRequest,
         CourseCreateRequest,
@@ -72,6 +72,11 @@ def seed_dev_classroom(*, identities: dict, session: Session) -> None:
     course = service.create_course(
         actor, CourseCreateRequest(code="SEED-MATH", name="Seed Mathematics"), commit=False
     )
+    fixture_enabled = identities.get("fixture_enabled") is True
+    teacher_ids = identities["lecturer_ids"]
+    student_ids = identities["student_ids"]
+    classroom_ids: dict[str, str] = {}
+    homeroom_ids: dict[int, str] = {}
     for grade in range(6, 13):
         room = service.create_homeroom(
             actor,
@@ -80,9 +85,14 @@ def seed_dev_classroom(*, identities: dict, session: Session) -> None:
             ),
             commit=False,
         )
+        homeroom_ids[grade] = str(room.id)
         if grade == 9:
-            service.set_roster(actor, room.id, identities["student_ids"][:2], commit=False)
+            roster_ids = student_ids if fixture_enabled else student_ids[:2]
+            service.set_roster(actor, room.id, roster_ids, commit=False)
         for mode in ("AUTO", "MANUAL"):
+            class_teacher_ids = (
+                teacher_ids if fixture_enabled and grade == 9 else teacher_ids[:2]
+            )
             klass = service.create_class(
                 actor,
                 ClassCreateRequest(
@@ -93,7 +103,7 @@ def seed_dev_classroom(*, identities: dict, session: Session) -> None:
                     grade_level=grade,
                     homeroom_class_id=room.id,
                     enrollment_mode=mode,
-                    primary_lecturer_id=identities["lecturer_ids"][0],
+                    primary_lecturer_id=class_teacher_ids[0],
                 ),
                 commit=False,
             )
@@ -101,10 +111,23 @@ def seed_dev_classroom(*, identities: dict, session: Session) -> None:
                 klass.id,
                 actor,
                 TeachingAssignmentsRequest(
-                    primary_lecturer_id=identities["lecturer_ids"][0],
-                    assisting_lecturer_ids=[identities["lecturer_ids"][1]],
+                    primary_lecturer_id=class_teacher_ids[0],
+                    assisting_lecturer_ids=class_teacher_ids[1:],
                 ),
                 commit=False,
             )
+            classroom_ids[f"grade_{grade}_{mode.lower()}"] = str(klass.id)
             if mode == "MANUAL" and grade == 9:
-                service.add_member(klass.id, actor, identities["student_ids"][0], commit=False)
+                if fixture_enabled:
+                    for student_id in student_ids:
+                        service.add_member(klass.id, actor, student_id, commit=False)
+                else:
+                    service.add_member(klass.id, actor, student_ids[0], commit=False)
+    return {
+        "course_id": str(course.id),
+        "classrooms": classroom_ids,
+        "homerooms": {str(grade): room_id for grade, room_id in homeroom_ids.items()},
+        "student_classroom_id": classroom_ids["grade_9_manual"],
+        "student_outside_classroom_id": classroom_ids["grade_6_manual"],
+        "lecturer_classroom_id": classroom_ids["grade_9_manual"],
+    }

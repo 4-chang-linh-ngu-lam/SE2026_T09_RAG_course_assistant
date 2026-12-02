@@ -458,15 +458,15 @@ def _request_body(operation: Operation) -> dict[str, Any] | None:
                     }
                 }
             },
-            "x-contract-status": "accepted-DOC04-D02; content-signature/quarantine pending",
+            "x-contract-status": "accepted-DOC04-D02; ClamAV scan before persistence",
             "x-max-file-size-bytes": DEFAULT_UPLOAD_MAX_SIZE_BYTES,
             "x-max-file-size-configurable": True,
             "x-size-limit-source": "actual streamed bytes; do not trust Content-Length",
             "x-accepted-upload-formats": accepted_formats,
             "x-accepted-upload-extensions": list(UPLOAD_EXTENSION_FORMAT),
             "x-content-signature-validation": "implemented: PDF signature/EOF, UTF-8 text, OOXML manifest and package bounds",
-            "x-ooxml-archive-and-quarantine-gate": "metadata bounds implemented; no extraction; malware quarantine remains external",
-            "x-malware-scan-and-quarantine": "mandatory scanner adapter; no scanner is configured, so uploads return 503",
+            "x-ooxml-archive-and-quarantine-gate": "metadata bounds implemented; no extraction; uploaded bytes are streamed to the configured ClamAV scanner before persistence",
+            "x-malware-scan-and-quarantine": "ClamAV INSTREAM scan is required before document/version/job writes; scanner errors fail closed",
         }
     if operation.request_model is not None:
         return {
@@ -479,8 +479,8 @@ def _request_body(operation: Operation) -> dict[str, Any] | None:
 
 def _operation(operation: Operation) -> dict[str, Any]:
     success_descriptions = {
-        "createDocument": "201 after file, version and ingestion job are durable; uploads are gated until a malware scanner is configured.",
-        "uploadDocumentVersion": "201 after file and version are durable; uploads are gated until a malware scanner is configured.",
+        "createDocument": "201 after the configured ClamAV scanner accepts the bytes and the file, version and ingestion job are durable.",
+        "uploadDocumentVersion": "201 after the configured ClamAV scanner accepts the bytes and the file and version are durable.",
         "requestDocumentDeletion": "202 records DELETING and revokes grants; it does not mean physical deletion or retention cleanup is complete.",
         "retryVersionIngestion": "202 acknowledges a retry request; it does not mean ingestion succeeded.",
         "revokeDocumentGrant": "204 acknowledges grant revocation; it does not mean derived index cleanup is complete.",

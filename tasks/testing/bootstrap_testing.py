@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import os
 import platform
@@ -67,12 +66,6 @@ def _compose_base(env_file: Path, *, include_testing: bool = True) -> list[str]:
 
 
 def _provision_configuration() -> None:
-    if importlib.util.find_spec("cryptography") is not None:
-        from tasks.testing.provision_service_jwt import provision
-
-        provision(TESTING_DIR, set_container_owner=True)
-        return
-
     venv_root = TESTING_DIR / "provision-venv"
     builder = venv.EnvBuilder(with_pip=True)
     if not (venv_root / "bin/python").is_file():
@@ -87,9 +80,18 @@ def _provision_configuration() -> None:
             dirs_exist_ok=True,
         )
     _run(
-        "install_key_provisioning_dependency",
-        [str(python), "-m", "pip", "install", "--disable-pip-version-check", str(package_copy)],
-        timeout=240,
+        "install_testing_python_dependencies",
+        [
+            str(python),
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "-r",
+            str(ROOT / "tasks/testing/requirements.txt"),
+            str(package_copy),
+        ],
+        timeout=300,
         env=os.environ.copy(),
     )
     code = (
@@ -103,6 +105,26 @@ def _provision_configuration() -> None:
         timeout=60,
         env=os.environ.copy(),
     )
+
+
+def _testing_python() -> str:
+    python = TESTING_DIR / "provision-venv" / "bin" / "python"
+    if not python.is_file():
+        raise RuntimeError("Testing Python environment has not been provisioned")
+    return str(python)
+
+
+def _remove_synthetic_fixture_manifests() -> None:
+    for path in (
+        TESTING_DIR / "fixtures" / "core-manifest.json",
+        TESTING_DIR / "fixtures" / "system-manifest.json",
+    ):
+        if path.exists() and path.is_file():
+            path.unlink()
+    for path in TESTING_DIR.glob("load-fixture-*.json"):
+        if path.is_file():
+            path.unlink()
+    (TESTING_DIR / "load-fixture.json").unlink(missing_ok=True)
 
 
 def _validate_existing_configuration() -> None:
@@ -292,6 +314,8 @@ def main() -> int:
             if args.remove_volumes:
                 command.append("--volumes")
             _run("cleanup", command, timeout=90, env=os.environ.copy())
+            if args.remove_volumes:
+                _remove_synthetic_fixture_manifests()
             return 0
 
         resources = preflight()
@@ -299,6 +323,11 @@ def main() -> int:
         _run("compose_version", ["docker", "compose", "version", "--short"], timeout=10, env=os.environ.copy())
         _prepare_openrouter_key()
         TESTING_DIR.mkdir(mode=0o750, exist_ok=True)
+        fixture_dir = TESTING_DIR / "fixtures"
+        fixture_dir.mkdir(mode=0o700, exist_ok=True)
+        if os.name == "posix":
+            os.chmod(fixture_dir, 0o700)
+            os.chown(fixture_dir, 10001, -1)
         if ENV_FILE.exists():
             _validate_existing_configuration()
             _log("testing_configuration", "PASS", action="reused")
@@ -325,11 +354,33 @@ def main() -> int:
         _run(
             "seed_synthetic_core_fixture",
             compose + ["run", "--rm", "core-seed"],
-            timeout=120,
+            timeout=900,
             env=env,
         )
+        fixture_producer = subprocess.run(
+            [_testing_python(), "-m", "tasks.testing.fixture_producer"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            timeout=900,
+            check=False,
+        )
+        if fixture_producer.returncode:
+            _log("synthetic_fixture_producer", "BLOCKED", exit_code=fixture_producer.returncode)
+        else:
+            try:
+                fixture_record = json.loads(fixture_producer.stdout.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                _log("synthetic_fixture_producer", "PARTIAL", evidence="invalid_json")
+            else:
+                _log(
+                    "synthetic_fixture_producer",
+                    str(fixture_record.get("status", "UNKNOWN")),
+                    user_count=fixture_record.get("user_count"),
+                    resource_keys=sorted(fixture_record.get("resource_ids", {})),
+                )
         smoke = subprocess.run(
-            [sys.executable, str(ROOT / "tasks/testing/e2e_smoke.py"), "--env-file", str(ENV_FILE)],
+            [_testing_python(), str(ROOT / "tasks/testing/e2e_smoke.py"), "--env-file", str(ENV_FILE)],
             cwd=ROOT,
             env=env,
             capture_output=True,

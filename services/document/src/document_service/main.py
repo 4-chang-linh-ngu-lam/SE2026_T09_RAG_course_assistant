@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -12,8 +12,9 @@ from document_service.errors import register_error_handlers
 from document_service.internal_api import router as internal_document_router
 from document_service.public_api import router as public_document_router
 from document_service.request_limits import UploadRequestSizeLimitMiddleware
+from document_service.runtime import create_upload_scanner
 from document_service.storage.interface import StorageBackend
-from document_service.upload_security import MalwareScanner
+from document_service.upload_security import MalwareScanner, MalwareScannerUnavailable
 
 
 class LivenessResponse(BaseModel):
@@ -40,7 +41,9 @@ def create_app(
         )
         app.state.core_http_client = core_http_client
         app.state.storage_backend = storage_backend
-        app.state.upload_scanner = upload_scanner
+        app.state.upload_scanner = (
+            upload_scanner if upload_scanner is not None else create_upload_scanner()
+        )
         try:
             yield
         finally:
@@ -79,11 +82,18 @@ def create_app(
         return LivenessResponse()
 
     @app.get("/health/ready", response_model=ReadinessResponse)
-    def ready() -> ReadinessResponse:
+    async def ready(request: Request) -> ReadinessResponse:
         try:
             database_instance.ping()
         except (DatabaseConfigurationError, SQLAlchemyError) as exc:
             raise HTTPException(status_code=503, detail="Document database unavailable") from exc
+        scanner = getattr(request.app.state, "upload_scanner", None)
+        if scanner is None:
+            raise HTTPException(status_code=503, detail="Document malware scanner unavailable")
+        try:
+            await scanner.check_ready()
+        except MalwareScannerUnavailable as exc:
+            raise HTTPException(status_code=503, detail="Document malware scanner unavailable") from exc
         return ReadinessResponse()
 
     return app

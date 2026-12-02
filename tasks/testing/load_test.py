@@ -232,9 +232,10 @@ def load_config(path: Path, *, profile: str, user_count: int) -> dict[str, Any]:
     identifiers = [next(value for key, value in payload.items() if key != "password") for payload in login_payloads]
     if len({identifier.casefold() for identifier in identifiers}) != user_count:
         raise LoadConfigError("each virtual user must have a distinct synthetic account")
-    for category, steps in config["workflows"].items():
-        if not isinstance(steps, list) or not steps:
+    def validate_steps(category: str, steps: Any, *, required: bool) -> None:
+        if not isinstance(steps, list) or (required and not steps):
             raise LoadConfigError(f"workflow {category} must contain executable HTTP steps")
+        seen_step_ids = set()
         for step in steps:
             if not isinstance(step, dict) or step.get("method") not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
                 raise LoadConfigError(f"workflow {category} contains an invalid HTTP step")
@@ -244,9 +245,35 @@ def load_config(path: Path, *, profile: str, user_count: int) -> dict[str, Any]:
                 raise LoadConfigError(f"workflow {category} paths must use the Gateway public API")
             if step.get("slo_class") not in {"auth", "crud", "analytics", "ai", "other"}:
                 raise LoadConfigError(f"workflow {category} steps must declare an SLO class")
+            step_timeout = step.get("timeout_seconds", config.get("timeout_seconds", 15))
+            if (
+                isinstance(step_timeout, bool)
+                or not isinstance(step_timeout, (int, float))
+                or not math.isfinite(step_timeout)
+                or not 0.1 <= step_timeout <= 180
+            ):
+                raise LoadConfigError(f"workflow {category} request timeout must be finite and bounded")
+            if step.get("slo_class") == "ai" and step_timeout > 60:
+                raise LoadConfigError("AI request timeout cannot exceed the accepted 60 seconds")
             expected = step.get("expected_status", [200])
             if not isinstance(expected, list) or not expected or any(type(code) is not int for code in expected):
                 raise LoadConfigError(f"workflow {category} must declare expected HTTP statuses")
+            once = step.get("once_per_vu", False)
+            if type(once) is not bool:
+                raise LoadConfigError(f"workflow {category} once_per_vu must be a boolean")
+            if once:
+                step_id = step.get("step_id")
+                if not isinstance(step_id, str) or not step_id or step_id in seen_step_ids:
+                    raise LoadConfigError(f"workflow {category} one-time steps need unique step_id values")
+                seen_step_ids.add(step_id)
+
+    for category, steps in config["workflows"].items():
+        validate_steps(category, steps, required=True)
+    teardown = config.get("teardown", {})
+    if not isinstance(teardown, dict) or set(teardown) - set(MIX):
+        raise LoadConfigError("fixture teardown must map only accepted workload categories")
+    for category, steps in teardown.items():
+        validate_steps(category, steps, required=False)
     profile = profile.lower()
     if profile not in {"system-capacity", "real-ai"}:
         raise LoadConfigError("profile must be system-capacity or real-ai")
@@ -255,8 +282,19 @@ def load_config(path: Path, *, profile: str, user_count: int) -> dict[str, Any]:
         raise LoadConfigError("system-capacity profile requires an explicit controlled AI dependency")
     if profile == "real-ai" and dependency != "openrouter":
         raise LoadConfigError("real-AI profile must use the accepted OpenRouter route")
+    tutor_steps = config["workflows"].get("tutor", [])
+    if not any(
+        step.get("method") == "POST"
+        and step.get("slo_class") == "ai"
+        and "/tutor/conversations/" in step.get("path", "")
+        and step.get("path", "").endswith("/messages")
+        for step in tutor_steps
+    ):
+        raise LoadConfigError("Tutor journey must execute an actual public BFF inference request")
     if profile == "real-ai":
         estimate_real_ai_cost(config)
+    elif config.get("controlled_ai_ready") is not True:
+        raise LoadConfigError("controlled AI runtime health confirmation is required for system-capacity tests")
     config["fixture_dir"] = str(path.resolve().parent)
     return config
 
@@ -271,13 +309,14 @@ def _format_value(value: Any, context: dict[str, Any]) -> Any:
     return value
 
 
-async def _request_step(client: httpx.AsyncClient, token: str, step: dict, context: dict[str, Any], category: str, metrics: Metrics, *, warmup: bool, cooldown: bool = False) -> None:
+async def _request_step(client: httpx.AsyncClient, token: str, step: dict, context: dict[str, Any], category: str, metrics: Metrics, *, warmup: bool, cooldown: bool = False) -> bool:
     method = step["method"]
     url = context["base_url"] + _format_value(step["path"], context)
     headers = {str(k): str(_format_value(v, context)) for k, v in (step.get("headers") or {}).items()}
     headers.setdefault("Authorization", f"Bearer {token}")
     body = _format_value(step.get("body"), context)
     started = time.perf_counter()
+    success = False
     try:
         timeout = float(step.get("timeout_seconds", context["timeout_seconds"]))
         if step["slo_class"] == "ai" and timeout > 60:
@@ -304,6 +343,8 @@ async def _request_step(client: httpx.AsyncClient, token: str, step: dict, conte
         metrics.record(category, response.status_code, elapsed, expected, slo_class=step["slo_class"], operation=step["operation"], warmup=warmup, cooldown=cooldown)
         if response.status_code not in expected:
             context["last_step_failed"] = True
+        else:
+            success = True
         capture = step.get("capture") or {}
         if response.status_code in expected and capture:
             try:
@@ -315,12 +356,16 @@ async def _request_step(client: httpx.AsyncClient, token: str, step: dict, conte
                     context[name] = current
             except (ValueError, KeyError, TypeError):
                 context["last_step_failed"] = True
+                success = False
     except httpx.TimeoutException:
         metrics.record(category, 0, (time.perf_counter() - started) * 1000, set(), slo_class=step["slo_class"], operation=step["operation"], timed_out=True, warmup=warmup, cooldown=cooldown)
         context["last_step_failed"] = True
+        success = False
     except httpx.HTTPError:
         metrics.record(category, 0, (time.perf_counter() - started) * 1000, set(), slo_class=step["slo_class"], operation=step["operation"], warmup=warmup, cooldown=cooldown)
         context["last_step_failed"] = True
+        success = False
+    return success
 
 
 async def _logout_user(client: httpx.AsyncClient, context: dict[str, Any], metrics: Metrics, *, timeout: float, warmup: bool, cooldown: bool) -> None:
@@ -529,6 +574,7 @@ async def execute(config: dict[str, Any], *, profile: str, user_count: int, ramp
                 metrics.record_business_operation(failed=False, warmup=elapsed < warmup_end, cooldown=elapsed >= steady_end)
                 token_refresh_at = time.monotonic() + expires_in - 30
                 context.update(user.get("variables") or {})
+                context["completed_step_ids"] = set()
                 while time.monotonic() - start < end and not abort_event.is_set():
                     if time.monotonic() >= token_refresh_at:
                         refresh_start = time.perf_counter()
@@ -578,7 +624,21 @@ async def execute(config: dict[str, Any], *, profile: str, user_count: int, ramp
                         if abort_event.is_set():
                             context["last_step_failed"] = True
                             break
-                        await _request_step(user_client, token, step, context, category, metrics, warmup=warmup, cooldown=cooldown)
+                        step_id = step.get("step_id")
+                        if step.get("once_per_vu") and step_id in context["completed_step_ids"]:
+                            continue
+                        succeeded = await _request_step(
+                            user_client,
+                            token,
+                            step,
+                            context,
+                            category,
+                            metrics,
+                            warmup=warmup,
+                            cooldown=cooldown,
+                        )
+                        if succeeded and step.get("once_per_vu"):
+                            context["completed_step_ids"].add(step_id)
                         if metrics.abort_reason:
                             abort_event.set()
                             break
@@ -591,6 +651,17 @@ async def execute(config: dict[str, Any], *, profile: str, user_count: int, ramp
                     if context.get("last_step_failed"):
                         await asyncio.sleep(max(think_min, 1.0))
                 elapsed = time.monotonic() - start
+                for step in config.get("teardown", {}).get(category, []):
+                    await _request_step(
+                        user_client,
+                        token,
+                        step,
+                        context,
+                        "cleanup",
+                        metrics,
+                        warmup=False,
+                        cooldown=True,
+                    )
                 await _logout_user(
                     user_client,
                     context,

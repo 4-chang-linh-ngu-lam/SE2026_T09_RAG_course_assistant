@@ -88,12 +88,21 @@ def test_load_fixture_requires_loopback_web_origin_and_explicit_read_write_steps
         "base_url": "http://127.0.0.1:8080",
         "web_origin": "http://127.0.0.1:8080",
         "ai_dependency_mode": "controlled",
+        "controlled_ai_ready": True,
         "think_time_seconds": {"min": 1, "max": 3},
         "users": [{"username": "synthetic_student", "password": "fixture-only"}],
         "workflows": {name: [step] for name in (
             "classroom", "document", "practice_assignment", "tutor", "notification"
         )},
     }
+    fixture["workflows"]["tutor"] = [{
+        "method": "POST",
+        "path": "/api/v1/tutor/conversations/conversation-test/messages",
+        "slo_class": "ai",
+        "operation": "write",
+        "body": {"operation": "ASK", "text": "synthetic test query"},
+        "expected_status": [200],
+    }]
     fixture_path = testing_dir / "load-fixture.json"
     fixture_path.write_text(json.dumps(fixture), encoding="utf-8")
 
@@ -115,15 +124,36 @@ def test_load_fixture_requires_loopback_web_origin_and_explicit_read_write_steps
     with pytest.raises(LoadConfigError, match="exactly one email or username"):
         load_config(fixture_path, profile="system-capacity", user_count=1)
 
-    fixture["web_origin"] = "http://127.0.0.1:8080"
-    fixture["users"] = [{
-        "email": "synthetic@example.test",
-        "username": "synthetic_student",
-        "password": "fixture-only",
+
+def test_system_capacity_load_blocks_without_a_healthy_controlled_ai_runtime(tmp_path, monkeypatch):
+    testing_dir = tmp_path / ".testing"
+    testing_dir.mkdir()
+    monkeypatch.setattr("tasks.testing.load_test.ROOT", tmp_path)
+    workflows = {
+        name: [{"method": "GET", "path": "/api/v1/classes", "slo_class": "crud", "operation": "read", "expected_status": [200]}]
+        for name in ("classroom", "document", "practice_assignment", "tutor", "notification")
+    }
+    workflows["tutor"] = [{
+        "method": "POST",
+        "path": "/api/v1/tutor/conversations/fixture/messages",
+        "slo_class": "ai",
+        "operation": "write",
+        "expected_status": [200],
     }]
-    fixture_path.write_text(json.dumps(fixture), encoding="utf-8")
-    with pytest.raises(LoadConfigError, match="exactly one email or username"):
-        load_config(fixture_path, profile="system-capacity", user_count=1)
+    fixture = {
+        "base_url": "http://127.0.0.1:8080",
+        "web_origin": "http://127.0.0.1:8080",
+        "ai_dependency_mode": "controlled",
+        "controlled_ai_ready": False,
+        "think_time_seconds": {"min": 1, "max": 2},
+        "users": [{"username": "synthetic", "password": "fixture-only"}],
+        "workflows": workflows,
+    }
+    path = testing_dir / "fixture.json"
+    path.write_text(json.dumps(fixture), encoding="utf-8")
+
+    with pytest.raises(LoadConfigError, match="controlled AI runtime health confirmation"):
+        load_config(path, profile="system-capacity", user_count=1)
 
 
 def test_metrics_separate_warmup_steady_cooldown_and_abort_on_5xx():

@@ -2,6 +2,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 from tasks.testing import e2e_smoke
 
@@ -65,6 +66,11 @@ def test_identity_smoke_exercises_login_refresh_logout_scope_and_jwt_denial(tmp_
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
     monkeypatch.setattr(e2e_smoke, "_document_rejects_missing_service_jwt", lambda *_args: True)
+    monkeypatch.setattr(
+        e2e_smoke.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=2),
+    )
     env_file = tmp_path / "testing.env"
     env_file.write_text(
         "LUMI_ENVIRONMENT=testing\n"
@@ -92,6 +98,7 @@ def test_identity_smoke_exercises_login_refresh_logout_scope_and_jwt_denial(tmp_
     assert observed["E2E-01_revoked_refresh_rejected"] == "PASS"
     assert observed["E2E-01_unknown_class_scope_denied"] == "PASS"
     assert observed["E2E-04_document_internal_rejects_missing_service_jwt"] == "PASS"
+    assert observed["malware_scanner_clean_and_eicar"] == "BLOCKED"
 
 
 def test_identity_smoke_blocks_non_testing_or_non_loopback_targets(tmp_path):
@@ -105,3 +112,18 @@ def test_identity_smoke_blocks_non_testing_or_non_loopback_targets(tmp_path):
         "status": "BLOCKED",
         "reason": "Testing environment and loopback Gateway are required",
     }]
+
+
+def test_missing_system_manifest_reports_recovery_and_backup_suites_as_blocked(tmp_path):
+    reports = e2e_smoke._fixture_scenario_results(
+        tmp_path,
+        "http://127.0.0.1:8080",
+        "http://127.0.0.1:8080",
+        {"users": []},
+        {"LUMI_ENVIRONMENT": "testing"},
+        allow_paid_ai=False,
+    )
+
+    by_name = {item["scenario"]: item for item in reports}
+    assert by_name["E2E-08_recovery_restart_fencing_dependency_fault"]["status"] == "BLOCKED"
+    assert by_name["E2E-09_backup_restore_integrity"]["status"] == "BLOCKED"

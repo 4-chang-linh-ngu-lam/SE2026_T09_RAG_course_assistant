@@ -106,12 +106,19 @@ def maintenance_assign_school(
     session.flush()
 
 
-def bootstrap_dev_identity(*, school_id: UUID, admin_password: SecretStr, session: Session) -> dict:
+def bootstrap_dev_identity(
+    *,
+    school_id: UUID,
+    admin_password: SecretStr,
+    session: Session,
+    fixture_counts: tuple[int, int] | None = None,
+) -> dict:
     """Fixture bootstrap for an exclusively locked, empty dev/test DB only.
 
     The maintenance coordinator enforces that boundary. First Admin is the only
     direct bootstrap; subsequent staff and Students redeem normal one-time flows.
-    Generated per-account passwords/codes are discarded and never returned.
+    Generated per-account passwords/codes are discarded unless an isolated
+    load-fixture profile explicitly requests a Testing manifest.
     """
     if session.scalar(select(User.id).limit(1)) is not None:
         raise ValueError("Development Identity bootstrap requires an empty database")
@@ -130,7 +137,27 @@ def bootstrap_dev_identity(*, school_id: UUID, admin_password: SecretStr, sessio
     session.flush()
     service = IdentityService(session)
     lecturers = []
-    for name in ("primary", "assisting"):
+    fixture_users = []
+    if fixture_counts is None:
+        teacher_names = ["primary", "assisting"]
+        student_count = 3
+    else:
+        teacher_count, student_count = fixture_counts
+        if not 1 <= teacher_count <= 72 or not 1 <= student_count <= 357:
+            raise ValueError("Load-fixture teacher/student counts are outside accepted bounds")
+        if 1 + teacher_count + student_count > 358:
+            raise ValueError("Load-fixture identities cannot exceed 358 total accounts")
+        teacher_names = [f"load.teacher.{index:03d}" for index in range(1, teacher_count + 1)]
+        fixture_users.append(
+            {
+                "user_id": str(admin.id),
+                "role": "ADMIN",
+                "email": "admin@seed.example.com",
+                "password": admin_password.get_secret_value(),
+            }
+        )
+    for name in teacher_names:
+        teacher_password = generate_refresh_token()
         lecturer, invitation = service.admin_create_user(
             AdminCreateUserRequest(email=f"{name}@seed.example.com", roles=[Role.LECTURER]),
             actor_id=admin.id,
@@ -138,30 +165,59 @@ def bootstrap_dev_identity(*, school_id: UUID, admin_password: SecretStr, sessio
         )
         service.reset_password(
             ResetPasswordRequest(
-                token=invitation.token, new_password=SecretStr(generate_refresh_token())
+                token=invitation.token, new_password=SecretStr(teacher_password)
             ),
             commit=False,
         )
         lecturers.append(lecturer.id)
+        if fixture_counts is not None:
+            fixture_users.append(
+                {
+                    "user_id": str(lecturer.id),
+                    "role": "LECTURER",
+                    "email": f"{name}@seed.example.com",
+                    "password": teacher_password,
+                }
+            )
     students = []
-    for index in range(1, 4):
-        username = f"seed.student.{index}"
+    for index in range(1, student_count + 1):
+        username = (
+            f"load.student.{index:06d}"
+            if fixture_counts is not None
+            else f"seed.student.{index}"
+        )
         code = service.admin_create_student(
             AdminCreateStudentRequest(username=username), actor_id=admin.id, correlation_id=uuid4()
         )
-        if index < 3:
+        if index < 3 or fixture_counts is not None:
+            student_password = generate_refresh_token()
             service.activate_student(
                 ActivateStudentRequest(
                     username=username,
                     activation_code=code.code,
-                    new_password=SecretStr(generate_refresh_token()),
+                    new_password=SecretStr(student_password),
                 ),
                 correlation_id=uuid4(),
                 commit=False,
             )
+            if fixture_counts is not None:
+                fixture_users.append(
+                    {
+                        "user_id": str(code.student.id),
+                        "role": "STUDENT",
+                        "username": username,
+                        "password": student_password,
+                    }
+                )
         students.append(code.student.id)
     session.flush()
-    return {"admin_id": admin.id, "lecturer_ids": lecturers, "student_ids": students}
+    return {
+        "admin_id": admin.id,
+        "lecturer_ids": lecturers,
+        "student_ids": students,
+        "fixture_users": fixture_users if fixture_counts is not None else None,
+        "fixture_enabled": fixture_counts is not None,
+    }
 
 
 def _bootstrap_first_admin(

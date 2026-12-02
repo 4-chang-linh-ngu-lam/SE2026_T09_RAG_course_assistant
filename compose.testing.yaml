@@ -1,4 +1,7 @@
 services:
+  core-seed:
+    volumes:
+      - ./.testing/fixtures:/run/lumi-testing-fixtures
   core:
     volumes:
       - ./.testing/secrets/public:/run/lumi-public-keys:ro

@@ -79,6 +79,22 @@ def test_upload_size_default_is_decimal_megabytes_and_configurable():
         Settings(max_upload_size_bytes=0, _env_file=None)
 
 
+def test_malware_scanner_configuration_is_bounded_and_requires_an_originless_host():
+    settings = Settings(
+        malware_scanner_host=" clamav ",
+        malware_scanner_port=3310,
+        malware_scanner_connect_timeout_seconds=2,
+        malware_scanner_read_timeout_seconds=120,
+        _env_file=None,
+    )
+    assert settings.malware_scanner_host == "clamav"
+    assert settings.malware_scanner_port == 3310
+    with pytest.raises(ValueError, match="hostname or IP"):
+        Settings(malware_scanner_host="http://clamav:3310", _env_file=None)
+    with pytest.raises(ValueError):
+        Settings(malware_scanner_read_timeout_seconds=float("inf"), _env_file=None)
+
+
 def test_upload_size_preflight_fails_closed_for_nonrewindable_streams():
     class NonRewindable:
         def read(self, _size):
