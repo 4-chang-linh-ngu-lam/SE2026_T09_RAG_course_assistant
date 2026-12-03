@@ -10,7 +10,7 @@ import sqlite3
 import time
 from collections.abc import Mapping
 from contextlib import contextmanager
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from pathlib import Path
 from typing import ClassVar
 from uuid import uuid4
@@ -131,6 +131,11 @@ def _money(value: object) -> Decimal:
     return amount.quantize(Decimal("0.000000000001"))
 
 
+def _price_ceiling(value: object) -> Decimal:
+    _money(value)  # Validate before using the exact configured price.
+    return Decimal(str(value)).quantize(Decimal("0.000000000001"), rounding=ROUND_CEILING)
+
+
 class OpenRouterBudget:
     """Cross-process budget gate shared by API and worker via their named AI volume."""
 
@@ -151,8 +156,8 @@ class OpenRouterBudget:
     ) -> None:
         self.database_path = Path(database_path) if database_path is not None else None
         self.budget_usd = _money(budget_usd)
-        self.prompt_price = _money(prompt_price_per_million)
-        self.completion_price = _money(completion_price_per_million)
+        self.prompt_price = _price_ceiling(prompt_price_per_million)
+        self.completion_price = _price_ceiling(completion_price_per_million)
         self.max_concurrent_requests = max_concurrent_requests
         self.max_requests_per_minute = max_requests_per_minute
         self.provider_quota_verified = provider_quota_verified
@@ -400,17 +405,18 @@ class OpenRouterBudget:
             raise OpenRouterBudgetError("Local OpenRouter RPM exceeds the verified provider RPM")
         if (max_prompt_tokens + max_completion_tokens) * self.max_requests_per_minute > self.provider_tpm_limit:
             raise OpenRouterBudgetError("Local maximum token rate exceeds the verified provider TPM")
-        prompt_price = self.prompt_price if prompt_price_per_million is None else _money(
+        prompt_price = self.prompt_price if prompt_price_per_million is None else _price_ceiling(
             prompt_price_per_million
         )
-        completion_price = self.completion_price if completion_price_per_million is None else _money(
+        completion_price = self.completion_price if completion_price_per_million is None else _price_ceiling(
             completion_price_per_million
         )
         estimate = (
             Decimal(max_prompt_tokens) * prompt_price
             + Decimal(max_completion_tokens) * completion_price
         ) / _USD_PER_MILLION
-        estimate = estimate.quantize(Decimal("0.000000000001"))
+        # Round up to the ledger precision so a billable request cannot reserve zero.
+        estimate = estimate.quantize(Decimal("0.000000000001"), rounding=ROUND_CEILING)
         reservation_id = str(uuid4())
         now = time.time()
         thresholds: list[int] = []

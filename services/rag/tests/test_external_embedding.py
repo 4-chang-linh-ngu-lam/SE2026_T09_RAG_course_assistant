@@ -1,0 +1,132 @@
+import json
+from typing import ClassVar
+
+import httpx
+import numpy as np
+import pytest
+from rag.chunking.chunking import CHUNKING_VERSION
+from rag.embedding.external_embedding import ExternalEmbedding
+from rag.retrieval.corpus import corpus_is_compatible
+
+
+class Counter:
+    identity: ClassVar = {"kind": "test", "unit": "tokens"}
+
+    def count(self, value):
+        return len(value.split())
+
+
+class Budget:
+    def __init__(self):
+        self.events = []
+
+    def reserve(self, **kwargs):
+        self.events.append(("reserve", kwargs))
+        return "r1"
+
+    def settle(self, reservation, usage, *, provider):
+        self.events.append(("settle", reservation, usage, provider))
+
+    def mark_unknown(self, reservation, *, reason):
+        self.events.append(("unknown", reservation, reason))
+
+
+def make_adapter(handler):
+    budget = Budget()
+    adapter = ExternalEmbedding(
+        endpoint="https://example.test/v1/embeddings",
+        api_key="testing-key",
+        model="fixture-v1",
+        provider="fixture",
+        dimensions=2,
+        counter=Counter(),
+        max_request_tokens=20,
+        price_per_million="0.02",
+        budget=budget,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    return adapter, budget
+
+
+def test_embedding_reserves_global_budget_and_normalizes_and_maps_indices():
+    def handler(request):
+        assert request.headers["Authorization"] == "Bearer testing-key"
+        return httpx.Response(
+            200,
+            json={
+                "model": "fixture-v1",
+                "data": [
+                    {"index": 1, "embedding": [0, 5]},
+                    {"index": 0, "embedding": [3, 4]},
+                ],
+                "usage": {"total_tokens": 4},
+            },
+        )
+
+    adapter, budget = make_adapter(handler)
+    vectors, _ = adapter.encode(["first text", "second text"], role="passage")
+    np.testing.assert_allclose(vectors, [[0.6, 0.8], [0.0, 1.0]])
+    assert budget.events[0][1]["max_prompt_tokens"] == 20
+    assert budget.events[1][2]["cost"] == "8.0000E-8"
+    assert adapter.identity["normalization"] == "l2"
+
+
+def test_unknown_usage_and_timeout_keep_reservation():
+    adapter, budget = make_adapter(
+        lambda request: httpx.Response(200, json={"data": []})
+    )
+    with pytest.raises(ValueError, match="usage"):
+        adapter.encode(["x"], role="query")
+    assert budget.events[-1][0] == "unknown"
+
+    def timeout(request):
+        raise httpx.ReadTimeout("timeout", request=request)
+
+    adapter, budget = make_adapter(timeout)
+    with pytest.raises(RuntimeError, match="reservation held"):
+        adapter.encode(["x"], role="query")
+    assert budget.events[-1][0] == "unknown"
+
+
+def test_wrong_dimension_is_rejected_after_settling_usage():
+    adapter, budget = make_adapter(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "model": "fixture-v1",
+                "data": [{"index": 0, "embedding": [1, 2, 3]}],
+                "usage": {"total_tokens": 1},
+            },
+        )
+    )
+    with pytest.raises(ValueError, match="dimensions"):
+        adapter.encode(["x"], role="query")
+    assert budget.events[-1][0] == "settle"
+
+
+def test_endpoint_query_is_rejected_to_keep_identity_free_of_credentials():
+    with pytest.raises(ValueError, match="credential-free HTTPS"):
+        ExternalEmbedding(
+            endpoint="https://example.test/embeddings?key=secret",
+            api_key="x",
+            model="m",
+            provider="p",
+            dimensions=2,
+            counter=Counter(),
+            max_request_tokens=10,
+            price_per_million="0.02",
+            budget=Budget(),
+        )
+
+
+def test_corpus_rejects_changed_external_provider_model_and_dimension(tmp_path):
+    adapter, _ = make_adapter(lambda request: httpx.Response(500))
+    (tmp_path / "embeddings").mkdir()
+    (tmp_path / "manifest.json").write_text(json.dumps({"chunking_version": CHUNKING_VERSION}))
+    (tmp_path / "embeddings" / "profile.json").write_text(json.dumps({"encoder": adapter.identity}))
+    assert corpus_is_compatible(tmp_path, encoder=adapter)
+    for field, changed in (("provider", "other"), ("model", "other-v1"), ("dimension", 3)):
+        prior = adapter.identity[field]
+        adapter.identity[field] = changed
+        assert not corpus_is_compatible(tmp_path, encoder=adapter)
+        adapter.identity[field] = prior

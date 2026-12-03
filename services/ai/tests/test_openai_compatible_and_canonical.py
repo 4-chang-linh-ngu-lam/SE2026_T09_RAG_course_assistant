@@ -45,6 +45,55 @@ def _approved_external_provider(tmp_path):
     }
 
 
+def test_external_embedding_requires_explicit_quota_and_model_configuration(tmp_path):
+    values = {
+        **_approved_external_provider(tmp_path),
+        "llama_mode": "openai_compatible",
+        "llm_api_base": "https://api.example.test/v1",
+        "llm_api_key": "fixture-key",
+        "ai_embedding_backend": "external",
+        "ai_embedding_external_endpoint": "https://embed.example.test/v1/embeddings",
+        "ai_embedding_external_api_key": "fixture-embedding-key",
+        "ai_embedding_external_model": "fixture-model-v1",
+        "ai_embedding_external_provider": "fixture-provider",
+        "ai_embedding_external_dimensions": 16,
+        "ai_embedding_external_max_request_tokens": 100,
+        "ai_embedding_external_price_per_million": Decimal("0.02"),
+        "ai_embedding_external_rpm_limit": 1,
+        "ai_embedding_external_tpm_limit": 100,
+        "ai_embedding_tokenizer_path": tmp_path / "tokenizer.json",
+    }
+    with pytest.raises(ValueError, match="quota must be verified"):
+        _base_settings(**values)
+    settings = _base_settings(**values, ai_embedding_external_quota_verified=True)
+    assert settings.ai_embedding_backend == "external"
+    assert "fixture-embedding-key" not in repr(settings)
+
+
+def test_external_reranker_requires_verified_maximum_and_quota(tmp_path):
+    values = {
+        **_approved_external_provider(tmp_path),
+        "llama_mode": "openai_compatible",
+        "llm_api_base": "https://api.example.test/v1",
+        "llm_api_key": "fixture-key",
+        "ai_reranker_backend": "external",
+        "ai_reranker_external_endpoint": "https://rank.example.test/rerank",
+        "ai_reranker_external_api_key": "fixture-reranker-key",
+        "ai_reranker_external_model": "fixture-model-v1",
+        "ai_reranker_external_provider": "fixture-provider",
+        "ai_reranker_external_max_request_tokens": 100,
+        "ai_reranker_external_price_per_million": Decimal("0.02"),
+        "ai_reranker_external_rpm_limit": 1,
+        "ai_reranker_external_tpm_limit": 100,
+        "ai_reranker_external_quota_verified": True,
+    }
+    with pytest.raises(ValueError, match="billable token maximum"):
+        _base_settings(**values)
+    settings = _base_settings(**values, ai_reranker_external_maximum_guaranteed=True)
+    assert settings.ai_reranker_backend == "external"
+    assert "fixture-reranker-key" not in repr(settings)
+
+
 def test_openai_compatible_settings_require_base_key_and_explicit_provider_approval(tmp_path):
     with pytest.raises(ValueError, match="LLM_API_BASE and LLM_API_KEY"):
         _base_settings(llama_mode="openai_compatible")

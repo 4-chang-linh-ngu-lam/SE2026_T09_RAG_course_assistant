@@ -243,6 +243,25 @@ class RagRuntime:
 
     def reranker(self) -> OnnxCrossEncoder | None:
         config = self.settings
+        if config.ai_reranker_backend == "external":
+            from rag.search.external_reranker import ExternalReranker
+
+            with self._reranker_lock:
+                if self._reranker is None:
+                    try:
+                        self._reranker = ExternalReranker(
+                            endpoint=str(config.ai_reranker_external_endpoint),
+                            api_key=config.ai_reranker_external_api_key.get_secret_value(),
+                            model=config.ai_reranker_external_model,
+                            provider=config.ai_reranker_external_provider,
+                            max_request_tokens=config.ai_reranker_external_max_request_tokens,
+                            max_documents=config.ai_reranker_external_max_documents,
+                            price_per_million=config.ai_reranker_external_price_per_million,
+                            budget=self.external_ai_budget,
+                        )
+                    except (OSError, ValueError, TypeError):
+                        raise AppError(503) from None
+                return self._reranker
         if not all(
             (
                 config.ai_reranker_model_path,
@@ -346,6 +365,8 @@ class RagRuntime:
 
     def has_embedding_config(self) -> bool:
         config = self.settings
+        if config.ai_embedding_backend == "external":
+            return config.ai_index_root is not None and self.external_ai_budget is not None
         return config.ai_index_root is not None and all(
             (
                 config.ai_embedding_model_path,
@@ -360,6 +381,25 @@ class RagRuntime:
         config = self.settings
         with self._encoder_lock:
             if self._encoder is None:
+                if config.ai_embedding_backend == "external":
+                    from rag.chunking.token_budget import LocalTokenizer
+                    from rag.embedding.external_embedding import ExternalEmbedding
+
+                    try:
+                        self._encoder = ExternalEmbedding(
+                            endpoint=str(config.ai_embedding_external_endpoint),
+                            api_key=config.ai_embedding_external_api_key.get_secret_value(),
+                            model=config.ai_embedding_external_model,
+                            provider=config.ai_embedding_external_provider,
+                            dimensions=config.ai_embedding_external_dimensions,
+                            counter=LocalTokenizer(config.ai_embedding_tokenizer_path),
+                            max_request_tokens=config.ai_embedding_external_max_request_tokens,
+                            price_per_million=config.ai_embedding_external_price_per_million,
+                            budget=self.external_ai_budget,
+                        )
+                    except (ImportError, OSError, ValueError, TypeError):
+                        raise AppError(503) from None
+                    return self._encoder
                 if not all(
                     (
                         config.ai_embedding_model_path,
@@ -530,3 +570,7 @@ class RagRuntime:
                 self._pipeline.generator.close()
             if self._index_storage is not None:
                 self._index_storage.clear_cache()
+            if self.settings.ai_embedding_backend == "external" and self._encoder is not None:
+                self._encoder.client.close()
+            if self.settings.ai_reranker_backend == "external" and self._reranker is not None:
+                self._reranker.client.close()

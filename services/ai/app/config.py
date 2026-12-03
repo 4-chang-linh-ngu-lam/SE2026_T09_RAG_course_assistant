@@ -68,6 +68,18 @@ class Settings(BaseSettings):
     ai_embedding_variant: str | None = None
     ai_embedding_threads: int = Field(default=2, ge=1, le=16)
     ai_embedding_max_tokens: int = Field(default=512, ge=8, le=8192)
+    ai_embedding_backend: Literal["local", "external"] = "local"
+    ai_embedding_external_endpoint: AnyHttpUrl | None = None
+    ai_embedding_external_api_key: SecretStr | None = None
+    ai_embedding_external_api_key_file: Path | None = None
+    ai_embedding_external_model: str | None = None
+    ai_embedding_external_provider: str | None = None
+    ai_embedding_external_dimensions: int | None = Field(default=None, ge=1, le=65536)
+    ai_embedding_external_max_request_tokens: int | None = Field(default=None, ge=1)
+    ai_embedding_external_price_per_million: Decimal | None = Field(default=None, gt=0)
+    ai_embedding_external_quota_verified: bool = False
+    ai_embedding_external_rpm_limit: int | None = Field(default=None, ge=1)
+    ai_embedding_external_tpm_limit: int | None = Field(default=None, ge=1)
     ai_reranker_model_path: Path | None = None
     ai_reranker_tokenizer_path: Path | None = None
     ai_reranker_repo: str | None = None
@@ -75,6 +87,19 @@ class Settings(BaseSettings):
     ai_reranker_variant: str | None = None
     ai_reranker_threads: int = Field(default=2, ge=1, le=16)
     ai_reranker_max_tokens: int = Field(default=512, ge=8, le=8192)
+    ai_reranker_backend: Literal["local", "external"] = "local"
+    ai_reranker_external_endpoint: AnyHttpUrl | None = None
+    ai_reranker_external_api_key: SecretStr | None = None
+    ai_reranker_external_api_key_file: Path | None = None
+    ai_reranker_external_model: str | None = None
+    ai_reranker_external_provider: str | None = None
+    ai_reranker_external_max_request_tokens: int | None = Field(default=None, ge=1)
+    ai_reranker_external_max_documents: int = Field(default=32, ge=1, le=1000)
+    ai_reranker_external_price_per_million: Decimal | None = Field(default=None, gt=0)
+    ai_reranker_external_quota_verified: bool = False
+    ai_reranker_external_maximum_guaranteed: bool = False
+    ai_reranker_external_rpm_limit: int | None = Field(default=None, ge=1)
+    ai_reranker_external_tpm_limit: int | None = Field(default=None, ge=1)
     ai_quiz_external_verify: Literal["basic", "solver", "full"] = "solver"
     ai_learning_short_essay_enabled: bool = False
 
@@ -189,12 +214,69 @@ class Settings(BaseSettings):
         if self.cloud_run_iam_auth_enabled and any(
             (
                 self.ai_embedding_model_path,
-                self.ai_embedding_tokenizer_path,
+                self.ai_embedding_tokenizer_path if self.ai_embedding_backend == "local" else None,
                 self.ai_reranker_model_path,
                 self.ai_reranker_tokenizer_path,
             )
         ):
             raise ValueError("Cloud Run AI profile cannot load local neural model artifacts")
+        if self.ai_embedding_backend == "external":
+            if self.ai_embedding_external_api_key_file is not None:
+                try:
+                    api_key = self.ai_embedding_external_api_key_file.read_text(encoding="ascii").strip()
+                except (OSError, UnicodeError):
+                    raise ValueError("External embedding key file is unreadable") from None
+                if not api_key or self.ai_embedding_external_api_key is not None:
+                    raise ValueError("Configure exactly one external embedding key source")
+                self.ai_embedding_external_api_key = SecretStr(api_key)
+            endpoint = self.ai_embedding_external_endpoint
+            if not all((endpoint, self.ai_embedding_external_api_key, self.ai_embedding_external_model,
+                        self.ai_embedding_external_provider, self.ai_embedding_external_dimensions,
+                        self.ai_embedding_external_max_request_tokens,
+                        self.ai_embedding_external_price_per_million, self.ai_embedding_tokenizer_path,
+                        self.ai_embedding_external_rpm_limit, self.ai_embedding_external_tpm_limit)):
+                raise ValueError("External embedding requires explicit endpoint, model, tokenizer and budget limits")
+            if endpoint.scheme != "https" or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
+                raise ValueError("External embedding endpoint must be credential-free HTTPS")
+            if not self.ai_external_provider_approved or self.llama_mode != "openai_compatible":
+                raise ValueError("External embedding requires the approved shared budget ledger")
+            if not self.ai_embedding_external_quota_verified:
+                raise ValueError("External embedding provider quota must be verified")
+            max_rpm = (self.ai_openrouter_max_requests_per_minute
+                       if self.llm_api_base and self.llm_api_base.host == "openrouter.ai"
+                       else self.ai_external_max_requests_per_minute)
+            if (max_rpm > self.ai_embedding_external_rpm_limit
+                    or max_rpm * self.ai_embedding_external_max_request_tokens > self.ai_embedding_external_tpm_limit):
+                raise ValueError("Shared budget rate exceeds external embedding provider quota")
+            if self.cloud_run_iam_auth_enabled and self.ai_budget_ledger_backend != "postgres":
+                raise ValueError("Cloud Run embeddings require the PostgreSQL budget ledger")
+        if self.ai_reranker_backend == "external":
+            if self.ai_reranker_external_api_key_file is not None:
+                try:
+                    api_key = self.ai_reranker_external_api_key_file.read_text(encoding="ascii").strip()
+                except (OSError, UnicodeError):
+                    raise ValueError("External reranker key file is unreadable") from None
+                if not api_key or self.ai_reranker_external_api_key is not None:
+                    raise ValueError("Configure exactly one external reranker key source")
+                self.ai_reranker_external_api_key = SecretStr(api_key)
+            endpoint = self.ai_reranker_external_endpoint
+            if not all((endpoint, self.ai_reranker_external_api_key, self.ai_reranker_external_model,
+                        self.ai_reranker_external_provider, self.ai_reranker_external_max_request_tokens,
+                        self.ai_reranker_external_price_per_million, self.ai_reranker_external_rpm_limit,
+                        self.ai_reranker_external_tpm_limit)):
+                raise ValueError("External reranker requires explicit endpoint, model and budget limits")
+            if endpoint.scheme != "https" or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
+                raise ValueError("External reranker endpoint must be credential-free HTTPS")
+            if not self.ai_external_provider_approved or self.llama_mode != "openai_compatible":
+                raise ValueError("External reranker requires the approved shared budget ledger")
+            if not self.ai_reranker_external_quota_verified or not self.ai_reranker_external_maximum_guaranteed:
+                raise ValueError("External reranker quota and billable token maximum must be verified")
+            max_rpm = (self.ai_openrouter_max_requests_per_minute
+                       if self.llm_api_base and self.llm_api_base.host == "openrouter.ai"
+                       else self.ai_external_max_requests_per_minute)
+            if (max_rpm > self.ai_reranker_external_rpm_limit
+                    or max_rpm * self.ai_reranker_external_max_request_tokens > self.ai_reranker_external_tpm_limit):
+                raise ValueError("Shared budget rate exceeds external reranker provider quota")
         if self.document_mode == "local_dev" and self.ai_environment != "local_dev":
             raise ValueError("Local Document fixtures require AI_ENVIRONMENT=local_dev")
         testing_options_used = (

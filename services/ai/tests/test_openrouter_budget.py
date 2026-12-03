@@ -88,6 +88,34 @@ def test_concurrent_reservations_cannot_cross_budget_cap(tmp_path: Path):
     assert Decimal(snapshot["spent_usd"]) + Decimal(snapshot["reserved_usd"]) <= Decimal("0.020")
 
 
+def test_small_billable_reservation_rounds_up(tmp_path: Path):
+    budget = _budget(tmp_path / "budget.sqlite3")
+    budget.reserve(
+        max_prompt_tokens=1,
+        max_completion_tokens=0,
+        model="embedding-test",
+        provider="test-provider",
+        prompt_price_per_million="0.0000001",
+        completion_price_per_million="0",
+    )
+    assert Decimal(budget.snapshot()["reserved_usd"]) == Decimal("0.000000000001")
+
+
+def test_embedding_and_llm_share_budget_limit(tmp_path: Path):
+    budget = _budget(tmp_path / "budget.sqlite3", "0.004")
+    reservation = _reserve(budget)
+    assert reservation is not None
+    with pytest.raises(OpenRouterBudgetError, match="exceed"):
+        budget.reserve(
+            max_prompt_tokens=100,
+            max_completion_tokens=0,
+            model="embedding-test",
+            provider="embedding-provider",
+            prompt_price_per_million="0.02",
+            completion_price_per_million=0,
+        )
+
+
 def test_rejected_422_attempt_releases_known_zero_cost_reservation(tmp_path: Path):
     budget = _budget(tmp_path / "budget.sqlite3")
     reservation = _reserve(budget)
