@@ -299,6 +299,15 @@ async def process_next_ingestion_job(
     client: httpx.AsyncClient,
     correlation_id: str,
 ) -> dict[str, int]:
+    if settings.cloud_run_iam_auth_enabled:
+        # The IDP pipeline can invoke local OCR from page, region and figure paths.
+        # Keep jobs pending until all paths have a verified external OCR contract.
+        return {
+            "ingestion_completed": 0,
+            "ingestion_failed": 0,
+            "ingestion_retried": 0,
+            "ingestion_blocked": 1,
+        }
     claim = await run_in_threadpool(_claim_next, database, datetime.now(UTC))
     if claim is None:
         return {"ingestion_completed": 0, "ingestion_failed": 0, "ingestion_retried": 0}
