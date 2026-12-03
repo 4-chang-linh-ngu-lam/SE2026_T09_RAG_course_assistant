@@ -21,6 +21,7 @@ TESTING_DIR = ROOT / ".testing"
 ENV_FILE = TESTING_DIR / "testing.env"
 ACCEPTANCE_ENV = TESTING_DIR / "acceptance.env"
 EVIDENCE = TESTING_DIR / "artifacts" / "final-testing-campaign.json"
+PG_TEST_STAGES = {"core_segmented_postgres", "document_tests_postgres", "ai_postgres"}
 REQUIRED_PG16_KEYS = (
     "TEST_DATABASE_URL",
     "DOCUMENT_TEST_DATABASE_URL",
@@ -28,7 +29,14 @@ REQUIRED_PG16_KEYS = (
     "UNRELATED_TEST_DATABASE_URL",
     "AI_TEST_DATABASE_URL",
 )
-REQUIRED_ENV_KEYS = (*REQUIRED_PG16_KEYS, "DOCUMENT_DATABASE_URL")
+REQUIRED_ENV_KEYS = (
+    *REQUIRED_PG16_KEYS,
+    "DOCUMENT_DATABASE_URL",
+    "DOCUMENT_DATABASE_ADMIN_URL",
+    "DOCUMENT_TEST_DATABASE_DISPOSABLE",
+    "DOCUMENT_ALLOW_DESTRUCTIVE_TESTS",
+    "DOCUMENT_TEST_ALLOWED_HOSTS",
+)
 
 
 def _candidate_sha() -> str:
@@ -72,21 +80,56 @@ def _validate_host() -> dict[str, Any]:
         raise RuntimeError("Acceptance env is missing isolated PostgreSQL test URL variables: " + ", ".join(missing))
     if acceptance.get("DOCUMENT_TEST_DATABASE_DISPOSABLE", "").lower() != "true":
         raise RuntimeError("Document destructive integration tests require DOCUMENT_TEST_DATABASE_DISPOSABLE=true")
-    for name in set(REQUIRED_PG16_KEYS):
+    if acceptance.get("DOCUMENT_ALLOW_DESTRUCTIVE_TESTS", "").lower() != "true":
+        raise RuntimeError("Document integration requires explicit destructive-test opt-in on its isolated DB")
+    allowed_hosts = {host.strip().lower() for host in acceptance.get("DOCUMENT_TEST_ALLOWED_HOSTS", "").split(",") if host.strip()}
+    if not allowed_hosts:
+        raise RuntimeError("DOCUMENT_TEST_ALLOWED_HOSTS must name the isolated PostgreSQL host")
+    parsed_urls = {}
+    for name in REQUIRED_PG16_KEYS:
         parsed = urlsplit(acceptance[name])
-        database = parsed.path.lstrip("/")
         if (
             parsed.scheme not in {"postgres", "postgresql", "postgresql+psycopg"}
             or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
-            or not re.fullmatch(r"lumi_test_[a-z0-9_]+", database)
+            or parsed.hostname.lower() not in allowed_hosts
         ):
-            raise RuntimeError(f"{name} must target a loopback PostgreSQL database named lumi_test_*")
+            raise RuntimeError(f"{name} must target the explicitly allowed loopback PostgreSQL host")
+        parsed_urls[name] = parsed
+    core_test = parsed_urls["TEST_DATABASE_URL"]
+    if not re.fullmatch(r"lumi_test_[a-z0-9_]+", core_test.path.lstrip("/")):
+        raise RuntimeError("TEST_DATABASE_URL must target a dedicated lumi_test_* database")
+    ai_test = parsed_urls["AI_TEST_DATABASE_URL"]
+    if not re.fullmatch(r"lumi_test_[a-z0-9_]+", ai_test.path.lstrip("/")):
+        raise RuntimeError("AI_TEST_DATABASE_URL must target a dedicated lumi_test_* database")
+    document_test = parsed_urls["DOCUMENT_TEST_DATABASE_URL"]
+    document_name = document_test.path.lstrip("/")
+    document_role = document_test.username or ""
+    if not document_name.startswith("test_document_") or document_role != "lumi_document_test_" + document_name.removeprefix("test_document_"):
+        raise RuntimeError("DOCUMENT_TEST_DATABASE_URL must use its dedicated test_document_* database and owner role")
+    core_neighbor = parsed_urls["CORE_TEST_DATABASE_URL"]
+    if not core_neighbor.path.lstrip("/").startswith("test_core_") or not (core_neighbor.username or "").startswith("core_ci_") or core_neighbor.path == document_test.path:
+        raise RuntimeError("CORE_TEST_DATABASE_URL must identify the separate test_core_* database")
+    unrelated = parsed_urls["UNRELATED_TEST_DATABASE_URL"]
+    if unrelated.path != document_test.path or not (unrelated.username or "").startswith("unrelated_document_test_"):
+        raise RuntimeError("UNRELATED_TEST_DATABASE_URL must use a distinct role on the Document test database")
     document_app = urlsplit(acceptance["DOCUMENT_DATABASE_URL"])
     if (
-        document_app.hostname not in {"127.0.0.1", "localhost", "::1"}
-        or not document_app.path.lstrip("/").startswith("lumi_document")
+        document_app.scheme != document_test.scheme
+        or document_app.hostname != document_test.hostname
+        or (document_app.port or 5432) != (document_test.port or 5432)
+        or document_app.path != document_test.path
+        or document_app.username != document_test.username
+        or document_app.password != document_test.password
     ):
-        raise RuntimeError("DOCUMENT_DATABASE_URL must identify the isolated Testing Document database on loopback")
+        raise RuntimeError("DOCUMENT_DATABASE_URL must exactly match the validated disposable Document test URL")
+    document_admin = urlsplit(acceptance["DOCUMENT_DATABASE_ADMIN_URL"])
+    if (
+        document_admin.scheme not in {"postgres", "postgresql", "postgresql+psycopg"}
+        or document_admin.hostname not in {"127.0.0.1", "localhost", "::1"}
+        or document_admin.hostname.lower() not in allowed_hosts
+        or document_admin.path.lstrip("/") != "postgres"
+    ):
+        raise RuntimeError("DOCUMENT_DATABASE_ADMIN_URL must target the local Testing PostgreSQL maintenance database")
     return {
         "python": platform.python_version(),
         "cpu_count": os.cpu_count(),
@@ -174,6 +217,12 @@ def _stage(name: str, command: list[str], timeout: int, *, env: dict[str, str], 
         "skipped": skipped,
         "nonpass_records": nonpass_records,
     }
+
+
+def _stage_environment(
+    name: str, stack_environment: dict[str, str], acceptance_environment: dict[str, str]
+) -> dict[str, str]:
+    return acceptance_environment if name in PG_TEST_STAGES else stack_environment
 
 
 def _redacted_environment(path: Path) -> dict[str, str]:
@@ -278,10 +327,10 @@ def run(*, resume: bool, skip_load: bool, ramp_seconds: int = 600) -> int:
         if item.get("status") == "PASS" and item["stage"] not in rerun_each_time
     }
     verified_pg16 = False
-    env = os.environ.copy()
-    env.update(_read_env(ENV_FILE))
-    env.update(_read_env(ACCEPTANCE_ENV))
-    env["DOCUMENT_TEST_DATABASE_DISPOSABLE"] = "true"
+    stack_environment = os.environ.copy()
+    stack_environment.update(_read_env(ENV_FILE))
+    acceptance_environment = stack_environment.copy()
+    acceptance_environment.update(_read_env(ACCEPTANCE_ENV))
     stages = [
         ("compose_bootstrap_and_fixtures", [sys.executable, "-m", "tasks.testing.bootstrap_testing", "--controlled-ai"], 3600, ROOT),
         ("install_test_dependencies", [test_python, "-m", "pip", "install", "--disable-pip-version-check", "-r", str(ROOT / "services/rag/requirements-test.txt"), "-e", str(ROOT / "packages/service-auth"), "-e", str(ROOT / "services/core") + "[dev]", "-e", str(ROOT / "services/document") + "[dev]", "-e", str(ROOT / "services/notification") + "[dev]", "-e", str(ROOT / "services/ai") + "[dev]", "-e", str(ROOT / "services/learning") + "[dev]"], 1200, ROOT),
@@ -325,7 +374,13 @@ def run(*, resume: bool, skip_load: bool, ramp_seconds: int = 600) -> int:
             temporary.replace(EVIDENCE)
             failure_seen = True
             continue
-        record = _stage(name, command, timeout, env=env, cwd=workdir)
+        record = _stage(
+            name,
+            command,
+            timeout,
+            env=_stage_environment(name, stack_environment, acceptance_environment),
+            cwd=workdir,
+        )
         record["fixture_fingerprint"] = _fixture_fingerprint()
         if name == "verify_postgresql_16" and record["status"] == "PASS":
             verified_pg16 = True
@@ -346,7 +401,7 @@ def run(*, resume: bool, skip_load: bool, ramp_seconds: int = 600) -> int:
             "remove_completed_testing_volumes",
             [sys.executable, "-m", "tasks.testing.bootstrap_testing", "--cleanup", "--remove-volumes"],
             120,
-            env=env,
+            env=stack_environment,
             cwd=ROOT,
         )
         cleanup["fixture_fingerprint"] = _fixture_fingerprint()

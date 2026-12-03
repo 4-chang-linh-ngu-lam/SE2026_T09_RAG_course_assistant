@@ -9,12 +9,15 @@ def test_campaign_preflight_accepts_only_loopback_testing_database_urls(tmp_path
     acceptance = tmp_path / "acceptance.env"
     values = {
         "TEST_DATABASE_URL": "postgresql+psycopg://tester:secret@127.0.0.1:5432/lumi_test_core",
-        "DOCUMENT_TEST_DATABASE_URL": "postgresql+psycopg://tester:secret@127.0.0.1:5432/lumi_test_document",
-        "CORE_TEST_DATABASE_URL": "postgresql+psycopg://tester:secret@127.0.0.1:5432/lumi_test_core",
-        "UNRELATED_TEST_DATABASE_URL": "postgresql+psycopg://tester:secret@127.0.0.1:5432/lumi_test_unrelated",
+        "DOCUMENT_TEST_DATABASE_URL": "postgresql+psycopg://lumi_document_test_c1:secret@127.0.0.1:5432/test_document_c1",
+        "CORE_TEST_DATABASE_URL": "postgresql+psycopg://core_ci_c1:secret@127.0.0.1:5432/test_core_c1",
+        "UNRELATED_TEST_DATABASE_URL": "postgresql+psycopg://unrelated_document_test_c1:secret@127.0.0.1:5432/test_document_c1",
         "AI_TEST_DATABASE_URL": "postgresql+psycopg://tester:secret@127.0.0.1:5432/lumi_test_ai",
-        "DOCUMENT_DATABASE_URL": "postgresql+psycopg://document:secret@127.0.0.1:5432/lumi_document",
+        "DOCUMENT_DATABASE_URL": "postgresql+psycopg://lumi_document_test_c1:secret@127.0.0.1:5432/test_document_c1",
+        "DOCUMENT_DATABASE_ADMIN_URL": "postgresql+psycopg://testing_admin:secret@127.0.0.1:5432/postgres",
         "DOCUMENT_TEST_DATABASE_DISPOSABLE": "true",
+        "DOCUMENT_ALLOW_DESTRUCTIVE_TESTS": "true",
+        "DOCUMENT_TEST_ALLOWED_HOSTS": "127.0.0.1",
     }
     acceptance.write_text("".join(f"{key}={value}\n" for key, value in values.items()), encoding="utf-8")
     testing.chmod(0o600)
@@ -39,12 +42,15 @@ def test_campaign_preflight_rejects_non_loopback_database_even_if_named_testing(
     acceptance = tmp_path / "acceptance.env"
     values = {
         "TEST_DATABASE_URL": "postgresql://tester:secret@db.example.com/lumi_test_core",
-        "DOCUMENT_TEST_DATABASE_URL": "postgresql://tester:secret@127.0.0.1/lumi_test_document",
-        "CORE_TEST_DATABASE_URL": "postgresql://tester:secret@127.0.0.1/lumi_test_core",
-        "UNRELATED_TEST_DATABASE_URL": "postgresql://tester:secret@127.0.0.1/lumi_test_unrelated",
+        "DOCUMENT_TEST_DATABASE_URL": "postgresql://lumi_document_test_c1:secret@127.0.0.1/test_document_c1",
+        "CORE_TEST_DATABASE_URL": "postgresql://core_ci_c1:secret@127.0.0.1/test_core_c1",
+        "UNRELATED_TEST_DATABASE_URL": "postgresql://unrelated_document_test_c1:secret@127.0.0.1/test_document_c1",
         "AI_TEST_DATABASE_URL": "postgresql://tester:secret@127.0.0.1/lumi_test_ai",
-        "DOCUMENT_DATABASE_URL": "postgresql://document:secret@127.0.0.1/lumi_document",
+        "DOCUMENT_DATABASE_URL": "postgresql://lumi_document_test_c1:secret@127.0.0.1/test_document_c1",
+        "DOCUMENT_DATABASE_ADMIN_URL": "postgresql://testing_admin:secret@db.example.com/postgres",
         "DOCUMENT_TEST_DATABASE_DISPOSABLE": "true",
+        "DOCUMENT_ALLOW_DESTRUCTIVE_TESTS": "true",
+        "DOCUMENT_TEST_ALLOWED_HOSTS": "127.0.0.1",
     }
     acceptance.write_text("".join(f"{key}={value}\n" for key, value in values.items()), encoding="utf-8")
     testing.chmod(0o600)
@@ -60,7 +66,7 @@ def test_campaign_preflight_rejects_non_loopback_database_even_if_named_testing(
     try:
         campaign._validate_host()
     except RuntimeError as error:
-        assert "loopback PostgreSQL" in str(error)
+        assert "loopback PostgreSQL" in str(error) or "allowed loopback PostgreSQL" in str(error)
         assert "secret" not in str(error)
     else:
         raise AssertionError("non-loopback database target was accepted")
@@ -79,6 +85,17 @@ def test_stage_never_reports_skips_or_blocked_json_records_as_pass(monkeypatch, 
     assert result["status"] == "PARTIAL"
     assert result["skipped"] == 3
     assert result["nonpass_records"] == ["BLOCKED"]
+
+
+def test_acceptance_database_urls_are_never_injected_into_compose_or_runtime_stages():
+    stack_env = {"DATABASE_URL": "postgresql://app:secret@127.0.0.1/lumi_core"}
+    acceptance_env = {**stack_env, "DOCUMENT_DATABASE_URL": "postgresql://test:secret@127.0.0.1/test_document_c1"}
+
+    compose_env = campaign._stage_environment("compose_bootstrap_and_fixtures", stack_env, acceptance_env)
+    document_env = campaign._stage_environment("document_tests_postgres", stack_env, acceptance_env)
+
+    assert "DOCUMENT_DATABASE_URL" not in compose_env
+    assert document_env["DOCUMENT_DATABASE_URL"].endswith("/test_document_c1")
 
 
 def test_environment_fingerprint_tracks_runtime_config_without_hashing_credentials(tmp_path, monkeypatch):
