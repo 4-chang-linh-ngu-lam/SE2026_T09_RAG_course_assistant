@@ -1,8 +1,10 @@
 # Báo cáo đánh giá môi trường triển khai hiện trạng (AS-IS)
 
-**Ngày xác minh:** 2026-12-03 (Asia/Saigon)  
-**Repository:** `4-chang-linh-ngu-lam/SE2026_T09_RAG_course_assistant`  
-**Branch đánh giá:** `integration/team-consolidation` · **HEAD:** `47c8e217bed28d269dba6a4f688f2c952c0ec8aa`  
+**Ngày xác minh:** 2026-12-03 (Asia/Saigon)
+
+**Repository:** `4-chang-linh-ngu-lam/SE2026_T09_RAG_course_assistant`
+
+**Branch đánh giá:** `integration/team-consolidation` · **HEAD:** `47c8e217bed28d269dba6a4f688f2c952c0ec8aa`
 **HEAD `origin/main` đọc đối chiếu:** `dc0671c36bf750ef914ac34d22e6ff2cf685287a`
 
 ## 1. Tóm tắt điều hành
