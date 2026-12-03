@@ -88,6 +88,59 @@ def test_learning_reconciliation_refuses_when_dispatch_is_paused(session_factory
         reconcile_due_learning(session, attempt=1)
 
 
+def test_attempt_deadline_wakeup_is_scheduled_after_commit(session_factory, monkeypatch):
+    from learning_service.config import settings
+    from learning_service.db import transaction
+    from learning_service.models import Attempt
+
+    monkeypatch.setattr(settings, "cloud_tasks_dispatch_enabled", True)
+    calls = []
+    deadline = datetime.now(UTC) + timedelta(hours=1)
+
+    def wake(kind, row_id, *, schedule_time=None):
+        with session_factory() as independent:
+            assert independent.get(Attempt, row_id) is not None
+        calls.append((kind, row_id, schedule_time))
+
+    monkeypatch.setattr("learning_service.task_dispatch.dispatch_learning", wake)
+    row = Attempt(
+        user_id=uuid4(), assessment_version_id=uuid4(), idempotency_key=str(uuid4()),
+        status="IN_PROGRESS", started_at=datetime.now(UTC), expires_at=deadline,
+        question_order=[], option_order={},
+    )
+    with session_factory() as session, transaction(session):
+        session.add(row)
+        session.flush()
+        assert not calls
+    assert calls == [("deadline", row.id, deadline)]
+
+
+def test_reconciliation_wakes_only_expired_attempts(session_factory, monkeypatch):
+    from learning_service import task_dispatch
+    from learning_service.models import Attempt
+
+    def make_attempt(deadline):
+        return Attempt(
+            user_id=uuid4(), assessment_version_id=uuid4(), idempotency_key=str(uuid4()),
+            status="IN_PROGRESS", started_at=datetime.now(UTC), expires_at=deadline,
+            question_order=[], option_order={},
+        )
+
+    expired = make_attempt(datetime.now(UTC) - timedelta(hours=1))
+    future = make_attempt(datetime.now(UTC) + timedelta(hours=1))
+    with session_factory.begin() as session:
+        session.add_all([expired, future])
+    calls = []
+    monkeypatch.setattr(task_dispatch.settings, "cloud_tasks_dispatch_enabled", True)
+    monkeypatch.setattr(
+        task_dispatch, "dispatch_learning",
+        lambda kind, row_id, *, attempt: calls.append((kind, row_id, attempt)),
+    )
+    with session_factory() as session:
+        assert task_dispatch.reconcile_due_learning(session, attempt=3) == (1, 0)
+    assert calls == [("deadline", expired.id, 3)]
+
+
 def test_learning_notification_client_preserves_event_id_and_envelope_on_retry():
     event_id, classroom_id, assignment_id = uuid4(), uuid4(), uuid4()
     occurred_at = datetime.now(UTC)

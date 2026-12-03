@@ -59,3 +59,16 @@ def test_request_is_accepted_by_google_cloud_tasks_protobuf(target):
     message = tasks.CreateTaskRequest(client.requests[0][0])
     assert message.task.http_request.http_method == tasks.HttpMethod.POST
     assert message.task.http_request.oauth_token.scope == "https://www.googleapis.com/auth/cloud-platform"
+
+
+def test_scheduled_task_keeps_aware_deadline_and_rejects_naive(target):
+    from datetime import UTC, datetime
+
+    tasks = pytest.importorskip("google.cloud.tasks_v2")
+    client = FakeClient()
+    deadline = datetime(2030, 1, 1, tzinfo=UTC)
+    enqueue_job(client, target, operation_id="deadline", dispatch_attempt=0, schedule_time=deadline)
+    message = tasks.CreateTaskRequest(client.requests[0][0])
+    assert message.task.schedule_time == deadline
+    with pytest.raises(ValueError, match="timezone-aware"):
+        enqueue_job(client, target, operation_id="deadline", dispatch_attempt=0, schedule_time=datetime(2030, 1, 1))

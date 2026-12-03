@@ -66,18 +66,20 @@ def get_db() -> Iterator[Session]:
 
 @contextmanager
 def transaction(session: Session):
-    tracked: set[tuple[str, UUID]] = set()
+    tracked: set[tuple[str, UUID, object]] = set()
     if settings.cloud_tasks_dispatch_enabled:
         from sqlalchemy import event
 
-        from learning_service.models import AIJob, OutboxEvent
+        from learning_service.models import AIJob, Attempt, OutboxEvent
 
         def capture_flushed_rows(current, _context):
             for row in current.new:
                 if isinstance(row, AIJob) and row.id is not None:
-                    tracked.add(("ai", row.id))
+                    tracked.add(("ai", row.id, None))
                 elif isinstance(row, OutboxEvent) and row.id is not None:
-                    tracked.add(("outbox", row.id))
+                    tracked.add(("outbox", row.id, None))
+                elif isinstance(row, Attempt) and row.id is not None and row.expires_at is not None:
+                    tracked.add(("deadline", row.id, row.expires_at))
 
         event.listen(session, "after_flush", capture_flushed_rows)
     try:
@@ -94,9 +96,12 @@ def transaction(session: Session):
 
             from learning_service.task_dispatch import dispatch_learning
 
-            for kind, row_id in tracked:
+            for kind, row_id, schedule_time in tracked:
                 try:
-                    dispatch_learning(kind, row_id)
+                    if schedule_time is None:
+                        dispatch_learning(kind, row_id)
+                    else:
+                        dispatch_learning(kind, row_id, schedule_time=schedule_time)
                 except (TaskDispatchError, ValueError):
                     getLogger(__name__).warning("Learning worker wake-up is unconfirmed")
     finally:

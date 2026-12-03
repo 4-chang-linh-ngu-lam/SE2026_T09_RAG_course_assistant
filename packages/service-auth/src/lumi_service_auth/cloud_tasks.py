@@ -10,6 +10,7 @@ import hashlib
 import math
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 _RESOURCE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
@@ -65,6 +66,7 @@ def enqueue_job(
     operation_id: str,
     dispatch_attempt: int,
     timeout_seconds: float = 5,
+    schedule_time: datetime | None = None,
 ) -> str:
     """Create a deterministic authenticated wake-up task for a durable operation.
 
@@ -76,6 +78,12 @@ def enqueue_job(
         raise ValueError("invalid operation identity")
     if type(dispatch_attempt) is not int or not 0 <= dispatch_attempt <= 1_000_000:
         raise ValueError("invalid dispatch attempt")
+    if schedule_time is not None and (
+        not isinstance(schedule_time, datetime)
+        or schedule_time.tzinfo is None
+        or schedule_time.utcoffset() is None
+    ):
+        raise ValueError("schedule time must be timezone-aware")
     if (
         not isinstance(timeout_seconds, (int, float))
         or isinstance(timeout_seconds, bool)
@@ -107,6 +115,8 @@ def enqueue_job(
             },
         },
     }
+    if schedule_time is not None:
+        request["task"]["schedule_time"] = schedule_time
     try:
         client.create_task(request=request, timeout=timeout_seconds)
     except Exception as exc:
