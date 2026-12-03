@@ -661,3 +661,26 @@ Prerequisites còn mở: Ubuntu 24.04 + Python 3.12 + Docker/Compose; isolated P
 TL-AC-01..09 giữ nguyên. `docs/problem/` và `stitch-rag-consistency.zip` không đổi; local/remote SHA và working tree được ghi trong chat closeout.
 
 **READY FOR MAIN MERGE: NO** — PostgreSQL 16, full cross-service E2E, real inference, delivery/recovery durability, restore, 358 CCU và owner acceptance chưa có evidence.
+
+## 19. Phase 5 Testing server execution — 2026-12-03 (latest evidence)
+
+This section supersedes earlier statements that no server was used. An authorized isolated Testing rental was used in native mode after SSH host-key fingerprint verification; the presented fingerprint matched the Technical Lead value and strict host-key checking remained enabled. Ubuntu 24.04.2 exposed 12 vCPU, about 32 GB RAM, 377 GB overlay storage (about 364 GB free), RTX 3050 6 GB and NVIDIA driver 580.178.04. Docker Engine/Compose were unavailable, so Docker images, Compose runtime and container isolation acceptance are **BLOCKED/NOT RUN**. Native Python 3.12.3 and PostgreSQL 16.15 were installed. PostgreSQL was stopped after tests; no service stack was left running. No paid AI API was called.
+
+| Verification | Actual result | Status |
+|---|---|---|
+| Core PostgreSQL suite, deterministic order, isolated process groups | 574 passed, 0 failed, 0 errors, 0 skipped across 38 modules | PASS segmented only; single-process full suite not established |
+| Document PostgreSQL suite | 194 passed, 0 skipped | PASS |
+| AI PostgreSQL tests | 10 passed, 0 skipped | PASS |
+| Learning PostgreSQL migrations | `alembic upgrade head` reached `0003_question_difficulty` after migration fix | PASS |
+| Core, Document, Notification and AI migrations | All isolated database migrations completed successfully | PASS |
+| Final PostgreSQL 16 verifier | PASS for AI, Core, Document and test databases; unrelated no-CONNECT role is not used for verifier connection | PASS |
+| Learning unit tests | 82 passed | PASS; not PostgreSQL integration evidence |
+| Notification unit tests | 16 passed | PASS; not PostgreSQL delivery evidence |
+
+The first fresh Learning migration exposed that `0001_learning_schema` already creates the `difficulty` column/check constraint while `0003_question_difficulty` attempted to add them unconditionally. The migration now handles both schema states and then applied successfully on PG16. The final PG16 verifier was corrected to avoid connecting as an unrelated role intentionally denied CONNECT; isolation was preserved. Fixes were committed and pushed as `b083296` and `12fb5a2`; final local and remote branch HEAD is `12fb5a2b3510ca0a1ceed41d4ed43a263ad5befd`, with a clean worktree at final inspection. Existing commit history/authorship is preserved. `docs/problem/` and `stitch-rag-consistency.zip` were not changed.
+
+Core/Document/AI suites ran against unchanged service source at the integration candidate; `b083296` and `12fb5a2` change migration/testing-campaign support, not those service implementations. Learning migration and the final database verifier were run after the corresponding fixes. The synced evidence archive `phase5-native-runtime-evidence.tar.gz` has SHA-256 `00DC57DB84B1558774E611689D0D7B846A7BD4710662401B615CC418B6DC5F81`; it contains test logs, JUnit/JSON results and migration/verifier evidence, and excludes credentials/private keys.
+
+The run did **not** establish Docker runtime, full-stack startup, Login/Classroom or other cross-service E2E, real indexing/Tutor inference/citations, revocation, live recovery/fencing faults, ClamAV signature/scanner readiness (package installation is not runtime evidence), Notification outbox/inbox delivery or deduplication, backup/restore, or the 358-CCU load target. These remain **NOT RUN** or **BLOCKED**, not PASS. AI/Document recovery faults were not enabled because owner prerequisites were not established. No real inference or provider spend occurred. Final verdict remains **NOT READY FOR MAIN MERGE**.
+
+Rental start was reported as 17:45:28 GMT+7, at 1,744 VND/hour plus a 30 VND fee, with a 20:35:28 hard deadline. At 20:44:30 GMT+7 elapsed time was about 2h59m; estimated pro-rata charge is about 5,234 VND, or about 5,262 VND if rounded up to three hours, excluding provider-specific billing behavior. The deadline was exceeded by about 9 minutes before closeout; actual provider billing must be checked by the renter. Server tasks were stopped and the rental was reported safe to release; no further server work is planned.
