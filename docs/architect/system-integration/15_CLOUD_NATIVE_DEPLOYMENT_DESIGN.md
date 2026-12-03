@@ -55,7 +55,7 @@ Không có document corpus/workload thực đo và không có provider approval 
 
 Document GCS adapter dùng ADC, immutable object create (`if_generation_match=0`), SHA-256, generation-pinned read/delete và version-specific key. AI index adapter tạo immutable object generation, manifest checksum và DB pointer chỉ publish sau khi upload; local materialization chỉ là cache. GCS fake-client tests không thay thế IAM/GCS runtime acceptance.
 
-Upload 50MB chưa được chứng minh end-to-end qua browser → Gateway/Nginx → BFF → Document → scanner → GCS. Chưa bật signed/resumable upload; giới hạn thực tế, quarantine/finalization và cleanup orphan cần test/deisgn. Malware scanning giữ fail-closed, nhưng on-demand Cloud Run scanner orchestration, signature lifecycle, timeout/resource profile chưa implement/accept; không cho deployment coi antivirus readiness là PASS.
+Upload 50MB chưa được chứng minh end-to-end qua browser → Gateway/Nginx → BFF → Document → scanner → GCS. Chưa bật signed/resumable upload; giới hạn thực tế, quarantine/finalization và cleanup orphan cần test/design. Document có adapter `clamscan` chạy theo yêu cầu với timeout, giới hạn file và fail-closed, cùng Dockerfile chuẩn bị binary. Signature refresh/freshness, mount, tài nguyên và ClamAV thật chưa được xác minh; không coi antivirus readiness là PASS.
 
 Giới hạn Cloud Run HTTP/1 là 32 MiB/request theo [Cloud Run quotas](https://cloud.google.com/run/quotas); gateway `client_max_body_size 52m` không vượt được giới hạn upstream này. Upload 50 MB vẫn BLOCKED cho đến khi có đường HTTP/2 end-to-end được kiểm chứng hoặc direct/resumable upload giữ nguyên lifecycle authorization, quarantine, scan và finalization. Không kích hoạt upload chưa scan.
 

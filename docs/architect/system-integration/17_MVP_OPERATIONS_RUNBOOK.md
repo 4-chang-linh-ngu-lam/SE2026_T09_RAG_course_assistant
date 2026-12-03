@@ -5,7 +5,7 @@ Tài liệu trạng thái chuẩn bị. Môi trường MVP chưa provision; khô
 ## Trạng thái hiện tại
 
 - Chưa có Cloud Run MVP services, GCS bucket, Task queues, Neon MVP databases hoặc MVP secrets.
-- Không có deploy/ON/OFF script đã được xác minh; thao tác Cloud Console/CLI dưới đây là nguyên tắc vận hành, không phải lệnh chạy sẵn.
+- Có script giới hạn để chuẩn bị migration jobs và điều khiển Gateway ingress/queues; chỉ được kiểm tra offline, chưa xác minh cloud runtime.
 - Cloud Run IAM transport implementation chưa chứng minh permission bindings thực tế.
 
 ## Inventory dự kiến cho MVP
@@ -18,6 +18,7 @@ Các tên dưới đây là inventory dành riêng cho MVP, chưa được tạo
 | Runtime service accounts | `lumi-mvp-gateway`, `lumi-mvp-core`, `lumi-mvp-document`, `lumi-mvp-learning`, `lumi-mvp-notification`, `lumi-mvp-ai` | Identity GCP riêng; không tạo JSON private key. |
 | Migration identity | `lumi-mvp-migration` | Tách runtime; quyền DB và secret chỉ cho migration đang chạy. |
 | DB URL secrets | `lumi-mvp-core-database-url`, `lumi-mvp-document-database-url`, `lumi-mvp-learning-database-url`, `lumi-mvp-notification-database-url`, `lumi-mvp-ai-database-url` | Neon credentials riêng; mỗi runtime chỉ đọc URL của mình. Migration URL/role riêng cần xác minh hỗ trợ Neon. |
+| Migration DB URL secrets | `lumi-mvp-core-migration-database-url`, `lumi-mvp-document-migration-database-url`, `lumi-mvp-learning-migration-database-url`, `lumi-mvp-notification-migration-database-url`, `lumi-mvp-ai-migration-database-url` | Neon migration roles riêng; chỉ identity `lumi-mvp-migration` được đọc. Chưa provision. |
 | Service JWT signing secrets | `lumi-mvp-core-service-jwt-key`, `lumi-mvp-document-service-jwt-key`, `lumi-mvp-learning-service-jwt-key`, `lumi-mvp-notification-service-jwt-key`, `lumi-mvp-ai-service-jwt-key` | Agent sinh 5 cặp RSA độc lập khi gates đạt; private key mount theo `*_SERVICE_JWT_PRIVATE_KEY_FILE`. Public trust map là cấu hình. |
 | User JWT | `lumi-mvp-core-user-jwt-secret` | Agent sinh cryptographically secure secret, cấp riêng Core. |
 | Legacy internal secret | `lumi-mvp-core-legacy-internal-secret` | Chỉ nếu legacy Core dependency còn được kích hoạt; kiểm tra caller graph và loại bỏ dependency trước khi kết luận cần provision. Không thay Service JWT. |
@@ -28,6 +29,8 @@ Các tên dưới đây là inventory dành riêng cho MVP, chưa được tạo
 
 Worker Jobs, Cloud Tasks queues, migration Jobs và bindings cụ thể còn phụ thuộc implementation dispatcher và deployment profile; không suy luận rằng inventory trên đã đủ để triển khai an toàn. Không gửi SMTP/API secret qua chat.
 
+`python tasks/testing/cloudrun_migration_jobs.py --service <service> --region <region> --image <artifact-registry-digest>` chỉ in lệnh Cloud Run Job definition. `--apply` yêu cầu xác nhận billing/quota/isolation và chỉ triển khai definition, không execute migration. Script dùng project cố định và secret migration riêng; image build, working directory, quyền, Neon và Job runtime chưa kiểm tra. Không dùng `--apply` trước khi toàn bộ gates Checkpoint C đạt.
+
 ## Trước khi bật MVP
 
 1. Xác nhận project `pelagic-cat-492008-i2` và billing credits/quota/cost; chỉ dùng tài nguyên có prefix `lumi-mvp-`. Không chỉnh service, IAM, database hoặc secret hiện tại.
@@ -37,14 +40,20 @@ Worker Jobs, Cloud Tasks queues, migration Jobs và bindings cụ thể còn ph�
 5. Tạo Secret Manager versions từ local secure generation hoặc owner-provided credential flow. Private keys mount thành file, quyền đọc tối thiểu. Không log secret payload. SMTP là MVP credential riêng. Chưa provision AI secret khi exact model/budget/provider approval còn thiếu.
 6. Build immutable image SHAs, scan dependencies, apply migrations bằng bootstrap identity, verify readiness/IAM before enabling public Gateway.
 
-## MVP ON (chưa executable)
+## MVP ON/OFF: điều khiển ingress và queues
+
+`python tasks/testing/cloudrun_mvp_switch.py off --region <region> --queue lumi-mvp-<queue>` in kế hoạch mặc định; `on` in kế hoạch khôi phục. Có thể lặp `--queue` cho từng queue MVP. Khi `--apply` cùng `--billing-quota-and-isolation-verified`, script cố định project MVP, chặn ingress Gateway trước rồi pause queues; ON resume queues trước rồi khôi phục ingress Gateway. Mỗi lệnh có timeout; lỗi dừng chuỗi, operator cần kiểm tra trạng thái từng resource trước khi thử lại. Không chạy khi gates chưa đạt.
+
+Script chỉ điều khiển ingress và các queue được chỉ định. Scheduler, task dispatch trước enqueue, active job drain, AI kill switch và bounded reconciliation sau ON phải được vận hành riêng; chưa có automation đầy đủ và chưa được runtime-verified. Ingress `internal` vẫn cho phép caller nội bộ đủ quyền, không chứng minh không có compute. Không xóa state.
+
+## MVP ON (chưa hoàn chỉnh)
 
 - Giữ private backend services; chỉ expose Gateway.
 - Enable Gateway ingress sau khi service invoker policy, app JWT, CSRF/session, health/readiness và database isolation test PASS.
 - Enable Cloud Tasks dispatch và bounded workers chỉ khi durable outbox/recovery path đã được runtime-verified.
 - Bật AI feature/provider chỉ sau approval và budget ledger/provider usage path phù hợp với đúng mọi modality.
 
-## MVP OFF (chưa executable)
+## MVP OFF (chưa hoàn chỉnh)
 
 - Chặn request công khai mới tại Gateway bằng native traffic/config switch đã được kiểm thử; không đổi hoặc drain Production service.
 - Pause Cloud Tasks queues/Scheduler nếu có; chờ active bounded jobs drain hoặc timeout theo policy được chấp thuận.
@@ -63,4 +72,4 @@ Cloud Run scale-to-zero, billing alerts, spend caps chưa xác minh, hoặc max 
 
 ## Sau khi tắt
 
-Không xóa tài nguyên/dữ liệu để tiết kiệm chi phí nếu chưa có retention/deletion approval. Kiểm tra traffic 0, queues paused, worker executions dừng, pending jobs còn nguyên, database/GCS không có thao tác production và ghi nhận actual billing. Việc bật/tắt MVP hiện cần operator thao tác thủ công; trước runtime acceptance phải thay phần trạng thái này bằng script an toàn có dry-run, explicit MVP project allowlist, timeout, structured output và tests.
+Không xóa tài nguyên/dữ liệu để tiết kiệm chi phí nếu chưa có retention/deletion approval. Kiểm tra traffic 0, queues paused, worker executions dừng, pending jobs còn nguyên, database/GCS không có thao tác production và ghi nhận actual billing. Operator vẫn phải xử lý Scheduler, drain và reconciliation; cần runtime test trước acceptance.
