@@ -84,3 +84,22 @@ Actual cloud spend for this work: $0; no cloud resources/API inference provision
 5. Execute migrations/tests on isolated PostgreSQL 16, then controlled deployment and 2–3 synthetic user E2E; do not claim full acceptance or 358 CCU.
 
 No changes to `docs/problem/` or `stitch-rag-consistency.zip`.
+
+## Tiếp tục remediation — 2026-12-04
+
+Mục này cập nhật các trạng thái implementation của báo cáo trước; các runtime gates chưa xác minh vẫn giữ nguyên.
+
+| Finding | Trạng thái | Kết quả và phần còn thiếu |
+|---|---|---|
+| DEP-RV01 | PARTIAL | Cloud Tasks adapter, wake-up sau commit và lệnh reconciliation giới hạn cho Core/Notification/Document/Learning; AI chưa nối, deadline Learning và recovery tự động chưa được runtime-verified. Document reconciliation loại trừ HTTP 409 hold. |
+| DEP-RV02 | PARTIAL | Embedding OpenAI-compatible và reranker HTTP có budget và tests giả lập; provider contract chưa được duyệt, OCR/VLM chưa nối. Cloud Run ingestion bị giữ pending trước claim để ngăn OCR local, kể cả native text. |
+| DEP-RV03 | PARTIAL | Encoder identity/dimension/normalization được đưa vào profile và compatibility check hiện có; versioned re-index thực tế, citation/revocation sau đổi model chưa chạy. |
+| DEP-RV04 | PARTIAL | LLM/embedding/rerank dùng ledger chung, reservation làm tròn lên và giữ UNKNOWN; OCR/VLM chưa được bao phủ, PostgreSQL concurrency/restart chưa chạy. |
+| DEP-RV05 | PARTIAL | `OnDemandClamAVScanner` chạy subprocess giới hạn, fail-closed; chưa kiểm tra scanner thật, signature refresh/freshness hoặc Cloud Run volume. |
+| DEP-RV06 | PARTIAL | Có gateway Cloud Run image/config, Document scanner image và script migration job; thiếu full private service profile, IAM wiring và upload 50 MB. Docker daemon không khả dụng. |
+| DEP-RV07 | PARTIAL | GCS kiểm checksum khi đọc, cố định generation và giới hạn kích thước; tests fake, runtime IAM/recovery chưa chạy. |
+| DEP-RV08 | PARTIAL | Inventory secret/identity trong runbook và script migration job có dry-run; Neon roles, scoped IAM và provisioning end-to-end chưa hoàn tất. |
+| DEP-RV09 | PARTIAL | Script ingress/queue có dry-run và project cố định; Scheduler, drain, AI kill switch, resume reconciliation chưa tự động và chưa runtime test. |
+| DEP-RV10 | PASS | `packages/service-auth/build/` là bản sao package sinh ra khi build; đã thêm ignore riêng, giữ nguyên thư mục có sẵn. |
+
+Kiểm thử offline Python 3.12: shared Service Auth Cloud Tasks + IAM 8 passed; Core notification contract/delivery/dispatch 25 passed; Notification inbox/worker 17 passed; Document scanner/GCS/local storage 44 passed, Document dispatch/ingestion 18 passed; Learning outbox/worker 9 passed; AI budget/embedding/rerank/LLM/indexing 61 passed, AI Cloud Run ingestion gate 6 passed; deployment scripts 18 passed. Các con số là theo từng bộ thực chạy, không cộng chéo các lần chạy có overlap. Ruff trên file thay đổi được các nhóm chạy đạt; `git diff --check` cần chạy lại cho diff cuối. GCP/Neon, PostgreSQL 16, Docker image, ClamAV thật và AI inference thật NOT RUN. Không tạo resources, không gọi paid API.

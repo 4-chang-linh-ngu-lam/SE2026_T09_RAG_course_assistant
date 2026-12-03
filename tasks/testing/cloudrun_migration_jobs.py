@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass
 
@@ -50,7 +51,7 @@ def main() -> None:
     args = parser.parse_args()
     command = MigrationJob(args.service, args.image).command(args.region)
     if not args.apply:
-        print(subprocess.list2cmdline(command))
+        print(shlex.join(command))
         return
     if not args.billing_quota_and_isolation_verified:
         parser.error("Apply requires verified billing, quota and isolation gates")

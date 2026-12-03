@@ -61,15 +61,15 @@ Giới hạn Cloud Run HTTP/1 là 32 MiB/request theo [Cloud Run quotas](https:/
 
 ## 5. AI và corpus compatibility
 
-PostgreSQL budget ledger bền vững được thêm cho external LLM path: transaction serialization/atomic reservation, idempotency, settlement, UNKNOWN reservation, restart persistence; API và worker cùng trỏ chung AI DB. PostgreSQL integration chưa chạy nên concurrency/rollback/reconnect acceptance còn BLOCKED. Ledger chưa bao phủ embedding/reranking/OCR APIs, do đó Cloud Run external AI profile chưa sẵn sàng.
+PostgreSQL budget ledger bền vững được thêm cho external LLM, embedding và reranking paths: transaction serialization/atomic reservation, settlement và UNKNOWN reservation; API và worker cùng trỏ chung AI DB. PostgreSQL integration chưa chạy nên concurrency/rollback/reconnect acceptance còn BLOCKED. OCR/VLM chưa bao phủ, do đó Cloud Run external AI profile chưa sẵn sàng.
 
-Index object generation và checksum được persist ở GCS. Existing `profile.json` gắn embedding encoder identity, dimension, chunking version; compatibility check fail closed. Chưa có external embedding/reranker adapter hay approved identity, vì vậy không được re-index/cấp query dùng model khác. Re-index yêu cầu generation mới, kiểm tra compatibility, publish manifest bất biến rồi mới chuyển DB pointer; giữ last known good index.
+Index object generation và checksum được persist ở GCS. Existing `profile.json` gắn embedding encoder identity, dimension, chunking version; compatibility check fail closed. Có external embedding/reranker HTTP adapters với budget chung và kiểm thử giả lập; chưa có approved identity/provider contract và chưa kiểm thử re-index thật. Re-index yêu cầu generation mới, kiểm tra compatibility, publish manifest bất biến rồi mới chuyển DB pointer; giữ last known good index.
 
 ## 6. Worker, security và deployment
 
-Cloud Run ID-token transport adapter đã giữ `Authorization` application JWT riêng và dùng `X-Serverless-Authorization`; chỉ lấy token metadata trong Cloud Run và allowlist host HTTPS. Request-based worker `--once` có cho Document, Learning, Notification; Core/AI đã có one-shot. Durable transactional outbox → Cloud Tasks dispatch, authenticated task ingress/header coexistence, enqueue recovery/reconciler và full restart/fencing testing còn PARTIAL/BLOCKED. Không dùng Cloud Tasks làm business state.
+Cloud Run ID-token transport adapter đã giữ `Authorization` application JWT riêng và dùng `X-Serverless-Authorization`; chỉ lấy token metadata trong Cloud Run và allowlist host HTTPS. Worker `--once` có cho năm services. Core, Notification, Document và Learning có tùy chọn Cloud Tasks wake-up sau commit và CLI reconciliation giới hạn; AI chưa nối, deadline Learning và recovery chưa tự chạy. Restart/fencing trên runtime chưa kiểm chứng. Database tiếp tục là nguồn trạng thái chuẩn.
 
-Chưa có Cloud Run deployment profile hoàn chỉnh cho Gateway/Web multi-container, per-service service accounts, private invoker IAM, queues/jobs, secret mounts, min/max instances, resource sizing, health gates hay public network isolation; Compose hiện chỉ local integration. Chưa có MVP ON/OFF script/runbook executable. Cloud Run scale-to-zero, max instances và billing alerts không phải hard spending cap.
+Chưa có Cloud Run deployment profile hoàn chỉnh cho Gateway/Web multi-container, per-service service accounts, private invoker IAM, queues/jobs, secret mounts, min/max instances, resource sizing, health gates hay public network isolation; Compose hiện chỉ local integration. Có script giới hạn cho ingress và queues; Scheduler, drain, AI kill switch và reconciliation còn thủ công, chưa runtime test. Cloud Run scale-to-zero, max instances và billing alerts không phải hard spending cap.
 
 ## 7. Cloud/runtime limits và approval gates
 

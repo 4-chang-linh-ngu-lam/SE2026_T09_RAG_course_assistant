@@ -2,6 +2,7 @@
 
 import argparse
 import re
+import shlex
 import subprocess
 
 PROJECT = "pelagic-cat-492008-i2"
@@ -41,7 +42,7 @@ def main() -> int:
         if args.apply:
             subprocess.run(command, check=True, timeout=120)
         else:
-            print(subprocess.list2cmdline(command))
+            print(shlex.join(command))
     return 0
 
 
