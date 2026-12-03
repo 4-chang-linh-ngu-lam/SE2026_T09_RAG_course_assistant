@@ -37,6 +37,9 @@ REQUIRED_ENV_KEYS = (
     "DOCUMENT_ALLOW_DESTRUCTIVE_TESTS",
     "DOCUMENT_TEST_ALLOWED_HOSTS",
 )
+PG16_CONNECTION_KEYS = tuple(
+    name for name in REQUIRED_ENV_KEYS if name != "UNRELATED_TEST_DATABASE_URL"
+)
 
 
 def _candidate_sha() -> str:
@@ -159,7 +162,7 @@ def _verify_postgresql_16() -> dict[str, Any]:
 
     values = _read_env(ACCEPTANCE_ENV)
     versions = {}
-    for name in REQUIRED_ENV_KEYS:
+    for name in PG16_CONNECTION_KEYS:
         if not name.endswith("DATABASE_URL"):
             continue
         url = values[name].replace("postgresql+psycopg://", "postgresql://", 1)
@@ -384,7 +387,7 @@ def run(*, resume: bool, skip_load: bool, ramp_seconds: int = 600) -> int:
         record["fixture_fingerprint"] = _fixture_fingerprint()
         if name == "verify_postgresql_16" and record["status"] == "PASS":
             verified_pg16 = True
-            record["database_versions"] = {name: 16 for name in REQUIRED_ENV_KEYS if name.endswith("DATABASE_URL")}
+            record["database_versions"] = {name: 16 for name in PG16_CONNECTION_KEYS if name.endswith("DATABASE_URL")}
         evidence["stages"] = [item for item in evidence["stages"] if item.get("stage") != name]
         evidence["stages"].append(record)
         print(json.dumps(record, sort_keys=True), flush=True)

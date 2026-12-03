@@ -156,3 +156,9 @@ def test_campaign_resume_discards_evidence_when_commit_or_environment_fingerprin
     assert campaign._load_evidence("candidate-a", "environment-a")["stages"]
     assert campaign._load_evidence("candidate-b", "environment-a")["stages"] == []
     assert campaign._load_evidence("candidate-a", "environment-b")["stages"] == []
+
+
+def test_postgres_version_probe_does_not_connect_with_intentionally_unrelated_role():
+    assert "UNRELATED_TEST_DATABASE_URL" in campaign.REQUIRED_ENV_KEYS
+    assert "UNRELATED_TEST_DATABASE_URL" not in campaign.PG16_CONNECTION_KEYS
+    assert "DOCUMENT_TEST_DATABASE_URL" in campaign.PG16_CONNECTION_KEYS
