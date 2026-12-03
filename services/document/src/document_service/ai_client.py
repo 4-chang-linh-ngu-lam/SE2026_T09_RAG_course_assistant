@@ -5,7 +5,7 @@ from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 import httpx
-from lumi_service_auth import ServiceJwtConfigurationError, issue_service_jwt
+from lumi_service_auth import ServiceJwtConfigurationError, cloud_run_iam_auth, issue_service_jwt
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, ValidationError
 
 from document_service.config import Settings, settings
@@ -190,6 +190,10 @@ class HttpAIClient(AIClient):
                     transport=self._transport,
                     follow_redirects=False,
                     trust_env=False,
+                    auth=cloud_run_iam_auth(
+                        self._configuration.cloud_run_iam_auth_enabled,
+                        [self._configuration.ai_api_url],
+                    ),
                 ) as client:
                     response = await client.request(
                         method,

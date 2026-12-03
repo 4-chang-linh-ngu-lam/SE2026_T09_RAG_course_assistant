@@ -1,3 +1,4 @@
+from document_service.storage.gcs import GoogleCloudStorage
 from document_service.storage.interface import (
     InvalidStorageKey,
     ObjectAlreadyExists,
@@ -12,6 +13,7 @@ from document_service.storage.interface import (
 from document_service.storage.local import LocalFileStorage
 
 __all__ = [
+    "GoogleCloudStorage",
     "InvalidStorageKey",
     "LocalFileStorage",
     "ObjectAlreadyExists",

@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
+from lumi_service_auth import cloud_run_iam_auth
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -60,7 +61,13 @@ class NotificationEventClient:
         try:
             if self.client is None:
                 with httpx.Client(
-                    timeout=timeout, follow_redirects=False, trust_env=False
+                    timeout=timeout,
+                    follow_redirects=False,
+                    trust_env=False,
+                    auth=cloud_run_iam_auth(
+                        self.configuration.cloud_run_iam_auth_enabled,
+                        [self.configuration.notification_api_url],
+                    ),
                 ) as client:
                     response = client.post(
                         f"{origin}/internal/v1/events", json=event, headers=headers

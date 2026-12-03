@@ -31,14 +31,36 @@ def _base_settings(**overrides) -> Settings:
     return Settings(**defaults)
 
 
-def test_openai_compatible_settings_require_base_and_key():
+def _approved_external_provider(tmp_path):
+    return {
+        "ai_external_provider_approved": True,
+        "ai_external_provider_name": "deepseek",
+        "ai_external_max_prompt_price_per_million": Decimal("0.50"),
+        "ai_external_max_completion_price_per_million": Decimal("1.00"),
+        "ai_external_provider_quota_verified": True,
+        "ai_external_provider_rpm_limit": 1,
+        "ai_external_provider_tpm_limit": 17_152,
+        "ai_external_billing_safety_confirmed": True,
+        "ai_index_root": tmp_path / "external-ai-index",
+    }
+
+
+def test_openai_compatible_settings_require_base_key_and_explicit_provider_approval(tmp_path):
     with pytest.raises(ValueError, match="LLM_API_BASE and LLM_API_KEY"):
         _base_settings(llama_mode="openai_compatible")
+    with pytest.raises(ValueError, match="not been approved"):
+        _base_settings(
+            llama_mode="openai_compatible",
+            llm_api_base="https://api.deepseek.com",
+            llm_api_key="sk-test-secret",
+            llm_model="deepseek-chat",
+        )
     settings = _base_settings(
         llama_mode="openai_compatible",
         llm_api_base="https://api.deepseek.com",
         llm_api_key="sk-test-secret",
         llm_model="deepseek-chat",
+        **_approved_external_provider(tmp_path),
     )
     assert settings.llama_mode == "openai_compatible"
     assert settings.llm_model == "deepseek-chat"
@@ -52,6 +74,7 @@ def test_openrouter_settings_load_secret_file_and_require_budget_caps(tmp_path):
         llm_api_base="https://openrouter.ai/api/v1",
         llm_api_key_file=secret_file,
         llm_model="openai/gpt-5.5",
+        ai_external_provider_approved=True,
         llm_openrouter_provider="openai/flex",
         llm_openrouter_max_prompt_price=Decimal("2.50"),
         llm_openrouter_max_completion_price=Decimal("15.00"),
@@ -68,6 +91,7 @@ def test_openrouter_settings_load_secret_file_and_require_budget_caps(tmp_path):
             llm_api_base="https://openrouter.ai/api/v1",
             llm_api_key_file=secret_file,
             llm_model="openai/gpt-5.5",
+            ai_external_provider_approved=True,
             llm_openrouter_provider="openai/flex",
             ai_index_root=tmp_path / "index",
         )
@@ -79,6 +103,7 @@ def test_openrouter_settings_refuse_model_provider_or_ephemeral_budget_substitut
         "llm_api_base": "https://openrouter.ai/api/v1",
         "llm_api_key": "sk-or-v1-" + "d" * 64,
         "llm_model": "openai/gpt-5.5",
+        "ai_external_provider_approved": True,
         "llm_openrouter_provider": "openai/flex",
         "llm_openrouter_max_prompt_price": Decimal("2.50"),
         "llm_openrouter_max_completion_price": Decimal("15.00"),
@@ -167,15 +192,89 @@ def test_openai_compatible_generator_pipeline_roundtrip(base, model, provider):
     assert "JSON Schema" in captured["body"]["messages"][0]["content"]
 
 
+def test_direct_external_provider_budget_uses_token_usage_and_pinned_identity():
+    class Budget:
+        def __init__(self):
+            self.reservations = []
+            self.settlements = []
+
+        def reserve(self, **values):
+            self.reservations.append(values)
+            return "reservation-1"
+
+        def settle(self, reservation_id, usage, *, provider):
+            self.settlements.append((reservation_id, usage, provider))
+
+        def reject(self, reservation_id, *, status_code):
+            raise AssertionError((reservation_id, status_code))
+
+        def mark_unknown(self, reservation_id, *, reason):
+            raise AssertionError((reservation_id, reason))
+
+    budget = Budget()
+    generator = OpenAICompatibleGenerator(
+        "https://api.example.test/v1",
+        "test-key",
+        model="test-model",
+        context_tokens=2048,
+        max_new_tokens=64,
+        output_ceiling=128,
+        external_provider="test-provider",
+        external_max_price={"prompt": 0.50, "completion": 1.00},
+        budget_guard=budget,
+    )
+    generator._http_client.close()
+
+    def respond(request):
+        assert request.headers["Authorization"] == "Bearer test-key"
+        assert "provider" not in json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": '{"answer":"grounded"}'}, "finish_reason": "stop"}
+                ],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+            },
+        )
+
+    generator._http_client = httpx.Client(transport=httpx.MockTransport(respond))
+    try:
+        result = generator.generate(
+            [{"role": "user", "content": "question"}],
+            {"type": "object", "properties": {"answer": {"type": "string"}}},
+        )
+    finally:
+        generator.close()
+    assert result["finish_reason"] == "stop"
+    assert json.loads(result["text"]) == {"answer": "grounded"}
+    assert budget.reservations[0]["provider"] == "test-provider"
+    assert budget.settlements[0][0] == "reservation-1"
+    assert budget.settlements[0][1]["cost"] == "0.00007"
+    assert budget.settlements[0][2] == "test-provider"
+
+
 @pytest.mark.anyio
-async def test_rag_runtime_openai_compatible_probe_and_pipeline():
+async def test_rag_runtime_openai_compatible_probe_and_pipeline(tmp_path):
     settings = _base_settings(
         llama_mode="openai_compatible",
         llm_api_base="https://api.deepseek.com",
         llm_api_key="sk-test-secret",
         llm_model="deepseek-chat",
+        **_approved_external_provider(tmp_path),
     )
-    runtime = RagRuntime(settings)
+    runtime = RagRuntime(settings, openrouter_budget=OpenRouterBudget(
+        tmp_path / "external-ai-index" / "budget.sqlite3",
+        budget_usd=settings.ai_external_budget_usd,
+        prompt_price_per_million=settings.ai_external_max_prompt_price_per_million,
+        completion_price_per_million=settings.ai_external_max_completion_price_per_million,
+        max_concurrent_requests=settings.ai_external_max_concurrent_requests,
+        max_requests_per_minute=settings.ai_external_max_requests_per_minute,
+        provider_quota_verified=settings.ai_external_provider_quota_verified,
+        provider_rpm_limit=settings.ai_external_provider_rpm_limit,
+        provider_tpm_limit=settings.ai_external_provider_tpm_limit,
+        billing_safety_confirmed=settings.ai_external_billing_safety_confirmed,
+    ))
 
     def model_catalog(request):
         assert request.url.path == "/models"
@@ -212,6 +311,7 @@ async def test_openrouter_readiness_checks_exact_model_provider_and_price_caps(t
         llm_api_base="https://openrouter.ai/api/v1",
         llm_api_key="sk-or-v1-" + "b" * 64,
         llm_model="openai/gpt-5.5",
+        ai_external_provider_approved=True,
         llm_openrouter_provider="openai/flex",
         llm_openrouter_max_prompt_price=Decimal("2.50"),
         llm_openrouter_max_completion_price=Decimal("15.00"),
@@ -259,6 +359,7 @@ async def test_openrouter_readiness_fails_closed_when_pinned_provider_is_absent(
         llm_api_base="https://openrouter.ai/api/v1",
         llm_api_key="sk-or-v1-" + "c" * 64,
         llm_model="openai/gpt-5.5",
+        ai_external_provider_approved=True,
         llm_openrouter_provider="openai/flex",
         llm_openrouter_max_prompt_price=Decimal("2.50"),
         llm_openrouter_max_completion_price=Decimal("15.00"),

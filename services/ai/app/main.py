@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from lumi_service_auth import cloud_run_iam_auth
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -29,7 +30,7 @@ from app.modules.indexing.ingestion_router import router as ingestion_router
 from app.modules.learning_jobs.router import router as learning_jobs_router
 from app.modules.tutor.learning_internal import router as learning_internal_router
 from app.modules.tutor.router import router as tutor_router
-from app.runtime.openrouter_budget import create_openrouter_budget
+from app.runtime.openrouter_budget import create_external_ai_budget
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -57,12 +58,18 @@ def create_app(
                 database.close()
                 logger.error("startup_failed")
                 raise
-        runtime = RagRuntime(config, openrouter_budget=create_openrouter_budget(config))
+        runtime = RagRuntime(
+            config, openrouter_budget=create_external_ai_budget(config, database=database)
+        )
         try:
             async with httpx.AsyncClient(
                 timeout=config.ai_dependency_timeout_seconds,
                 follow_redirects=False,
                 trust_env=False,
+                auth=cloud_run_iam_auth(
+                    config.cloud_run_iam_auth_enabled,
+                    [config.core_api_url, config.document_api_url, config.learning_api_url],
+                ),
             ) as http:
                 app.state.http = http
                 app.state.database = database

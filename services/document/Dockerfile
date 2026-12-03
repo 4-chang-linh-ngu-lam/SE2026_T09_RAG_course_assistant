@@ -5,7 +5,7 @@ COPY services/document/pyproject.toml ./services/document/pyproject.toml
 COPY services/document/src ./services/document/src
 COPY services/document/migrations ./services/document/migrations
 COPY services/document/alembic.ini ./services/document/alembic.ini
-RUN pip wheel --no-cache-dir --wheel-dir /wheels ./packages/service-auth ./services/document
+RUN pip wheel --no-cache-dir --wheel-dir /wheels ./packages/service-auth "./services/document[cloudrun]"
 
 FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1

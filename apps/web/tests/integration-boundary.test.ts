@@ -103,6 +103,37 @@ test('upstream outage produces 503, does not fall back to local data', async () 
   const response = await proxy(new Request('http://localhost:3000/api/v1/users/me'), ['users','me']);
   assert.equal(response.status, 503); assert.equal((await response.json()).error.code, 'UPSTREAM_UNAVAILABLE');
 });
+test('Cloud Run IAM token uses its separate header and preserves the application JWT', async () => {
+  const previous = process.env.CLOUD_RUN_IAM_AUTH_ENABLED;
+  process.env.CLOUD_RUN_IAM_AUTH_ENABLED = 'true';
+  let forwarded: Headers | undefined;
+  let audience: string | undefined;
+  const proxy = createCoreProxy(
+    () => 'https://core-123456789.asia-southeast1.run.app',
+    (async (_url, init) => {
+      forwarded = new Headers(init?.headers);
+      return Response.json({ id: 'user' });
+    }) as typeof fetch,
+    () => 'https://school.example',
+    undefined,
+    async origin => { audience = origin; return 'Bearer google-id-token'; },
+  );
+  try {
+    const response = await proxy(
+      new Request('https://school.example/api/v1/users/me', {
+        headers: { Authorization: 'Bearer user-access-token' },
+      }),
+      ['users', 'me'],
+    );
+    assert.equal(response.status, 200);
+    assert.equal(forwarded?.get('Authorization'), 'Bearer user-access-token');
+    assert.equal(forwarded?.get('X-Serverless-Authorization'), 'Bearer google-id-token');
+    assert.equal(audience, 'https://core-123456789.asia-southeast1.run.app');
+  } finally {
+    if (previous === undefined) delete process.env.CLOUD_RUN_IAM_AUTH_ENABLED;
+    else process.env.CLOUD_RUN_IAM_AUTH_ENABLED = previous;
+  }
+});
 test('missing configuration, cross-origin mutation and uncontracted paths are closed', async () => {
   let calls = 0; const fetcher = (async () => { calls++; return Response.json({}); }) as typeof fetch;
   assert.equal((await createCoreProxy(() => undefined, fetcher)(new Request('http://local/api/v1/users/me'), ['users','me'])).status, 503);

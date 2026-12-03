@@ -1,0 +1,86 @@
+# Báo cáo triển khai Cloud Native — Phase 6
+
+Cập nhật 2026-12-03. Branch `integration/team-consolidation`; baseline khi bắt đầu `22ba76c92e7f630e0c11c027af8b12bf021cb6ae`. Đây là báo cáo code/offline evidence, không phải deployment/runtime acceptance.
+
+## Verdict
+
+| Gate | Trạng thái | Evidence / lý do |
+|---|---|---|
+| DEP-D01..09 decisions preserved | PASS | Deployment design bám quyết định đã duyệt; không thay FRS/Business Rules hay resources production. |
+| Checkpoint B offline implementation | PARTIAL | Có Cloud Run IAM transport, Document GCS, AI GCS generation, durable PostgreSQL LLM budget, bounded worker mode; external AI modalities, event dispatch, ClamAV on-demand, Cloud Run profile/run scripts còn thiếu. |
+| Offline readiness | PARTIAL | Frontend check và targeted Python suites thực chạy được ghi ở closeout; static/runtime gates còn. |
+| Cloud provisioning readiness | BLOCKED | GCP billing credit/type/expiry/currency và Neon quota thực tế chưa xác minh; không tạo tài nguyên/secret. |
+| Cloud Run deployment readiness | BLOCKED | Chưa có full deployment profile với private IAM, task queues, Gateway/Web multi-container, secrets, sizing/startup/resource gate. |
+| Controlled AI E2E readiness | BLOCKED | Provider selection/account quota/approval chưa được xác minh; không gọi API. |
+| Real AI E2E readiness | NOT RUN | Không có inference thật. |
+| MVP 2–3 CCU readiness | NOT RUN | Chưa deploy hay chạy runtime E2E. |
+| Full requirements acceptance | NOT RUN | Không được suy ra từ unit/static checks. |
+| Main merge readiness | NOT ASSESSED | Ngoài phạm vi Phase 6 hiện tại. |
+
+## Đã triển khai trên working tree
+
+- Shared Cloud Run IAM transport: token từ metadata server, allowlist HTTPS service origin, `X-Serverless-Authorization`, giữ nguyên User/Service JWT trong `Authorization`. Gắn vào các Python service clients và Web BFF bằng opt-in config; local mặc định off.
+- Document GCS adapter: ADC, streamed write, immutable generation precondition, SHA-256, generation-pinned object operations; local backend giữ cho dev/tests.
+- AI index GCS generation: object manifest/checksum, immutable upload, materialize cache có integrity validation; DB artifact path dùng `gs://...`, cleanup chỉ local temp/cache.
+- Durable PostgreSQL ledger cho external LLM: migration `0008`, API và worker cấu hình cùng backend, atomic serialization/idempotency/unknown reservation semantics kế thừa; SQLite còn local only. PostgreSQL test hiện không tương đương DB runtime acceptance.
+- `--once` bounded entry point cho Document, Learning, Notification; các worker Core/AI đã có one-shot. Chưa có transactional dispatch/reconciliation Cloud Tasks.
+- Mở rộng generic OpenAI-compatible LLM pricing/usage accounting; mặc định provider chưa approved/disabled, không có credential/API call.
+- Compose/env wiring local cho các setting trên; không được coi Compose là Cloud Run deployment profile.
+
+## Acceptance matrix theo checkpoint
+
+| Checkpoint | Trạng thái | Còn lại |
+|---|---|---|
+| B1 provider discovery | PARTIAL | Public price/model shortlist có trong design; chưa xác minh account, quotas, privacy, exact endpoint limits/rate limits; estimate chỉ minh họa. |
+| B2 adapters/corpus identity | PARTIAL | LLM adapter hiện hữu và identity check cho local encoder; external embedding, hosted rerank/OCR adapters và versioned re-index approval chưa xong. |
+| B3 budget ledger | PARTIAL | PostgreSQL schema/adapter/migration và LLM reservation path có; PostgreSQL concurrency/restart chưa chạy, embedding/rerank/OCR chưa qua ledger, provider account-side cap chưa có. |
+| B4 event-driven workers | PARTIAL | One-shot entry points; transactional outbox dispatcher, Cloud Tasks auth/headers, commit-enqueue gap reconciler, no-loss/restart/fencing runtime evidence chưa có. |
+| B5 GCS | PARTIAL | Document và AI GCS adapter + fake-client tests; GCS IAM/runtime, upload 50MB, scanner/quarantine, ingestion artifacts/canonical storage, recovery/revocation E2E chưa xác minh. |
+| B6 on-demand ClamAV | BLOCKED | Fail-closed behavior hiện có nhưng Cloud Run scanner execution/signature/readiness/resource model chưa implement/accept. |
+| B7 Cloud IAM transport | PARTIAL | Outbound Python/Web headers; Cloud Tasks OIDC `Authorization` coexistence và runtime invoker isolation chưa kiểm tra. |
+| B8 Cloud Run profile | BLOCKED | Không có executable full stack Cloud Run profile/manifest, Gateway sidecar, private routes, service accounts, jobs/queues, resources/health config. |
+| B9 DB/secrets provisioning | PARTIAL | Kế hoạch trong design; chưa có verified Neon project/quota, database/role scripts and least-privilege migration/runtime setup; không sinh/ghi secrets. |
+| B10 cost & ON/OFF | PARTIAL | Ledger LLM cap code; no account-side hard cap and no ON/OFF executable control/runbook validation. Billing alerts/max instances are not hard caps. |
+
+## Provider and account state
+
+Public source prices, model candidates, cost scenarios, assumptions and recommendations are recorded in [15_CLOUD_NATIVE_DEPLOYMENT_DESIGN.md](15_CLOUD_NATIVE_DEPLOYMENT_DESIGN.md). No provider/model activated and no paid inference called. GCP billing is enabled but remaining credits, expiry, currency and eligibility unknown; Neon plan/quota unverified. Browser permission to the billing dashboard was denied and was not bypassed. No resource, database, secret, bucket, key, or deployment created.
+
+## Verification
+
+Actual local results in a temporary Python 3.12.16 environment (not PostgreSQL-backed):
+
+| Command scope | Result |
+|---|---|
+| AI index storage/indexing/runtime/OpenAI-compatible + PostgreSQL-marked subset | 31 passed, 10 skipped (no `AI_TEST_DATABASE_URL`) |
+| Shared Service Auth Cloud Run transport | 3 passed |
+| Document GCS/local storage + bounded worker | 31 passed |
+| Document Core identity/authorization + AI clients | 22 passed |
+| Learning bounded worker | 1 passed |
+| Learning Document/AI clients | 6 passed |
+| Notification worker + one-shot mode | 7 passed |
+| Core Notification contract + internal auth | 27 passed |
+| Core Notification delivery + contract | 20 passed (overlaps `test_contract.py`; not additive) |
+| Testing JWT provisioning script | 30 passed |
+| Testing database provisioner | 1 skipped (requires PostgreSQL URL) |
+| Ruff over changed Python source/tests | PASS |
+| Docker Compose config parse | PASS |
+| Alembic heads: AI/Core/Document/Learning/Notification | PASS; heads 0008 / 0014 / 0002 / 0003 / 0001 |
+| Frontend `npm run check` | PASS; boundaries + TypeScript + 296 tests |
+| `git diff --check` | PASS |
+
+The first local Python 3.11 attempt could not collect tests because pytest was missing; this was corrected by installing test dependencies into an isolated temporary Python 3.12.16 venv outside the repository. An initial assertion in the new LLM accounting regression used the wrong generator result shape; it was corrected to the actual `{text, finish_reason}` contract. Compose static validation exposed duplicated Document GCS variables, which were removed before the final config parse PASS. PostgreSQL 16, Cloud Run, GCS, ClamAV, email, paid AI, E2E/load/backup/restore runtime tests remain NOT RUN. Skipped PostgreSQL tests are not counted as PASS.
+
+## Cost and production isolation
+
+Actual cloud spend for this work: $0; no cloud resources/API inference provisioned. Existing Production/Vercel/Core resources, DBs, IAM and secret versions were not modified. Neon/Cloud Run estimates are public-price scenarios only; no forecast or budget-hard-cap claim. Continue to require account evidence and cost approval gates before provisioning.
+
+## Required actions before provisioning
+
+1. Account owner verifies GCP billing account, remaining credit/type/expiry/currency, relevant quotas, and credit eligibility.
+2. Account owner provides Neon Free quota/region/PostgreSQL version/compute and egress evidence; confirm isolated MVP project and five separate DBs/roles.
+3. Technical Lead selects/approves exact LLM, embedding, reranker, OCR/VLM IDs, budgets, quota, privacy and acceptable re-index identity; SMTP credential supplied through Secret Manager flow.
+4. Complete transactional task dispatch/reconciliation, ClamAV on-demand strategy, Cloud Run private deployment profile and integration tests.
+5. Execute migrations/tests on isolated PostgreSQL 16, then controlled deployment and 2–3 synthetic user E2E; do not claim full acceptance or 358 CCU.
+
+No changes to `docs/problem/` or `stitch-rag-consistency.zip`.

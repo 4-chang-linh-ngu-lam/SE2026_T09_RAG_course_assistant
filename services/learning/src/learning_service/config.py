@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     notification_timeout_seconds: float = Field(default=3, gt=0, le=30)
     service_jwt_ttl_seconds: int = Field(default=300, gt=0, le=300)
     service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
+    cloud_run_iam_auth_enabled: bool = False
     environment: Literal["development", "testing", "production"] = "production"
     ai_mode: Literal["disabled", "http", "mock"] = "disabled"
     ai_short_essay_generation_enabled: bool = False

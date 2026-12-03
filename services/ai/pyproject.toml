@@ -25,6 +25,7 @@ rag = [
     "opencv-python-headless>=4.10,<6",
     "pypandoc-binary>=1.15,<2",
 ]
+cloudrun = ["google-cloud-storage>=2.18,<4"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]

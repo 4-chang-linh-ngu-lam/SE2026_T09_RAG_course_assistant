@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx
+from lumi_service_auth import cloud_run_iam_auth
 from sqlalchemy import func, update
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
@@ -28,7 +29,7 @@ from app.modules.indexing.recovery import (
 from app.modules.learning_jobs.worker import process_next_learning_job, recover_stale_learning_jobs
 from app.modules.quiz.models import JobStatus, QuizJob
 from app.modules.tutor.models import Message, MessageRole, MessageStatus
-from app.runtime.openrouter_budget import create_openrouter_budget
+from app.runtime.openrouter_budget import create_external_ai_budget
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -126,10 +127,17 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
     if config.ai_environment != "local_dev" and config.document_mode == "local_dev":
         raise ValueError("DOCUMENT_MODE=local_dev requires AI_ENVIRONMENT=local_dev")
     database = Database(config)
-    runtime = RagRuntime(config, openrouter_budget=create_openrouter_budget(config))
+    runtime = RagRuntime(
+        config, openrouter_budget=create_external_ai_budget(config, database=database)
+    )
     try:
         async with httpx.AsyncClient(
-            timeout=config.ai_dependency_timeout_seconds, trust_env=False
+            timeout=config.ai_dependency_timeout_seconds,
+            trust_env=False,
+            auth=cloud_run_iam_auth(
+                config.cloud_run_iam_auth_enabled,
+                [config.core_api_url, config.document_api_url, config.learning_api_url],
+            ),
         ) as http:
             core = CoreClient(http, config)
             document: DocumentPort = (

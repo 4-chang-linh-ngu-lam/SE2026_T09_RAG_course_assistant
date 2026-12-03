@@ -20,7 +20,6 @@ from app.modules.indexing.service import (
     complete_existing_ingestion_job,
     finish_unbuildable,
     publish_generation,
-    published_directory,
     record_failed_build,
     record_rebuild_needed,
 )
@@ -107,8 +106,8 @@ async def build_and_publish_version(
                 and existing.status == IndexStatus.READY
                 and existing.source_sha256 == source_sha256
                 and (
-                    directory := published_directory(
-                        root, existing.corpus_generation_id, existing.artifact_path
+                    directory := runtime.published_index_directory(
+                        existing.corpus_generation_id, existing.artifact_path
                     )
                 )
                 is not None
@@ -150,6 +149,9 @@ async def build_and_publish_version(
                 encoder=encoder,
                 batch_size=8,
             )
+            published_artifact_path = runtime.publish_index_generation(
+                generation_id, target_dir
+            )
             with database.SessionLocal.begin() as session:
                 loaded_retriever = publish_generation(
                     session,
@@ -160,6 +162,7 @@ async def build_and_publish_version(
                     source_sha256=source_sha256,
                     expected_generation_id=expected_gen_id,
                     encoder=encoder,
+                    published_artifact_path=published_artifact_path,
                     reranker=runtime.reranker(),
                     ingestion_fence=ingestion_fence,
                 )
@@ -178,6 +181,7 @@ async def build_and_publish_version(
             runtime.evict_retriever(expected_gen_id)
         runtime.clear_index_needs_rebuild(document_version_id)
         runtime.store_retriever(generation_id, loaded_retriever)
+        runtime.cleanup_local_index_build(target_dir)
         return "published"
 
     return await runtime.background_executor.run(build_and_commit)

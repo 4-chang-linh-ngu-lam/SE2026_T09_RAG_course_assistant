@@ -684,3 +684,52 @@ Core/Document/AI suites ran against unchanged service source at the integration 
 The run did **not** establish Docker runtime, full-stack startup, Login/Classroom or other cross-service E2E, real indexing/Tutor inference/citations, revocation, live recovery/fencing faults, ClamAV signature/scanner readiness (package installation is not runtime evidence), Notification outbox/inbox delivery or deduplication, backup/restore, or the 358-CCU load target. These remain **NOT RUN** or **BLOCKED**, not PASS. AI/Document recovery faults were not enabled because owner prerequisites were not established. No real inference or provider spend occurred. Final verdict remains **NOT READY FOR MAIN MERGE**.
 
 Rental start was reported as 17:45:28 GMT+7, at 1,744 VND/hour plus a 30 VND fee, with a 20:35:28 hard deadline. At 20:44:30 GMT+7 elapsed time was about 2h59m; estimated pro-rata charge is about 5,234 VND, or about 5,262 VND if rounded up to three hours, excluding provider-specific billing behavior. The deadline was exceeded by about 9 minutes before closeout; actual provider billing must be checked by the renter. Server tasks were stopped and the rental was reported safe to release; no further server work is planned.
+
+## 20. Phase 6 — Cloud-native MVP implementation (2026-12-03)
+
+### Decisions and scope
+
+DEP-D01..09 đã được Technical Lead chấp thuận theo Phase 6 prompt: Cloud Run Gateway + Web và backend private; event-driven bounded workers; Neon Free cô lập; external AI APIs; SMTP MVP riêng; PostgreSQL budget ledger; dùng GCP project hiện có nhưng tách resource; GCS persistent storage; ClamAV on-demand fail-closed. Không sửa FRS/Business Rules, `docs/problem/`, `stitch-rag-consistency.zip`, production services, IAM, DB hay secret. Không provisioning cloud, không tạo credential, không gọi paid AI API.
+
+### Implementation and evidence status
+
+- Cloud Run IAM outbound transport: code đã dùng metadata ID token trên `X-Serverless-Authorization`, giữ nguyên application `Authorization`, allowlist HTTPS origins; Python clients và Web BFF có feature flag opt-in, mặc định local disabled. Đây chưa chứng minh service invoker policy hay Cloud Tasks auth runtime.
+- Document GCS: ADC, streamed content, immutable generation precondition, checksum và generation-pinned access; có fake-client tests. Chưa xác minh GCS runtime IAM, 50MB upload path, quarantine hoặc object lifecycle.
+- AI index GCS: immutable per-generation objects + manifest/hash, DB artifact pointer chỉ cập nhật sau upload và materialization cache kiểm checksum. Encoder identity/chunking compatibility hiện fail closed qua corpus manifest. Chưa có external embedding/reranker adapter hoặc owner-approved identity.
+- AI budget: thêm migration `0008_external_ai_budget_ledger` và PostgreSQL-backed persistent ledger cho LLM; API và worker có thể cùng chọn backend `postgres`; unknown usage được giữ để reconcile, limit account approval gates mặc định chưa mở. Targeted PostgreSQL tests tồn tại nhưng chưa được xác nhận trên PostgreSQL 16 trong lượt này. Budget ledger chưa bao phủ embedding/reranking/OCR/VLM; không đạt yêu cầu all-provider hard cap cho đến khi bổ sung.
+- Document/Learning/Notification worker: bounded `--once` entry point; chưa có transactional outbox → Cloud Tasks post-commit dispatcher/reconciler hoàn chỉnh. Khoảng trống commit/enqueue và no-loss restart chưa acceptance.
+- Chưa có Cloud Run full-stack deployment profile, Cloud Tasks queues, per-service SA/secret mounts/IAM bindings, Gateway + Web multi-container config, image/health/startup/resource policy hoàn chỉnh; chưa có executable MVP ON/OFF. Local Compose chỉ để development.
+- On-demand ClamAV chưa được thiết kế/triển khai cho Cloud Run. Existing scanner remains fail-closed; runtime/signature readiness NOT RUN.
+
+### Provider discovery and cost
+
+Provider shortlist/model IDs, current public pricing as checked 2026-12-03, example token/page assumptions and cost scenarios are in `15_CLOUD_NATIVE_DEPLOYMENT_DESIGN.md`. Candidates include OpenRouter GPT-5.5 / direct OpenAI GPT-5.5, Gemini 3.5 Flash, OpenAI text-embedding-3-small, Gemini embedding, Cohere Rerank 5, and Google Document AI OCR. Exact model/account limits, provider privacy, quota and credit eligibility are not verified. No model/provider was activated. Budget scenarios are illustrative unit-price calculations, not an approved spend forecast. Technical Lead/account owners must reconcile current TL-AC-04/05/06 decisions with DEP-D04 and approve exact external modality identities before paid use.
+
+### Cloud account and cost gates
+
+GCP billing is enabled and an active billing account exists, but remaining credits, expiry, currency/type, quota and AI service credit eligibility are **UNKNOWN**. Browser access to billing metadata was denied and not bypassed. Neon Free plan, live quota/region/PostgreSQL version, compute/storage/egress are **UNVERIFIED**. Consequently no GCP/Neon resource or secret was created; actual infrastructure spend for Phase 6 work is $0. Public list prices and Free plan documentation are recorded with dates and links in deployment design; account-specific costs remain unknown. Cloud Run max instances/scale-to-zero/billing alerts are not hard spend caps.
+
+### Phase 6 gates
+
+| Gate | Status | Actual evidence / unresolved work |
+|---|---|---|
+| B1 provider discovery | PARTIAL | Official public pricing/model references and illustrative scenarios in design; not account/quota/privacy/limits validated. |
+| B2 external adapters and corpus | PARTIAL | Generic OpenAI-compatible LLM adapter/budget path and existing encoder profile identity; external embeddings/rerank/OCR, identity approval and re-index runtime remain open. |
+| B3 durable budget | PARTIAL | PostgreSQL schema/migration/adapter and LLM accounting; PG16 concurrency/restart not executed here and other modalities not guarded. |
+| B4 event-driven workers | PARTIAL | One-shot worker entry points; no outbox/task dispatcher/reconciler acceptance. |
+| B5 GCS | PARTIAL | Document and AI adapters/fake tests; no GCS service account/runtime/50MB/security lifecycle evidence. |
+| B6 ClamAV | BLOCKED | Cloud Run on-demand scanner mode/signatures/resources not implemented or runtime-tested; retain fail-closed. |
+| B7 Cloud Run IAM | PARTIAL | Outbound transport + header preservation tests; private service IAM and Cloud Tasks token behavior not runtime-verified. |
+| B8 Cloud Run deployment | BLOCKED | No full deploy profile/private ingress/Gateway multi-container/service accounts/tasks/resources/health profile. |
+| B9 DB/secrets | BLOCKED | Neon/credits unverified; no DB/role or secret provisioned. |
+| B10 cost/ON-OFF | PARTIAL | App LLM budget ledger only; no complete modality hard cap or executable operator controls. |
+| Checkpoint C provisioning | BLOCKED | Billing, quota, account cost and provider gates unmet. |
+| Checkpoint D runtime acceptance | NOT RUN | No deploy; no Cloud Run/GCS/IAM/email/AV/E2E/2–3 CCU/scale ON-OFF runtime. |
+
+### Verification
+
+Actual local targeted results trong Python 3.12.16: AI index/runtime/external LLM + PG-marked subset `31 passed, 10 skipped` (không có `AI_TEST_DATABASE_URL`); shared Service Auth `3 passed`; Document GCS/storage/one-shot worker `31 passed`, Document Core identity/authorization + AI clients `22 passed`; Learning worker `1 passed`, Learning Document/AI clients `6 passed`; Notification worker/one-shot `7 passed`; Core notification contract/internal auth `27 passed`, Core notification delivery/contract `20 passed` (có test overlap, không cộng gộp); JWT provisioning tests `30 passed`; DB provisioner `1 skipped` (cần PostgreSQL URL). Frontend `npm run check` PASS (`296 passed`, boundaries và TypeScript); Ruff changed Python files PASS; Docker Compose config PASS; Alembic heads của 5 services resolve lần lượt `0008`, `0014`, `0002`, `0003`, `0001`; `git diff --check` PASS. Các 11 PostgreSQL-dependent tests bị skip, không tính PASS. PostgreSQL 16 runtime, Cloud Run, GCS, ClamAV, real AI, cross-service runtime, backup/restore và load test Phase 6 NOT RUN. Evidence/matrix cụ thể trong `16_CLOUD_NATIVE_DEPLOYMENT_REPORT.md`.
+
+### Verdict
+
+**Checkpoint B implementation: PARTIAL. Offline readiness: PARTIAL. Cloud provisioning readiness: BLOCKED. Cloud Run deployment readiness: BLOCKED. Controlled/real AI E2E: BLOCKED/NOT RUN. MVP 2–3 CCU: NOT RUN. Full requirements acceptance: NOT RUN. Main merge readiness: NOT ASSESSED.** Không tiếp tục Checkpoint C/D cho đến khi gates tương ứng được xác minh. Operations prerequisites hiện tại ở `17_MVP_OPERATIONS_RUNBOOK.md`; đây không phải executable deploy approval.

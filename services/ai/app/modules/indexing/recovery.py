@@ -20,7 +20,6 @@ from app.config import Settings
 from app.integrations.document_client import DocumentPort
 from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
 from app.modules.indexing.recovery_models import IndexRecoveryJob, IndexRecoveryStatus
-from app.modules.indexing.service import published_directory
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -254,9 +253,7 @@ def _local_index_is_usable(database: Database, runtime: RagRuntime, version_id: 
             or row.artifact_path is None
         ):
             return False
-        directory = published_directory(
-            runtime.settings.ai_index_root, generation_id, row.artifact_path
-        ) if runtime.settings.ai_index_root is not None else None
+        directory = runtime.published_index_directory(generation_id, row.artifact_path)
     if directory is None:
         return False
     encoder = runtime.try_encoder()

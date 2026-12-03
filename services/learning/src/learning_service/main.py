@@ -3,6 +3,7 @@ from typing import Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException
+from lumi_service_auth import cloud_run_iam_auth
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -32,6 +33,15 @@ def create_app() -> FastAPI:
             timeout=httpx.Timeout(connect=3, read=10, write=10, pool=3),
             follow_redirects=False,
             trust_env=False,
+            auth=cloud_run_iam_auth(
+                settings.cloud_run_iam_auth_enabled,
+                [
+                    settings.core_api_url,
+                    settings.document_api_url,
+                    settings.notification_api_url,
+                    settings.ai_api_url,
+                ],
+            ),
         )
         app.state.core_http_client = client
         app.state.configuration = settings

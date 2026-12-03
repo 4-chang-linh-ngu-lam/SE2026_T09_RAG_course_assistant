@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     )
     service_jwt_ttl_seconds: int = Field(default=300, gt=0, le=300)
     service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
+    cloud_run_iam_auth_enabled: bool = False
     environment: Literal["development", "testing", "production"] = "production"
     worker_lease_seconds: int = Field(default=60, gt=0)
     worker_poll_seconds: float = Field(default=2, gt=0, le=60)

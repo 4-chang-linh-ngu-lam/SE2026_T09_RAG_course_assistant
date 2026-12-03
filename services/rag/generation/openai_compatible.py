@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
+from decimal import Decimal
 from typing import Any, ClassVar, Protocol, Self
 from urllib.parse import urlsplit
 
@@ -423,6 +424,8 @@ class OpenAICompatibleGenerator:
         disable_reasoning: bool | None = None,
         openrouter_provider: str | None = None,
         openrouter_max_price: Mapping[str, float] | None = None,
+        external_provider: str | None = None,
+        external_max_price: Mapping[str, float] | None = None,
         budget_guard: OpenRouterBudgetGuard | None = None,
     ) -> None:
         clean_base = str(base_url).strip().rstrip("/")
@@ -456,8 +459,33 @@ class OpenAICompatibleGenerator:
                 "prompt": float(prompt_price),
                 "completion": float(completion_price),
             }
-        if budget_guard is not None and (not is_openrouter or clean_provider is None or clean_max_price is None):
-            raise ValueError("OpenRouter budget enforcement requires pinned provider and max_price")
+        clean_external_provider = None
+        clean_external_max_price = None
+        if external_provider is not None:
+            if not isinstance(external_provider, str) or not external_provider.strip() or is_openrouter:
+                raise ValueError("External provider name is invalid for this endpoint")
+            clean_external_provider = external_provider.strip()
+        if external_max_price is not None:
+            if is_openrouter or clean_external_provider is None:
+                raise ValueError("External provider max prices require a named non-OpenRouter provider")
+            prompt_price = external_max_price.get("prompt")
+            completion_price = external_max_price.get("completion")
+            if any(
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+                for value in (prompt_price, completion_price)
+            ):
+                raise ValueError("External provider prices must be finite and positive")
+            clean_external_max_price = {
+                "prompt": float(prompt_price),
+                "completion": float(completion_price),
+            }
+        budget_provider = clean_provider if is_openrouter else clean_external_provider
+        budget_prices = clean_max_price if is_openrouter else clean_external_max_price
+        if budget_guard is not None and (budget_provider is None or budget_prices is None):
+            raise ValueError("External AI budget enforcement requires a pinned provider and price ceiling")
         if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("api_key is required")
         if not isinstance(model, str) or not model.strip():
@@ -489,6 +517,10 @@ class OpenAICompatibleGenerator:
         self.model = model.strip()
         self.openrouter_provider = clean_provider
         self.openrouter_max_price = clean_max_price
+        self.external_provider = clean_external_provider
+        self.external_max_price = clean_external_max_price
+        self.budget_provider = budget_provider
+        self.budget_prices = budget_prices
         self.budget_guard = budget_guard
         self.context_tokens = context_tokens
         self.max_new_tokens = max_new_tokens
@@ -524,6 +556,10 @@ class OpenAICompatibleGenerator:
             self.identity["openrouter_provider"] = self.openrouter_provider
         if self.openrouter_max_price is not None:
             self.identity["openrouter_max_price"] = self.openrouter_max_price
+        if self.external_provider is not None:
+            self.identity["external_provider"] = self.external_provider
+        if self.external_max_price is not None:
+            self.identity["external_max_price"] = self.external_max_price
 
     def __enter__(self) -> Self:
         return self
@@ -620,7 +656,7 @@ class OpenAICompatibleGenerator:
             if self.openrouter_max_price is not None:
                 provider_policy["max_price"] = self.openrouter_max_price
             payload["provider"] = provider_policy
-        if self.budget_guard is not None:
+        if self.budget_guard is not None and self.openrouter_provider is not None:
             payload["usage"] = {"include": True}
         if self.disable_reasoning:
             payload["reasoning"] = {"enabled": False}
@@ -651,7 +687,7 @@ class OpenAICompatibleGenerator:
         if self.budget_guard is not None and (
             not using_default_opener or client is None or httpx is None
         ):
-            raise OSError("budgeted OpenRouter calls require the guarded HTTP transport")
+                raise OSError("budgeted external AI calls require the guarded HTTP transport")
         if using_default_opener and client is not None and httpx is not None:
             raw: bytes | None = None
             reservation_id: str | None = None
@@ -661,7 +697,7 @@ class OpenAICompatibleGenerator:
                         max_prompt_tokens=self.context_tokens,
                         max_completion_tokens=effective_budget,
                         model=self.model,
-                        provider=self.openrouter_provider,
+                        provider=self.budget_provider,
                     )
                 delay: float | None = None
                 try:
@@ -752,12 +788,31 @@ class OpenAICompatibleGenerator:
         usage = body.get("usage") if isinstance(body, dict) else None
         response_provider = body.get("provider") if isinstance(body, dict) else None
         if not isinstance(response_provider, str) or not response_provider:
-            response_provider = self.openrouter_provider
+            response_provider = self.budget_provider
         if self.budget_guard is not None:
-            if reservation_id is None or not isinstance(usage, dict) or usage.get("cost") is None:
+            if reservation_id is None or not isinstance(usage, dict):
                 if reservation_id is not None:
+                    self.budget_guard.mark_unknown(reservation_id, reason="usage_missing")
+                raise ValueError("External AI usage is unavailable; budget is held for reconciliation")
+            if usage.get("cost") is None and self.budget_prices is not None:
+                prompt_tokens = usage.get("prompt_tokens")
+                completion_tokens = usage.get("completion_tokens")
+                if (
+                    type(prompt_tokens) is not int
+                    or prompt_tokens < 0
+                    or type(completion_tokens) is not int
+                    or completion_tokens < 0
+                ):
                     self.budget_guard.mark_unknown(reservation_id, reason="usage_cost_missing")
-                raise ValueError("OpenRouter usage cost is unavailable; budget is held for reconciliation")
+                    raise ValueError("External AI usage cost is unavailable; budget is held for reconciliation")
+                cost = (
+                    Decimal(prompt_tokens) * Decimal(str(self.budget_prices["prompt"]))
+                    + Decimal(completion_tokens) * Decimal(str(self.budget_prices["completion"]))
+                ) / Decimal(1_000_000)
+                usage = {**usage, "cost": str(cost)}
+            if usage.get("cost") is None:
+                self.budget_guard.mark_unknown(reservation_id, reason="usage_cost_missing")
+                raise ValueError("External AI usage cost is unavailable; budget is held for reconciliation")
             self.budget_guard.settle(reservation_id, usage, provider=response_provider)
         choices = body.get("choices") if isinstance(body, dict) else None
         if not isinstance(choices, list) or not choices:

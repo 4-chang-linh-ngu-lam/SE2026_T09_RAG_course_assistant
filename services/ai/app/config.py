@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     ai_database_max_overflow: int = Field(default=5, ge=0, le=50)
     ai_database_pool_timeout_seconds: float = Field(default=3, gt=0, le=30)
     ai_database_connect_timeout_seconds: int = Field(default=3, ge=1, le=15)
+    ai_budget_ledger_backend: Literal["sqlite", "postgres"] = "sqlite"
     ai_cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
     ai_environment: Literal["service", "testing", "local_dev"] = "service"
     lumi_environment: Literal["development", "testing", "production"] = "development"
@@ -55,7 +56,11 @@ class Settings(BaseSettings):
     )
     service_jwt_ttl_seconds: int = Field(default=300, gt=0, le=300)
     service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
+    cloud_run_iam_auth_enabled: bool = False
     ai_index_root: Path | None = None
+    ai_index_storage_backend: Literal["local", "gcs"] = "local"
+    ai_index_gcs_bucket_name: str | None = None
+    ai_index_gcs_prefix: str = "rag/indexes"
     ai_embedding_model_path: Path | None = None
     ai_embedding_tokenizer_path: Path | None = None
     ai_embedding_repo: str | None = None
@@ -105,6 +110,17 @@ class Settings(BaseSettings):
     ai_openrouter_provider_rpm_limit: int | None = Field(default=None, ge=1, le=10_000)
     ai_openrouter_provider_tpm_limit: int | None = Field(default=None, ge=1, le=10_000_000)
     ai_openrouter_billing_safety_confirmed: bool = False
+    ai_external_provider_approved: bool = False
+    ai_external_provider_name: str | None = None
+    ai_external_max_prompt_price_per_million: Decimal | None = Field(default=None, gt=0, le=Decimal("2.50"))
+    ai_external_max_completion_price_per_million: Decimal | None = Field(default=None, gt=0, le=Decimal("15.00"))
+    ai_external_budget_usd: Decimal = Field(default=Decimal("2.50"), gt=0, le=Decimal("2.50"))
+    ai_external_max_concurrent_requests: int = Field(default=1, ge=1, le=8)
+    ai_external_max_requests_per_minute: int = Field(default=1, ge=1, le=60)
+    ai_external_provider_quota_verified: bool = False
+    ai_external_provider_rpm_limit: int | None = Field(default=None, ge=1, le=10_000)
+    ai_external_provider_tpm_limit: int | None = Field(default=None, ge=1, le=10_000_000)
+    ai_external_billing_safety_confirmed: bool = False
     llama_model_path: Path | None = None
     llama_server_path: Path | None = None
     llama_model_repo: str | None = Field(default=None, min_length=1)
@@ -162,6 +178,23 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def check_modes(self) -> "Settings":
+        if self.ai_index_storage_backend == "gcs" and not self.ai_index_gcs_bucket_name:
+            raise ValueError("AI_INDEX_GCS_BUCKET_NAME is required for GCS index storage")
+        if self.cloud_run_iam_auth_enabled and (
+            self.ai_index_storage_backend != "gcs" or self.ai_budget_ledger_backend != "postgres"
+        ):
+            raise ValueError("Cloud Run AI profile requires GCS index storage and PostgreSQL budget ledger")
+        if self.cloud_run_iam_auth_enabled and self.llama_mode == "local":
+            raise ValueError("Cloud Run AI profile cannot run local neural inference")
+        if self.cloud_run_iam_auth_enabled and any(
+            (
+                self.ai_embedding_model_path,
+                self.ai_embedding_tokenizer_path,
+                self.ai_reranker_model_path,
+                self.ai_reranker_tokenizer_path,
+            )
+        ):
+            raise ValueError("Cloud Run AI profile cannot load local neural model artifacts")
         if self.document_mode == "local_dev" and self.ai_environment != "local_dev":
             raise ValueError("Local Document fixtures require AI_ENVIRONMENT=local_dev")
         testing_options_used = (
@@ -216,42 +249,67 @@ class Settings(BaseSettings):
             raise ValueError(
                 "LLM_API_BASE and LLM_API_KEY are required when LLAMA_MODE=openai_compatible"
             )
-        if (
-            self.llama_mode == "openai_compatible"
-            and self.llm_api_base is not None
-            and self.llm_api_base.host == "openrouter.ai"
-        ):
-            if self.llm_api_base.scheme != "https":
-                raise ValueError("OpenRouter must use HTTPS")
-            if (
-                self.llm_model != "openai/gpt-5.5"
-                or self.llm_openrouter_provider != "openai/flex"
-            ):
-                raise ValueError("OpenRouter model and provider must remain pinned to GPT-5.5 Flex")
-            if (
-                self.llm_openrouter_provider is None
-                or self.llm_openrouter_max_prompt_price is None
-                or self.llm_openrouter_max_completion_price is None
-                or self.ai_index_root is None
-            ):
-                raise ValueError(
-                    "OpenRouter requires an explicit provider, per-token price caps, and a persistent budget directory"
-                )
-            budget_path = self.ai_openrouter_budget_path or (
-                self.ai_index_root / ".openrouter-budget.sqlite3"
-            )
-            if not budget_path.resolve().is_relative_to(self.ai_index_root.resolve()):
-                raise ValueError("OpenRouter budget ledger must be inside the persistent AI index volume")
-            if self.ai_openrouter_provider_quota_verified:
-                if self.ai_openrouter_provider_rpm_limit is None or self.ai_openrouter_provider_tpm_limit is None:
-                    raise ValueError("Verified OpenRouter quota requires explicit provider RPM and TPM limits")
-                if self.ai_openrouter_max_requests_per_minute > self.ai_openrouter_provider_rpm_limit:
-                    raise ValueError("Local OpenRouter RPM exceeds verified provider RPM")
+        if self.llama_mode == "openai_compatible":
+            if not self.ai_external_provider_approved:
+                raise ValueError("External AI provider has not been approved for this environment")
+            is_openrouter = self.llm_api_base is not None and self.llm_api_base.host == "openrouter.ai"
+            if is_openrouter:
+                if self.llm_api_base.scheme != "https":
+                    raise ValueError("OpenRouter must use HTTPS")
+                if (
+                    self.llm_model != "openai/gpt-5.5"
+                    or self.llm_openrouter_provider != "openai/flex"
+                ):
+                    raise ValueError("OpenRouter model and provider must remain pinned to GPT-5.5 Flex")
+                if (
+                    self.llm_openrouter_provider is None
+                    or self.llm_openrouter_max_prompt_price is None
+                    or self.llm_openrouter_max_completion_price is None
+                ):
+                    raise ValueError(
+                        "OpenRouter requires an explicit provider and per-token price caps"
+                    )
+                budget_backend = self.ai_budget_ledger_backend
+                provider_quota_verified = self.ai_openrouter_provider_quota_verified
+                provider_rpm_limit = self.ai_openrouter_provider_rpm_limit
+                provider_tpm_limit = self.ai_openrouter_provider_tpm_limit
+                max_requests_per_minute = self.ai_openrouter_max_requests_per_minute
+                budget_path = self.ai_openrouter_budget_path
+            else:
+                if self.ai_external_provider_name is None:
+                    raise ValueError("External AI provider identity is required")
+                if (
+                    self.ai_external_max_prompt_price_per_million is None
+                    or self.ai_external_max_completion_price_per_million is None
+                ):
+                    raise ValueError("External AI per-token price ceilings are required")
+                budget_backend = self.ai_budget_ledger_backend
+                provider_quota_verified = self.ai_external_provider_quota_verified
+                provider_rpm_limit = self.ai_external_provider_rpm_limit
+                provider_tpm_limit = self.ai_external_provider_tpm_limit
+                max_requests_per_minute = self.ai_external_max_requests_per_minute
+                budget_path = None
+                if not provider_quota_verified or not self.ai_external_billing_safety_confirmed:
+                    raise ValueError("Verified external provider quota and billing safety are required")
+
+            if budget_backend == "sqlite":
+                if self.ai_index_root is None:
+                    raise ValueError("SQLite AI budget ledger requires a local AI index directory")
+                path = budget_path or (self.ai_index_root / ".openrouter-budget.sqlite3")
+                if not path.resolve().is_relative_to(self.ai_index_root.resolve()):
+                    raise ValueError("SQLite AI budget ledger must remain under AI_INDEX_ROOT")
+            elif self.ai_database_url is None:
+                raise ValueError("PostgreSQL AI budget ledger requires AI_DATABASE_URL")
+
+            if provider_quota_verified:
+                if provider_rpm_limit is None or provider_tpm_limit is None:
+                    raise ValueError("Verified provider quota requires explicit RPM and TPM limits")
+                if max_requests_per_minute > provider_rpm_limit:
+                    raise ValueError("Local AI RPM exceeds the verified provider RPM")
                 prompt_limit = self.llm_context_tokens or 16_384
-                if self.ai_openrouter_max_requests_per_minute * (
-                    prompt_limit + self.llama_output_ceiling
-                ) > self.ai_openrouter_provider_tpm_limit:
-                    raise ValueError("Local maximum token rate exceeds verified provider TPM")
+                completion_limit = self.llama_output_ceiling
+                if max_requests_per_minute * (prompt_limit + completion_limit) > provider_tpm_limit:
+                    raise ValueError("Local maximum token rate exceeds the verified provider TPM")
         if self.ai_ingestion_backoff_min_seconds > self.ai_ingestion_backoff_max_seconds:
             raise ValueError("AI ingestion backoff minimum must not exceed its maximum")
         if self.llama_mode == "local":
@@ -279,6 +337,12 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "LLAMA_CONTEXT_TOKENS is too small for the configured output ceiling"
                 )
+        if (
+            self.lumi_environment == "production"
+            and self.llama_mode == "openai_compatible"
+            and self.ai_budget_ledger_backend != "postgres"
+        ):
+            raise ValueError("Production external AI requires a shared PostgreSQL budget ledger")
         return self
 
     @property

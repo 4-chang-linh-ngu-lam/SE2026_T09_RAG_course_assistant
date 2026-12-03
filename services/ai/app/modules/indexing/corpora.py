@@ -12,7 +12,7 @@ from app.common.errors import AppError
 from app.integrations.document_client import ActiveGrant, GrantSnapshot
 from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
 from app.modules.indexing.recovery import compatibility_identity, enqueue_index_recovery
-from app.modules.indexing.service import mark_generation_needs_rebuild, published_directory
+from app.modules.indexing.service import mark_generation_needs_rebuild
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -58,7 +58,7 @@ def _published_corpora(
                 target_compatibility_id=target_compatibility_id,
             )
             continue
-        directory = published_directory(root, generation, artifact_path)
+        directory = runtime.published_index_directory(generation, artifact_path)
         if directory is None:
             _mark_incompatible(
                 database,

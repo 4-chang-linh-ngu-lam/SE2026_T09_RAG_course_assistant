@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 from uuid import UUID
 
 import httpx
-from lumi_service_auth import ServiceJwtConfigurationError, issue_service_jwt
+from lumi_service_auth import ServiceJwtConfigurationError, cloud_run_iam_auth, issue_service_jwt
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, ValidationError
 
 from learning_service.config import Settings, settings
@@ -108,6 +108,10 @@ class LearningDocumentSourceClient:
                     timeout=httpx.Timeout(self.configuration.document_timeout_seconds),
                     follow_redirects=False,
                     trust_env=False,
+                    auth=cloud_run_iam_auth(
+                        self.configuration.cloud_run_iam_auth_enabled,
+                        [self.configuration.document_api_url],
+                    ),
                 ) as client:
                     response = await client.request(
                         method, url, params=params, json=payload, headers=headers

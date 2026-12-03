@@ -1,7 +1,9 @@
 import asyncio
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from decimal import Decimal
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
@@ -45,6 +47,7 @@ from app.modules.tutor.models import Conversation, Message, MessageRole, Message
 from app.modules.tutor.service import set_message_terminal_status, stop_turn, store_tutor_config
 from app.modules.tutor.streaming import TurnResult, stream_turn
 from app.runtime.models import GenerationProvenance
+from app.runtime.openrouter_budget import PostgresOpenRouterBudget
 from app.runtime.provenance import save_provenance
 from app.runtime.rag_runtime import RagRuntime
 
@@ -118,6 +121,8 @@ def test_online_migration_and_readiness(postgres):
                 "quiz_item_drafts",
                 "quiz_jobs",
                 "tutor_configs",
+                "external_ai_budget_state",
+                "external_ai_budget_reservations",
             ]
         )
     with TestClient(create_app(Settings())) as client:
@@ -130,6 +135,48 @@ def test_online_migration_and_readiness(postgres):
         finally:
             command.upgrade(config, "head")
         assert client.get("/health/ready").status_code == 200
+
+
+def test_postgres_budget_ledger_is_shared_and_serializes_reservations(postgres):
+    database, _, _ = postgres
+    arguments = {
+        "budget_usd": Decimal("0.01"),
+        "prompt_price_per_million": Decimal("2.50"),
+        "completion_price_per_million": Decimal("15.00"),
+        "max_concurrent_requests": 8,
+        "max_requests_per_minute": 10,
+        "provider_quota_verified": True,
+        "provider_rpm_limit": 10,
+        "provider_tpm_limit": 10_000,
+        "billing_safety_confirmed": True,
+    }
+    budget = PostgresOpenRouterBudget(database.engine, **arguments)
+
+    def reserve(_):
+        try:
+            return budget.reserve(
+                max_prompt_tokens=100,
+                max_completion_tokens=100,
+                model="test-model",
+                provider="test-provider",
+            )
+        except ValueError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        reservations = list(pool.map(reserve, range(24)))
+    accepted = [reservation for reservation in reservations if reservation]
+    assert len(accepted) == 5
+
+    restarted = PostgresOpenRouterBudget(database.engine, **arguments)
+    snapshot = restarted.snapshot()
+    assert snapshot["reserved_usd"] == "0.008750000000"
+    assert snapshot["reservation_counts"] == {"RESERVED": 5}
+
+    restarted.mark_unknown(accepted[0], reason="provider_timeout")
+    after_restart = PostgresOpenRouterBudget(database.engine, **arguments).snapshot()
+    assert after_restart["halted"] is True
+    assert after_restart["reservation_counts"]["UNKNOWN"] == 1
 
 
 def test_optimistic_tutor_config_and_terminal_status(postgres):

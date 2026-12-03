@@ -77,6 +77,7 @@ def publish_generation(
     source_sha256: str,
     expected_generation_id: UUID | None,
     encoder,
+    published_artifact_path: str | None = None,
     reranker=None,
     ingestion_fence: tuple[UUID, UUID] | None = None,
 ) -> TextRetriever:
@@ -93,7 +94,7 @@ def publish_generation(
     values = {
         "status": IndexStatus.READY,
         "corpus_generation_id": generation_id,
-        "artifact_path": str(path),
+        "artifact_path": published_artifact_path or str(path),
         "error_code": None,
         "retry_after": None,
     }

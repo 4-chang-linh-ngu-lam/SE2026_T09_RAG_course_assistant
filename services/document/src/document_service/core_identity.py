@@ -4,7 +4,7 @@ from math import isfinite
 from uuid import UUID, uuid4
 
 import httpx
-from lumi_service_auth import ServiceJwtConfigurationError, issue_service_jwt
+from lumi_service_auth import ServiceJwtConfigurationError, cloud_run_iam_auth, issue_service_jwt
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, ValidationError
 
 from document_service.config import Settings, settings
@@ -107,6 +107,10 @@ class CoreIdentityClient:
                     transport=self._transport,
                     follow_redirects=False,
                     trust_env=False,
+                    auth=cloud_run_iam_auth(
+                        self._configuration.cloud_run_iam_auth_enabled,
+                        [self._configuration.core_api_url],
+                    ),
                 ) as client:
                     response = await client.post(
                         f"{origin}/internal/v1/auth/introspect",

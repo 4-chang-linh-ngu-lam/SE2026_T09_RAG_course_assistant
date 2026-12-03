@@ -23,6 +23,7 @@ from rag.search.text_reranking import OnnxCrossEncoder
 from app.common.errors import AppError
 from app.config import Settings
 from app.runtime.executor import RagExecutor
+from app.runtime.index_storage import AIIndexStorage, IndexStorageError
 from app.runtime.openrouter_budget import OpenRouterBudget
 
 
@@ -64,7 +65,7 @@ class RagRuntime:
 
     def __init__(self, settings: Settings, *, openrouter_budget: OpenRouterBudget | None = None):
         self.settings = settings
-        self.openrouter_budget = openrouter_budget
+        self.external_ai_budget = openrouter_budget
         self.scheduler = SlotScheduler(settings.effective_llm_slots)
         self.executor = RagExecutor(settings.ai_rag_workers, settings.ai_rag_admission_seconds)
         self.background_executor = RagExecutor(
@@ -86,6 +87,8 @@ class RagRuntime:
         self._retrievers: OrderedDict[UUID, TextRetriever] = OrderedDict()
         self._retriever_lock = Lock()
         self._retriever_inflight: dict[UUID, Lock] = {}
+        self._index_storage: AIIndexStorage | None = None
+        self._index_storage_lock = Lock()
         self._query_vectors: OrderedDict[tuple[str, str], Any] = OrderedDict()
         self._query_vector_lock = Lock()
         self._canonical_records: OrderedDict[UUID, list[dict]] = OrderedDict()
@@ -180,8 +183,23 @@ class RagRuntime:
                         if settings.llm_api_base is None or settings.llm_api_key is None:
                             raise ValueError("LLM_API_BASE and LLM_API_KEY are required")
                         openrouter = settings.llm_api_base.host == "openrouter.ai"
-                        if openrouter and self.openrouter_budget is None:
-                            raise ValueError("OpenRouter calls require the persistent spend guard")
+                        if self.external_ai_budget is None:
+                            raise ValueError("External AI calls require the persistent spend guard")
+                        budget_prices = (
+                            {
+                                "prompt": float(settings.llm_openrouter_max_prompt_price),
+                                "completion": float(settings.llm_openrouter_max_completion_price),
+                            }
+                            if openrouter
+                            else {
+                                "prompt": float(
+                                    settings.ai_external_max_prompt_price_per_million
+                                ),
+                                "completion": float(
+                                    settings.ai_external_max_completion_price_per_million
+                                ),
+                            }
+                        )
                         api_context_tokens = (
                             settings.llm_context_tokens
                             if settings.llm_context_tokens is not None
@@ -196,15 +214,12 @@ class RagRuntime:
                             max_new_tokens=min(settings.llama_output_ceiling, 1024),
                             output_ceiling=settings.llama_output_ceiling,
                             timeout=settings.llama_timeout_seconds,
-                            openrouter_max_price=(
-                                {
-                                    "prompt": float(settings.llm_openrouter_max_prompt_price),
-                                    "completion": float(settings.llm_openrouter_max_completion_price),
-                                }
-                                if openrouter
-                                else None
+                            openrouter_max_price=budget_prices if openrouter else None,
+                            external_provider=(
+                                None if openrouter else settings.ai_external_provider_name
                             ),
-                            budget_guard=self.openrouter_budget if openrouter else None,
+                            external_max_price=budget_prices if not openrouter else None,
+                            budget_guard=self.external_ai_budget,
                         )
                     else:
                         generator = LlamaGenerator(
@@ -257,11 +272,50 @@ class RagRuntime:
             return self._reranker
 
     def store_retriever(self, generation_id: UUID, loaded: TextRetriever) -> None:
+        evicted = []
         with self._retriever_lock:
             self._retrievers[generation_id] = loaded
             self._retrievers.move_to_end(generation_id)
             while len(self._retrievers) > self.MAX_CACHED_RETRIEVERS:
-                self._retrievers.popitem(last=False)
+                evicted.append(self._retrievers.popitem(last=False)[0])
+        storage = self._index_storage
+        if storage is not None:
+            for evicted_generation in evicted:
+                storage.evict(evicted_generation)
+
+    def index_storage(self) -> AIIndexStorage:
+        if self.settings.ai_index_root is None:
+            raise AppError(503)
+        with self._index_storage_lock:
+            if self._index_storage is None:
+                try:
+                    self._index_storage = AIIndexStorage(
+                        self.settings.ai_index_root,
+                        backend=self.settings.ai_index_storage_backend,
+                        bucket_name=self.settings.ai_index_gcs_bucket_name,
+                        prefix=self.settings.ai_index_gcs_prefix,
+                    )
+                except IndexStorageError:
+                    raise AppError(503) from None
+            return self._index_storage
+
+    def published_index_directory(self, generation_id: UUID, artifact_path: str | None):
+        try:
+            return self.index_storage().resolve_generation(generation_id, artifact_path)
+        except IndexStorageError:
+            raise AppError(503) from None
+
+    def publish_index_generation(self, generation_id: UUID, local_path: Path) -> str:
+        try:
+            return self.index_storage().publish_generation(generation_id, local_path)
+        except IndexStorageError:
+            raise AppError(503) from None
+
+    def cleanup_local_index_build(self, local_path: Path) -> None:
+        if self.settings.ai_index_storage_backend == "gcs":
+            import shutil
+
+            shutil.rmtree(local_path, ignore_errors=True)
 
     def retriever(self, generation_id: UUID, path: Path, *, encoder) -> TextRetriever:
         """Load published corpora; callers must prefilter retrieval with current grants."""
@@ -335,6 +389,8 @@ class RagRuntime:
     def evict_retriever(self, generation_id: UUID) -> None:
         with self._retriever_lock:
             self._retrievers.pop(generation_id, None)
+        if self._index_storage is not None:
+            self._index_storage.evict(generation_id)
 
     def try_encoder(self) -> OnnxBgeM3 | None:
         try:
@@ -472,3 +528,5 @@ class RagRuntime:
         finally:
             if self._pipeline is not None and hasattr(self._pipeline.generator, "close"):
                 self._pipeline.generator.close()
+            if self._index_storage is not None:
+                self._index_storage.clear_cache()

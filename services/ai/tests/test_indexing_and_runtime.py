@@ -59,6 +59,20 @@ def _base_settings(service_auth=None, **overrides) -> Settings:
     return service_auth.settings(**defaults) if service_auth is not None else Settings(**defaults)
 
 
+def test_cloud_run_ai_profile_rejects_local_neural_runtime_and_artifacts():
+    common = {
+        "cloud_run_iam_auth_enabled": True,
+        "ai_index_storage_backend": "gcs",
+        "ai_index_gcs_bucket_name": "lumi-mvp-ai",
+        "ai_budget_ledger_backend": "postgres",
+        "ai_database_url": "postgresql+psycopg://user:password@localhost:5432/ai",
+    }
+    with pytest.raises(ValueError, match="cannot run local neural inference"):
+        Settings(**common, llama_mode="local")
+    with pytest.raises(ValueError, match="cannot load local neural model artifacts"):
+        Settings(**common, llama_mode="disabled", ai_embedding_model_path="/models/local.onnx")
+
+
 def _build_for_test(client, database, runtime, document, document_id, version_id):
     return client.portal.call(
         partial(
@@ -80,6 +94,15 @@ def test_effective_llm_slots_policy():
             llama_mode="openai_compatible",
             llm_api_base="https://api.example.com",
             llm_api_key="sk-test",
+            ai_external_provider_approved=True,
+            ai_external_provider_name="example",
+            ai_external_max_prompt_price_per_million=0.50,
+            ai_external_max_completion_price_per_million=1.00,
+            ai_external_provider_quota_verified=True,
+            ai_external_provider_rpm_limit=60,
+            ai_external_provider_tpm_limit=1_000_000,
+            ai_external_billing_safety_confirmed=True,
+            ai_index_root="/tmp/lumi-ai-index-test",
             ai_rag_workers=6,
         ).effective_llm_slots
         == 6
@@ -89,6 +112,15 @@ def test_effective_llm_slots_policy():
             llama_mode="openai_compatible",
             llm_api_base="https://api.example.com",
             llm_api_key="sk-test",
+            ai_external_provider_approved=True,
+            ai_external_provider_name="example",
+            ai_external_max_prompt_price_per_million=0.50,
+            ai_external_max_completion_price_per_million=1.00,
+            ai_external_provider_quota_verified=True,
+            ai_external_provider_rpm_limit=60,
+            ai_external_provider_tpm_limit=1_000_000,
+            ai_external_billing_safety_confirmed=True,
+            ai_index_root="/tmp/lumi-ai-index-test",
             ai_rag_workers=12,
             ai_llm_slots=10,
         ).effective_llm_slots

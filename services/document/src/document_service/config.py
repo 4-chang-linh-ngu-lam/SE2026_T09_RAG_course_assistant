@@ -28,7 +28,10 @@ class Settings(BaseSettings):
     database_pool_timeout_seconds: int = Field(default=3, gt=0)
     database_pool_size: int = Field(default=5, gt=0)
     database_max_overflow: int = Field(default=5, ge=0)
+    storage_backend: Literal["local", "gcs"] = "local"
     storage_root: Path = Path("/var/lib/lumi-document/files")
+    gcs_bucket_name: str | None = None
+    gcs_prefix: str = ""
     service_jwt_identity: str | None = "document"
     service_jwt_issuer: str | None = None
     service_jwt_key_id: str | None = None
@@ -46,6 +49,7 @@ class Settings(BaseSettings):
     )
     service_jwt_ttl_seconds: int = Field(default=300, gt=0, le=300)
     service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
+    cloud_run_iam_auth_enabled: bool = False
     core_api_url: str | None = None
     core_authorization_timeout_seconds: float | None = Field(default=None, gt=0)
     max_upload_size_bytes: int = Field(default=DEFAULT_UPLOAD_MAX_SIZE_BYTES, gt=0)
@@ -185,6 +189,14 @@ class Settings(BaseSettings):
             raise ValueError("Malware scanner timeouts must be finite")
         if self.ai_mode == "mock" and self.environment == "production":
             raise ValueError("Mock AI is not allowed in Production")
+        if self.storage_backend == "gcs" and not self.gcs_bucket_name:
+            raise ValueError("DOCUMENT_GCS_BUCKET_NAME is required for GCS storage")
+        if self.storage_backend == "local" and self.cloud_run_iam_auth_enabled:
+            raise ValueError("Cloud Run Document profile requires persistent GCS storage")
+        if self.gcs_prefix:
+            from document_service.storage.interface import validate_storage_key
+
+            validate_storage_key(self.gcs_prefix.rstrip("/"))
         if self.ai_mode == "http" and (
             self.ai_api_url is None or self.document_internal_url is None
         ):

@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
-from lumi_service_auth import ServiceJwtConfigurationError, issue_service_jwt
+from lumi_service_auth import ServiceJwtConfigurationError, cloud_run_iam_auth, issue_service_jwt
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError
 
 from learning_service.config import Settings, settings
@@ -110,7 +110,11 @@ class CoreIdentityClient:
                 )
             else:
                 async with httpx.AsyncClient(
-                    timeout=httpx.Timeout(timeout), follow_redirects=False, trust_env=False
+                    timeout=httpx.Timeout(timeout), follow_redirects=False, trust_env=False,
+                    auth=cloud_run_iam_auth(
+                        self.configuration.cloud_run_iam_auth_enabled,
+                        [self.configuration.core_api_url],
+                    ),
                 ) as client:
                     response = await client.post(
                         f"{parsed.scheme}://{parsed.netloc}{path}", json=body, headers=headers
@@ -163,7 +167,11 @@ class CoreAuthorizationClient(CoreIdentityClient):
                 )
             else:
                 async with httpx.AsyncClient(
-                    timeout=httpx.Timeout(timeout), follow_redirects=False, trust_env=False
+                    timeout=httpx.Timeout(timeout), follow_redirects=False, trust_env=False,
+                    auth=cloud_run_iam_auth(
+                        self.configuration.cloud_run_iam_auth_enabled,
+                        [self.configuration.core_api_url],
+                    ),
                 ) as client:
                     response = await client.get(
                         f"{origin}/api/v1/classes/{classroom_id}", headers=headers

@@ -1,10 +1,43 @@
 import { findOperation, operationQueryParameters } from './operations';
 import { findServiceRoute } from './service-routes';
 
+const CLOUD_RUN_TOKEN_CACHE_MS = 4 * 60 * 1000;
+const cloudRunTokenCache = new Map<string, { token: string; expiresAt: number }>();
+
+async function cloudRunIdTokenHeader(value: string): Promise<string> {
+  const target = new URL(value);
+  if (target.protocol !== 'https:' || !target.hostname.endsWith('.run.app') || target.username || target.password || target.pathname !== '/' || target.search || target.hash) {
+    throw new Error('Cloud Run IAM requires a run.app HTTPS origin');
+  }
+  const audience = target.origin;
+  const now = Date.now();
+  const cached = cloudRunTokenCache.get(audience);
+  if (cached && cached.expiresAt > now) return `Bearer ${cached.token}`;
+  const metadata = new URL('http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity');
+  metadata.searchParams.set('audience', audience);
+  let response: Response;
+  try {
+    response = await fetch(metadata, {
+      headers: { 'Metadata-Flavor': 'Google' },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(2000),
+    });
+  } catch {
+    throw new Error('Cloud Run IAM identity token is unavailable');
+  }
+  if (!response.ok) throw new Error('Cloud Run IAM identity token is unavailable');
+  const token = (await response.text()).trim();
+  if (!token || token.length > 16_384 || token.split('.').length !== 3) {
+    throw new Error('Cloud Run IAM identity token response is invalid');
+  }
+  cloudRunTokenCache.set(audience, { token, expiresAt: now + CLOUD_RUN_TOKEN_CACHE_MS });
+  return `Bearer ${token}`;
+}
+
 function failure(code: string, message: string, status: number) {
   return Response.json({ error: { code, message } }, { status, headers: { 'Cache-Control': 'no-store' } });
 }
-export function createCoreProxy(getOrigin: () => string | undefined, fetcher: typeof fetch = fetch, getWebOrigin?: () => string | undefined, getServiceOrigin?: (service: 'document' | 'learning' | 'notification' | 'ai') => string | undefined) {
+export function createCoreProxy(getOrigin: () => string | undefined, fetcher: typeof fetch = fetch, getWebOrigin?: () => string | undefined, getServiceOrigin?: (service: 'document' | 'learning' | 'notification' | 'ai') => string | undefined, getCloudRunIdToken?: (origin: string) => Promise<string>) {
   return async function proxy(request: Request, parts: string[]) {
     const path = '/' + parts.join('/');
     // Dedicated service contracts own their public paths, including Notification's
@@ -41,6 +74,16 @@ export function createCoreProxy(getOrigin: () => string | undefined, fetcher: ty
     const headers = new Headers({ Accept: serviceRoute?.streaming ? 'text/event-stream' : 'application/json' });
     for (const name of ['authorization', 'content-type', 'origin', 'referer', 'x-correlation-id', 'x-admin-reason', 'idempotency-key']) {
       const value = request.headers.get(name); if (value) headers.set(name, value);
+    }
+    if (process.env.CLOUD_RUN_IAM_AUTH_ENABLED === 'true') {
+      try {
+        headers.set(
+          'X-Serverless-Authorization',
+          await (getCloudRunIdToken ?? cloudRunIdTokenHeader)(origin.origin),
+        );
+      } catch {
+        return failure('UPSTREAM_UNAVAILABLE', 'Chưa thể xác thực với dịch vụ nội bộ.', 503);
+      }
     }
     // HttpOnly refresh cookies belong to Core and are never forwarded to microservices.
     if (!serviceRoute) {

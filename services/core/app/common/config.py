@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     admin_invitation_expire_hours: int = Field(default=24, gt=0)
     student_activation_expire_hours: int = Field(default=24, gt=0)
     internal_service_secret: SecretStr | None = Field(default=None, min_length=32)
+    cloud_run_iam_auth_enabled: bool = False
     service_jwt_identity: str | None = None
     service_jwt_issuer: str | None = None
     service_jwt_key_id: str | None = None

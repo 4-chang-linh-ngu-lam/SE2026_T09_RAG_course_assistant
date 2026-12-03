@@ -3,7 +3,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
-from lumi_service_auth import ServiceJwtConfigurationError, issue_service_jwt
+from lumi_service_auth import ServiceJwtConfigurationError, cloud_run_iam_auth, issue_service_jwt
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, ValidationError
 
 from notification_service.config import Settings, settings
@@ -71,6 +71,10 @@ class CoreIdentityClient:
                     timeout=httpx.Timeout(timeout),
                     follow_redirects=False,
                     trust_env=False,
+                    auth=cloud_run_iam_auth(
+                        self.configuration.cloud_run_iam_auth_enabled,
+                        [self.configuration.core_api_url],
+                    ),
                 ) as client:
                     response = await client.post(
                         f"{origin}/internal/v1/auth/introspect",
@@ -124,6 +128,7 @@ class InternalServiceClient:
             timeout=httpx.Timeout(configuration.dependency_timeout_seconds),
             follow_redirects=False,
             trust_env=False,
+            auth=cloud_run_iam_auth(configuration.cloud_run_iam_auth_enabled, [self.base_url]),
         )
         self.owns_client = client is None
 

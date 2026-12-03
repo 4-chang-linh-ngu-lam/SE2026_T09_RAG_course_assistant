@@ -5,7 +5,7 @@ RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels ./service-auth \
     && pip install --no-cache-dir ./service-auth
 COPY services/ai/pyproject.toml ./
 COPY services/ai/app ./app
-RUN pip wheel --no-cache-dir --find-links /wheels --wheel-dir /wheels ".[rag]"
+RUN pip wheel --no-cache-dir --find-links /wheels --wheel-dir /wheels ".[rag,cloudrun]"
 
 FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/srv

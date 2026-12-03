@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
-from lumi_service_auth import ServiceJwtConfigurationError, issue_service_jwt
+from lumi_service_auth import ServiceJwtConfigurationError, cloud_run_iam_auth, issue_service_jwt
 from pydantic import BaseModel, ConfigDict, StrictBool, ValidationError
 
 from learning_service.config import Settings, settings
@@ -43,6 +43,10 @@ class NotificationEventClient:
             timeout=httpx.Timeout(configuration.notification_timeout_seconds),
             follow_redirects=False,
             trust_env=False,
+            auth=cloud_run_iam_auth(
+                configuration.cloud_run_iam_auth_enabled,
+                [configuration.notification_api_url],
+            ),
         )
         self.owns_client = client is None
         parsed = urlsplit(configuration.notification_api_url)

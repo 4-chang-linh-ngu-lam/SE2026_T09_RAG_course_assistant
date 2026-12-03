@@ -7,9 +7,21 @@ from document_service.clamav_scanner import ClamAVScanner
 from document_service.config import settings
 from document_service.core_authorization import CoreAuthorizationClient
 from document_service.core_identity import CoreIdentityClient
+from document_service.storage.gcs import GoogleCloudStorage
 from document_service.storage.interface import StorageBackend, StorageError
 from document_service.storage.local import LocalFileStorage
 from document_service.upload_security import MalwareScanner
+
+
+def create_storage_backend(configuration=settings) -> StorageBackend:
+    if configuration.storage_backend == "gcs":
+        if not configuration.gcs_bucket_name:
+            raise StorageError("GCS bucket is not configured")
+        return GoogleCloudStorage(
+            configuration.gcs_bucket_name,
+            prefix=configuration.gcs_prefix,
+        )
+    return LocalFileStorage(configuration.storage_root)
 
 
 def get_core_http_client(request: Request) -> httpx.AsyncClient:
@@ -36,7 +48,7 @@ def get_storage_backend(request: Request) -> StorageBackend:
     if backend is not None:
         return backend
     try:
-        backend = LocalFileStorage(settings.storage_root)
+        backend = create_storage_backend(settings)
     except StorageError:
         raise HTTPException(status_code=503, detail="STORAGE_UNAVAILABLE") from None
     request.app.state.storage_backend = backend

@@ -4,10 +4,9 @@ import errno
 import hashlib
 import logging
 import os
-import re
 import stat
 from datetime import UTC, datetime
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
 
@@ -19,17 +18,9 @@ from document_service.storage.interface import (
     StorageMetadata,
     StorageSecurityError,
     StorageUnavailable,
+    validate_storage_key,
 )
 
-_KEY_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-_WINDOWS_RESERVED_NAMES = {
-    "CON",
-    "PRN",
-    "AUX",
-    "NUL",
-    *(f"COM{number}" for number in range(1, 10)),
-    *(f"LPT{number}" for number in range(1, 10)),
-}
 _TEMP_PREFIX = ".lumi-write-"
 _TEMP_SUFFIX = ".tmp"
 _LOGGER = logging.getLogger(__name__)
@@ -237,20 +228,7 @@ class LocalFileStorage:
         return path
 
     def _validated_parts(self, key: str) -> tuple[str, ...]:
-        if not isinstance(key, str) or not key or len(key) > 1024 or "\x00" in key:
-            raise InvalidStorageKey("Storage key is invalid")
-        windows_path = PureWindowsPath(key)
-        if key.startswith(("/", "\\")) or "\\" in key or windows_path.drive or windows_path.root:
-            raise InvalidStorageKey("Storage key must be a relative POSIX key")
-        parts = tuple(key.split("/"))
-        if any(
-            not part or part in {".", ".."} or part.endswith(".") or not _KEY_PART.fullmatch(part)
-            for part in parts
-        ):
-            raise InvalidStorageKey("Storage key contains an invalid path component")
-        if any(part.split(".", 1)[0].upper() in _WINDOWS_RESERVED_NAMES for part in parts):
-            raise InvalidStorageKey("Storage key contains a reserved path component")
-        return parts
+        return validate_storage_key(key)
 
     def _assert_safe_parent(self, parent: Path) -> None:
         self._assert_contained(parent)

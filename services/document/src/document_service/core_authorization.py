@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
-from lumi_service_auth import ServiceJwtConfigurationError, issue_service_jwt
+from lumi_service_auth import ServiceJwtConfigurationError, cloud_run_iam_auth, issue_service_jwt
 
 from document_service.config import Settings, settings
 from document_service.contracts.dto import (
@@ -137,6 +137,10 @@ class CoreAuthorizationClient:
                     transport=self._transport,
                     follow_redirects=False,
                     trust_env=False,
+                    auth=cloud_run_iam_auth(
+                        self._configuration.cloud_run_iam_auth_enabled,
+                        [self._configuration.core_api_url],
+                    ),
                 ) as client:
                     response = await client.post(
                         f"{origin}/internal/v1/authorization/check",

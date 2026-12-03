@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import time
 from collections.abc import Mapping
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import ClassVar
 from uuid import uuid4
 
 logger = logging.getLogger("app.openrouter_budget")
@@ -20,6 +22,101 @@ _STALE_RESERVATION_SECONDS = 900
 
 class OpenRouterBudgetError(ValueError):
     """A paid OpenRouter request must not proceed or its cost needs reconciliation."""
+
+
+class _PostgresCursor:
+    def __init__(self, rows=()):
+        self._rows = list(rows)
+
+    def fetchone(self):
+        return self._rows.pop(0) if self._rows else None
+
+    def fetchall(self):
+        rows, self._rows = self._rows, []
+        return rows
+
+
+class _PostgresBudgetConnection:
+    """DB-API-shaped view over the AI-owned SQLAlchemy connection."""
+
+    _LOCK_ID = 8_437_221_701
+    _TABLES: ClassVar[dict[str, str]] = {
+        "openrouter_budget_state": "external_ai_budget_state",
+        "openrouter_budget_reservations": "external_ai_budget_reservations",
+    }
+    _COLUMNS: ClassVar[dict[str, tuple[str, ...]]] = {
+        "openrouter_budget_state": (
+            "singleton", "budget_usd", "max_concurrent_requests", "max_requests_per_minute",
+            "provider_quota_verified", "billing_safety_confirmed", "provider_rpm_limit",
+            "provider_tpm_limit", "spent_usd", "reserved_usd", "halted", "halt_reason",
+            "alert_level", "updated_at",
+        ),
+        "openrouter_budget_reservations": (
+            "id", "status", "estimate_usd", "actual_usd", "model", "provider",
+            "response_provider", "prompt_tokens", "completion_tokens", "reasoning_tokens",
+            "http_status", "reason", "reconciled_by", "reconciliation_note", "reconciled_at",
+            "created_at", "updated_at",
+        ),
+    }
+
+    def __init__(self, connection):
+        self._connection = connection
+
+    def executescript(self, _script: str) -> None:
+        # The PostgreSQL versioned schema is owned by Alembic, never created at runtime.
+        return None
+
+    def execute(self, statement: str, parameters=()):
+        from sqlalchemy import text
+        from sqlalchemy.exc import SQLAlchemyError
+
+        match = re.fullmatch(r"PRAGMA table_info\((\w+)\)", statement.strip(), re.IGNORECASE)
+        if match:
+            columns = self._COLUMNS.get(match.group(1))
+            if columns is None:
+                raise sqlite3.OperationalError("Unknown AI budget table")
+            return _PostgresCursor((index, name) for index, name in enumerate(columns))
+        if statement.strip().upper() == "BEGIN IMMEDIATE":
+            try:
+                self._connection.execute(
+                    text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                    {"lock_id": self._LOCK_ID},
+                )
+            except SQLAlchemyError as exc:
+                raise sqlite3.OperationalError("AI budget transaction is unavailable") from exc
+            return _PostgresCursor()
+
+        for legacy_table, postgres_table in self._TABLES.items():
+            statement = re.sub(
+                rf"(?<![\w.]){legacy_table}(?!\w)", f"ai.{postgres_table}", statement
+            )
+        values = tuple(parameters or ())
+        bindings = {}
+
+        def bind(_match):
+            key = f"p{len(bindings)}"
+            try:
+                bindings[key] = values[len(bindings)]
+            except IndexError as exc:
+                raise sqlite3.ProgrammingError("AI budget bind parameter count mismatch") from exc
+            return f":{key}"
+
+        try:
+            sql = re.sub(r"\?", bind, statement)
+            if len(bindings) != len(values):
+                raise sqlite3.ProgrammingError("AI budget bind parameter count mismatch")
+            return self._connection.execute(text(sql), bindings)
+        except SQLAlchemyError as exc:
+            raise sqlite3.OperationalError("AI budget transaction is unavailable") from exc
+
+    def commit(self) -> None:
+        self._connection.commit()
+
+    def rollback(self) -> None:
+        self._connection.rollback()
+
+    def close(self) -> None:
+        self._connection.close()
 
 
 def _money(value: object) -> Decimal:
@@ -39,7 +136,7 @@ class OpenRouterBudget:
 
     def __init__(
         self,
-        database_path: Path,
+        database_path: Path | None,
         *,
         budget_usd: Decimal,
         prompt_price_per_million: Decimal,
@@ -52,7 +149,7 @@ class OpenRouterBudget:
         billing_safety_confirmed: bool = False,
         reconcile_limits: bool = False,
     ) -> None:
-        self.database_path = Path(database_path)
+        self.database_path = Path(database_path) if database_path is not None else None
         self.budget_usd = _money(budget_usd)
         self.prompt_price = _money(prompt_price_per_million)
         self.completion_price = _money(completion_price_per_million)
@@ -80,7 +177,8 @@ class OpenRouterBudget:
             or provider_tpm_limit < 1
         ):
             raise OpenRouterBudgetError("Verified OpenRouter provider RPM/TPM limits are invalid")
-        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.database_path is not None:
+            self.database_path.parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
@@ -249,7 +347,7 @@ class OpenRouterBudget:
                     ),
                 )
             connection.commit()
-        if os.name == "posix":
+        if self.database_path is not None and os.name == "posix":
             os.chmod(self.database_path, 0o600)
 
     @staticmethod
@@ -282,6 +380,8 @@ class OpenRouterBudget:
         max_completion_tokens: int,
         model: str,
         provider: str,
+        prompt_price_per_million: Decimal | str | float | None = None,
+        completion_price_per_million: Decimal | str | float | None = None,
     ) -> str:
         if (
             type(max_prompt_tokens) is not int
@@ -300,9 +400,15 @@ class OpenRouterBudget:
             raise OpenRouterBudgetError("Local OpenRouter RPM exceeds the verified provider RPM")
         if (max_prompt_tokens + max_completion_tokens) * self.max_requests_per_minute > self.provider_tpm_limit:
             raise OpenRouterBudgetError("Local maximum token rate exceeds the verified provider TPM")
+        prompt_price = self.prompt_price if prompt_price_per_million is None else _money(
+            prompt_price_per_million
+        )
+        completion_price = self.completion_price if completion_price_per_million is None else _money(
+            completion_price_per_million
+        )
         estimate = (
-            Decimal(max_prompt_tokens) * self.prompt_price
-            + Decimal(max_completion_tokens) * self.completion_price
+            Decimal(max_prompt_tokens) * prompt_price
+            + Decimal(max_completion_tokens) * completion_price
         ) / _USD_PER_MILLION
         estimate = estimate.quantize(Decimal("0.000000000001"))
         reservation_id = str(uuid4())
@@ -613,35 +719,105 @@ class OpenRouterBudget:
         }
 
 
-def create_openrouter_budget(settings, *, reconcile_limits: bool = False) -> OpenRouterBudget | None:
+class PostgresOpenRouterBudget(OpenRouterBudget):
+    """PostgreSQL-backed ledger shared by Cloud Run API and worker instances."""
+
+    def __init__(self, engine, **kwargs):
+        self._engine = engine
+        super().__init__(None, **kwargs)
+
+    def _connect(self):
+        from sqlalchemy.exc import SQLAlchemyError
+
+        try:
+            return _PostgresBudgetConnection(self._engine.connect())
+        except SQLAlchemyError as exc:
+            raise sqlite3.OperationalError("AI budget database is unavailable") from exc
+
+
+def create_openrouter_budget(
+    settings, *, database=None, reconcile_limits: bool = False
+) -> OpenRouterBudget | None:
     if (
         settings.llama_mode != "openai_compatible"
         or settings.llm_api_base is None
-        or settings.llm_api_base.host != "openrouter.ai"
     ):
         return None
-    if (
-        settings.ai_index_root is None
-        or settings.llm_openrouter_max_prompt_price is None
-        or settings.llm_openrouter_max_completion_price is None
-    ):
-        raise OpenRouterBudgetError("OpenRouter requires persistent budget storage and explicit price limits")
-    database_path = settings.ai_openrouter_budget_path or (
-        settings.ai_index_root / ".openrouter-budget.sqlite3"
-    )
-    return OpenRouterBudget(
-        database_path,
-        budget_usd=settings.ai_openrouter_budget_usd,
-        prompt_price_per_million=settings.llm_openrouter_max_prompt_price,
-        completion_price_per_million=settings.llm_openrouter_max_completion_price,
-        max_concurrent_requests=settings.ai_openrouter_max_concurrent_requests,
-        max_requests_per_minute=settings.ai_openrouter_max_requests_per_minute,
-        provider_quota_verified=settings.ai_openrouter_provider_quota_verified,
-        provider_rpm_limit=settings.ai_openrouter_provider_rpm_limit,
-        provider_tpm_limit=settings.ai_openrouter_provider_tpm_limit,
-        billing_safety_confirmed=settings.ai_openrouter_billing_safety_confirmed,
-        reconcile_limits=reconcile_limits,
-    )
+    if not settings.ai_external_provider_approved:
+        raise OpenRouterBudgetError("External AI provider has not been approved")
+    is_openrouter = settings.llm_api_base.host == "openrouter.ai"
+    if is_openrouter:
+        if (
+            settings.llm_openrouter_provider is None
+            or settings.llm_openrouter_max_prompt_price is None
+            or settings.llm_openrouter_max_completion_price is None
+        ):
+            raise OpenRouterBudgetError("OpenRouter requires an explicit provider and price ceilings")
+        prompt_price = settings.llm_openrouter_max_prompt_price
+        completion_price = settings.llm_openrouter_max_completion_price
+        budget_usd = settings.ai_openrouter_budget_usd
+        max_concurrent = settings.ai_openrouter_max_concurrent_requests
+        max_rpm = settings.ai_openrouter_max_requests_per_minute
+        quota_verified = settings.ai_openrouter_provider_quota_verified
+        provider_rpm = settings.ai_openrouter_provider_rpm_limit
+        provider_tpm = settings.ai_openrouter_provider_tpm_limit
+        billing_confirmed = settings.ai_openrouter_billing_safety_confirmed
+        database_path = settings.ai_openrouter_budget_path or (
+            settings.ai_index_root / ".openrouter-budget.sqlite3"
+            if settings.ai_index_root is not None
+            else None
+        )
+    else:
+        if (
+            settings.ai_external_provider_name is None
+            or settings.ai_external_max_prompt_price_per_million is None
+            or settings.ai_external_max_completion_price_per_million is None
+        ):
+            raise OpenRouterBudgetError("External AI provider and price ceilings are required")
+        prompt_price = settings.ai_external_max_prompt_price_per_million
+        completion_price = settings.ai_external_max_completion_price_per_million
+        budget_usd = settings.ai_external_budget_usd
+        max_concurrent = settings.ai_external_max_concurrent_requests
+        max_rpm = settings.ai_external_max_requests_per_minute
+        quota_verified = settings.ai_external_provider_quota_verified
+        provider_rpm = settings.ai_external_provider_rpm_limit
+        provider_tpm = settings.ai_external_provider_tpm_limit
+        billing_confirmed = settings.ai_external_billing_safety_confirmed
+        database_path = (
+            settings.ai_index_root / ".external-ai-budget.sqlite3"
+            if settings.ai_index_root is not None
+            else None
+        )
+    if settings.ai_budget_ledger_backend == "sqlite" and database_path is None:
+        raise OpenRouterBudgetError("SQLite external AI ledger requires persistent local storage")
+    budget_values = {
+        "budget_usd": budget_usd,
+        "prompt_price_per_million": prompt_price,
+        "completion_price_per_million": completion_price,
+        "max_concurrent_requests": max_concurrent,
+        "max_requests_per_minute": max_rpm,
+        "provider_quota_verified": quota_verified,
+        "provider_rpm_limit": provider_rpm,
+        "provider_tpm_limit": provider_tpm,
+        "billing_safety_confirmed": billing_confirmed,
+        "reconcile_limits": reconcile_limits,
+    }
+    if settings.ai_budget_ledger_backend == "postgres":
+        if database is None:
+            raise OpenRouterBudgetError("PostgreSQL AI budget database is unavailable")
+        database.ping()
+        return PostgresOpenRouterBudget(database.engine, **budget_values)
+    if settings.lumi_environment == "production":
+        raise OpenRouterBudgetError("Production external AI requires the PostgreSQL budget ledger")
+    return OpenRouterBudget(database_path, **budget_values)
+
+
+# Keep the original import names for local compatibility while Cloud Run uses
+# the provider-neutral ledger contract and PostgreSQL backend.
+ExternalAIBudget = OpenRouterBudget
+ExternalAIBudgetError = OpenRouterBudgetError
+PostgresExternalAIBudget = PostgresOpenRouterBudget
+create_external_ai_budget = create_openrouter_budget
 
 
 def main() -> int:
