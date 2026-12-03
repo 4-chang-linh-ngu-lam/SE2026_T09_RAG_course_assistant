@@ -57,6 +57,8 @@ Document GCS adapter dùng ADC, immutable object create (`if_generation_match=0`
 
 Upload 50MB chưa được chứng minh end-to-end qua browser → Gateway/Nginx → BFF → Document → scanner → GCS. Chưa bật signed/resumable upload; giới hạn thực tế, quarantine/finalization và cleanup orphan cần test/deisgn. Malware scanning giữ fail-closed, nhưng on-demand Cloud Run scanner orchestration, signature lifecycle, timeout/resource profile chưa implement/accept; không cho deployment coi antivirus readiness là PASS.
 
+Giới hạn Cloud Run HTTP/1 là 32 MiB/request theo [Cloud Run quotas](https://cloud.google.com/run/quotas); gateway `client_max_body_size 52m` không vượt được giới hạn upstream này. Upload 50 MB vẫn BLOCKED cho đến khi có đường HTTP/2 end-to-end được kiểm chứng hoặc direct/resumable upload giữ nguyên lifecycle authorization, quarantine, scan và finalization. Không kích hoạt upload chưa scan.
+
 ## 5. AI và corpus compatibility
 
 PostgreSQL budget ledger bền vững được thêm cho external LLM path: transaction serialization/atomic reservation, idempotency, settlement, UNKNOWN reservation, restart persistence; API và worker cùng trỏ chung AI DB. PostgreSQL integration chưa chạy nên concurrency/rollback/reconnect acceptance còn BLOCKED. Ledger chưa bao phủ embedding/reranking/OCR APIs, do đó Cloud Run external AI profile chưa sẵn sàng.

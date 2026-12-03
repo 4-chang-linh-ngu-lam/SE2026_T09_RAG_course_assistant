@@ -8,6 +8,26 @@ Tài liệu trạng thái chuẩn bị. Môi trường MVP chưa provision; khô
 - Không có deploy/ON/OFF script đã được xác minh; thao tác Cloud Console/CLI dưới đây là nguyên tắc vận hành, không phải lệnh chạy sẵn.
 - Cloud Run IAM transport implementation chưa chứng minh permission bindings thực tế.
 
+## Inventory dự kiến cho MVP
+
+Các tên dưới đây là inventory dành riêng cho MVP, chưa được tạo và chưa phải bằng chứng IAM đã cấu hình. Dùng cùng project được duyệt, region và resource IDs xác nhận trước khi provision.
+
+| Loại | Tên dự kiến | Nguồn / quyền sử dụng |
+|---|---|---|
+| Cloud Run services | `lumi-mvp-gateway`, `lumi-mvp-core`, `lumi-mvp-document`, `lumi-mvp-learning`, `lumi-mvp-notification`, `lumi-mvp-ai` | Chỉ Gateway public; service accounts riêng và IAM invoker theo caller graph. |
+| Runtime service accounts | `lumi-mvp-gateway`, `lumi-mvp-core`, `lumi-mvp-document`, `lumi-mvp-learning`, `lumi-mvp-notification`, `lumi-mvp-ai` | Identity GCP riêng; không tạo JSON private key. |
+| Migration identity | `lumi-mvp-migration` | Tách runtime; quyền DB và secret chỉ cho migration đang chạy. |
+| DB URL secrets | `lumi-mvp-core-database-url`, `lumi-mvp-document-database-url`, `lumi-mvp-learning-database-url`, `lumi-mvp-notification-database-url`, `lumi-mvp-ai-database-url` | Neon credentials riêng; mỗi runtime chỉ đọc URL của mình. Migration URL/role riêng cần xác minh hỗ trợ Neon. |
+| Service JWT signing secrets | `lumi-mvp-core-service-jwt-key`, `lumi-mvp-document-service-jwt-key`, `lumi-mvp-learning-service-jwt-key`, `lumi-mvp-notification-service-jwt-key`, `lumi-mvp-ai-service-jwt-key` | Agent sinh 5 cặp RSA độc lập khi gates đạt; private key mount theo `*_SERVICE_JWT_PRIVATE_KEY_FILE`. Public trust map là cấu hình. |
+| User JWT | `lumi-mvp-core-user-jwt-secret` | Agent sinh cryptographically secure secret, cấp riêng Core. |
+| Legacy internal secret | `lumi-mvp-core-legacy-internal-secret` | Chỉ nếu legacy Core dependency còn được kích hoạt; kiểm tra caller graph và loại bỏ dependency trước khi kết luận cần provision. Không thay Service JWT. |
+| SMTP | `lumi-mvp-smtp-password` | Technical Lead cung cấp qua Secret Manager khi MVP account riêng sẵn sàng; Core cần cho staff invitation/reset. |
+| AI | `lumi-mvp-ai-provider-key` | Chỉ tạo sau khi owner/TL duyệt provider, model, quota, privacy và budget; nếu nhiều provider cần secret riêng theo provider. |
+| Storage / registry | `lumi-mvp-documents`, `lumi-mvp-ai-artifacts`, `lumi-mvp-images` | Tên bucket phải kiểm tra global uniqueness; Artifact Registry repository và bucket IAM cần kiểm tra riêng. |
+| Neon | `lumi_mvp_core`, `lumi_mvp_document`, `lumi_mvp_learning`, `lumi_mvp_notification`, `lumi_mvp_ai` | Năm database và roles riêng dự kiến; quyền tạo database/role và quota chưa xác minh. |
+
+Worker Jobs, Cloud Tasks queues, migration Jobs và bindings cụ thể còn phụ thuộc implementation dispatcher và deployment profile; không suy luận rằng inventory trên đã đủ để triển khai an toàn. Không gửi SMTP/API secret qua chat.
+
 ## Trước khi bật MVP
 
 1. Xác nhận project `pelagic-cat-492008-i2` và billing credits/quota/cost; chỉ dùng tài nguyên có prefix `lumi-mvp-`. Không chỉnh service, IAM, database hoặc secret hiện tại.

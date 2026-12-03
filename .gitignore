@@ -1,5 +1,6 @@
 # Python
 __pycache__/
+packages/service-auth/build/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
