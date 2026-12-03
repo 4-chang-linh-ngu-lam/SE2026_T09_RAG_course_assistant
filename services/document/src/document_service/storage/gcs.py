@@ -120,12 +120,34 @@ class GoogleCloudStorage:
 
     def open_read(self, key: str) -> BinaryIO:
         blob = self._blob(key)
+        staged = None
         try:
             blob.reload()
-            self._metadata(blob)
+            expected = self._metadata(blob)
+            if blob.generation is None:
+                raise StorageSecurityError("GCS object generation is unavailable")
             pinned = self._bucket.blob(blob.name, generation=blob.generation)
-            return pinned.open("rb")
+            staged = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b")  # noqa: SIM115 - ownership is transferred to the caller on success
+            digest = hashlib.sha256()
+            size = 0
+            with pinned.open("rb") as source:
+                while chunk := source.read(64 * 1024):
+                    size += len(chunk)
+                    if size > expected.size_bytes:
+                        raise StorageSecurityError("GCS object size does not match metadata")
+                    digest.update(chunk)
+                    staged.write(chunk)
+            if size != expected.size_bytes or digest.hexdigest() != expected.sha256:
+                raise StorageSecurityError("GCS object checksum does not match metadata")
+            staged.seek(0)
+            return staged
+        except StorageSecurityError:
+            if staged is not None:
+                staged.close()
+            raise
         except (GoogleAPICallError, GoogleAuthError, OSError, TypeError, ValueError) as exc:
+            if staged is not None:
+                staged.close()
             if _status_code(exc) == 404:
                 raise ObjectNotFound("Stored object was not found") from None
             if isinstance(exc, (InvalidStorageKey, ObjectNotFound, StorageSecurityError)):
@@ -133,16 +155,13 @@ class GoogleCloudStorage:
             raise StorageUnavailable("Unable to open the GCS object") from None
 
     def metadata(self, key: str) -> StorageMetadata:
-        blob = self._blob(key)
-        try:
-            blob.reload()
-            return self._metadata(blob)
-        except (GoogleAPICallError, GoogleAuthError, OSError, TypeError, ValueError) as exc:
-            if _status_code(exc) == 404:
-                raise ObjectNotFound("Stored object was not found") from None
-            if isinstance(exc, (InvalidStorageKey, ObjectNotFound, StorageSecurityError)):
-                raise
-            raise StorageUnavailable("Unable to inspect the GCS object") from None
+        digest = hashlib.sha256()
+        size = 0
+        with self.open_read(key) as source:
+            while chunk := source.read(64 * 1024):
+                digest.update(chunk)
+                size += len(chunk)
+        return StorageMetadata(size_bytes=size, sha256=digest.hexdigest())
 
     def exists(self, key: str) -> bool:
         blob = self._blob(key)

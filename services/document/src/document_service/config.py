@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     max_ooxml_entry_bytes: int = Field(default=DEFAULT_OOXML_MAX_ENTRY_BYTES, gt=0)
     max_ooxml_compression_ratio: int = Field(default=DEFAULT_OOXML_MAX_COMPRESSION_RATIO, gt=0)
     malware_scanner_host: str | None = None
+    malware_scanner_mode: Literal["clamd", "on_demand"] = "clamd"
+    malware_scanner_executable: str = "clamscan"
+    malware_scanner_signatures: Path = Path("/var/lib/clamav")
     malware_scanner_port: int = Field(default=3310, ge=1, le=65535)
     malware_scanner_connect_timeout_seconds: float = Field(default=3, gt=0, le=30)
     malware_scanner_read_timeout_seconds: float = Field(default=180, gt=0, le=600)

@@ -120,6 +120,19 @@ def test_gcs_missing_and_tampered_metadata_fail_closed():
         storage.metadata("class/document/v1")
 
 
+def test_gcs_rejects_tampered_content_before_returning_stream():
+    client = _Client()
+    storage = GoogleCloudStorage("lumi-mvp", client=client)
+    storage.write("class/document/v1", BytesIO(b"original"))
+    content, metadata, generation, updated = client.test_bucket.objects["class/document/v1"]
+    assert content == b"original"
+    client.test_bucket.objects["class/document/v1"] = (b"altered!", metadata, generation, updated)
+    with pytest.raises(StorageSecurityError, match="checksum"):
+        storage.open_read("class/document/v1")
+    with pytest.raises(StorageSecurityError, match="checksum"):
+        storage.metadata("class/document/v1")
+
+
 def test_gcs_delete_uses_observed_generation_and_stale_temp_listing():
     client = _Client()
     storage = GoogleCloudStorage("lumi-mvp", prefix="documents", client=client)
