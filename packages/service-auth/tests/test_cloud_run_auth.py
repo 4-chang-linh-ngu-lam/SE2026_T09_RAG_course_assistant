@@ -61,6 +61,25 @@ async def test_async_cloud_run_auth_caches_tokens_per_audience():
     ]
 
 
+@pytest.mark.anyio
+async def test_async_token_fetch_does_not_block_event_loop():
+    import asyncio
+    import threading
+
+    loop_thread = threading.get_ident()
+    token_threads = []
+    auth = CloudRunIamAuth(
+        ["https://core.example.test"],
+        enabled=True,
+        token_fetcher=lambda _: token_threads.append(threading.get_ident()) or "a.b.c",
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200)), auth=auth
+    ) as client:
+        await asyncio.wait_for(client.get("https://core.example.test/health"), timeout=2)
+    assert token_threads and token_threads[0] != loop_thread
+
+
 def test_disabled_cloud_run_auth_never_fetches_metadata_token():
     fetched = []
     auth = CloudRunIamAuth(

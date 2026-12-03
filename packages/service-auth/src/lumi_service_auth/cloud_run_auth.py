@@ -108,12 +108,6 @@ class CloudRunIamAuth(httpx.Auth):
         yield request
 
 
-def cloud_run_iam_auth(enabled: bool, origins: Iterable[str | None]) -> CloudRunIamAuth:
-    """Build an allow-listed auth transport from service URL configuration."""
-    if not enabled:
-        return CloudRunIamAuth((), enabled=False)
-    return CloudRunIamAuth((str(origin) for origin in origins if origin), enabled=True)
-
     async def async_auth_flow(self, request: httpx.Request):
         origin = _origin(request.url, require_https=False, require_root=False)
         if self.enabled and origin in self.audiences:
@@ -125,3 +119,10 @@ def cloud_run_iam_auth(enabled: bool, origins: Iterable[str | None]) -> CloudRun
         else:
             request.headers.pop("X-Serverless-Authorization", None)
         yield request
+
+
+def cloud_run_iam_auth(enabled: bool, origins: Iterable[str | None]) -> CloudRunIamAuth:
+    """Build an allow-listed auth transport from service URL configuration."""
+    if not enabled:
+        return CloudRunIamAuth((), enabled=False)
+    return CloudRunIamAuth((str(origin) for origin in origins if origin), enabled=True)
