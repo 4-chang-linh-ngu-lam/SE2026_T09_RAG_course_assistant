@@ -66,9 +66,39 @@ def get_db() -> Iterator[Session]:
 
 @contextmanager
 def transaction(session: Session):
+    tracked: set[tuple[str, UUID]] = set()
+    if settings.cloud_tasks_dispatch_enabled:
+        from sqlalchemy import event
+
+        from learning_service.models import AIJob, OutboxEvent
+
+        def capture_flushed_rows(current, _context):
+            for row in current.new:
+                if isinstance(row, AIJob) and row.id is not None:
+                    tracked.add(("ai", row.id))
+                elif isinstance(row, OutboxEvent) and row.id is not None:
+                    tracked.add(("outbox", row.id))
+
+        event.listen(session, "after_flush", capture_flushed_rows)
     try:
         yield session
         session.commit()
     except Exception:
         session.rollback()
         raise
+    else:
+        if tracked:
+            from logging import getLogger
+
+            from lumi_service_auth.cloud_tasks import TaskDispatchError
+
+            from learning_service.task_dispatch import dispatch_learning
+
+            for kind, row_id in tracked:
+                try:
+                    dispatch_learning(kind, row_id)
+                except (TaskDispatchError, ValueError):
+                    getLogger(__name__).warning("Learning worker wake-up is unconfirmed")
+    finally:
+        if settings.cloud_tasks_dispatch_enabled:
+            event.remove(session, "after_flush", capture_flushed_rows)

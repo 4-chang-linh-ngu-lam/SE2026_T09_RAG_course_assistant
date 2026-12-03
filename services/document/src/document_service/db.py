@@ -103,9 +103,37 @@ def get_db() -> Iterator[Session]:
 @contextmanager
 def transaction(session: Session) -> Iterator[Session]:
     """Commit one caller-owned unit of work and roll it back on failure."""
+    tracked: set[UUID] = set()
+    if settings.cloud_tasks_dispatch_enabled:
+        from sqlalchemy import event
+
+        from document_service.models import IngestionJob
+
+        def capture_flushed_rows(current, _context):
+            for row in current.new:
+                if isinstance(row, IngestionJob) and row.id is not None:
+                    tracked.add(row.id)
+
+        event.listen(session, "after_flush", capture_flushed_rows)
     try:
         yield session
         session.commit()
     except Exception:
         session.rollback()
         raise
+    else:
+        if tracked:
+            from logging import getLogger
+
+            from lumi_service_auth.cloud_tasks import TaskDispatchError
+
+            from document_service.task_dispatch import dispatch_document
+
+            for row_id in tracked:
+                try:
+                    dispatch_document(row_id)
+                except (TaskDispatchError, ValueError):
+                    getLogger(__name__).warning("Document worker wake-up is unconfirmed")
+    finally:
+        if settings.cloud_tasks_dispatch_enabled:
+            event.remove(session, "after_flush", capture_flushed_rows)

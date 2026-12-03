@@ -42,6 +42,52 @@ def add_event(factory, *, event_id=None):
     return event.event_id, event.payload
 
 
+def test_outbox_wakeup_after_commit_even_if_flushed_early(session_factory, monkeypatch):
+    from learning_service.config import settings
+    from learning_service.db import transaction
+
+    monkeypatch.setattr(settings, "cloud_tasks_dispatch_enabled", True)
+    calls = []
+
+    def wake(kind, row_id):
+        with session_factory() as other:
+            assert other.get(OutboxEvent, row_id) is not None
+        calls.append((kind, row_id))
+
+    monkeypatch.setattr("learning_service.task_dispatch.dispatch_learning", wake)
+    event = OutboxEvent(event_id=uuid4(), event_type="test", payload={}, status="PENDING")
+    with session_factory() as session, transaction(session):
+        session.add(event)
+        session.flush()
+        assert not calls
+    assert calls == [("outbox", event.id)]
+
+
+def test_outbox_rollback_does_not_wake_worker(session_factory, monkeypatch):
+    from learning_service.config import settings
+    from learning_service.db import transaction
+
+    monkeypatch.setattr(settings, "cloud_tasks_dispatch_enabled", True)
+    calls = []
+    monkeypatch.setattr(
+        "learning_service.task_dispatch.dispatch_learning", lambda *args: calls.append(args)
+    )
+    with session_factory() as session, pytest.raises(RuntimeError), transaction(session):
+        session.add(OutboxEvent(event_id=uuid4(), event_type="test", payload={}))
+        session.flush()
+        raise RuntimeError("abort")
+    assert not calls
+
+
+def test_learning_reconciliation_refuses_when_dispatch_is_paused(session_factory, monkeypatch):
+    from learning_service.config import settings
+    from learning_service.task_dispatch import reconcile_due_learning
+
+    monkeypatch.setattr(settings, "cloud_tasks_dispatch_enabled", False)
+    with session_factory() as session, pytest.raises(RuntimeError, match="disabled"):
+        reconcile_due_learning(session, attempt=1)
+
+
 def test_learning_notification_client_preserves_event_id_and_envelope_on_retry():
     event_id, classroom_id, assignment_id = uuid4(), uuid4(), uuid4()
     occurred_at = datetime.now(UTC)

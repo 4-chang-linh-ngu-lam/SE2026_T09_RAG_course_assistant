@@ -43,6 +43,12 @@ class Settings(BaseSettings):
     service_jwt_ttl_seconds: int = Field(default=300, gt=0, le=300)
     service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
     cloud_run_iam_auth_enabled: bool = False
+    cloud_tasks_dispatch_enabled: bool = False
+    cloud_tasks_project: str = ""
+    cloud_tasks_region: str = ""
+    cloud_tasks_queue: str = ""
+    cloud_tasks_worker_job: str = ""
+    cloud_tasks_invoker_service_account: str = ""
     environment: Literal["development", "testing", "production"] = "production"
     ai_mode: Literal["disabled", "http", "mock"] = "disabled"
     ai_short_essay_generation_enabled: bool = False
@@ -110,6 +116,16 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_ai_mode(self):
+        if self.cloud_tasks_dispatch_enabled:
+            from lumi_service_auth.cloud_tasks import JobTarget
+
+            JobTarget(
+                self.cloud_tasks_project,
+                self.cloud_tasks_region,
+                self.cloud_tasks_queue,
+                self.cloud_tasks_worker_job,
+                self.cloud_tasks_invoker_service_account,
+            )
         if self.ai_mode == "mock" and self.environment != "testing":
             raise ValueError("Mock AI is only allowed in Testing")
         if self.ai_mode == "http" and not self.ai_api_url:

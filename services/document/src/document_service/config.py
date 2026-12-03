@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     service_jwt_ttl_seconds: int = Field(default=300, gt=0, le=300)
     service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
     cloud_run_iam_auth_enabled: bool = False
+    cloud_tasks_dispatch_enabled: bool = False
+    cloud_tasks_project: str = ""
+    cloud_tasks_region: str = ""
+    cloud_tasks_queue: str = ""
+    cloud_tasks_worker_job: str = ""
+    cloud_tasks_invoker_service_account: str = ""
     core_api_url: str | None = None
     core_authorization_timeout_seconds: float | None = Field(default=None, gt=0)
     max_upload_size_bytes: int = Field(default=DEFAULT_UPLOAD_MAX_SIZE_BYTES, gt=0)
@@ -184,6 +190,16 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_runtime_mode(self):
+        if self.cloud_tasks_dispatch_enabled:
+            from lumi_service_auth.cloud_tasks import JobTarget
+
+            JobTarget(
+                self.cloud_tasks_project,
+                self.cloud_tasks_region,
+                self.cloud_tasks_queue,
+                self.cloud_tasks_worker_job,
+                self.cloud_tasks_invoker_service_account,
+            )
         if not math.isfinite(self.ai_timeout_seconds) or self.ai_timeout_seconds <= 0:
             raise ValueError("AI timeout must be a finite positive number")
         if not math.isfinite(self.malware_scanner_connect_timeout_seconds) or not math.isfinite(
