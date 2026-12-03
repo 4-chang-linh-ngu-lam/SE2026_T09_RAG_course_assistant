@@ -43,7 +43,10 @@ def _status_code(error: Exception) -> int | None:
 class GoogleCloudStorage:
     """ADC-backed immutable object storage with generation preconditions."""
 
-    def __init__(self, bucket_name: str, *, prefix: str = "", client=None) -> None:
+    def __init__(
+        self, bucket_name: str, *, prefix: str = "", max_object_bytes: int | None = None,
+        client=None,
+    ) -> None:
         if not isinstance(bucket_name, str) or not bucket_name.strip():
             raise StorageUnavailable("GCS bucket is not configured")
         if prefix:
@@ -60,6 +63,9 @@ class GoogleCloudStorage:
         except (GoogleAPICallError, GoogleAuthError, OSError, TypeError, ValueError):
             raise StorageUnavailable("GCS bucket client could not be initialized") from None
         self._prefix = prefix.strip("/")
+        if max_object_bytes is not None and (type(max_object_bytes) is not int or max_object_bytes < 1):
+            raise ValueError("max_object_bytes must be a positive integer")
+        self._max_object_bytes = max_object_bytes
 
     def _blob(self, key: str):
         parts = validate_storage_key(key)
@@ -101,6 +107,8 @@ class GoogleCloudStorage:
                     staged.write(chunk)
                     digest.update(chunk)
                     size_bytes += len(chunk)
+                    if self._max_object_bytes is not None and size_bytes > self._max_object_bytes:
+                        raise StorageSecurityError("GCS object exceeds the configured size limit")
                 sha256 = digest.hexdigest()
                 blob.metadata = {_SHA256_METADATA_KEY: sha256}
                 staged.seek(0)
@@ -124,6 +132,8 @@ class GoogleCloudStorage:
         try:
             blob.reload()
             expected = self._metadata(blob)
+            if self._max_object_bytes is not None and expected.size_bytes > self._max_object_bytes:
+                raise StorageSecurityError("GCS object exceeds the configured size limit")
             if blob.generation is None:
                 raise StorageSecurityError("GCS object generation is unavailable")
             pinned = self._bucket.blob(blob.name, generation=blob.generation)

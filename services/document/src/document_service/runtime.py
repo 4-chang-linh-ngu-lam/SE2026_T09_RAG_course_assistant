@@ -21,6 +21,7 @@ def create_storage_backend(configuration=settings) -> StorageBackend:
         return GoogleCloudStorage(
             configuration.gcs_bucket_name,
             prefix=configuration.gcs_prefix,
+            max_object_bytes=configuration.max_upload_size_bytes,
         )
     return LocalFileStorage(configuration.storage_root)
 

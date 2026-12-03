@@ -133,6 +133,18 @@ def test_gcs_rejects_tampered_content_before_returning_stream():
         storage.metadata("class/document/v1")
 
 
+def test_gcs_enforces_size_bound_before_upload_and_download():
+    client = _Client()
+    storage = GoogleCloudStorage("lumi-mvp", client=client, max_object_bytes=4)
+    with pytest.raises(StorageSecurityError, match="size limit"):
+        storage.write("class/document/v1", BytesIO(b"large"))
+    assert client.test_bucket.objects == {}
+    unbounded = GoogleCloudStorage("lumi-mvp", client=client)
+    unbounded.write("class/document/v1", BytesIO(b"large"))
+    with pytest.raises(StorageSecurityError, match="size limit"):
+        storage.open_read("class/document/v1")
+
+
 def test_gcs_delete_uses_observed_generation_and_stale_temp_listing():
     client = _Client()
     storage = GoogleCloudStorage("lumi-mvp", prefix="documents", client=client)
