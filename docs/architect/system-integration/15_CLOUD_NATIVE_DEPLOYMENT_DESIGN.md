@@ -59,6 +59,8 @@ Upload 50MB chưa được chứng minh end-to-end qua browser → Gateway/Nginx
 
 Giới hạn Cloud Run HTTP/1 là 32 MiB/request theo [Cloud Run quotas](https://cloud.google.com/run/quotas); gateway `client_max_body_size 52m` không vượt được giới hạn upstream này. Upload 50 MB vẫn BLOCKED cho đến khi có đường HTTP/2 end-to-end được kiểm chứng hoặc direct/resumable upload giữ nguyên lifecycle authorization, quarantine, scan và finalization. Không kích hoạt upload chưa scan.
 
+Contract Document hiện nhận multipart `POST /api/v1/documents` hoặc phiên bản mới và trả 201 sau scan/commit. Direct/resumable cần Document owner chấp thuận contract init/finalize, bảo vệ session URI như bearer secret, giới hạn size/expiry/replay, quarantine, revalidation và concurrent finalization; cleanup orphan cần policy riêng. Không coi signed upload thành active trước scan. Tham khảo [GCS resumable upload](https://cloud.google.com/storage/docs/resumable-uploads) và [quyền ký URL](https://cloud.google.com/storage/docs/access-control/signing-urls-with-helpers).
+
 ## 5. AI và corpus compatibility
 
 PostgreSQL budget ledger bền vững được thêm cho external LLM, embedding và reranking paths: transaction serialization/atomic reservation, settlement và UNKNOWN reservation; API và worker cùng trỏ chung AI DB. PostgreSQL integration chưa chạy nên concurrency/rollback/reconnect acceptance còn BLOCKED. OCR/VLM chưa bao phủ, do đó Cloud Run external AI profile chưa sẵn sàng.
@@ -67,7 +69,7 @@ Index object generation và checksum được persist ở GCS. Existing `profile
 
 ## 6. Worker, security và deployment
 
-Cloud Run ID-token transport adapter đã giữ `Authorization` application JWT riêng và dùng `X-Serverless-Authorization`; chỉ lấy token metadata trong Cloud Run và allowlist host HTTPS. Worker `--once` có cho năm services. Core, Notification, Document và Learning có tùy chọn Cloud Tasks wake-up sau commit và CLI reconciliation giới hạn; AI chưa nối, deadline Learning và recovery chưa tự chạy. Restart/fencing trên runtime chưa kiểm chứng. Database tiếp tục là nguồn trạng thái chuẩn.
+Cloud Run ID-token transport adapter đã giữ `Authorization` application JWT riêng và dùng `X-Serverless-Authorization`; chỉ lấy token metadata trong Cloud Run và allowlist host HTTPS. Worker `--once` có cho năm services. Năm services có tùy chọn Cloud Tasks wake-up sau commit và CLI reconciliation giới hạn cho một số job; Learning schedule wake-up theo deadline sau commit. Cloud Tasks giới hạn lịch tối đa 30 ngày, nên deadline xa hơn hoặc enqueue không xác minh được cần reconciliation có kiểm soát; AI QuizJob độc lập và recovery tự chạy còn thiếu. Restart/fencing trên runtime chưa kiểm chứng. Database tiếp tục là nguồn trạng thái chuẩn. [Cloud Tasks quotas](https://cloud.google.com/tasks/docs/quotas).
 
 Chưa có Cloud Run deployment profile hoàn chỉnh cho Gateway/Web multi-container, per-service service accounts, private invoker IAM, queues/jobs, secret mounts, min/max instances, resource sizing, health gates hay public network isolation; Compose hiện chỉ local integration. Có script giới hạn cho ingress và queues; Scheduler, drain, AI kill switch và reconciliation còn thủ công, chưa runtime test. Cloud Run scale-to-zero, max instances và billing alerts không phải hard spending cap.
 

@@ -31,6 +31,8 @@ Worker Jobs, Cloud Tasks queues, migration Jobs và bindings cụ thể còn ph�
 
 `python tasks/testing/cloudrun_migration_jobs.py --service <service> --region <region> --image <artifact-registry-digest>` chỉ in lệnh Cloud Run Job definition. `--apply` yêu cầu xác nhận billing/quota/isolation và chỉ triển khai definition, không execute migration. Script dùng project cố định và secret migration riêng; image build, working directory, quyền, Neon và Job runtime chưa kiểm tra. Không dùng `--apply` trước khi toàn bộ gates Checkpoint C đạt.
 
+`python -m tasks.testing.cloudrun_service_profiles --service <service> --region <region> --image <artifact-registry-digest> --environment-file <config.yaml>` chỉ in lệnh backend private với secret references và service account MVP. File YAML chỉ chứa configuration, không chứa secret; cần cung cấp URL nội bộ, trust map, GCS, budget và key file path phù hợp. Profile chưa thiết lập IAM bindings hoặc worker, chưa deploy hay runtime test.
+
 ## Trước khi bật MVP
 
 1. Xác nhận project `pelagic-cat-492008-i2` và billing credits/quota/cost; chỉ dùng tài nguyên có prefix `lumi-mvp-`. Không chỉnh service, IAM, database hoặc secret hiện tại.
