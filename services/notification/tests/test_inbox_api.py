@@ -87,6 +87,77 @@ def test_database_commit_failure_never_returns_durable_acceptance():
     session.rollback.assert_called_once()
 
 
+def test_dispatch_runs_after_commit_and_failure_preserves_job(session_factory, monkeypatch):
+    from lumi_service_auth.cloud_tasks import TaskDispatchError
+
+    event = make_core_event()
+    attempts = []
+
+    def failed_dispatch(event_id):
+        with session_factory() as independent:
+            assert independent.get(EventInbox, event_id) is not None
+            assert independent.scalar(
+                select(NotificationJob.id).where(NotificationJob.event_id == event_id)
+            ) is not None
+        attempts.append(event_id)
+        raise TaskDispatchError("unknown")
+
+    monkeypatch.setattr("notification_service.internal_api.dispatch_notification", failed_dispatch)
+    with session_factory() as session, pytest.raises(HTTPException) as error:
+        send(session, event)
+    assert error.value.status_code == 503
+    assert attempts == [event.event_id]
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(NotificationJob)) == 1
+
+
+def test_bounded_reconciliation_wakes_durable_pending_job(session_factory, monkeypatch):
+    from notification_service import task_dispatch
+
+    event = make_core_event()
+    with session_factory() as session:
+        send(session, event)
+    attempts = []
+    monkeypatch.setattr(task_dispatch.settings, "cloud_tasks_dispatch_enabled", True)
+    monkeypatch.setattr(
+        task_dispatch,
+        "dispatch_notification",
+        lambda event_id, *, attempt: attempts.append((event_id, attempt)),
+    )
+    with session_factory() as session:
+        assert task_dispatch.reconcile_due_notifications(session, attempt=4, limit=1) == (1, 0)
+    assert attempts == [(event.event_id, 4)]
+
+
+def test_reconciliation_refuses_when_dispatch_paused(session_factory, monkeypatch):
+    from notification_service import task_dispatch
+
+    monkeypatch.setattr(task_dispatch.settings, "cloud_tasks_dispatch_enabled", False)
+    with session_factory() as session, pytest.raises(RuntimeError, match="disabled"):
+        task_dispatch.reconcile_due_notifications(session, attempt=1)
+
+
+def test_reconciliation_keeps_failed_enqueue_pending(session_factory, monkeypatch):
+    from lumi_service_auth.cloud_tasks import TaskDispatchError
+
+    from notification_service import task_dispatch
+
+    event = make_core_event()
+    with session_factory() as session:
+        send(session, event)
+    monkeypatch.setattr(task_dispatch.settings, "cloud_tasks_dispatch_enabled", True)
+
+    def fail(event_id, *, attempt):
+        raise TaskDispatchError("ambiguous")
+
+    monkeypatch.setattr(task_dispatch, "dispatch_notification", fail)
+    with session_factory() as session:
+        assert task_dispatch.reconcile_due_notifications(session, attempt=7) == (0, 1)
+    with session_factory() as session:
+        job = session.scalar(select(NotificationJob).where(NotificationJob.event_id == event.event_id))
+        assert job.status == "PENDING"
+
+
 def test_missing_service_token_is_rejected_by_internal_route():
     from fastapi.testclient import TestClient
 

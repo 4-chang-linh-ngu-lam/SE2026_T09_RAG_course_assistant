@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
+from lumi_service_auth.cloud_tasks import TaskDispatchError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -14,6 +15,7 @@ from notification_service.contracts import (
 from notification_service.db import get_db, transaction
 from notification_service.internal_auth import require_internal_service
 from notification_service.models import EventInbox, NotificationJob
+from notification_service.task_dispatch import dispatch_notification
 
 router = APIRouter()
 EventProducer = Annotated[
@@ -55,29 +57,22 @@ def accept_event(
                 )
                 if job_exists is None:
                     raise HTTPException(503, "EVENT_JOB_PERSISTENCE_INCOMPLETE")
-                return EventAccepted(event_id=body.event_id)
-
-            inbox = EventInbox(
-                id=body.event_id,
-                source=body.source,
-                event_type=body.event_type,
-                event_version=body.event_version,
-                occurred_at=body.occurred_at,
-                request_id=body.request_id,
-                payload=body.payload,
-                payload_fingerprint=fingerprint,
-                status="RECEIVED",
-            )
-            session.add(inbox)
-            session.flush()
-            session.add(
-                NotificationJob(
-                    event_id=body.event_id,
-                    status="PENDING",
-                    attempt_count=0,
+            else:
+                inbox = EventInbox(
+                    id=body.event_id,
+                    source=body.source,
+                    event_type=body.event_type,
+                    event_version=body.event_version,
+                    occurred_at=body.occurred_at,
+                    request_id=body.request_id,
+                    payload=body.payload,
+                    payload_fingerprint=fingerprint,
+                    status="RECEIVED",
                 )
-            )
-            session.flush()
+                session.add(inbox)
+                session.flush()
+                session.add(NotificationJob(event_id=body.event_id, status="PENDING", attempt_count=0))
+                session.flush()
     except IntegrityError:
         session.rollback()
         existing = session.get(EventInbox, body.event_id)
@@ -99,4 +94,10 @@ def accept_event(
             raise HTTPException(503, "EVENT_JOB_PERSISTENCE_INCOMPLETE") from None
     except SQLAlchemyError:
         raise HTTPException(503, "EVENT_PERSISTENCE_UNAVAILABLE") from None
+    try:
+        dispatch_notification(body.event_id)
+    except TaskDispatchError:
+        # The committed job remains durable. The producer can retry the same
+        # event identity, and bounded reconciliation must handle ambiguous sends.
+        raise HTTPException(503, "EVENT_DISPATCH_UNCONFIRMED") from None
     return EventAccepted(event_id=body.event_id)

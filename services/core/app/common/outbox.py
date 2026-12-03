@@ -70,4 +70,8 @@ def record_outbox_event(
         else payload_json.get("version"),
     )
     session.add(event)
+    from app.common.config import settings
+
+    if settings.core_cloud_tasks_dispatch_enabled:
+        session.info.setdefault("core_outbox_wakeups", []).append(event.id)
     return event
