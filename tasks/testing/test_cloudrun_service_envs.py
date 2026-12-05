@@ -58,6 +58,38 @@ def test_generated_cloudrun_environments_have_inline_public_trust_and_no_secret_
     assert ai["LLAMA_MODE"] == "disabled"
 
 
+def test_smtp_port_is_rendered_as_a_cloud_run_string_environment_value(tmp_path):
+    generated = provision(tmp_path / "signing", inline_public_keys=True)
+    smtp = tmp_path / "smtp.yaml"
+    smtp.write_text(
+        yaml.safe_dump(
+            {
+                "SMTP_HOST": "smtp.example.test",
+                "SMTP_PORT": "587",
+                "SMTP_FROM": "lumi@example.test",
+                "SMTP_SECURITY": "starttls",
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "profiles"
+    render_environment_files(
+        generated_env=Path(generated["env_file"]),
+        service_origins=_origins_file(tmp_path),
+        web_origin="https://lumi.example.edu",
+        region="asia-southeast1",
+        document_bucket="lumi-mvp-documents-test",
+        ai_bucket="lumi-mvp-ai-artifacts-test",
+        clamav_bucket="lumi-mvp-clamav-signatures-test",
+        output_dir=output,
+        smtp_config=smtp,
+    )
+
+    core = yaml.safe_load((output / "core.yaml").read_text(encoding="utf-8"))
+    assert core["SMTP_PORT"] == "587"
+    assert isinstance(core["SMTP_PORT"], str)
+
+
 def test_cloudrun_environment_generator_rejects_file_based_trust_and_invalid_origins(tmp_path):
     generated = provision(tmp_path / "signing")
     with pytest.raises(ValueError, match="public_key_pem"):

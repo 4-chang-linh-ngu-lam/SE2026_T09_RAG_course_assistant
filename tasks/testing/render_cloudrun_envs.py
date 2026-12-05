@@ -122,7 +122,7 @@ def render_environment_files(
             raise ValueError("SMTP_PORT must be an integer in 1..65535") from None
         if not 1 <= smtp_port <= 65535 or smtp_values["SMTP_SECURITY"] not in {"tls", "starttls"}:
             raise ValueError("SMTP port or transport security is invalid")
-        smtp_values["SMTP_PORT"] = smtp_port
+        smtp_values["SMTP_PORT"] = str(smtp_port)
         service_envs["core"].update(smtp_values)
     service_envs["document"].update({
         "DOCUMENT_ENVIRONMENT": "production", "DOCUMENT_STORAGE_BACKEND": "gcs",
