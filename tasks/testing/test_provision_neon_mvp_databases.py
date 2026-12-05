@@ -3,6 +3,7 @@ import pytest
 from tasks.testing.provision_neon_mvp_databases import (
     SERVICES,
     OwnerConnection,
+    _is_pg_true,
     database_grants_sql,
     parse_owner_url,
     pgpass_escape,
@@ -88,3 +89,13 @@ def test_service_database_url_encodes_generated_credentials_and_requires_tls():
 
 def test_pgpass_escapes_delimiter_and_backslash():
     assert pgpass_escape(r"a:b\c") == r"a\:b\\c"
+
+
+@pytest.mark.parametrize("value", ["t", "true", "TRUE", "1"])
+def test_postgres_boolean_parser_accepts_libpq_text_forms(value):
+    assert _is_pg_true(value)
+
+
+@pytest.mark.parametrize("value", ["f", "false", "FALSE", "0", ""])
+def test_postgres_boolean_parser_rejects_disabled_values(value):
+    assert not _is_pg_true(value)

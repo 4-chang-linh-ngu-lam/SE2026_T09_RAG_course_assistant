@@ -102,6 +102,10 @@ def pgpass_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace(":", "\\:").replace("\n", "\\n").replace("\r", "\\r")
 
 
+def _is_pg_true(value: str) -> bool:
+    return value.strip().lower() in {"t", "true", "1"}
+
+
 def url_for(connection: OwnerConnection, database: str, username: str, password: str) -> str:
     return (
         "postgresql+psycopg://"
@@ -220,7 +224,12 @@ def provision(
             sql="SELECT current_user || '|' || current_database() || '|' || (current_setting('server_version_num')::int / 10000)::text || '|' || (SELECT rolcreatedb::text || '|' || rolcreaterole::text FROM pg_roles WHERE rolname=current_user);\n",
         )
         fields = probe.stdout.strip().split("|")
-        if len(fields) != 5 or fields[:2] != ["neondb_owner", "neondb"] or fields[2] != "16" or fields[3:] != ["t", "t"]:
+        if (
+            len(fields) != 5
+            or fields[:2] != ["neondb_owner", "neondb"]
+            or fields[2] != "16"
+            or not all(_is_pg_true(value) for value in fields[3:])
+        ):
             raise RuntimeError("Connected Neon endpoint is not the expected PostgreSQL 16 owner database")
 
         names = [name for service in SERVICES for name in service_names(service)]
