@@ -12,7 +12,7 @@ import shlex
 import subprocess
 from dataclasses import dataclass
 
-PROJECT = "pelagic-cat-492008-i2"
+PROJECT = "lumi-mvp-se2026-20261205"
 SERVICES = ("core", "document", "learning", "notification", "ai")
 _REGION = re.compile(r"^[a-z]+(?:-[a-z0-9]+)+[0-9]$")
 _IMAGE = re.compile(r"^[a-z0-9.-]+-docker\.pkg\.dev/[^\s@]+@sha256:[0-9a-f]{64}$")

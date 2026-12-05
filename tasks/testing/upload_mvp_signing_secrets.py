@@ -10,7 +10,7 @@ import argparse
 import subprocess
 from pathlib import Path
 
-PROJECT = "pelagic-cat-492008-i2"
+PROJECT = "lumi-mvp-se2026-20261205"
 SERVICE_KEYS = ("core", "document", "learning", "notification", "ai")
 
 

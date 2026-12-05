@@ -30,9 +30,9 @@ def _env(service):
         }}),
     }
     values.update({f"{task_names[service]}_{key}": value for key, value in {
-        "PROJECT": "pelagic-cat-492008-i2", "REGION": "asia-southeast1",
+        "PROJECT": "lumi-mvp-se2026-20261205", "REGION": "asia-southeast1",
         "QUEUE": f"lumi-mvp-{service}-tasks", "WORKER_JOB": f"lumi-mvp-{service}-worker",
-        "INVOKER_SERVICE_ACCOUNT": f"lumi-mvp-{service}@pelagic-cat-492008-i2.iam.gserviceaccount.com",
+        "INVOKER_SERVICE_ACCOUNT": f"lumi-mvp-{service}@lumi-mvp-se2026-20261205.iam.gserviceaccount.com",
     }.items()})
     if service == "document":
         values.update({"DOCUMENT_STORAGE_BACKEND":"gcs", "DOCUMENT_GCS_BUCKET_NAME":"lumi-mvp-documents",

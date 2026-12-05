@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-PROJECT = "pelagic-cat-492008-i2"
+PROJECT = "lumi-mvp-se2026-20261205"
 REGION = re.compile(r"^[a-z]+(?:-[a-z0-9]+)+[0-9]$")
 QUEUE = re.compile(r"^lumi-mvp-[a-z0-9-]{1,60}$")
 JOB = re.compile(r"^lumi-mvp-[a-z0-9-]{1,60}$")

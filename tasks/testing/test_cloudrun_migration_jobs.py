@@ -11,7 +11,7 @@ def test_migration_job_is_bounded_and_uses_dedicated_identity_and_secret(service
     assert command[:4] == ["gcloud", "run", "jobs", "deploy"]
     assert command[4] == f"lumi-mvp-{service}-migration"
     assert "--args=-m,alembic,upgrade,head" in command
-    assert "lumi-mvp-migration@pelagic-cat-492008-i2.iam.gserviceaccount.com" in command
+    assert "lumi-mvp-migration@lumi-mvp-se2026-20261205.iam.gserviceaccount.com" in command
     assert f"lumi-mvp-{service}-migration-database-url:latest" in " ".join(command)
     assert command[command.index("--max-retries") + 1] == "0"
     assert command[command.index("--tasks") + 1] == "1"

@@ -41,20 +41,20 @@ Tạo các environment profiles không chứa secret bằng `python tasks/testin
 
 `python tasks/testing/cloudrun_worker_jobs.py --service <service> --kind <worker-or-reconcile> --region <region> --image <artifact-registry-digest> --environment-file <worker-config.yaml>` render worker/reconciler Jobs với một task, retry 0 và giới hạn 600 giây. `python tasks/testing/cloudrun_task_queues.py --service <service> --region <region>` chuẩn bị queue rate/retry config. `python tasks/testing/cloudrun_reconciliation_schedules.py --service <service> --project-number <project-number> --region <region>` chuẩn bị hourly bounded reconciliation; Cloud Scheduler dùng OAuth service account riêng để gọi Cloud Run Jobs API. Năm schedules pause ở MVP OFF; lúc ON mỗi service reconciliation cycle mặc định tối đa 100 rows. Jobs bị giới hạn một lần dispatch mỗi giờ nên Cloud Tasks dedup key có thể dùng hourly cycle ID thay vì bị kẹt cùng identity quá 24h.
 
-`python tasks/testing/cloudrun_clamav_job.py --image <immutable-document-image> --region <region> --environment-file <clamav-config.yaml>` prepares `lumi-mvp-clamav-refresh`, a bounded one-shot job. Sau deploy, operator triggers refresh bằng `gcloud run jobs execute lumi-mvp-clamav-refresh --project pelagic-cat-492008-i2 --region <region> --wait`; job tải signatures, xác minh rồi publish snapshot mới. Không cần chạy scheduler always-on.
+`python tasks/testing/cloudrun_clamav_job.py --image <immutable-document-image> --region <region> --environment-file <clamav-config.yaml>` prepares `lumi-mvp-clamav-refresh`, a bounded one-shot job. Sau deploy, operator triggers refresh bằng `gcloud run jobs execute lumi-mvp-clamav-refresh --project lumi-mvp-se2026-20261205 --region <region> --wait`; job tải signatures, xác minh rồi publish snapshot mới. Không cần chạy scheduler always-on.
 
 Gateway/Web multi-container profile:
 
 ```sh
 python tasks/testing/cloudrun_gateway_profile.py --project-number <project-number> --region <region> --gateway-image <nginx-digest> --web-image <next-digest> --config-file <gateway-config.yaml> --output gateway-service.yaml
-gcloud run services replace gateway-service.yaml --project pelagic-cat-492008-i2 --region <region>
+gcloud run services replace gateway-service.yaml --project lumi-mvp-se2026-20261205 --region <region>
 ```
 
 `tasks/testing/cloudrun_iam_bindings.py --project-number <project-number>` render backend caller, per-secret accessor, GCS bucket, queue enqueuer, Cloud Run Job invoker, Cloud Tasks agent and Scheduler identity bindings; `--apply` requires verified billing/quota/isolation. `tasks/testing/cloudrun_service_profiles.py --service <service> --image <digest> --region <region> --environment-file <service-config.yaml>` render private API deployment; `--apply` needs billing/quota/isolation and secret/IAM gates. Generated images must be immutable Artifact Registry digests. Per-service YAML keys follow actual settings env prefixes and contain no credential payloads; profile validates database secret mappings, JWT key mount path, public trust map, dispatch target and Cloud Run storage settings.
 
 ## Trước khi bật MVP
 
-1. Xác nhận project `pelagic-cat-492008-i2` và billing credits/quota/cost; chỉ dùng tài nguyên có prefix `lumi-mvp-`. Không chỉnh service, IAM, database hoặc secret hiện tại.
+1. Project dành riêng cho MVP là `lumi-mvp-se2026-20261205`; xác nhận budget/spend cap/quota trước khi bật billing và chỉ dùng tài nguyên có prefix `lumi-mvp-`. Không chỉnh service, IAM, database hoặc secret ở project hiện hữu.
 2. Tạo service accounts độc lập cho Gateway, Core, Document, Learning, Notification, AI và migration/bootstrap; quyền invocation chỉ từ caller cần thiết, Secret Accessor theo từng secret, Storage quyền bucket-scoped.
 3. Tạo GCS bucket private, bật object version/retention theo owner-approved policy (không tự đặt retention), upload original/quarantine/index qua service identity; không public ACL.
 4. Tạo isolated Neon MVP project/branch/databases và runtime roles; kiểm tra Postgres version, extensions, TLS, connection limit, pooling, migration grants, cross-database denial. Không copy production data.

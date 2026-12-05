@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 
-PROJECT = "pelagic-cat-492008-i2"
+PROJECT = "lumi-mvp-se2026-20261205"
 DATABASES = ("core", "document", "learning", "notification", "ai")
 SECRET_NAMES = (
     *(f"lumi-mvp-{service}-database-url" for service in DATABASES),

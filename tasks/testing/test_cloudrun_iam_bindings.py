@@ -45,7 +45,7 @@ def test_ai_provider_secret_access_is_opt_in_and_scoped_to_ai_runtime():
         if "provider-key" in " ".join(command) and "lumi-mvp-ai-" in " ".join(command)
     ]
     assert len(provider_bindings) == 4
-    assert all("serviceAccount:lumi-mvp-ai@pelagic-cat-492008-i2.iam.gserviceaccount.com" in command for command in provider_bindings)
+    assert all("serviceAccount:lumi-mvp-ai@lumi-mvp-se2026-20261205.iam.gserviceaccount.com" in command for command in provider_bindings)
 
 
 @pytest.mark.parametrize("value", ["", "project-123", "123", "123456789012;delete"])

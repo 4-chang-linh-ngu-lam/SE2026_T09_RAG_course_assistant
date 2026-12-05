@@ -8,7 +8,7 @@ def test_schedule_is_bounded_and_uses_service_scoped_oauth_identity():
     assert args[args.index("--schedule") + 1] == DEFAULT_SCHEDULE
     assert args[args.index("--max-retry-attempts") + 1] == "0"
     assert args[args.index("--oauth-service-account-email") + 1] == (
-        "lumi-mvp-learning-scheduler@pelagic-cat-492008-i2.iam.gserviceaccount.com"
+        "lumi-mvp-learning-scheduler@lumi-mvp-se2026-20261205.iam.gserviceaccount.com"
     )
     assert "/jobs/lumi-mvp-learning-reconcile:run" in args[args.index("--uri") + 1]
 

@@ -11,7 +11,7 @@ def test_task_queue_has_mvp_identity_and_bounded_dispatch(service):
     assert command[command.index("--max-concurrent-dispatches") + 1] == "1"
     assert command[command.index("--max-attempts") + 1] == "3"
     assert command[command.index("--max-retry-duration") + 1] == "1800s"
-    assert command[command.index("--project") + 1] == "pelagic-cat-492008-i2"
+    assert command[command.index("--project") + 1] == "lumi-mvp-se2026-20261205"
 
 
 def test_task_queue_rejects_non_mvp_targets():

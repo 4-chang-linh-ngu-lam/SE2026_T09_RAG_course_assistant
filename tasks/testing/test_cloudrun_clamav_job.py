@@ -15,7 +15,7 @@ def test_clamav_refresh_job_is_bounded_and_uses_its_own_service_account(tmp_path
     )
     args = command(IMAGE, "asia-southeast1", env)
     assert args[4] == "lumi-mvp-clamav-refresh"
-    assert "lumi-mvp-clamav-refresh@pelagic-cat-492008-i2.iam.gserviceaccount.com" in args
+    assert "lumi-mvp-clamav-refresh@lumi-mvp-se2026-20261205.iam.gserviceaccount.com" in args
     assert "--max-retries" in args and args[args.index("--max-retries") + 1] == "0"
     assert args[args.index("--tasks") + 1] == "1"
     assert any(
