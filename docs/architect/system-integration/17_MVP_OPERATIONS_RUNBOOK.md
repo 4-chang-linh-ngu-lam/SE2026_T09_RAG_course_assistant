@@ -1,6 +1,6 @@
 # Runbook vận hành Lumi MVP trên Cloud Run
 
-Tài liệu trạng thái triển khai riêng ngày 2026-12-05. Chỉ dùng project MVP cô lập `lumi-mvp-se2026-20261205` tại `asia-southeast1`; tuyệt đối không dùng project/Core staging hoặc Production. Trạng thái thực tế mới nhất được ghi bên dưới và trong `16_CLOUD_NATIVE_DEPLOYMENT_REPORT.md`.
+Tài liệu vận hành cho project MVP cô lập `lumi-mvp-se2026-20261205` tại `asia-southeast1`; tuyệt đối không dùng project/Core staging hoặc Production. **Lưu ý:** các trạng thái “chưa deploy/chưa provision” trong snapshot cũ bên dưới đã bị supersede bởi [Phase 6 runtime update, Section 23](13_TEAM_CONSOLIDATION_REPORT.md#23-phase-6-isolated-mvp-runtime-update--2026-12-06). Không chạy lại lệnh provision/bootstrap từ trạng thái cũ. Xác nhận trạng thái hiện tại và paused workers trước mọi thao tác vận hành.
 
 ## Trạng thái hiện tại
 
