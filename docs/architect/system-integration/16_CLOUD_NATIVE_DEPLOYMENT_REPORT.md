@@ -219,7 +219,7 @@ Kiểm thử offline Python 3.12: shared Service Auth Cloud Tasks + IAM 9 passed
 | Billing/project isolation | PARTIAL | Project, budget alert và Cloud Run cap đã tạo riêng; actual spend/late billing và dịch vụ ngoài cap chưa đo. |
 | Secret/IAM/GCS/Queues | PARTIAL | Resource metadata và scoped bindings tạo thành công; cần kiểm tra effective access trong Cloud Run. |
 | Immutable image builds | PASS | Bảy image có SHA-256 digest; không chứng minh readiness/runtime behavior. |
-| Neon PG16 runtime | BLOCKED | Project Free riêng PG16 tồn tại; chưa có owner URL trong `.testing`, chưa tạo service DB/role, chưa migrate. |
+| Neon PG16 runtime | BLOCKED | Project Free riêng PG16 tồn tại; Neon provisioner và 15 unit tests đã sẵn sàng, nhưng owner URL chưa có trong `.testing`; chưa tạo DB/role, chưa migrate. |
 | Core staff invitation bootstrap | BLOCKED | Business Rules/API yêu cầu SMTP cho staff invitation/reset; credential SMTP MVP riêng chưa có. Không dùng credential staging/Production. |
 | AI external inference | BLOCKED | Chưa bật provider key hoặc kiểm tra account cap, auto-recharge, RPM/TPM; cần provider safety gate. |
 | Cloud Run deployment/readiness | NOT RUN | Không deploy service/job; không claim health/readiness. |
@@ -239,4 +239,4 @@ Image digests gắn tag source/runtime tương ứng với code ở `df1c738` (k
 | Web | `sha256:60378789c0254ec8c3ecdb59b8803bd5ac0ea33a8a8ac1471e694e49c4111dd9` |
 | Gateway | `sha256:04e6857436fee753ce4818165e90bfe0ce74037672ea180d3099846097ec6ca3` |
 
-Narrow local evidence lượt này: provisioning/gcloud Windows 65 targeted tests PASS; Service JWT Windows ACL + bucket provisioning 36 tests PASS trên Python 3.12.16; Gateway profile 4 tests PASS; Web source scan không thấy `.testing`, `.env`, `.key` hoặc `.pem`; Docker daemon local không khả dụng. Git commits đã push trong lượt này: `5ff31d3`, `dda2cc4`, `f035423`, `df1c738`.
+Narrow local evidence lượt này: provisioning/gcloud Windows 65 targeted tests PASS; Service JWT Windows ACL + bucket provisioning 36 tests PASS trên Python 3.12.16; Neon PostgreSQL provisioner 15 unit tests PASS (không phải PostgreSQL integration evidence); Gateway profile 4 tests PASS; Web source scan không thấy `.testing`, `.env`, `.key` hoặc `.pem`; Docker daemon local không khả dụng. Git commits đã push trong lượt này: `5ff31d3`, `dda2cc4`, `f035423`, `df1c738`.
