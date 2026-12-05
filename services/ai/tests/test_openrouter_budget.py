@@ -5,7 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from app.runtime.openrouter_budget import OpenRouterBudget, OpenRouterBudgetError
+from app.runtime.openrouter_budget import (
+    OpenRouterBudget,
+    OpenRouterBudgetError,
+    _PostgresBudgetConnection,
+)
 
 
 def _budget(path: Path, cap: str = "2.50") -> OpenRouterBudget:
@@ -41,6 +45,19 @@ def _verified_quota(rpm: int = 1, tpm: int = 20_000) -> dict:
         "provider_tpm_limit": tpm,
         "billing_safety_confirmed": True,
     }
+
+
+def test_postgres_schema_introspection_includes_migration_0009_billing_columns():
+    adapter = _PostgresBudgetConnection(connection=None)
+
+    columns = {
+        row[1]
+        for row in adapter.execute(
+            "PRAGMA table_info(openrouter_budget_reservations)"
+        ).fetchall()
+    }
+
+    assert {"billing_unit", "billable_units", "unit_price_usd"} <= columns
 
 
 def test_budget_reservation_settlement_usage_and_persistence(tmp_path: Path):

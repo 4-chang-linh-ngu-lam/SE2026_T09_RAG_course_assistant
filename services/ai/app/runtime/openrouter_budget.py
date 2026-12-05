@@ -53,6 +53,7 @@ class _PostgresBudgetConnection:
         ),
         "openrouter_budget_reservations": (
             "id", "status", "estimate_usd", "actual_usd", "model", "provider",
+            "billing_unit", "billable_units", "unit_price_usd",
             "response_provider", "prompt_tokens", "completion_tokens", "reasoning_tokens",
             "http_status", "reason", "reconciled_by", "reconciliation_note", "reconciled_at",
             "created_at", "updated_at",
