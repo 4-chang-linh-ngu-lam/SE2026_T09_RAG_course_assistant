@@ -6,6 +6,8 @@ import argparse
 import json
 import os
 import secrets
+import shutil
+import subprocess
 from hashlib import sha256
 from pathlib import Path
 from uuid import NAMESPACE_DNS, uuid5
@@ -67,9 +69,24 @@ def _write_private_key(path: Path, contents: bytes, *, set_container_owner: bool
             os.fsync(stream.fileno())
         if set_container_owner and hasattr(os, "chown"):
             os.chown(path, SERVICE_UIDS[path.stem], -1)
+        elif os.name == "nt":
+            _restrict_windows_acl(path, "R")
     except BaseException:
         path.unlink(missing_ok=True)
         raise
+
+
+def _restrict_windows_acl(path: Path, rights: str, *, directory: bool = False) -> None:
+    account = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".strip("\\")
+    if not account or not shutil.which("icacls"):
+        raise RuntimeError("Cannot apply a restrictive Windows ACL to Testing credentials")
+    grant = f"{account}:{f'(OI)(CI){rights}' if directory else rights}"
+    subprocess.run(
+        ["icacls", str(path), "/inheritance:r", "/grant:r", grant],
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
 
 
 def _dotenv(name: str, value: str) -> str:
@@ -182,7 +199,10 @@ def provision(
         public_path = public_dir / f"{service}.pem"
         _write_private_key(private_path, private_pem, set_container_owner=set_container_owner)
         public_path.write_bytes(public_pem)
-        os.chmod(public_path, 0o444)
+        if os.name == "posix":
+            os.chmod(public_path, 0o444)
+        elif os.name == "nt":
+            _restrict_windows_acl(public_path, "R")
         private_paths[service] = private_path
         key_ids[service] = _key_id(service, public_pem)
         public_keys[service] = public_pem
@@ -207,6 +227,8 @@ def provision(
     core_user_secret_path = secrets_dir / "core-user-jwt.secret"
     core_user_secret_path.write_text(core_user_secret, encoding="ascii")
     os.chmod(core_user_secret_path, 0o600)
+    if os.name == "nt":
+        _restrict_windows_acl(core_user_secret_path, "R")
 
     values: dict[str, str] = {
         "LUMI_ENVIRONMENT": "testing",
@@ -339,6 +361,11 @@ def provision(
         encoding="utf-8",
     )
     os.chmod(env_path, 0o600)
+    if os.name == "nt":
+        _restrict_windows_acl(output_dir, "F", directory=True)
+        _restrict_windows_acl(secrets_dir, "F", directory=True)
+        _restrict_windows_acl(public_dir, "F", directory=True)
+        _restrict_windows_acl(env_path, "R")
     return {
         "env_file": str(env_path),
         "service_key_ids": key_ids,

@@ -15,7 +15,13 @@ from lumi_service_auth import (
     verify_service_jwt,
 )
 
-from tasks.testing.provision_service_jwt import CALLS, SERVICES, provision
+from tasks.testing import provision_service_jwt as provision_module
+from tasks.testing.provision_service_jwt import (
+    CALLS,
+    SERVICES,
+    _restrict_windows_acl,
+    provision,
+)
 
 
 def _env_file(path: Path) -> dict[str, str]:
@@ -48,6 +54,26 @@ def provisioned():
 def _setting(env: dict[str, str], service: str, name: str) -> str:
     prefix = "AI_" if service == "ai" else f"{service.upper()}_"
     return env[f"{prefix}SERVICE_JWT_{name}"]
+
+
+def test_windows_acl_helper_restricts_credentials_to_current_user(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setenv("USERDOMAIN", "LUMI")
+    monkeypatch.setenv("USERNAME", "tester")
+    monkeypatch.setattr(provision_module.shutil, "which", lambda name: "icacls.exe")
+    monkeypatch.setattr(
+        provision_module.subprocess,
+        "run",
+        lambda args, **kwargs: calls.append((args, kwargs)),
+    )
+
+    _restrict_windows_acl(tmp_path / "service.key", "R")
+
+    args, kwargs = calls[0]
+    assert args[-1] == "LUMI\\tester:R"
+    assert "/inheritance:r" in args
+    assert kwargs["check"] is True
+    assert kwargs["capture_output"] is True
 
 
 def _local_trust_json(summary, env: dict[str, str], receiver: str) -> str:
