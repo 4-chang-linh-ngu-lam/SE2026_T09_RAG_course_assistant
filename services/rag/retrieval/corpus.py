@@ -5,7 +5,7 @@ from ..indexing.rag_corpus import input_counter, load_index_bundle
 from .retrieval import TextRetriever
 
 
-def load_retriever(directory, *, encoder, context_counter=None, config=None, reranker=None):
+def load_retriever(directory, *, encoder, context_counter=None, config=None, reranker=None, dense_backend=None):
     """Build a retriever from a validated immutable corpus generation."""
     loaded = load_index_bundle(directory)
     retriever = TextRetriever(
@@ -17,6 +17,7 @@ def load_retriever(directory, *, encoder, context_counter=None, config=None, rer
         context_counter=context_counter,
         config=config,
         reranker=reranker,
+        dense_backend=dense_backend,
     )
     manifest = loaded["manifest"]
     if (
