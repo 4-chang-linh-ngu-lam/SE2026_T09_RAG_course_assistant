@@ -57,8 +57,12 @@ def test_gateway_profile_rejects_http_or_credentialed_service_origins(tmp_path):
 def test_gateway_nginx_is_configured_for_cleartext_http2_and_local_web_sidecar():
     from pathlib import Path
 
-    config = (Path(__file__).parents[2] / "gateway" / "cloudrun.conf").read_text(encoding="utf-8")
+    gateway_dir = Path(__file__).parents[2] / "gateway"
+    config = (gateway_dir / "cloudrun.conf").read_text(encoding="utf-8")
+    local_config = (gateway_dir / "nginx.conf").read_text(encoding="utf-8")
     assert "listen 8080;" in config
     assert "http2 on;" in config
     assert "proxy_pass http://127.0.0.1:3000;" in config
     assert "client_max_body_size 52m;" in config
+    assert '"~*^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"' in config
+    assert '"~*^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"' in local_config
