@@ -6,7 +6,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from document_service.clamav_signature_cache import GcsClamAVSignatureCache, SignatureCacheError
+from document_service.clamav_signature_cache import (
+    GcsClamAVSignatureCache,
+    SignatureCacheError,
+    _parse_time,
+)
 
 
 class _MissingObject(OSError):
@@ -115,6 +119,15 @@ def test_freshclam_uses_a_single_datadir_argument(signature_cache, monkeypatch):
     assert len(commands) == 1
     assert sum(argument.startswith("--datadir=") for argument in commands[0]) == 1
     assert "--datadir" not in commands[0]
+
+
+def test_parse_sigtool_documented_build_time_with_utc_offset():
+    assert _parse_time("05 Dec 2026 15:52 +0000") == datetime(2026, 12, 5, 15, 52, tzinfo=UTC)
+
+
+def test_parse_build_time_rejects_missing_timezone():
+    with pytest.raises(SignatureCacheError, match="must have a timezone"):
+        _parse_time("05 Dec 2026 15:52")
 
 
 def test_refresh_publishes_immutable_snapshot_and_installs_verified_files(

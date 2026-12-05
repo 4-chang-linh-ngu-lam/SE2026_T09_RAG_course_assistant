@@ -253,7 +253,13 @@ def _parse_time(value: object) -> datetime:
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError:
-        raise SignatureCacheError("Signature timestamp is invalid") from None
+        try:
+            parsed = datetime.strptime(value, "%d %b %Y %H:%M %z")
+        except ValueError:
+            try:
+                parsed = datetime.strptime(value, "%d %b %Y %H:%M")
+            except ValueError:
+                raise SignatureCacheError("Signature timestamp is invalid") from None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise SignatureCacheError("Signature timestamp must have a timezone")
     return parsed.astimezone(UTC)
