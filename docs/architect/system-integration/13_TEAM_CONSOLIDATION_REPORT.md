@@ -790,3 +790,17 @@ AI test teardown regression được tái hiện riêng và sửa bằng cách k
 - **CHECKPOINT C READY: NO. READY FOR MAIN MERGE: NO.**
 
 Implementation commit `d92206dec69cd4ce543073d8bc9358d1887cdfe9` đã được push lên `origin/integration/team-consolidation`; local HEAD = remote HEAD và working tree sạch tại lúc xác minh. `docs/problem/` và `stitch-rag-consistency.zip` được bảo toàn.
+
+## 22. Phase 6 pre-deployment gate — 2026-12-05
+
+Review `e3418c2` phát hiện mapping PostgreSQL budget-adapter thiếu ba cột migration AI `0009`; startup có thể thử thêm cột đã tồn tại và chặn ledger. Sửa `openrouter_budget.py` và thêm regression trong `test_openrouter_budget.py`: **25 passed**, Ruff và `git diff --check` PASS. Fix đã push trong commit `d0a92c30a8f027631f89939d25b7748097079760`. Chưa có PostgreSQL 16 runtime evidence.
+
+Ruff 0.17.6 được so sánh per-file/code/message với pre-OCR parent `bb2c7e7`: baseline 53 finding, hiện còn 42, không có rule finding nào tăng; 42 là legacy. Hai file OCR mới lint sạch; 11 finding cũ được dọn trong OCR seam.
+
+GCP Billing UI cho thấy billing account active dạng paid, không có credit trong Credits view và không có budget trong Budgets & caps. CLI xác minh billing active, hai project ACTIVE, project ứng viên có billing enabled; metadata project không có label/parent chứng minh tính cô lập. `gcloud beta billing budgets` component chưa cài, vì vậy không dùng CLI output lỗi làm bằng chứng budget; UI là evidence. Account-specific usage/identifiers không ghi vào repository. Neon Console xác nhận Free plan, năm project hiện hữu, không có project MVP tách riêng; dashboard có usage, nhưng metrics trễ đến một giờ và bỏ qua project inactive. Không tạo project, branch, database, budget hoặc tài nguyên khác.
+
+Published Neon Free quotas: 100 CU-hours/project/month, 1 GB Postgres storage/project (20 GB across projects), 5 GB transfer/project/month, 10 branches/project, autoscale tối đa 2 CU; PG16 được hỗ trợ. Đây chỉ xác nhận feasibility cho bounded test trong project mới cô lập, không xác nhận quota còn lại tại từng project. [Quota hiện hành](https://github.com/neondatabase/website/blob/main/content/faqs/free-plan-limits-and-quotas.md), [Neon PostgreSQL 16](https://neon.com/blog/json-features-pg-16).
+
+AI approval package hiện hành giữ OpenRouter GPT-5.5 Flex (`openai/gpt-5.5`, `openai/flex`) với local hard cap $2.50 và không fallback. Cumulative cap này không chặn key usage ngoài Lumi; cần TL xác minh prepaid balance/key/account limit, auto-recharge OFF và RPM/TPM. TL-AC-05 Decision C giữ BGE-M3 1024 chiều và reranker artifact hiện tại đến AI owner xác nhận corpus identity. OCR candidate DocAI OCR v2.1 cần converter vì response JSON chưa được map sang hOCR/TSV seam; Cohere Rerank 5 cần adapter riêng. Giá/model và conditions ghi trong [15_CLOUD_NATIVE_DEPLOYMENT_DESIGN.md](15_CLOUD_NATIVE_DEPLOYMENT_DESIGN.md); không gọi paid inference.
+
+**Blocking gates:** GCP account/project isolation và spend ceiling; OpenRouter account-level safeguards; AI owner corpus identity; DocAI OCR conversion/permissions and page cap if OCR is in MVP; PostgreSQL 16 migration/concurrency/restart tests; Cloud Run IAM, GCS, ClamAV, Cloud Tasks/recovery, E2E and production-safe stop procedure. **Checkpoint C+D NOT READY.** No cloud resource, plan upgrade, paid API request or Production change was performed.

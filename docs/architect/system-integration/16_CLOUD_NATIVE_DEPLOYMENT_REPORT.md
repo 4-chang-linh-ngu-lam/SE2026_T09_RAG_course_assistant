@@ -134,6 +134,46 @@ Một lần collect Document tests từ monorepo root lỗi `ModuleNotFoundError
 - **READY FOR CHECKPOINT C: NO** cho tới khi runtime gates, account/billing/quota checks và owner actions được hoàn tất. Không đánh dấu acceptance criteria runtime là PASS.
 - Implementation commit `d92206dec69cd4ce543073d8bc9358d1887cdfe9` đã được push lên `origin/integration/team-consolidation`; local và remote SHA khớp tại thời điểm xác minh.
 
+## Phase 6 pre-deployment gate — 2026-12-05
+
+### Blocking finding được sửa
+
+Review budget-ledger phát hiện `_PostgresBudgetConnection._COLUMNS` không phản ánh ba cột `billing_unit`, `billable_units`, `unit_price_usd` của migration AI `0009`. Vì adapter mô phỏng `PRAGMA table_info`, PostgreSQL startup xem các cột đã migrate là thiếu rồi chạy `ALTER TABLE ADD COLUMN` trùng tên; constructor fail-closed trước inference. Mapping đã được đồng bộ và regression test khóa contract giữa adapter introspection và migration. Targeted `services/ai/tests/test_openrouter_budget.py`: **25 passed**; Ruff hai file thay đổi PASS; `git diff --check` PASS. PostgreSQL 16 persistence/integration vẫn chưa chạy. Fix commit `d0a92c30a8f027631f89939d25b7748097079760` đã push.
+
+### Ruff classification
+
+So sánh Ruff 0.17.6 trên bảy IDP files với pre-OCR parent `bb2c7e7`: baseline có 53 finding; hiện còn 42. Per-file, code và message không có finding nào tăng; **42 hiện hữu đều là legacy**, không có Ruff finding mới. 11 finding đã được loại bỏ khi sửa/import sắp xếp trong OCR seam. Hai file OCR mới và deployment scripts lint PASS. Các legacy findings không phải lỗi runtime quan sát được nên không mở rộng remediation ở gate này.
+
+### Billing và quota quan sát thực tế
+
+- GCP Billing UI: một billing account dạng Direct/Paid đang Active; Credits view không có credit nào; Budgets & caps không có budget được cấu hình. Dashboard có spend hiện hữu nên tài khoản không phải môi trường miễn phí. CLI xác nhận account open, hai project ACTIVE và project ứng viên được mô tả trong runbook tồn tại với billing enabled; metadata không có label hoặc parent chứng minh project đó dành riêng cho MVP. `gcloud beta billing budgets` chưa cài command component nên phần kiểm tra CLI budgets không dùng làm evidence; UI là evidence thực tế. Không thay đổi billing, project, budget hay IAM.
+- Neon Console: organization đang ở Free plan ($0/tháng), có 5 project hiện hữu và không có project MVP riêng. Dashboard ghi usage tháng hiện tại; metrics có thể trễ một giờ và không cập nhật project inactive. No project/branch/database được tạo. Free limits công khai là 100 CU-hours/project/tháng, 1 GB Postgres/project, 20 GB tổng storage, 5 GB public transfer/project, 10 branches/project và autoscale tối đa 2 CU. Neon hỗ trợ PostgreSQL 16; PG16 test vẫn cần chạy trên project cô lập mới. [Neon Free quotas](https://github.com/neondatabase/website/blob/main/content/faqs/free-plan-limits-and-quotas.md), [PostgreSQL 16 support](https://neon.com/blog/json-features-pg-16).
+- GCP có thể chạy Cloud Run về mặt project/billing linkage, nhưng no credits + no budget + isolation chưa chứng minh khiến provisioning **BLOCKED** cho tới khi owner phê duyệt spend ceiling, project isolation và stop procedure. Cloud Billing budget alerts không phải hard spend cap. Neon Free có khả năng làm DB cho bounded PG16 acceptance, nhưng chỉ sau khi tạo/duyệt project MVP riêng; không dùng project production/staging hiện có.
+
+### AI stack và credentials cần TL duyệt/đối chiếu
+
+| Capability | Khuyến nghị | Budget/credential và gate |
+|---|---|---|
+| LLM | Giữ accepted OpenRouter `openai/gpt-5.5` snapshot `openai/gpt-5.5-20260423`, provider `openai/flex`, không fallback. | Flex: $2.50/M input, $15/M output, cache $0.25/M theo catalog hiện tại. App ledger cap $2.50, concurrency 1, 1 RPM trong smoke; TL cap vẫn 80.000 VND. Cần API key qua Secret Manager, xác minh prepaid balance, key/account spending limit, auto-recharge OFF và RPM/TPM trước request có phí. Không dùng key từ repository/chat. [OpenRouter GPT-5.5](https://openrouter.ai/openai/gpt-5.5-20260423/api). |
+| Embedding/reranking | Giữ BGE-M3 ONNX 1024 chiều và reranker artifact hiện có theo accepted TL-AC-05 Decision C; không tự đổi sang OpenAI/Cohere. | Không cần provider credential/chi phí API. AI owner còn phải xác nhận checksum, tokenizer, pooling, normalization, chunk/index identity trước runtime corpus test. |
+| OCR | Candidate exact version là Document AI Enterprise OCR `pretrained-ocr-v2.1-2024-08-07`, chỉ xử lý trang cần OCR; native extraction tiếp tục deterministic. | Public list: $1.50/1,000 trang (first 1,000 listed free, eligibility không suy từ billing account); cần DocAI access/quota, page cap, per-page ledger ceiling và service identity role. Adapter hiện chấp nhận Tesseract-compatible output; Document AI JSON cần converter/provider-specific adapter nên chưa sẵn sàng để bật. [Document AI pricing](https://cloud.google.com/products/document-ai/pricing), [OCR processor/version limits](https://docs.cloud.google.com/document-ai/docs/processors-list). |
+| Cohere rerank (candidate only) | `rerank-v5.0-fast`, không nằm trong launch profile trước khi adapter đổi sang Cohere v2 request/response. | Cohere API key và per-token ceiling cần thiết nếu TL chọn; generic adapter hiện không chứng minh compatibility. Public price $0.02/1M tokens. [Cohere Rerank 5](https://docs.cohere.com/v2/changelog/rerank-v5), [Cohere pricing](https://cohere.com/pricing). |
+
+Không có paid AI call trong gate. LLM usage $2.50 là app-local ledger, không giới hạn việc key bị sử dụng bên ngoài Lumi. Cần kết luận về OpenRouter balance/auto-recharge/key-level cap, AI-owner corpus identity, OCR provider mapping, SMTP MVP credential và service-account/Secret Manager bindings trước Checkpoint C.
+
+### Deployment/runtime sequence (chưa thực thi)
+
+Sau khi đạt provisioning gates và nhận TL phê duyệt, dùng các script hiện có ở chế độ dry-run trước, không gọi deploy trực tiếp từ command dưới đây:
+
+1. Tạo local signing keys trong thư mục được bảo vệ bằng `python tasks/testing/provision_service_jwt.py --output-dir <secure-local-dir> --inline-public-keys`; sau khi secret objects/permissions được owner kiểm tra mới dùng `upload_mvp_signing_secrets.py --apply`.
+2. Render Cloud Run env từ safe origins bằng `render_cloudrun_envs.py`; render migration/jobs, task queues, reconciliation schedules và `cloudrun_iam_bindings.py` rồi review mọi principal/role.
+3. Build immutable image digests; render private service profiles cho Core, Document, Learning, Notification, AI; render Gateway+Web manifest riêng.
+4. Provision isolated Neon PG16 project/databases, apply migrations bằng migration identity, kiểm tra không cross-service CONNECT/ownership, persistent ledger/outbox và backups.
+5. Chỉ sau health/IAM/JWT smoke thành công mới apply Cloud Run IAM/services/jobs/queues/GCS/Secret Manager; Gateway ingress mở cuối cùng.
+6. Runtime acceptance tuần tự: auth/classroom → Document upload/ingestion/version → Tutor citation/revocation → Learning/D6/submission/grading → Notification/outbox → restart/fencing/recovery → backup/restore. Real inference chạy riêng, một request smoke, sau khi provider spending/auto-recharge/quota gates được xác minh. Full cross-service E2E, PostgreSQL 16, DocAI/Cohere, budget safeguards và stop/rollback chưa được chạy.
+
+Verdict **NOT READY FOR CHECKPOINT C+D**: code blocker budget-ledger đã sửa; GCP account/project/budget, provider billing, OCR adapter contract và PG16 runtime gates còn mở. Không có resources tạo/đổi, plan upgrade, paid inference hoặc Production access.
+
 ## Tiếp tục remediation — 2026-12-04
 
 Mục này cập nhật các trạng thái implementation của báo cáo trước; các runtime gates chưa xác minh vẫn giữ nguyên.
