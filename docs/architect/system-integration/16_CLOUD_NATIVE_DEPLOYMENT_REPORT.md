@@ -220,13 +220,13 @@ Kiểm thử offline Python 3.12: shared Service Auth Cloud Tasks + IAM 9 passed
 | Billing/project isolation | PARTIAL | Project, budget alert và Cloud Run cap đã tạo riêng; actual spend/late billing và dịch vụ ngoài cap chưa đo. |
 | Secret/IAM/GCS/Queues | PARTIAL | Resource metadata và scoped bindings tạo thành công; cần kiểm tra effective access trong Cloud Run. |
 | Immutable image builds | PASS | Bảy image có SHA-256 digest; không chứng minh readiness/runtime behavior. |
-| Neon PG16 runtime | BLOCKED | Project Free riêng PG16 tồn tại; Neon provisioner và 15 unit tests đã sẵn sàng, nhưng owner URL chưa có trong `.testing`; chưa tạo DB/role, chưa migrate. |
-| Core staff invitation bootstrap | BLOCKED | Business Rules/API yêu cầu SMTP cho staff invitation/reset; credential SMTP MVP riêng chưa có. Không dùng credential staging/Production. |
+| Neon PG16 runtime | BLOCKED | Project Free riêng PG16 tồn tại; Neon provisioner và 15 unit tests đã sẵn sàng. `.testing/neon-owner-url.txt` đã tạo nhưng hiện rỗng; chưa tạo DB/role, chưa migrate. |
+| Core staff invitation bootstrap | BLOCKED | `.testing/mvp-smtp.env` đã tạo dạng template nhưng chưa có giá trị. Business Rules/API yêu cầu SMTP cho staff invitation/reset; không dùng credential staging/Production. |
 | AI external inference | BLOCKED | Chưa bật provider key hoặc kiểm tra account cap, auto-recharge, RPM/TPM; cần provider safety gate. |
 | Cloud Run deployment/readiness | NOT RUN | Không deploy service/job; không claim health/readiness. |
 | Cross-service E2E / 2–3 users | NOT RUN | Chưa có stack runtime, database, seed/SMTP. |
 | Actual costs | NOT VERIFIED | GCP billing lag; `$2` là alert, `$0.25` chỉ Cloud Run cap, không phải hard all-in cap. |
-| Overall MVP | BLOCKED | Chờ Neon owner URL và SMTP MVP credential qua ignored Testing files; sau đó provision DB/roles, secrets, migrations, private services, IAM smoke; Gateway cuối cùng. |
+| Overall MVP | BLOCKED | Hai ignored Testing files tồn tại nhưng Neon URL còn rỗng và SMTP chưa có credential. Sau khi cung cấp, provision DB/roles, secrets, migrations, private services, IAM smoke; Gateway cuối cùng. |
 
 Image digests gắn tag source/runtime tương ứng với code ở `df1c738` (không thay đổi application source sau các build; commits `f035423`/`df1c738` chỉ sửa build ignore/context):
 

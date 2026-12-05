@@ -8,8 +8,8 @@ Tài liệu trạng thái triển khai riêng ngày 2026-12-05. Chỉ dùng proj
 - Đã provision project/budget alerts, 13 service identities, 18 Secret Manager objects và 6 signing-key versions, 3 private GCS buckets, 5 Task queues, Artifact Registry `lumi-mvp`, và 37 scoped IAM bindings. Database/SMTP/provider Secret Manager objects chưa có payload.
 - Cả 5 Task queues đang `PAUSED`, không có Task; chưa tạo Cloud Scheduler job. Ba bucket dữ liệu chưa có object.
 - Cloud Build đã tạo immutable images cho 7 workload components: Core, Document, Learning, Notification, AI, Web, Gateway. Đây chỉ là build evidence, không phải Cloud Run health/readiness.
-- Neon project Testing riêng dùng Free plan/PostgreSQL 16/Asia Pacific Singapore đã tạo. Chưa tạo DB/roles hoặc upload DB URLs; đang chờ file owner URL trong ignored `.testing`.
-- Core bootstrap còn chờ SMTP credential MVP riêng vì staff invitation/reset bắt buộc theo Business Rules/API Contract. Không tái sử dụng credential staging/Production.
+- Neon project Testing riêng dùng Free plan/PostgreSQL 16/Asia Pacific Singapore đã tạo. File `.testing/neon-owner-url.txt` tồn tại nhưng rỗng; chưa tạo DB/roles hoặc upload DB URLs.
+- `.testing/mvp-smtp.env` là template rỗng. Core bootstrap còn chờ SMTP credential MVP riêng vì staff invitation/reset bắt buộc theo Business Rules/API Contract. Không tái sử dụng credential staging/Production.
 - Cloud Run IAM transport implementation và IAM resource bindings đã có; effective invoker/auth behavior vẫn chưa runtime-verified.
 
 ## Inventory dự kiến cho MVP
