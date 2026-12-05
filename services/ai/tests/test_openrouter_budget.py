@@ -116,6 +116,36 @@ def test_embedding_and_llm_share_budget_limit(tmp_path: Path):
         )
 
 
+def test_page_billing_unit_reserves_and_persists_exact_unit_ceiling(tmp_path: Path):
+    budget = _budget(tmp_path / "budget.sqlite3", "0.004")
+    reservation = budget.reserve(
+        max_prompt_tokens=1,
+        max_completion_tokens=0,
+        model="ocr-test",
+        provider="ocr-provider",
+        billing_unit="page",
+        billable_units=1,
+        price_per_unit_usd="0.003",
+    )
+    assert Decimal(budget.snapshot()["reserved_usd"]) == Decimal("0.003000000000")
+    with budget._connection() as connection:
+        row = connection.execute(
+            "SELECT billing_unit,billable_units,unit_price_usd FROM openrouter_budget_reservations WHERE id=?",
+            (reservation,),
+        ).fetchone()
+    assert row == ("page", "1", "0.003000000000")
+    with pytest.raises(OpenRouterBudgetError, match="exceed"):
+        budget.reserve(
+            max_prompt_tokens=1,
+            max_completion_tokens=0,
+            model="ocr-test",
+            provider="ocr-provider",
+            billing_unit="page",
+            billable_units=1,
+            price_per_unit_usd="0.002",
+        )
+
+
 def test_rejected_422_attempt_releases_known_zero_cost_reservation(tmp_path: Path):
     budget = _budget(tmp_path / "budget.sqlite3")
     reservation = _reserve(budget)

@@ -85,6 +85,54 @@ Actual cloud spend for this work: $0; no cloud resources/API inference provision
 
 No changes to `docs/problem/` or `stitch-rag-consistency.zip`.
 
+## Phase 6 offline remediation closeout — 2026-12-05
+
+Phần này thay thế trạng thái triển khai offline ở checkpoint 2026-12-04. Trạng thái runtime, provider, quota và owner acceptance vẫn là các gate riêng; không có tài nguyên cloud hay AI API trả phí được sử dụng.
+
+| Finding | Trạng thái | Implementation/evidence offline | Gate còn mở |
+|---|---|---|---|
+| DEP-RV01 — event-driven execution | PARTIAL | Cloud Tasks post-commit dispatch, stable task IDs theo chu kỳ, authenticated worker triggers, queue profiles, bounded reconciliation CLIs/schedules cho năm service; MVP switch pause/resume queues và schedules. | Cloud Scheduler/Tasks và DB transaction/restart/lease/fencing chưa chạy trên Cloud Run/PostgreSQL 16; AI QuizJob và Document reconciliation hold vẫn cần owner-approved recovery. |
+| DEP-RV02 — AI adapters | PARTIAL | External embedding/rerank HTTP adapters; provider-neutral OCR adapter qua IDP Tesseract-compatible seam; ledger reservation theo token/page, provider request harness và mocked tests. | Provider/model/contract chưa được duyệt; upstream thật, privacy/quota và cloud calls NOT RUN. Không tuyên bố generic reranker là Cohere-compatible. |
+| DEP-RV03 — corpus compatibility/re-index | PARTIAL | Embedding/index identity và corpus compatibility gate giữ fail-closed; immutable generation/index metadata được bảo toàn. | Chưa chạy versioned re-index và citation/revocation E2E trên corpus thật; chưa có owner acceptance cho identity transition. |
+| DEP-RV04 — global budget | PARTIAL | AI migration `0009_external_ai_billing_units` thêm billing unit, billable units và per-unit price cho token/page; các modality dùng chung durable-ledger contract. | Migration/concurrency/restart trên PostgreSQL 16 và provider-side hard quota chưa xác minh; unknown external charge vẫn cần operator reconciliation. |
+| DEP-RV05 — ClamAV | PARTIAL | On-demand scanner fail-closed; GCS signature snapshots immutable, checksum/build/freshness validation, bounded `freshclam`, active-pointer generation check; có refresh Cloud Run Job profile. | GCS, ClamAV engine/signatures và 4 GiB/1 concurrency runtime chưa chạy. |
+| DEP-RV06 — Cloud Run services/storage | PARTIAL | Per-service private profiles, migration/worker/refresh jobs, Gateway + Web sidecar manifest, HTTP/2 h2c Gateway→Document, streamed BFF upload; local Hypercorn test nhận multipart body 50,000,000 byte. | Docker daemon/Nginx binary và Cloud Run không khả dụng local; end-to-end 50 MB, GCS/IAM, cold start và runtime readiness NOT RUN. |
+| DEP-RV07 — IAM caller graph | PARTIAL | Rendered backend caller, Secret Manager accessor, scoped GCS, queue enqueuer, Cloud Tasks/Scheduler agent and Job invoker bindings; separate signing keys/trust metadata. | Không apply IAM bindings; project number, account/quota và live principal graph chưa xác minh. |
+| DEP-RV08 — secrets/bootstrap | PARTIAL | Scripts tạo secret objects và upload private signing keys từ protected file paths; secret-free per-service Cloud Run env rendering, migration and smoke/bootstrap scripts. | Chưa tạo secret versions/cloud resources; Neon roles, Secret Manager IAM và end-to-end bootstrap chưa chạy. |
+| DEP-RV09 — MVP ON/OFF/cost | PARTIAL | `cloudrun_mvp_switch.py` dry-run/apply-gated OFF/ON điều khiển ingress, queues, schedules, bounded reconciliation, AI disable/restore; có tùy chọn dừng worker executions. | Dry-run tests không chứng minh cloud state; billing hard cap, verified credits/quotas và drain/recovery thực tế còn mở. |
+| DEP-RV10 — hygiene/docs | PARTIAL | Dùng generated `packages/service-auth/build/` theo `.gitignore`, ghi lại config/runbook và giữ credential values ngoài Git. | Cần owner review secret inventory/least privilege và xác minh clean deployment artifact trong cloud build. |
+
+### Test evidence mới
+
+Python 3.12.16 trên local, không dùng PostgreSQL 16 hoặc cloud runtime:
+
+| Nhóm lệnh | Kết quả thực chạy |
+|---|---|
+| `pytest tasks/testing/test_cloudrun_*.py` theo danh sách tường minh, secret/provisioning/JWT profiles | 87 passed |
+| `pytest services/ai/tests` | 169 passed, 10 skipped (PostgreSQL URL không được cấu hình) |
+| `pytest services/rag/tests` | 353 passed, 1 PyMuPDF deprecation warning |
+| `pytest services/document/tests` từ `services/document` | 202 passed, 14 skipped (PostgreSQL integration) |
+| Learning worker/outbox + Notification inbox/worker | 11 passed; 11 passed |
+| Core Cloud Tasks dispatch | 5 passed |
+| Service Auth Cloud Tasks + external consumer | 7 passed |
+| Frontend `npm run check` | boundary check + TypeScript + 298 passed |
+| Alembic heads | AI `0009`, Core `0014`, Document `0002`, Learning `0003`, Notification `0001` |
+| `docker compose config --quiet` | PASS (chỉ kiểm tra cấu hình; không có daemon/build/runtime) |
+| `git diff --check` | PASS |
+
+Ruff 0.17.6 PASS trên các Python file thay đổi ngoài IDP legacy; module/test OCR mới và deployment scripts đều PASS. Ruff trên bảy IDP files hiện hữu báo 42 finding ở các dòng legacy đã tồn tại trước thay đổi OCR; không chỉnh hàng loạt các finding ngoài phạm vi. Một test teardown AI `app.state.core` được tái hiện riêng, sửa lifecycle mock để hoàn nguyên trước khi đóng TestClient; sau sửa AI suite đạt 169/10.
+
+Một lần collect Document tests từ monorepo root lỗi `ModuleNotFoundError: tests` do import root khác; chạy lại từ đúng `services/document` thành công 202/14. Không tính lỗi invocation ban đầu là test pass. Không chạy PostgreSQL 16, Docker image/runtime, Cloud Run, GCS, external AI, notification delivery E2E, backup/restore hay load test trong lượt local này.
+
+### Acceptance closeout
+
+- Offline implementation: **PARTIAL** — các remediation khả thi offline đã được thêm, nhưng một số contract cần provider/owner acceptance và một số paths (AI QuizJob/automatic recovery) chưa được hoàn tất.
+- PostgreSQL 16/runtime acceptance: **NOT RUN**. Local Docker daemon không có; chỉ PostgreSQL 18 service hiện diện và không được khởi động/nhầm thành PG16 evidence.
+- Cloud deployment/IAM, 50 MB full-stack upload, GCS/ClamAV, real AI, cross-service E2E, backup/restore, notification delivery và load: **NOT RUN/BLOCKED**.
+- Chi phí cloud/AI lượt này: **$0 đã phát sinh**; không kiểm chứng account-specific credit hoặc quota và không gọi paid AI.
+- Production, `docs/problem/` và `stitch-rag-consistency.zip` không bị thay đổi.
+- **READY FOR CHECKPOINT C: NO** cho tới khi runtime gates, account/billing/quota checks và owner actions được hoàn tất. Không đánh dấu acceptance criteria runtime là PASS.
+
 ## Tiếp tục remediation — 2026-12-04
 
 Mục này cập nhật các trạng thái implementation của báo cáo trước; các runtime gates chưa xác minh vẫn giữ nguyên.

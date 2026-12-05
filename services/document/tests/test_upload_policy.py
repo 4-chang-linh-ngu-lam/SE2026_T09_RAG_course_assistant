@@ -152,3 +152,20 @@ def test_ooxml_content_inspection_rejects_non_archive_content():
         inspect_upload_content(
             "lesson.pptx", BytesIO(b"not an OOXML archive"), maximum_size_bytes=4096
         )
+
+
+def test_cloud_run_requires_on_demand_scanner_and_persistent_signature_bucket():
+    with pytest.raises(ValueError, match="on-demand scanning and GCS signatures"):
+        Settings(
+            cloud_run_iam_auth_enabled=True,
+            storage_backend="gcs",
+            gcs_bucket_name="documents",
+        )
+    configured = Settings(
+        cloud_run_iam_auth_enabled=True,
+        storage_backend="gcs",
+        gcs_bucket_name="documents",
+        malware_scanner_mode="on_demand",
+        malware_signatures_bucket="security",
+    )
+    assert configured.malware_signatures_bucket == "security"

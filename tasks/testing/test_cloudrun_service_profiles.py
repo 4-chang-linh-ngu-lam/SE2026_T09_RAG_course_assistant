@@ -1,14 +1,52 @@
+import json
+
 import pytest
+import yaml
 
 from tasks.testing.cloudrun_service_profiles import PORTS, ServiceProfile
 
 IMAGE = "asia-southeast1-docker.pkg.dev/example/repo/image@sha256:" + "a" * 64
+FIELDS = {
+    "core": ("", "CORE_CLOUD_TASKS_DISPATCH_ENABLED", "CORE_CLOUD_TASKS"),
+    "document": ("DOCUMENT_", "DOCUMENT_CLOUD_TASKS_DISPATCH_ENABLED", "DOCUMENT_CLOUD_TASKS"),
+    "learning": ("LEARNING_", "LEARNING_CLOUD_TASKS_DISPATCH_ENABLED", "LEARNING_CLOUD_TASKS"),
+    "notification": ("NOTIFICATION_", "NOTIFICATION_CLOUD_TASKS_DISPATCH_ENABLED", "NOTIFICATION_CLOUD_TASKS"),
+    "ai": ("", "AI_CLOUD_TASKS_ENABLED", "AI_CLOUD_TASKS"),
+}
+
+
+def _env(service):
+    prefix, enabled, task_prefix = FIELDS[service]
+    trust = f"{prefix}SERVICE_JWT_TRUSTED_KEYS_JSON" if service != "ai" else "SERVICE_JWT_TRUSTED_KEYS_JSON"
+    key_file = f"{prefix}SERVICE_JWT_PRIVATE_KEY_FILE" if service != "ai" else "SERVICE_JWT_PRIVATE_KEY_FILE"
+    iam = f"{prefix}CLOUD_RUN_IAM_AUTH_ENABLED" if prefix else "CLOUD_RUN_IAM_AUTH_ENABLED"
+    values = {
+        iam: "true", enabled: "true", key_file: "/var/run/lumi/service-jwt.pem",
+        trust: json.dumps({"trusted-key": {
+            "issuer": f"urn:lumi:service:{service}", "subject": service,
+            "public_key_pem": "-----BEGIN PUBLIC KEY-----\\nTEST\\n-----END PUBLIC KEY-----",
+            "audiences": [service], "scopes": [f"{service}:test"],
+        }}),
+    }
+    values.update({f"{task_prefix}_{name}": value for name, value in {
+        "PROJECT": "pelagic-cat-492008-i2", "REGION": "asia-southeast1",
+        "QUEUE": f"lumi-mvp-{service}-tasks", "WORKER_JOB": f"lumi-mvp-{service}-worker",
+        "INVOKER_SERVICE_ACCOUNT": f"lumi-mvp-{service}@pelagic-cat-492008-i2.iam.gserviceaccount.com",
+    }.items()})
+    if service == "document":
+        values.update({"DOCUMENT_STORAGE_BACKEND":"gcs", "DOCUMENT_GCS_BUCKET_NAME":"lumi-mvp-documents",
+                       "DOCUMENT_MALWARE_SCANNER_MODE":"on_demand",
+                       "DOCUMENT_MALWARE_SIGNATURES_BUCKET":"lumi-mvp-clamav-signatures"})
+    if service == "ai":
+        values.update({"AI_INDEX_STORAGE_BACKEND":"gcs", "AI_INDEX_GCS_BUCKET_NAME":"lumi-mvp-ai-artifacts",
+                       "AI_BUDGET_LEDGER_BACKEND":"postgres", "AI_OCR_BACKEND":"disabled"})
+    return values
 
 
 @pytest.mark.parametrize("service,port", PORTS.items())
 def test_backend_profile_is_private_bounded_and_uses_scoped_identity(tmp_path, service, port):
     config = tmp_path / "settings.yaml"
-    config.write_text("PLACEHOLDER: value\n", encoding="utf-8")
+    config.write_text(yaml.safe_dump(_env(service)), encoding="utf-8")
     command = ServiceProfile(service, IMAGE, "asia-southeast1", config).command()
     assert command[3] == f"lumi-mvp-{service}"
     assert "--no-allow-unauthenticated" in command
@@ -19,6 +57,9 @@ def test_backend_profile_is_private_bounded_and_uses_scoped_identity(tmp_path, s
     assert f"lumi-mvp-{service}-database-url:latest" in " ".join(command)
     assert f"lumi-mvp-{service}-service-jwt-key:latest" in " ".join(command)
     assert ("--use-http2" in command) is (service == "document")
+    if service == "document":
+        assert command[command.index("--memory") + 1] == "4Gi"
+        assert command[command.index("--concurrency") + 1] == "1"
 
 
 def test_profile_rejects_mutable_images_and_missing_configuration(tmp_path):

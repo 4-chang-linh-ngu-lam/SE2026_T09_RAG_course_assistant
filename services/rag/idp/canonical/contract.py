@@ -59,7 +59,7 @@ def _infer_stage(source: str | None) -> str:
         return "native"
     if src in {"paddleocr_vl_gguf", "paddleocr_vl_primary"}:
         return "vlm_ocr"
-    if src in {"tesseract", "tesseract_ocr", "tesseract_fast", "tesseract_fallback", "ocr_region_recovery"}:
+    if src in {"tesseract", "tesseract_ocr", "tesseract_fast", "tesseract_fallback", "ocr_region_recovery", "external_ocr"}:
         return "cpu_ocr"
     if src in {"opencv_grid_tesseract", "structured_region"}:
         return "structured_region"
@@ -133,6 +133,11 @@ def build_block_provenance(
         )
 
     producer_detail = structured_prov or block.get("source_evidence")
+    if producer_detail is None and (block.get("ocr_provider") or block.get("ocr_model")):
+        producer_detail = {
+            "provider": block.get("ocr_provider"),
+            "model": block.get("ocr_model"),
+        }
     return {
         "version": PROVENANCE_VERSION,
         "source": block.get("source"),

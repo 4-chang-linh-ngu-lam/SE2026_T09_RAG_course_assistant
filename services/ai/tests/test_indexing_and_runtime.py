@@ -73,6 +73,30 @@ def test_cloud_run_ai_profile_rejects_local_neural_runtime_and_artifacts():
         Settings(**common, llama_mode="disabled", ai_embedding_model_path="/models/local.onnx")
 
 
+def test_cloud_run_ocr_only_profile_requires_fixed_page_cost_and_approval():
+    common = {
+        "cloud_run_iam_auth_enabled": True,
+        "ai_index_storage_backend": "gcs",
+        "ai_index_gcs_bucket_name": "lumi-mvp-ai",
+        "ai_budget_ledger_backend": "postgres",
+        "ai_database_url": "postgresql+psycopg://user:password@localhost:5432/ai",
+        "llama_mode": "disabled",
+        "ai_ocr_backend": "external",
+        "ai_ocr_external_endpoint": "https://ocr.example.test/v1/recognize",
+        "ai_ocr_external_api_key": "test-only-key",
+        "ai_ocr_external_model": "test-ocr-v1",
+        "ai_ocr_external_provider": "test-provider",
+        "ai_ocr_external_price_per_page_usd": "0.001",
+        "ai_ocr_external_rpm_limit": 1,
+        "ai_ocr_external_quota_verified": True,
+        "ai_ocr_external_billing_safety_confirmed": True,
+        "ai_external_provider_approved": True,
+    }
+    with pytest.raises(ValueError, match="guaranteed per-page price"):
+        Settings(**common)
+    assert Settings(**common, ai_ocr_external_maximum_price_guaranteed=True).ai_ocr_backend == "external"
+
+
 def _build_for_test(client, database, runtime, document, document_id, version_id):
     return client.portal.call(
         partial(

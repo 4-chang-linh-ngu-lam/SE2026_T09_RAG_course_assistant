@@ -67,12 +67,12 @@ def test_core10_revoked_token_and_dependency_failure_fail_closed(service_auth, m
     async def actor(user: Actor):
         return user
 
-    with TestClient(app) as client:
+    with TestClient(app) as client, monkeypatch.context() as patch:
         def revoked(_request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"active": False})
 
         revoked_http = httpx.AsyncClient(transport=httpx.MockTransport(revoked))
-        monkeypatch.setattr(app.state, "core", CoreClient(revoked_http, configuration))
+        patch.setattr(app.state, "core", CoreClient(revoked_http, configuration))
         try:
             assert (
                 client.get("/actor", headers={"Authorization": "Bearer revoked-token"}).status_code
@@ -85,7 +85,7 @@ def test_core10_revoked_token_and_dependency_failure_fail_closed(service_auth, m
             return httpx.Response(503)
 
         unavailable_http = httpx.AsyncClient(transport=httpx.MockTransport(unavailable))
-        monkeypatch.setattr(app.state, "core", CoreClient(unavailable_http, configuration))
+        patch.setattr(app.state, "core", CoreClient(unavailable_http, configuration))
         try:
             assert (
                 client.get("/actor", headers={"Authorization": "Bearer user-token"}).status_code

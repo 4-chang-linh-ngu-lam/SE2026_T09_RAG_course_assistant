@@ -84,6 +84,8 @@ class RagRuntime:
         self._encoder_lock = Lock()
         self._reranker: OnnxCrossEncoder | None = None
         self._reranker_lock = Lock()
+        self._external_ocr = None
+        self._external_ocr_lock = Lock()
         self._retrievers: OrderedDict[UUID, TextRetriever] = OrderedDict()
         self._retriever_lock = Lock()
         self._retriever_inflight: dict[UUID, Lock] = {}
@@ -440,6 +442,32 @@ class RagRuntime:
                 return None
             raise
 
+    def external_ocr_backend(self):
+        if self.settings.ai_ocr_backend != "external":
+            return None
+        with self._external_ocr_lock:
+            if self._external_ocr is None:
+                from rag.idp.backends.external_ocr import ExternalOCRBackend
+
+                config = self.settings
+                if self.external_ai_budget is None or config.ai_ocr_external_api_key is None:
+                    raise AppError(503)
+                try:
+                    self._external_ocr = ExternalOCRBackend(
+                        endpoint=str(config.ai_ocr_external_endpoint),
+                        api_key=config.ai_ocr_external_api_key.get_secret_value(),
+                        model=config.ai_ocr_external_model,
+                        provider=config.ai_ocr_external_provider,
+                        languages=tuple(config.ai_ocr_external_languages),
+                        price_per_page_usd=config.ai_ocr_external_price_per_page_usd,
+                        maximum_page_price_guaranteed=config.ai_ocr_external_maximum_price_guaranteed,
+                        max_image_bytes=config.ai_ocr_external_max_image_bytes,
+                        budget=self.external_ai_budget,
+                    )
+                except (ImportError, OSError, TypeError, ValueError):
+                    raise AppError(503) from None
+            return self._external_ocr
+
     def mark_index_needs_rebuild(
         self,
         document_version_id: UUID,
@@ -568,6 +596,8 @@ class RagRuntime:
         finally:
             if self._pipeline is not None and hasattr(self._pipeline.generator, "close"):
                 self._pipeline.generator.close()
+            if self._external_ocr is not None:
+                self._external_ocr.close()
             if self._index_storage is not None:
                 self._index_storage.clear_cache()
             if self.settings.ai_embedding_backend == "external" and self._encoder is not None:

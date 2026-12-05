@@ -230,6 +230,9 @@ class OpenRouterBudget:
                     actual_usd TEXT,
                     model TEXT NOT NULL,
                     provider TEXT NOT NULL,
+                    billing_unit TEXT NOT NULL DEFAULT 'token',
+                    billable_units TEXT NOT NULL DEFAULT '0',
+                    unit_price_usd TEXT,
                     response_provider TEXT,
                     prompt_tokens INTEGER,
                     completion_tokens INTEGER,
@@ -279,6 +282,9 @@ class OpenRouterBudget:
                 ("reconciled_by", "TEXT"),
                 ("reconciliation_note", "TEXT"),
                 ("reconciled_at", "REAL"),
+                ("billing_unit", "TEXT NOT NULL DEFAULT 'token'"),
+                ("billable_units", "TEXT NOT NULL DEFAULT '0'"),
+                ("unit_price_usd", "TEXT"),
             ):
                 if column not in reservation_columns:
                     connection.execute(
@@ -387,6 +393,9 @@ class OpenRouterBudget:
         provider: str,
         prompt_price_per_million: Decimal | str | float | None = None,
         completion_price_per_million: Decimal | str | float | None = None,
+        billing_unit: str = "token",
+        billable_units: Decimal | int | None = None,
+        price_per_unit_usd: Decimal | str | float | None = None,
     ) -> str:
         if (
             type(max_prompt_tokens) is not int
@@ -397,6 +406,8 @@ class OpenRouterBudget:
             or not provider
         ):
             raise OpenRouterBudgetError("OpenRouter reservation parameters are invalid")
+        if not isinstance(billing_unit, str) or billing_unit not in {"token", "page", "image", "request"}:
+            raise OpenRouterBudgetError("External AI billing unit is invalid")
         if not self.billing_safety_confirmed:
             raise OpenRouterBudgetError("OpenRouter billing safety is unverified; inference is blocked")
         if not self.provider_quota_verified or self.provider_rpm_limit is None or self.provider_tpm_limit is None:
@@ -405,16 +416,40 @@ class OpenRouterBudget:
             raise OpenRouterBudgetError("Local OpenRouter RPM exceeds the verified provider RPM")
         if (max_prompt_tokens + max_completion_tokens) * self.max_requests_per_minute > self.provider_tpm_limit:
             raise OpenRouterBudgetError("Local maximum token rate exceeds the verified provider TPM")
-        prompt_price = self.prompt_price if prompt_price_per_million is None else _price_ceiling(
-            prompt_price_per_million
-        )
-        completion_price = self.completion_price if completion_price_per_million is None else _price_ceiling(
-            completion_price_per_million
-        )
-        estimate = (
-            Decimal(max_prompt_tokens) * prompt_price
-            + Decimal(max_completion_tokens) * completion_price
-        ) / _USD_PER_MILLION
+        if billing_unit == "token":
+            if price_per_unit_usd is not None:
+                raise OpenRouterBudgetError("Token billing uses per-million-token prices")
+            units = Decimal(max_prompt_tokens + max_completion_tokens)
+            if billable_units is not None:
+                try:
+                    declared_units = Decimal(str(billable_units))
+                except InvalidOperation:
+                    raise OpenRouterBudgetError("Token billable units are invalid") from None
+                if not declared_units.is_finite() or declared_units != units:
+                    raise OpenRouterBudgetError("Token billable units must match the reserved token ceiling")
+            prompt_price = self.prompt_price if prompt_price_per_million is None else _price_ceiling(
+                prompt_price_per_million
+            )
+            completion_price = self.completion_price if completion_price_per_million is None else _price_ceiling(
+                completion_price_per_million
+            )
+            unit_price = None
+            estimate = (
+                Decimal(max_prompt_tokens) * prompt_price
+                + Decimal(max_completion_tokens) * completion_price
+            ) / _USD_PER_MILLION
+        else:
+            allowed_units = {"page", "image", "request"}
+            if billing_unit not in allowed_units or price_per_unit_usd is None or billable_units is None:
+                raise OpenRouterBudgetError("Non-token billing requires an explicit unit, quantity and maximum unit price")
+            try:
+                units = Decimal(str(billable_units))
+                unit_price = _price_ceiling(price_per_unit_usd)
+            except (InvalidOperation, ValueError):
+                raise OpenRouterBudgetError("Non-token billable units or price are invalid") from None
+            if not units.is_finite() or units <= 0 or units > 1_000_000:
+                raise OpenRouterBudgetError("Non-token billable units are outside the supported range")
+            estimate = units * unit_price
         # Round up to the ledger precision so a billable request cannot reserve zero.
         estimate = estimate.quantize(Decimal("0.000000000001"), rounding=ROUND_CEILING)
         reservation_id = str(uuid4())
@@ -470,9 +505,12 @@ class OpenRouterBudget:
                     alert_level = level
             connection.execute(
                 "INSERT INTO openrouter_budget_reservations "
-                "(id,status,estimate_usd,model,provider,created_at,updated_at) "
-                "VALUES (?,'RESERVED',?,?,?,?,?)",
-                (reservation_id, str(estimate), model, provider, now, now),
+                "(id,status,estimate_usd,model,provider,billing_unit,billable_units,unit_price_usd,created_at,updated_at) "
+                "VALUES (?,'RESERVED',?,?,?,?,?,?,?,?)",
+                (
+                    reservation_id, str(estimate), model, provider, billing_unit,
+                    str(units), str(unit_price) if unit_price is not None else None, now, now,
+                ),
             )
             connection.execute(
                 "UPDATE openrouter_budget_state SET reserved_usd=?,alert_level=?,updated_at=? "
@@ -748,7 +786,39 @@ def create_openrouter_budget(
         settings.llama_mode != "openai_compatible"
         or settings.llm_api_base is None
     ):
-        return None
+        if settings.ai_ocr_backend != "external":
+            return None
+        # OCR has a fixed page price and uses one reservation unit per image.
+        # Keep the single global ledger and cap; unit-specific details remain
+        # in the OCR provider response, while estimate/settlement use USD.
+        price = settings.ai_ocr_external_price_per_page_usd * Decimal(1_000_000)
+        budget_values = {
+            "budget_usd": settings.ai_external_budget_usd,
+            "prompt_price_per_million": price,
+            "completion_price_per_million": price,
+            "max_concurrent_requests": settings.ai_external_max_concurrent_requests,
+            "max_requests_per_minute": min(
+                settings.ai_external_max_requests_per_minute,
+                settings.ai_ocr_external_rpm_limit,
+            ),
+            "provider_quota_verified": True,
+            "provider_rpm_limit": settings.ai_ocr_external_rpm_limit,
+            # The Cloud Tasks/HTTP request rate is bounded separately; one OCR
+            # page is the provider's billable unit, not an LLM token count.
+            "provider_tpm_limit": settings.ai_ocr_external_rpm_limit,
+            "billing_safety_confirmed": settings.ai_ocr_external_billing_safety_confirmed,
+            "reconcile_limits": reconcile_limits,
+        }
+        if settings.ai_budget_ledger_backend == "postgres":
+            if database is None:
+                raise OpenRouterBudgetError("PostgreSQL AI budget database is unavailable")
+            database.ping()
+            return PostgresOpenRouterBudget(database.engine, **budget_values)
+        if settings.lumi_environment == "production":
+            raise OpenRouterBudgetError("Production external AI requires the PostgreSQL budget ledger")
+        if settings.ai_index_root is None:
+            raise OpenRouterBudgetError("SQLite external AI ledger requires persistent local storage")
+        return OpenRouterBudget(settings.ai_index_root / ".external-ai-budget.sqlite3", **budget_values)
     if not settings.ai_external_provider_approved:
         raise OpenRouterBudgetError("External AI provider has not been approved")
     is_openrouter = settings.llm_api_base.host == "openrouter.ai"

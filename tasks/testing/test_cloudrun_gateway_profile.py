@@ -20,11 +20,14 @@ def test_gateway_manifest_is_public_h2c_and_orders_web_sidecar(tmp_path):
     config_file = tmp_path / "gateway.yaml"
     config_file.write_text(yaml.safe_dump(CONFIG), encoding="utf-8")
     service = render_gateway_service(
-        region="asia-southeast1", gateway_image=IMAGE, web_image=IMAGE, config_file=config_file
+        project_number="123456789012", region="asia-southeast1", gateway_image=IMAGE,
+        web_image=IMAGE, config_file=config_file
     )
     spec = service["spec"]["template"]["spec"]
     annotations = service["spec"]["template"]["metadata"]["annotations"]
+    assert spec["containerConcurrency"] == 10
     assert service["metadata"]["annotations"]["run.googleapis.com/invoker-iam-disabled"] == "true"
+    assert service["metadata"]["namespace"] == "123456789012"
     assert spec["containers"][0]["ports"] == [{"name": "h2c", "containerPort": 8080}]
     assert annotations["run.googleapis.com/container-dependencies"] == '{"gateway":["web"]}'
     assert spec["containers"][1]["env"][-3:] == [
@@ -38,10 +41,17 @@ def test_gateway_profile_rejects_mutable_images_and_secret_values(tmp_path):
     config_file = tmp_path / "gateway.yaml"
     config_file.write_text(yaml.safe_dump({**CONFIG, "CORE_API_KEY": "must-not-pass"}), encoding="utf-8")
     with pytest.raises(ValueError, match="secret-like"):
-        render_gateway_service(region="asia-southeast1", gateway_image=IMAGE, web_image=IMAGE, config_file=config_file)
+        render_gateway_service(project_number="123456789012", region="asia-southeast1", gateway_image=IMAGE, web_image=IMAGE, config_file=config_file)
     config_file.write_text(yaml.safe_dump(CONFIG), encoding="utf-8")
     with pytest.raises(ValueError, match="immutable"):
-        render_gateway_service(region="asia-southeast1", gateway_image="nginx:latest", web_image=IMAGE, config_file=config_file)
+        render_gateway_service(project_number="123456789012", region="asia-southeast1", gateway_image="nginx:latest", web_image=IMAGE, config_file=config_file)
+
+
+def test_gateway_profile_rejects_http_or_credentialed_service_origins(tmp_path):
+    config_file = tmp_path / "gateway.yaml"
+    config_file.write_text(yaml.safe_dump({**CONFIG, "DOCUMENT_API_URL": "http://document:8100"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="private Cloud Run HTTPS origin"):
+        render_gateway_service(project_number="123456789012", region="asia-southeast1", gateway_image=IMAGE, web_image=IMAGE, config_file=config_file)
 
 
 def test_gateway_nginx_is_configured_for_cleartext_http2_and_local_web_sidecar():

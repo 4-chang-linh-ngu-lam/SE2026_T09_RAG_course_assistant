@@ -48,13 +48,14 @@ def main() -> None:
     parser.add_argument("--image", required=True)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--billing-quota-and-isolation-verified", action="store_true")
+    parser.add_argument("--migration-identity-and-secret-verified", action="store_true")
     args = parser.parse_args()
     command = MigrationJob(args.service, args.image).command(args.region)
     if not args.apply:
         print(shlex.join(command))
         return
-    if not args.billing_quota_and_isolation_verified:
-        parser.error("Apply requires verified billing, quota and isolation gates")
+    if not (args.billing_quota_and_isolation_verified and args.migration_identity_and_secret_verified):
+        parser.error("Apply requires verified billing/quota/isolation and migration identity/secret gates")
     subprocess.run(command, check=True, timeout=180)
 
 

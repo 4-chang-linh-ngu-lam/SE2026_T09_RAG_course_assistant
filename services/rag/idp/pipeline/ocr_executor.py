@@ -3,22 +3,32 @@
 from __future__ import annotations
 
 import statistics
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
-
-from PIL import Image
 
 from idp.backends.layout import detect_missed_ink_regions, normalize_layout_kind
 from idp.backends.native.pdf import make_block, make_page
-from idp.backends.text_ocr import lines_to_blocks, ocr_labels
-from idp.backends.vision_ocr import SOURCE as VL_SOURCE, _unwrap_latex
+from idp.backends.text_ocr import OCRProviderUnavailable, lines_to_blocks, ocr_labels
+from idp.backends.vision_ocr import SOURCE as VL_SOURCE
+from idp.backends.vision_ocr import _unwrap_latex
 from idp.evidence.cross_read import dual_read_page, table_agreement
-from idp.evidence.vl_fusion import vl_reread_page
 from idp.evidence.recovery import RecoveryOptions, recover_text_regions
+from idp.evidence.vl_fusion import vl_reread_page
 from idp.pipeline.native_escalation import apply_budget_skipped_flags
 from idp.pipeline.page_router import PageDecision
-from idp.pipeline.region_router import RegionAction, RegionRouter, RegionTask, _area, _intersect_area
-from idp.pipeline.reporting import add_block_flag, add_page_flag, page_has_extractable_content, scale_box
+from idp.pipeline.region_router import (
+    RegionAction,
+    RegionRouter,
+    RegionTask,
+    _area,
+    _intersect_area,
+)
+from idp.pipeline.reporting import (
+    add_block_flag,
+    add_page_flag,
+    page_has_extractable_content,
+    scale_box,
+)
 from idp.pipeline.scheduler import AdaptiveScheduler
 from idp.processing.figure import (
     assign_section_paths,
@@ -30,11 +40,21 @@ from idp.processing.figure import (
     section_level,
 )
 from idp.processing.formula import normalize_latex, normalize_text, validate_latex
-from idp.processing.preprocess import analyze_page, preprocess_image, write_preprocess_metadata
+from idp.processing.preprocess import (
+    analyze_page,
+    preprocess_image,
+    write_preprocess_metadata,
+)
 from idp.processing.reading_order import order_page_blocks, sort_page_headers
 from idp.processing.render import PageRenderCache
-from idp.processing.table import GridTableReader, RuledTableDetector, parse_table_html, table_html
+from idp.processing.table import (
+    GridTableReader,
+    RuledTableDetector,
+    parse_table_html,
+    table_html,
+)
 from idp.validation.calibration import build_confidence_meta
+from PIL import Image
 
 
 def _median_line_confidence(lines: list[dict]) -> float:
@@ -532,6 +552,8 @@ def execute_figure_task(
     labels = []
     try:
         labels = ocr_labels(crop_path, fig_dir, lang=lang, timeout=min(15.0, region_timeout_seconds))
+    except OCRProviderUnavailable:
+        raise
     except Exception:
         labels = []
     bid = f"p{pid:04d}_{task.region_id}"
@@ -582,6 +604,8 @@ def execute_ruled_table_task(
         try:
             inc_ocr_calls(telemetry, 1)
             reading = reader(crop_path, timeout)
+        except OCRProviderUnavailable:
+            raise
         except Exception:
             cpu_failed = True
 

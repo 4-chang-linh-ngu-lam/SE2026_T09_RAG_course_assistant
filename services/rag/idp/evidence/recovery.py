@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Callable
-
-from PIL import Image
 
 from idp.backends.layout import detect_panels
-from idp.backends.text_ocr import ocr_crop_with_orientation, parse_hocr_lines, run_tesseract
+from idp.backends.text_ocr import (
+    OCRProviderUnavailable,
+    external_ocr_identity,
+    ocr_crop_with_orientation,
+    parse_hocr_lines,
+    run_tesseract,
+)
 from idp.input.validation import (
     choose_ocr_language,
     encoding_issues,
@@ -20,6 +24,7 @@ from idp.input.validation import (
     needs_ocr,
 )
 from idp.processing.formula import normalize_text
+from PIL import Image
 
 RECOVERY_VERSION = "idp-region-1"
 TEXT_KINDS = {"text", "paragraph_title", "doc_title", "header", "footer", "panel", "Text", "SectionHeader"}
@@ -272,6 +277,8 @@ def recover_text_regions(
                 entry["status"] = "disagreement"
             else:
                 flag("OCR_REGION_UNRESOLVED")
+        except OCRProviderUnavailable:
+            raise
         except Exception as exc:
             entry["status"] = "failed"
             entry["error"] = str(exc)[:300]
@@ -327,6 +334,8 @@ def recover_bad_native_blocks(
                 recovered, confidence, angle = ocr_crop_with_orientation(
                     crop, work, block["block_id"], lang=chosen, psm=6, profile=profile,
                 )
+            except OCRProviderUnavailable:
+                raise
             except Exception as exc:
                 block.setdefault("review_flags", []).append({
                     "code": "TEXT_OCR_RECOVERY_FAILED",
@@ -339,7 +348,11 @@ def recover_bad_native_blocks(
             if recovered and not needs_ocr(recovered)[0]:
                 block["text"] = recovered
                 block["markdown"] = recovered
-                block["source"] = "tesseract"
+                identity = external_ocr_identity()
+                block["source"] = "external_ocr" if identity else "tesseract"
+                if identity:
+                    block["ocr_provider"] = identity.get("provider")
+                    block["ocr_model"] = identity.get("model")
                 block["confidence"] = confidence
                 block["ocr_rotation"] = angle
                 block["review_flags"] = [

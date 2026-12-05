@@ -1,8 +1,9 @@
 import asyncio
 import socket
+from typing import Annotated
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, File, UploadFile
 from h2.config import H2Configuration
 from h2.connection import H2Connection
 from h2.events import DataReceived, ResponseReceived, StreamEnded, WindowUpdated
@@ -12,7 +13,7 @@ from hypercorn.config import Config
 from document_service.cloudrun_server import create_config
 
 
-async def _post_h2c(port: int, body: bytes) -> tuple[int, bytes]:
+async def _post_h2c(port: int, body: bytes, *, content_type: str) -> tuple[int, bytes]:
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     connection = H2Connection(config=H2Configuration(client_side=True, header_encoding="utf-8"))
     connection.initiate_connection()
@@ -27,6 +28,7 @@ async def _post_h2c(port: int, body: bytes) -> tuple[int, bytes]:
             (":scheme", "http"),
             (":authority", f"127.0.0.1:{port}"),
             (":path", "/upload"),
+            ("content-type", content_type),
             ("content-length", str(len(body))),
         ],
     )
@@ -68,8 +70,9 @@ async def test_document_hypercorn_accepts_h2c_upload_over_50mb():
     app = FastAPI()
 
     @app.post("/upload")
-    async def upload(request: Request):
-        return {"size": len(await request.body())}
+    async def upload(file: Annotated[UploadFile, File()]):
+        content = await file.read()
+        return {"size": len(content), "filename": file.filename}
 
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -87,10 +90,19 @@ async def test_document_hypercorn_accepts_h2c_upload_over_50mb():
                 break
             except OSError:
                 await asyncio.sleep(0.02)
-        payload = b"x" * 50_000_000
-        status, result = await asyncio.wait_for(_post_h2c(port, payload), timeout=30)
+        boundary = "lumi-50mb-test"
+        prefix = (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"lecture.pdf\"\r\n"
+            "Content-Type: application/pdf\r\n\r\n"
+        ).encode()
+        payload = prefix + b"x" * 50_000_000 + f"\r\n--{boundary}--\r\n".encode()
+        status, result = await asyncio.wait_for(
+            _post_h2c(port, payload, content_type=f"multipart/form-data; boundary={boundary}"),
+            timeout=30,
+        )
         assert status == 200
         assert b'"size":50000000' in result
+        assert b'"filename":"lecture.pdf"' in result
     finally:
         shutdown.set()
         await asyncio.wait_for(server, timeout=10)

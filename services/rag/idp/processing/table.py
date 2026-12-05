@@ -6,7 +6,6 @@ import html
 import math
 import re
 import time
-from dataclasses import asdict
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -600,7 +599,11 @@ class GridTableReader:
         self.cacheable = True
 
     def __call__(self, crop: str | Path, timeout: float) -> dict:
-        from idp.backends.text_ocr import parse_hocr_lines, run_tesseract
+        from idp.backends.text_ocr import (
+            OCRProviderUnavailable,
+            parse_hocr_lines,
+            run_tesseract,
+        )
 
         crop = Path(crop)
         started = time.monotonic()
@@ -726,6 +729,8 @@ class GridTableReader:
                         elif text == baseline or (score >= 0.75 and any(ch.isalnum() for ch in text)):
                             cell["text"] = text
                             cell["confidence"] = max(cell["confidence"] or 0, score)
+                except OCRProviderUnavailable:
+                    raise
                 except RuntimeError:
                     budget_hit = True
         if not any(cell["text"] for cell in cells):

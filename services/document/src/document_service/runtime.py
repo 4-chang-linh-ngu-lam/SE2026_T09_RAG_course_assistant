@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import Annotated
 
 import httpx
@@ -5,6 +6,7 @@ from fastapi import Depends, HTTPException, Request
 
 from document_service.clamav_ondemand import OnDemandClamAVScanner
 from document_service.clamav_scanner import ClamAVScanner
+from document_service.clamav_signature_cache import GcsClamAVSignatureCache
 from document_service.config import settings
 from document_service.core_authorization import CoreAuthorizationClient
 from document_service.core_identity import CoreIdentityClient
@@ -66,11 +68,23 @@ def get_upload_scanner(request: Request) -> MalwareScanner:
 
 def create_upload_scanner() -> MalwareScanner | None:
     if settings.malware_scanner_mode == "on_demand":
+        signatures = settings.malware_scanner_signatures
+        signature_valid_until = None
+        if settings.malware_signatures_bucket:
+            cache = GcsClamAVSignatureCache(
+                settings.malware_signatures_bucket,
+                settings.malware_scanner_signatures,
+                prefix=settings.malware_signatures_prefix,
+                max_age=timedelta(seconds=settings.malware_signatures_max_age_seconds),
+            )
+            signatures = cache.install_latest()
+            signature_valid_until = cache.source_build_at + cache.max_age
         return OnDemandClamAVScanner(
             settings.malware_scanner_executable,
-            settings.malware_scanner_signatures,
+            signatures,
             timeout=settings.malware_scanner_read_timeout_seconds,
             max_file_bytes=settings.max_upload_size_bytes,
+            signature_valid_until=signature_valid_until,
         )
     if settings.malware_scanner_host is None:
         return None

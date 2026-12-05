@@ -10,7 +10,7 @@ import hashlib
 import math
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Protocol
 
 _RESOURCE = re.compile(r"^[a-z][a-z0-9-]{0,62}$")
@@ -19,6 +19,16 @@ _PROJECT = re.compile(r"^[a-z][a-z0-9-]{4,61}[a-z0-9]$")
 
 class TaskDispatchError(RuntimeError):
     """Enqueue was not confirmed and the durable business record remains pending."""
+
+
+def dispatch_cycle_id(now: datetime | None = None) -> int:
+    """Stable hourly wake-up identity so a consumed task can be re-created next cycle."""
+    current = now or datetime.now(UTC)
+    if not isinstance(current, datetime) or current.tzinfo is None or current.utcoffset() is None:
+        raise ValueError("dispatch cycle time must be timezone-aware")
+    # One million hourly IDs last over a century; the modulo is only a bounded
+    # task-name input, while Cloud Tasks deduplicates recent names for 24 hours.
+    return int(current.timestamp() // 3600) % 1_000_000 + 1
 
 
 class CloudTasksClient(Protocol):

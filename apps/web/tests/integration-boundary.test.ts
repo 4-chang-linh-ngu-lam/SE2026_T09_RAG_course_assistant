@@ -98,6 +98,30 @@ test('proxy preserves backend cookies, origin, retry/correlation metadata withou
   assert.equal(response.status, 200); assert.equal(forwarded!.get('Origin'), 'http://localhost:3000'); assert.equal(forwarded!.has('X-Service-Key'), false);
   assert.equal(response.headers.getSetCookie().length, 1); assert.equal(response.headers.get('Cache-Control'), 'no-store'); assert.equal(response.headers.get('X-Correlation-ID'), 'correlation');
 });
+test('document multipart uploads stream through the BFF without buffering the full body', async () => {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new Uint8Array([1, 2, 3])); controller.close(); },
+  });
+  let initSeen: (RequestInit & { duplex?: string }) | undefined;
+  const proxy = createCoreProxy(
+    () => 'http://core:8000',
+    (async (_url, init) => { initSeen = init; return Response.json({ id: 'document' }, { status: 201 }); }) as typeof fetch,
+    () => 'https://school.example',
+    () => 'http://document:8100',
+  );
+  const response = await proxy(
+    new Request('https://school.example/api/v1/documents', {
+      method: 'POST',
+      headers: { Origin: 'https://school.example', 'Content-Type': 'multipart/form-data; boundary=test' },
+      body: stream,
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' }),
+    ['documents'],
+  );
+  assert.equal(response.status, 201);
+  assert.equal(initSeen?.body, stream);
+  assert.equal(initSeen?.duplex, 'half');
+});
 test('upstream outage produces 503, does not fall back to local data', async () => {
   const proxy = createCoreProxy(() => 'http://core:8000', (async () => { throw new TypeError('down'); }) as typeof fetch);
   const response = await proxy(new Request('http://localhost:3000/api/v1/users/me'), ['users','me']);
@@ -202,30 +226,61 @@ test('BFF streams Tutor SSE to AI with user JWT and never forwards service keys'
 
 test('Nginx Gateway forwards only to the BFF and rejects internal and encoded path separators', async () => {
   const config = await readFile(join(process.cwd(), '../../gateway/nginx.conf'), 'utf8');
+  const cloudRunConfig = await readFile(join(process.cwd(), '../../gateway/cloudrun.conf'), 'utf8');
   assert.ok(config.includes('location ~* ^/(internal|_internal)(/|$)'));
   assert.ok(config.includes('request_uri ~* "%(2f|5c|2e)"'));
   assert.match(config, /proxy_pass\s+http:\/\/web:3000/);
   assert.doesNotMatch(config, /proxy_pass\s+http:\/\/(core|document|learning|notification):/);
   assert.match(config, /client_max_body_size\s+52m/);
   assert.ok(config.includes('default $request_id;'));
+  assert.ok(cloudRunConfig.includes('http2 on;'));
+  assert.match(cloudRunConfig, /proxy_request_buffering\s+off;/);
+  assert.match(cloudRunConfig, /proxy_pass\s+http:\/\/127\.0\.0\.1:3000/);
 });
 
 test('BFF routes Document multipart bytes without text conversion and preserves safe download headers', async () => {
   const id = '00000000-0000-4000-8000-000000000101';
   const bytes = new Uint8Array([0, 255, 12, 128]);
-  let requestBody: ArrayBuffer | null = null;
+  const requestBodies: ArrayBuffer[] = [];
+  let requestIsStreamed = false;
   let destination = '';
   const proxy = createCoreProxy(() => 'http://core:8000', (async (url, init) => {
     destination = String(url);
-    requestBody = init?.body as ArrayBuffer;
+    requestIsStreamed = init?.body instanceof ReadableStream && (init as RequestInit & { duplex?: string }).duplex === 'half';
+    requestBodies.push(await new Response(init?.body).arrayBuffer());
     return new Response(bytes, { status: 200, headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="lesson.pdf"' } });
   }) as typeof fetch, () => 'https://school.example', service => service === 'document' ? 'http://document:8100' : undefined);
   const response = await proxy(new Request('https://school.example/api/v1/documents', {
     method: 'POST', headers: { Origin: 'https://school.example', 'Content-Type': 'multipart/form-data; boundary=unit' }, body: bytes,
   }), ['documents']);
   assert.equal(destination, 'http://document:8100/api/v1/documents');
-  assert.deepEqual([...new Uint8Array(requestBody!)], [...bytes]);
+  assert.equal(requestIsStreamed, true);
+  assert.deepEqual([...new Uint8Array(requestBodies[0])], [...bytes]);
   assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="lesson.pdf"');
+});
+
+test('BFF preserves an exact 50 MB multipart body for the Document HTTP/2 upstream', async () => {
+  const fileBytes = 50_000_000;
+  const body = new Uint8Array(fileBytes);
+  body[0] = 0x25;
+  body[body.length - 1] = 0x7f;
+  const forwarded: ArrayBuffer[] = [];
+  const proxy = createCoreProxy(() => 'http://core:8000', (async (_url, init) => {
+    assert.ok(init?.body instanceof ReadableStream);
+    assert.equal((init as RequestInit & { duplex?: string }).duplex, 'half');
+    forwarded.push(await new Response(init.body).arrayBuffer());
+    return Response.json({ ok: true }, { status: 201 });
+  }) as typeof fetch, () => 'https://school.example', service => service === 'document' ? 'https://document.example.run.app' : undefined);
+  const response = await proxy(new Request('https://school.example/api/v1/documents', {
+    method: 'POST',
+    headers: { Origin: 'https://school.example', 'Content-Type': 'multipart/form-data; boundary=lumi-50mb' },
+    body,
+  }), ['documents']);
+  assert.equal(response.status, 201);
+  assert.equal(forwarded[0]?.byteLength, fileBytes);
+  const result = new Uint8Array(forwarded[0]);
+  assert.equal(result[0], 0x25);
+  assert.equal(result[result.length - 1], 0x7f);
 });
 
 test('BFF routes the exact class PDF preview and preserves only source identity headers', async () => {

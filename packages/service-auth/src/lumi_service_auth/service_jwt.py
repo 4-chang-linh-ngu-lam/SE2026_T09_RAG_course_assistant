@@ -61,7 +61,7 @@ class ServicePrincipal:
 class _TrustedServiceKey:
     issuer: str
     subject: str
-    public_key_file: Path
+    public_key_material: Path | bytes
     audiences: frozenset[str]
     scopes: frozenset[str]
 
@@ -116,11 +116,28 @@ def _trusted_keys(config: ServiceAuthConfig) -> dict[str, _TrustedServiceKey]:
             raise ServiceJwtConfigurationError("Service JWT trust entry is invalid")
         issuer = _required_setting(entry.get("issuer"), "trusted issuer")
         subject = _required_setting(entry.get("subject"), "trusted service identity")
-        public_key_file = _required_setting(entry.get("public_key_file"), "public key file")
+        public_key_file = entry.get("public_key_file")
+        public_key_pem = entry.get("public_key_pem")
+        if (public_key_file is None) == (public_key_pem is None):
+            raise ServiceJwtConfigurationError(
+                "Trusted Service JWT key requires exactly one public_key_file or public_key_pem"
+            )
+        if public_key_file is not None:
+            key_material: Path | bytes = Path(_required_setting(public_key_file, "public key file"))
+        else:
+            if isinstance(public_key_pem, str):
+                public_key_pem = public_key_pem.replace("\\n", "\n")
+            if (
+                not isinstance(public_key_pem, str)
+                or not public_key_pem.startswith("-----BEGIN PUBLIC KEY-----")
+                or len(public_key_pem) > 8192
+            ):
+                raise ServiceJwtConfigurationError("Trusted inline Service JWT public key is invalid")
+            key_material = public_key_pem.encode("ascii")
         result[key_id] = _TrustedServiceKey(
             issuer=issuer,
             subject=subject,
-            public_key_file=Path(public_key_file),
+            public_key_material=key_material,
             audiences=_string_set(entry.get("audiences"), "trusted audiences"),
             scopes=_string_set(entry.get("scopes"), "trusted scopes"),
         )
@@ -141,9 +158,10 @@ def _load_private_key(path_value: str) -> RSAPrivateKey:
     return key
 
 
-def _load_public_key(path: Path) -> RSAPublicKey:
+def _load_public_key(material: Path | bytes) -> RSAPublicKey:
     try:
-        key = serialization.load_pem_public_key(path.read_bytes())
+        contents = material.read_bytes() if isinstance(material, Path) else material
+        key = serialization.load_pem_public_key(contents)
     except (OSError, TypeError, ValueError, UnsupportedAlgorithm) as exc:
         raise ServiceJwtConfigurationError(
             "Trusted Service JWT public key is unavailable or invalid"
@@ -238,7 +256,7 @@ def verify_service_jwt(
     try:
         payload = jwt.decode(
             token,
-            _load_public_key(trusted.public_key_file),
+            _load_public_key(trusted.public_key_material),
             algorithms=[SERVICE_JWT_ALGORITHM],
             issuer=trusted.issuer,
             audience=expected_audience,

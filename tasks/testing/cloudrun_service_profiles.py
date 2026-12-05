@@ -8,13 +8,19 @@ from __future__ import annotations
 
 import argparse
 import shlex
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from tasks.testing.cloudrun_migration_jobs import _IMAGE, _REGION, PROJECT, SERVICES
+from tasks.testing.cloudrun_service_env import (
+    database_environment_name,
+    service_key_file_environment_name,
+    validate_service_environment,
+)
 
 PORTS = {"core": 8000, "document": 8100, "learning": 8200, "notification": 8300, "ai": 8001}
-MEMORY = {"core": "512Mi", "document": "1Gi", "learning": "512Mi", "notification": "512Mi", "ai": "1Gi"}
+MEMORY = {"core": "512Mi", "document": "4Gi", "learning": "512Mi", "notification": "512Mi", "ai": "1Gi"}
 
 
 @dataclass(frozen=True)
@@ -29,19 +35,32 @@ class ServiceProfile:
             raise ValueError("Invalid service or region")
         if not _IMAGE.fullmatch(self.image):
             raise ValueError("Image must use an immutable Artifact Registry digest")
-        if not self.environment_file.is_file():
-            raise ValueError("An existing configuration-only environment file is required")
+        environment = validate_service_environment(self.service, self.environment_file)
         identity = f"lumi-mvp-{self.service}@{PROJECT}.iam.gserviceaccount.com"
-        database_variable = "DATABASE_URL" if self.service == "core" else f"{self.service.upper()}_DATABASE_URL"
         secret_refs = [
-            f"{database_variable}=lumi-mvp-{self.service}-database-url:latest",
+            f"{database_environment_name(self.service)}=lumi-mvp-{self.service}-database-url:latest",
             f"/var/run/lumi/service-jwt.pem=lumi-mvp-{self.service}-service-jwt-key:latest",
         ]
+        if environment[service_key_file_environment_name(self.service)] != "/var/run/lumi/service-jwt.pem":
+            raise ValueError("Service JWT private key path does not match the Secret Manager mount")
         if self.service == "core":
             secret_refs.extend([
                 "SECRET_KEY=lumi-mvp-core-user-jwt-secret:latest",
+                "SMTP_USERNAME=lumi-mvp-smtp-username:latest",
                 "SMTP_PASSWORD=lumi-mvp-smtp-password:latest",
             ])
+        if self.service == "ai":
+            secret_files = {
+                "LLM_API_KEY_FILE": ("/run/secrets/ai-llm-provider.key", "lumi-mvp-ai-llm-provider-key"),
+                "AI_EMBEDDING_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-embedding-provider.key", "lumi-mvp-ai-embedding-provider-key"),
+                "AI_RERANKER_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-reranker-provider.key", "lumi-mvp-ai-reranker-provider-key"),
+                "AI_OCR_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-ocr-provider.key", "lumi-mvp-ai-ocr-provider-key"),
+            }
+            for variable, (mount_path, secret_name) in secret_files.items():
+                if variable in environment:
+                    if environment[variable] != mount_path:
+                        raise ValueError(f"{variable} must use its declared Secret Manager mount path")
+                    secret_refs.append(f"{mount_path}={secret_name}:latest")
         command = [
             "gcloud", "run", "deploy", f"lumi-mvp-{self.service}",
             "--project", PROJECT, "--region", self.region, "--image", self.image,
@@ -52,7 +71,7 @@ class ServiceProfile:
             "--set-secrets", ",".join(secret_refs), "--quiet",
         ]
         if self.service == "document":
-            command.append("--use-http2")
+            command.extend(["--use-http2", "--concurrency", "1"])
         return command
 
 
@@ -62,9 +81,17 @@ def main() -> None:
     parser.add_argument("--image", required=True)
     parser.add_argument("--region", required=True)
     parser.add_argument("--environment-file", type=Path, required=True)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--billing-quota-and-isolation-verified", action="store_true")
+    parser.add_argument("--secret-versions-and-iam-verified", action="store_true")
     args = parser.parse_args()
     command = ServiceProfile(args.service, args.image, args.region, args.environment_file).command()
-    print(shlex.join(command))
+    if args.apply:
+        if not args.billing_quota_and_isolation_verified or not args.secret_versions_and_iam_verified:
+            parser.error("Apply requires verified billing/quota/isolation and secret/IAM gates")
+        subprocess.run(command, check=True, timeout=300)
+    else:
+        print(shlex.join(command))
 
 
 if __name__ == "__main__":

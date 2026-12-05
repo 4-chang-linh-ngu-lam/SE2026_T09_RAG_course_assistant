@@ -100,6 +100,20 @@ class Settings(BaseSettings):
     ai_reranker_external_maximum_guaranteed: bool = False
     ai_reranker_external_rpm_limit: int | None = Field(default=None, ge=1)
     ai_reranker_external_tpm_limit: int | None = Field(default=None, ge=1)
+    ai_ocr_backend: Literal["local", "external", "disabled"] = "local"
+    ai_ocr_external_endpoint: AnyHttpUrl | None = None
+    ai_ocr_external_api_key: SecretStr | None = None
+    ai_ocr_external_api_key_file: Path | None = None
+    ai_ocr_external_model: str | None = None
+    ai_ocr_external_provider: str | None = None
+    ai_ocr_external_languages: list[str] = Field(default_factory=lambda: ["vie", "eng"])
+    ai_ocr_external_price_per_page_usd: Decimal | None = Field(default=None, gt=0)
+    ai_ocr_external_max_image_bytes: int = Field(default=20_000_000, ge=1, le=50_000_000)
+    ai_ocr_external_quota_verified: bool = False
+    ai_ocr_external_billing_safety_confirmed: bool = False
+    ai_ocr_external_maximum_price_guaranteed: bool = False
+    ai_ocr_external_max_pages_per_request: int = Field(default=1, ge=1, le=1)
+    ai_ocr_external_rpm_limit: int | None = Field(default=None, ge=1)
     ai_quiz_external_verify: Literal["basic", "solver", "full"] = "solver"
     ai_learning_short_essay_enabled: bool = False
 
@@ -277,6 +291,42 @@ class Settings(BaseSettings):
             if (max_rpm > self.ai_reranker_external_rpm_limit
                     or max_rpm * self.ai_reranker_external_max_request_tokens > self.ai_reranker_external_tpm_limit):
                 raise ValueError("Shared budget rate exceeds external reranker provider quota")
+        if self.ai_ocr_backend == "external":
+            if self.ai_ocr_external_api_key_file is not None:
+                try:
+                    api_key = self.ai_ocr_external_api_key_file.read_text(encoding="ascii").strip()
+                except (OSError, UnicodeError):
+                    raise ValueError("External OCR key file is unreadable") from None
+                if not api_key or self.ai_ocr_external_api_key is not None:
+                    raise ValueError("Configure exactly one external OCR key source")
+                self.ai_ocr_external_api_key = SecretStr(api_key)
+            endpoint = self.ai_ocr_external_endpoint
+            if not all((endpoint, self.ai_ocr_external_api_key, self.ai_ocr_external_model,
+                        self.ai_ocr_external_provider, self.ai_ocr_external_price_per_page_usd,
+                        self.ai_ocr_external_rpm_limit)):
+                raise ValueError("External OCR requires endpoint, model, price, quota and credentials")
+            if not self.ai_ocr_external_languages or any(
+                not isinstance(language, str) or not language.strip()
+                for language in self.ai_ocr_external_languages
+            ) or len(set(self.ai_ocr_external_languages)) != len(self.ai_ocr_external_languages):
+                raise ValueError("External OCR requires a verified unique language allowlist")
+            if endpoint.scheme != "https" or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
+                raise ValueError("External OCR endpoint must be credential-free HTTPS")
+            if not all((self.ai_external_provider_approved, self.ai_ocr_external_quota_verified,
+                        self.ai_ocr_external_billing_safety_confirmed,
+                        self.ai_ocr_external_maximum_price_guaranteed)):
+                raise ValueError("External OCR requires provider approval, verified quota, billing safety and a guaranteed per-page price")
+            if self.ai_budget_ledger_backend != "postgres" and self.cloud_run_iam_auth_enabled:
+                raise ValueError("Cloud Run OCR requires the shared PostgreSQL budget ledger")
+            if self.ai_budget_ledger_backend == "postgres" and self.ai_database_url is None:
+                raise ValueError("PostgreSQL AI budget database is required for external OCR")
+            max_rpm = (self.ai_openrouter_max_requests_per_minute
+                       if self.llm_api_base and self.llm_api_base.host == "openrouter.ai"
+                       else self.ai_external_max_requests_per_minute)
+            if max_rpm > self.ai_ocr_external_rpm_limit:
+                raise ValueError("Shared AI request rate exceeds external OCR provider quota")
+        if self.cloud_run_iam_auth_enabled and self.ai_ocr_backend == "local":
+            raise ValueError("Cloud Run cannot run local OCR/VLM")
         if self.document_mode == "local_dev" and self.ai_environment != "local_dev":
             raise ValueError("Local Document fixtures require AI_ENVIRONMENT=local_dev")
         testing_options_used = (

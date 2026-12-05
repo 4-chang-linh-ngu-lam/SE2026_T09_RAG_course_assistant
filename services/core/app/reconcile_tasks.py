@@ -3,13 +3,15 @@
 import argparse
 import json
 
+from lumi_service_auth.cloud_tasks import dispatch_cycle_id
+
 from app.common.db import SessionLocal, engine
 from app.common.task_dispatch import reconcile_core_outbox
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Wake due Core outbox work once")
-    parser.add_argument("--attempt", required=True, type=int)
+    parser.add_argument("--attempt", type=int, default=dispatch_cycle_id())
     parser.add_argument("--limit", type=int, default=100)
     args = parser.parse_args()
     try:

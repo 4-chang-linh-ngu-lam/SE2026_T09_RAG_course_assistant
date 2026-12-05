@@ -3,13 +3,15 @@
 import argparse
 import json
 
+from lumi_service_auth.cloud_tasks import dispatch_cycle_id
+
 from document_service.db import database
 from document_service.task_dispatch import reconcile_due_documents
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Wake due Document jobs once")
-    parser.add_argument("--attempt", type=int, required=True)
+    parser.add_argument("--attempt", type=int, default=dispatch_cycle_id())
     parser.add_argument("--limit", type=int, default=100)
     args = parser.parse_args()
     try:

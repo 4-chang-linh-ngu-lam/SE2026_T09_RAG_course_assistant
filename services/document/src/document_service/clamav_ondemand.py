@@ -3,7 +3,9 @@
 import asyncio
 import os
 import shutil
+import signal
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
@@ -11,15 +13,32 @@ from document_service.upload_security import MalwareDetected, MalwareScannerUnav
 
 
 class OnDemandClamAVScanner:
-    def __init__(self, executable: str, signatures: Path, *, timeout: float, max_file_bytes: int):
+    def __init__(
+        self,
+        executable: str,
+        signatures: Path,
+        *,
+        timeout: float,
+        max_file_bytes: int,
+        signature_valid_until: datetime | None = None,
+    ):
         self.executable = executable
         self.signatures = Path(signatures)
         self.timeout = timeout
         self.max_file_bytes = max_file_bytes
+        self.signature_valid_until = signature_valid_until
 
     async def check_ready(self) -> None:
         if shutil.which(self.executable) is None or not self.signatures.is_dir():
             raise MalwareScannerUnavailable("ClamAV executable or signatures unavailable")
+        if self.signature_valid_until is not None:
+            now = datetime.now(UTC)
+            if (
+                self.signature_valid_until.tzinfo is None
+                or self.signature_valid_until.utcoffset() is None
+                or now > self.signature_valid_until.astimezone(UTC)
+            ):
+                raise MalwareScannerUnavailable("ClamAV signatures exceeded freshness policy")
         if not any(self.signatures.glob("*.cvd")) and not any(self.signatures.glob("*.cld")):
             raise MalwareScannerUnavailable("ClamAV signatures unavailable")
 
@@ -66,6 +85,20 @@ class OnDemandClamAVScanner:
             try:
                 result = await asyncio.wait_for(process.wait(), timeout=self.timeout)
             except TimeoutError:
+                send_signal = getattr(process, "send_signal", None)
+                if callable(send_signal):
+                    try:
+                        send_signal(signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        await asyncio.wait_for(process.wait(), timeout=2)
+                    except TimeoutError:
+                        process.kill()
+                        await process.wait()
+                else:
+                    process.kill()
+                    await process.wait()
                 raise MalwareScannerUnavailable("Malware scanner scan timed out") from None
             if result == 1:
                 raise MalwareDetected("Upload rejected by malware scanner")

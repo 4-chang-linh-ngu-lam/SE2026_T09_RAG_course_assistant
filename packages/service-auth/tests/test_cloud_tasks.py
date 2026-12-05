@@ -1,5 +1,10 @@
 import pytest
-from lumi_service_auth.cloud_tasks import JobTarget, TaskDispatchError, enqueue_job
+from lumi_service_auth.cloud_tasks import (
+    JobTarget,
+    TaskDispatchError,
+    dispatch_cycle_id,
+    enqueue_job,
+)
 
 
 class FakeClient:
@@ -72,3 +77,13 @@ def test_scheduled_task_keeps_aware_deadline_and_rejects_naive(target):
     assert message.task.schedule_time == deadline
     with pytest.raises(ValueError, match="timezone-aware"):
         enqueue_job(client, target, operation_id="deadline", dispatch_attempt=0, schedule_time=datetime(2030, 1, 1))
+
+
+def test_dispatch_cycle_id_is_stable_within_hour_and_advances_next_hour():
+    from datetime import UTC, datetime, timedelta
+
+    start = datetime(2026, 12, 5, 10, 15, tzinfo=UTC)
+    assert dispatch_cycle_id(start) == dispatch_cycle_id(start + timedelta(minutes=42))
+    assert dispatch_cycle_id(start + timedelta(hours=1)) != dispatch_cycle_id(start)
+    with pytest.raises(ValueError, match="timezone-aware"):
+        dispatch_cycle_id(datetime(2026, 12, 5, 10, 15))

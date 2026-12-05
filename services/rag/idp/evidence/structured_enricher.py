@@ -14,15 +14,14 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from PIL import Image
-
-from idp.backends.text_ocr import ocr_labels
+from idp.backends.text_ocr import OCRProviderUnavailable, ocr_labels
 from idp.evidence.recovery import _bbox
 from idp.input.validation import has_model_artifact_tokens
 from idp.processing.figure import intersection_ratio, nested_figure, related_blocks
 from idp.processing.formula import validate_latex
 from idp.processing.render import sha256_file
 from idp.processing.table import GridTableReader, parse_table_html, table_html
+from PIL import Image
 
 ENRICHMENT_VERSION = "idp-structured-9"
 MAX_LABEL_EVIDENCE_BYTES = 262_144
@@ -562,6 +561,8 @@ class RegionEnricher:
                     _apply_value(block, visual, kind, bounds, options, visual_size=inference_size)
                     producer = getattr(self.hard_reader, "identity", {"name": "hard_reader"})
                     entry["status"] = "extracted_external"
+            except OCRProviderUnavailable:
+                raise
             except Exception as exc:
                 entry["error"] = str(exc)[:300]
                 if kind in FIGURE_TYPES:

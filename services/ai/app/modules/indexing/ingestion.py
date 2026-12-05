@@ -299,15 +299,25 @@ async def process_next_ingestion_job(
     client: httpx.AsyncClient,
     correlation_id: str,
 ) -> dict[str, int]:
-    if settings.cloud_run_iam_auth_enabled:
-        # The IDP pipeline can invoke local OCR from page, region and figure paths.
-        # Keep jobs pending until all paths have a verified external OCR contract.
-        return {
-            "ingestion_completed": 0,
-            "ingestion_failed": 0,
-            "ingestion_retried": 0,
-            "ingestion_blocked": 1,
-        }
+    from idp.backends.text_ocr import configure_external_ocr
+
+    if settings.ai_ocr_backend == "external":
+        try:
+            configure_external_ocr(runtime.external_ocr_backend(), required=True)
+        except AppError:
+            return {
+                "ingestion_completed": 0,
+                "ingestion_failed": 0,
+                "ingestion_retried": 0,
+                "ingestion_blocked": 1,
+            }
+    elif settings.cloud_run_iam_auth_enabled:
+        # Native deterministic extraction may proceed. Every OCR entry point
+        # raises through this port, so scanned/layout content never falls back
+        # to local Tesseract in Cloud Run.
+        configure_external_ocr(None, required=True)
+    else:
+        configure_external_ocr(None, required=False)
     claim = await run_in_threadpool(_claim_next, database, datetime.now(UTC))
     if claim is None:
         return {"ingestion_completed": 0, "ingestion_failed": 0, "ingestion_retried": 0}

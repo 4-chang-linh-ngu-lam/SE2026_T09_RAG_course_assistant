@@ -285,3 +285,20 @@ def test_safe_smoke_profile_is_fixed_and_bounded_real_requires_provider_limits(t
     assert values["AI_LLM_SLOTS"] == "2"
     assert values["TESTING_AI_PROVIDER_QUOTA_VERIFIED"] == "true"
     assert values["TESTING_AI_BILLING_SAFETY_CONFIRMED"] == "true"
+
+
+def test_cloudrun_provisioning_embeds_public_trust_and_separates_core_user_secret(tmp_path):
+    summary = provision(tmp_path / "cloudrun", inline_public_keys=True)
+    values = _env_file(Path(summary["env_file"]))
+    assert summary["trust_key_mode"] == "inline"
+    assert summary["core_user_jwt_secret_file"]
+    assert Path(summary["core_user_jwt_secret_file"]).read_text(encoding="ascii") == values["SECRET_KEY"]
+    if os.name == "posix":
+        assert Path(summary["core_user_jwt_secret_file"]).stat().st_mode & 0o777 == 0o600
+    for service in SERVICES:
+        prefix = "AI_" if service == "ai" else f"{service.upper()}_"
+        trust = json.loads(values[f"{prefix}SERVICE_JWT_TRUSTED_KEYS_JSON"])
+        assert trust
+        for entry in trust.values():
+            assert "public_key_pem" in entry
+            assert "public_key_file" not in entry

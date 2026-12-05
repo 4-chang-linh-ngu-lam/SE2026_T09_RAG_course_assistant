@@ -17,21 +17,40 @@ Các tên dưới đây là inventory dành riêng cho MVP, chưa được tạo
 | Cloud Run services | `lumi-mvp-gateway`, `lumi-mvp-core`, `lumi-mvp-document`, `lumi-mvp-learning`, `lumi-mvp-notification`, `lumi-mvp-ai` | Chỉ Gateway public; service accounts riêng và IAM invoker theo caller graph. |
 | Runtime service accounts | `lumi-mvp-gateway`, `lumi-mvp-core`, `lumi-mvp-document`, `lumi-mvp-learning`, `lumi-mvp-notification`, `lumi-mvp-ai` | Identity GCP riêng; không tạo JSON private key. |
 | Migration identity | `lumi-mvp-migration` | Tách runtime; quyền DB và secret chỉ cho migration đang chạy. |
+| Scheduled reconciler identities | `lumi-mvp-core-scheduler`, `lumi-mvp-document-scheduler`, `lumi-mvp-learning-scheduler`, `lumi-mvp-notification-scheduler`, `lumi-mvp-ai-scheduler` | OAuth identity từng service; chỉ `roles/run.invoker` trên reconcile Job tương ứng. Cloud Scheduler service agent chỉ được act-as identities này. |
+| ClamAV refresh identity | `lumi-mvp-clamav-refresh` | Chỉ ghi bucket signature snapshot; Document runtime chỉ đọc snapshot. |
 | DB URL secrets | `lumi-mvp-core-database-url`, `lumi-mvp-document-database-url`, `lumi-mvp-learning-database-url`, `lumi-mvp-notification-database-url`, `lumi-mvp-ai-database-url` | Neon credentials riêng; mỗi runtime chỉ đọc URL của mình. Migration URL/role riêng cần xác minh hỗ trợ Neon. |
 | Migration DB URL secrets | `lumi-mvp-core-migration-database-url`, `lumi-mvp-document-migration-database-url`, `lumi-mvp-learning-migration-database-url`, `lumi-mvp-notification-migration-database-url`, `lumi-mvp-ai-migration-database-url` | Neon migration roles riêng; chỉ identity `lumi-mvp-migration` được đọc. Chưa provision. |
 | Service JWT signing secrets | `lumi-mvp-core-service-jwt-key`, `lumi-mvp-document-service-jwt-key`, `lumi-mvp-learning-service-jwt-key`, `lumi-mvp-notification-service-jwt-key`, `lumi-mvp-ai-service-jwt-key` | Agent sinh 5 cặp RSA độc lập khi gates đạt; private key mount theo `*_SERVICE_JWT_PRIVATE_KEY_FILE`. Public trust map là cấu hình. |
 | User JWT | `lumi-mvp-core-user-jwt-secret` | Agent sinh cryptographically secure secret, cấp riêng Core. |
 | Legacy internal secret | `lumi-mvp-core-legacy-internal-secret` | Chỉ nếu legacy Core dependency còn được kích hoạt; kiểm tra caller graph và loại bỏ dependency trước khi kết luận cần provision. Không thay Service JWT. |
 | SMTP | `lumi-mvp-smtp-password` | Technical Lead cung cấp qua Secret Manager khi MVP account riêng sẵn sàng; Core cần cho staff invitation/reset. |
-| AI | `lumi-mvp-ai-provider-key` | Chỉ tạo sau khi owner/TL duyệt provider, model, quota, privacy và budget; nếu nhiều provider cần secret riêng theo provider. |
-| Storage / registry | `lumi-mvp-documents`, `lumi-mvp-ai-artifacts`, `lumi-mvp-images` | Tên bucket phải kiểm tra global uniqueness; Artifact Registry repository và bucket IAM cần kiểm tra riêng. |
+| AI provider keys | `lumi-mvp-ai-llm-provider-key`, `lumi-mvp-ai-embedding-provider-key`, `lumi-mvp-ai-reranker-provider-key`, `lumi-mvp-ai-ocr-provider-key` | Secret riêng theo adapter đã được duyệt; chỉ cấp accessor cho AI runtime/worker. Mỗi secret version do owner nhập qua Secret Manager. |
+| Storage / registry | `lumi-mvp-documents`, `lumi-mvp-ai-artifacts`, `lumi-mvp-images`, `lumi-mvp-clamav-signatures` | Tên bucket phải kiểm tra global uniqueness; Artifact Registry repository và bucket IAM cần kiểm tra riêng. |
 | Neon | `lumi_mvp_core`, `lumi_mvp_document`, `lumi_mvp_learning`, `lumi_mvp_notification`, `lumi_mvp_ai` | Năm database và roles riêng dự kiến; quyền tạo database/role và quota chưa xác minh. |
+| Cloud Tasks queues | `lumi-mvp-core-tasks`, `lumi-mvp-document-tasks`, `lumi-mvp-learning-tasks`, `lumi-mvp-notification-tasks`, `lumi-mvp-ai-tasks` | Rate-limited queues; source service account có Enqueuer chỉ trên queue tương ứng. |
+| Cloud Scheduler jobs | `lumi-mvp-core-reconcile`, `lumi-mvp-document-reconcile`, `lumi-mvp-learning-reconcile`, `lumi-mvp-notification-reconcile`, `lumi-mvp-ai-reconcile` | Hourly bounded jobs (100 rows/service/cycle); pause khi MVP OFF. Schedulers có role invoker riêng trên reconcile jobs. |
 
-Worker Jobs, Cloud Tasks queues, migration Jobs và bindings cụ thể còn phụ thuộc implementation dispatcher và deployment profile; không suy luận rằng inventory trên đã đủ để triển khai an toàn. Không gửi SMTP/API secret qua chat.
+Không gửi SMTP/API secret qua chat. Các tên này phải được đối chiếu với account/quota và env files trước khi provision.
 
-`python tasks/testing/cloudrun_migration_jobs.py --service <service> --region <region> --image <artifact-registry-digest>` chỉ in lệnh Cloud Run Job definition. `--apply` yêu cầu xác nhận billing/quota/isolation và chỉ triển khai definition, không execute migration. Script dùng project cố định và secret migration riêng; image build, working directory, quyền, Neon và Job runtime chưa kiểm tra. Không dùng `--apply` trước khi toàn bộ gates Checkpoint C đạt.
+Provisioner ký số offline: `python tasks/testing/provision_service_jwt.py --output-dir <secure-local-dir> --inline-public-keys`. Nó tạo năm cặp RSA tách biệt, `core-user-jwt.secret` riêng và public trust maps inline; `testing.env` chứa nhiều credential local, **không** dùng trực tiếp làm Cloud Run env. Sau khi Secret Manager secret objects đã được tạo, `python tasks/testing/upload_mvp_signing_secrets.py --output-dir <secure-local-dir> --apply --billing-quota-and-isolation-verified` chỉ upload năm private keys và Core user secret, không log payload.
 
-`python -m tasks.testing.cloudrun_service_profiles --service <service> --region <region> --image <artifact-registry-digest> --environment-file <config.yaml>` chỉ in lệnh backend private với secret references và service account MVP. File YAML chỉ chứa configuration, không chứa secret; cần cung cấp URL nội bộ, trust map, GCS, budget và key file path phù hợp. Profile chưa thiết lập IAM bindings hoặc worker, chưa deploy hay runtime test.
+Tạo các environment profiles không chứa secret bằng `python tasks/testing/render_cloudrun_envs.py --generated-env <secure-local-dir>/testing.env --service-origins <origins.json> --web-origin <https-origin> --region <region> --document-bucket <bucket> --ai-bucket <bucket> --clamav-bucket <bucket> --output-dir <secure-config-dir>`. `origins.json` chứa URL `.run.app` thực lấy từ Cloud Run sau bootstrap revision. Profiles chỉ copy public key trust, origin, GCS/Cloud Tasks và runtime flags; database URLs, SMTP/provider payloads luôn được mount/ref riêng. Không commit các file được tạo.
+
+`python tasks/testing/cloudrun_migration_jobs.py --service <service> --region <region> --image <artifact-registry-digest>` in Cloud Run migration Job; `--apply` cần billing/quota/isolation và migration identity/secret gates, chỉ deploy definition. Migration chỉ chạy với bước riêng sau khi DB MVP đã được provision và snapshot/backups theo acceptance policy được xác nhận.
+
+`python tasks/testing/cloudrun_worker_jobs.py --service <service> --kind <worker-or-reconcile> --region <region> --image <artifact-registry-digest> --environment-file <worker-config.yaml>` render worker/reconciler Jobs với một task, retry 0 và giới hạn 600 giây. `python tasks/testing/cloudrun_task_queues.py --service <service> --region <region>` chuẩn bị queue rate/retry config. `python tasks/testing/cloudrun_reconciliation_schedules.py --service <service> --project-number <project-number> --region <region>` chuẩn bị hourly bounded reconciliation; Cloud Scheduler dùng OAuth service account riêng để gọi Cloud Run Jobs API. Năm schedules pause ở MVP OFF; lúc ON mỗi service reconciliation cycle mặc định tối đa 100 rows. Jobs bị giới hạn một lần dispatch mỗi giờ nên Cloud Tasks dedup key có thể dùng hourly cycle ID thay vì bị kẹt cùng identity quá 24h.
+
+`python tasks/testing/cloudrun_clamav_job.py --image <immutable-document-image> --region <region> --environment-file <clamav-config.yaml>` prepares `lumi-mvp-clamav-refresh`, a bounded one-shot job. Sau deploy, operator triggers refresh bằng `gcloud run jobs execute lumi-mvp-clamav-refresh --project pelagic-cat-492008-i2 --region <region> --wait`; job tải signatures, xác minh rồi publish snapshot mới. Không cần chạy scheduler always-on.
+
+Gateway/Web multi-container profile:
+
+```sh
+python tasks/testing/cloudrun_gateway_profile.py --project-number <project-number> --region <region> --gateway-image <nginx-digest> --web-image <next-digest> --config-file <gateway-config.yaml> --output gateway-service.yaml
+gcloud run services replace gateway-service.yaml --project pelagic-cat-492008-i2 --region <region>
+```
+
+`tasks/testing/cloudrun_iam_bindings.py --project-number <project-number>` render backend caller, per-secret accessor, GCS bucket, queue enqueuer, Cloud Run Job invoker, Cloud Tasks agent and Scheduler identity bindings; `--apply` requires verified billing/quota/isolation. `tasks/testing/cloudrun_service_profiles.py --service <service> --image <digest> --region <region> --environment-file <service-config.yaml>` render private API deployment; `--apply` needs billing/quota/isolation and secret/IAM gates. Generated images must be immutable Artifact Registry digests. Per-service YAML keys follow actual settings env prefixes and contain no credential payloads; profile validates database secret mappings, JWT key mount path, public trust map, dispatch target and Cloud Run storage settings.
 
 ## Trước khi bật MVP
 
@@ -44,18 +63,18 @@ Worker Jobs, Cloud Tasks queues, migration Jobs và bindings cụ thể còn ph�
 
 ## MVP ON/OFF: điều khiển ingress và queues
 
-`python tasks/testing/cloudrun_mvp_switch.py off --region <region> --queue lumi-mvp-<queue>` in kế hoạch mặc định; `on` in kế hoạch khôi phục. Có thể lặp `--queue` cho từng queue MVP. Khi `--apply` cùng `--billing-quota-and-isolation-verified`, script cố định project MVP, chặn ingress Gateway trước rồi pause queues; ON resume queues trước rồi khôi phục ingress Gateway. Mỗi lệnh có timeout; lỗi dừng chuỗi, operator cần kiểm tra trạng thái từng resource trước khi thử lại. Không chạy khi gates chưa đạt.
+`python tasks/testing/cloudrun_mvp_switch.py off --region <region> --queue <queue> --scheduler-job <scheduler> --worker-job <worker>` in kế hoạch mặc định; lặp flags cho năm services. `--apply` cần billing/quota/isolation gate; ingress Gateway bị đóng trước, Scheduler/queues pause, AI API/worker được chuyển sang model-disabled config, sau đó các execution worker đang chạy được cancel và durable records giữ lại tới bounded reconciliation. Cancellation không đảo side effect đã chạy và AI reservation vẫn giữ cost ceiling/UNKNOWN.
 
-Script chỉ điều khiển ingress và các queue được chỉ định. Scheduler, task dispatch trước enqueue, active job drain, AI kill switch và bounded reconciliation sau ON phải được vận hành riêng; chưa có automation đầy đủ và chưa được runtime-verified. Ingress `internal` vẫn cho phép caller nội bộ đủ quyền, không chứng minh không có compute. Không xóa state.
+`on` resume queues, trigger mỗi bounded reconciliation job được truyền vào, resume Scheduler, và chỉ restore AI khi được truyền config đã duyệt cùng `--ai-provider-approval-verified`; cuối cùng mới mở Gateway. Config được áp dụng bằng update, giữ lại mounted secrets. Script không delete durable DB/GCS/job state. Ingress `internal` vẫn cho phép caller nội bộ đủ quyền; không chứng minh compute bằng zero. Trạng thái Scheduler/Cloud Tasks thực chưa runtime-tested.
 
-## MVP ON (chưa hoàn chỉnh)
+## MVP ON (đã có controller, chưa runtime-verified)
 
 - Giữ private backend services; chỉ expose Gateway.
 - Enable Gateway ingress sau khi service invoker policy, app JWT, CSRF/session, health/readiness và database isolation test PASS.
 - Enable Cloud Tasks dispatch và bounded workers chỉ khi durable outbox/recovery path đã được runtime-verified.
 - Bật AI feature/provider chỉ sau approval và budget ledger/provider usage path phù hợp với đúng mọi modality.
 
-## MVP OFF (chưa hoàn chỉnh)
+## MVP OFF (đã có controller, chưa runtime-verified)
 
 - Chặn request công khai mới tại Gateway bằng native traffic/config switch đã được kiểm thử; không đổi hoặc drain Production service.
 - Pause Cloud Tasks queues/Scheduler nếu có; chờ active bounded jobs drain hoặc timeout theo policy được chấp thuận.
@@ -70,8 +89,8 @@ Cloud Run scale-to-zero, billing alerts, spend caps chưa xác minh, hoặc max 
 - GCS checksum/generation mismatch hoặc database pointer incompatibility: không serve index; giữ last-known-good pointer, enqueue recovery qua durable job sau khi owner-accepted.
 - Provider timeout/usage unknown: giữ reservation UNKNOWN, kill switch khi ngân sách không thể xác minh; không retry mù.
 - Malware scanner unavailable/signatures stale/timeout: reject/quarantine upload; không promote document active.
-- Task enqueue failure: durable database job/outbox remains source of truth; reconciliation dispatcher chưa được triển khai nên operator giữ queue paused và yêu cầu xử lý có kiểm soát.
+- Task enqueue failure: durable database job/outbox remains source of truth. Cloud Tasks dispatch và bounded reconciliation CLIs/schedules đã được triển khai; chúng chưa được kiểm thử trên Cloud Run/PostgreSQL 16. Giữ queues paused nếu trạng thái không rõ; chạy reconciler chỉ sau khi xác minh service/database health. Document reconciliation hold không tự release; yêu cầu operator/upstream reconciliation để xác minh remote execution trước khi resume.
 
 ## Sau khi tắt
 
-Không xóa tài nguyên/dữ liệu để tiết kiệm chi phí nếu chưa có retention/deletion approval. Kiểm tra traffic 0, queues paused, worker executions dừng, pending jobs còn nguyên, database/GCS không có thao tác production và ghi nhận actual billing. Operator vẫn phải xử lý Scheduler, drain và reconciliation; cần runtime test trước acceptance.
+Không xóa tài nguyên/dữ liệu để tiết kiệm chi phí nếu chưa có retention/deletion approval. Kiểm tra traffic 0, queues paused, worker executions dừng, pending jobs còn nguyên, database/GCS không có thao tác production và ghi nhận actual billing. Kiểm tra state của Scheduler, drain và reconciliation bằng gcloud; các lệnh có dry-run/apply gate nhưng cần runtime test trước acceptance.

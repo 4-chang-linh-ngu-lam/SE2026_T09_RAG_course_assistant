@@ -136,6 +136,7 @@ def provision(
     billing_safety_confirmed: bool = False,
     fixture_teacher_count: int = 72,
     fixture_student_count: int = 285,
+    inline_public_keys: bool = False,
 ) -> dict[str, object]:
     if (
         type(fixture_teacher_count) is not int
@@ -165,6 +166,7 @@ def provision(
 
     private_paths: dict[str, Path] = {}
     key_ids: dict[str, str] = {}
+    public_keys: dict[str, bytes] = {}
     for service in SERVICES:
         private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         private_pem = private_key.private_bytes(
@@ -183,18 +185,28 @@ def provision(
         os.chmod(public_path, 0o444)
         private_paths[service] = private_path
         key_ids[service] = _key_id(service, public_pem)
+        public_keys[service] = public_pem
 
     trust: dict[str, dict[str, dict[str, object]]] = {service: {} for service in SERVICES}
     for caller, recipients in CALLS.items():
         for recipient, scopes in recipients.items():
             key_id = key_ids[caller]
-            trust[recipient][key_id] = {
+            trust_entry: dict[str, object] = {
                 "issuer": f"urn:lumi:service:{caller}",
                 "subject": caller,
-                "public_key_file": f"/run/lumi-public-keys/{caller}.pem",
                 "audiences": [recipient],
                 "scopes": list(scopes),
             }
+            if inline_public_keys:
+                trust_entry["public_key_pem"] = public_keys[caller].decode("ascii").replace("\n", "\\n")
+            else:
+                trust_entry["public_key_file"] = f"/run/lumi-public-keys/{caller}.pem"
+            trust[recipient][key_id] = trust_entry
+
+    core_user_secret = secrets.token_hex(48)
+    core_user_secret_path = secrets_dir / "core-user-jwt.secret"
+    core_user_secret_path.write_text(core_user_secret, encoding="ascii")
+    os.chmod(core_user_secret_path, 0o600)
 
     values: dict[str, str] = {
         "LUMI_ENVIRONMENT": "testing",
@@ -212,7 +224,7 @@ def provision(
         "CORE_SEED_FIXTURE_TEACHER_COUNT": str(fixture_teacher_count),
         "CORE_SEED_FIXTURE_STUDENT_COUNT": str(fixture_student_count),
         "CORE_SEED_FIXTURE_MANIFEST": "/run/lumi-testing-fixtures/core-manifest.json",
-        "SECRET_KEY": secrets.token_hex(48),
+        "SECRET_KEY": core_user_secret,
         "COOKIE_SECURE": "false",
         "PUBLIC_WEB_URL": "http://localhost:8080",
         "WEB_ORIGIN": "http://localhost:8080",
@@ -331,6 +343,8 @@ def provision(
         "env_file": str(env_path),
         "service_key_ids": key_ids,
         "private_key_files": {name: str(path) for name, path in private_paths.items()},
+        "core_user_jwt_secret_file": str(core_user_secret_path),
+        "trust_key_mode": "inline" if inline_public_keys else "file",
         "public_key_directory": str(public_dir),
         "trusted_call_edges": sum(len(targets) for targets in CALLS.values()),
     }
@@ -353,6 +367,11 @@ def main() -> int:
         action="store_true",
         help="Assign private keys to the non-root UIDs used by the Compose service images",
     )
+    parser.add_argument(
+        "--inline-public-keys",
+        action="store_true",
+        help="Serialize public PEMs into configuration for Cloud Run trust maps",
+    )
     args = parser.parse_args()
     if args.container_owner and (os.name != "posix" or os.geteuid() != 0):
         parser.error("--container-owner requires root on the Linux Testing host")
@@ -368,6 +387,7 @@ def main() -> int:
         billing_safety_confirmed=args.confirm_billing_safety,
         fixture_teacher_count=args.fixture_teachers,
         fixture_student_count=args.fixture_students,
+        inline_public_keys=args.inline_public_keys,
     ), sort_keys=True))
     return 0
 

@@ -173,8 +173,16 @@ def tesseract_languages() -> list[str]:
 def choose_ocr_language(
     requested: str | None,
     fallback: tuple[str, ...] = ("vie", "eng"),
+    *,
+    available_languages: tuple[str, ...] | list[str] | None = None,
 ) -> tuple[str, bool]:
-    available = tesseract_languages()
+    if available_languages is None:
+        from idp.backends.text_ocr import external_ocr_languages
+
+        configured = external_ocr_languages()
+        available = list(configured) if configured is not None else tesseract_languages()
+    else:
+        available = list(available_languages)
     if requested:
         requested_parts = requested.split("+")
         if not all(part and part in available for part in requested_parts):

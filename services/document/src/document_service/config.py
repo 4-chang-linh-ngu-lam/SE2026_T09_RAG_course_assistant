@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     malware_scanner_mode: Literal["clamd", "on_demand"] = "clamd"
     malware_scanner_executable: str = "clamscan"
     malware_scanner_signatures: Path = Path("/var/lib/clamav")
+    malware_signatures_bucket: str | None = None
+    malware_signatures_prefix: str = "lumi-mvp/clamav/signatures"
+    malware_signatures_max_age_seconds: int = Field(default=259200, ge=3600, le=604800)
     malware_scanner_port: int = Field(default=3310, ge=1, le=65535)
     malware_scanner_connect_timeout_seconds: float = Field(default=3, gt=0, le=30)
     malware_scanner_read_timeout_seconds: float = Field(default=180, gt=0, le=600)
@@ -212,6 +215,10 @@ class Settings(BaseSettings):
             raise ValueError("DOCUMENT_GCS_BUCKET_NAME is required for GCS storage")
         if self.storage_backend == "local" and self.cloud_run_iam_auth_enabled:
             raise ValueError("Cloud Run Document profile requires persistent GCS storage")
+        if self.cloud_run_iam_auth_enabled and (
+            self.malware_scanner_mode != "on_demand" or not self.malware_signatures_bucket
+        ):
+            raise ValueError("Cloud Run Document requires on-demand scanning and GCS signatures")
         if self.gcs_prefix:
             from document_service.storage.interface import validate_storage_key
 

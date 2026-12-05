@@ -101,6 +101,24 @@ principal = verify_service_jwt(
 )
 assert principal.service_id == "document"
 assert principal.scopes == {"core:check_access"}
+inline_trust = {"consumer-key-1": {
+    "issuer": issuer,
+    "subject": "document",
+    "public_key_pem": public_path.read_text("ascii"),
+    "audiences": ["core"],
+    "scopes": ["core:check_access"],
+}}
+inline_config = ServiceAuthConfig(
+    service_identity="document",
+    issuer=issuer,
+    key_id="consumer-key-1",
+    private_key_file=str(private_path.resolve()),
+    trusted_keys_json=json.dumps(inline_trust),
+    expected_audience="core",
+    issued_audiences=("core",),
+    issued_scopes=("core:check_access",),
+)
+assert verify_service_jwt(token, inline_config, required_scopes={"core:check_access"}).service_id == "document"
 print("external-consumer-ok")
 """
     result = subprocess.run(

@@ -92,6 +92,12 @@ class ExternalAIBudgetReservation(Base):
             "(reasoning_tokens IS NULL OR reasoning_tokens >= 0)",
             name="ck_external_ai_budget_tokens",
         ),
+        CheckConstraint(
+            "(billing_unit = 'token' AND unit_price_usd IS NULL) OR "
+            "(billing_unit IN ('page','image','request') AND billable_units > 0 "
+            "AND unit_price_usd IS NOT NULL AND unit_price_usd > 0)",
+            name="ck_external_ai_budget_unit_price",
+        ),
         Index("ix_external_ai_budget_reservation_created", "created_at"),
     )
 
@@ -101,6 +107,9 @@ class ExternalAIBudgetReservation(Base):
     actual_usd: Mapped[Decimal | None] = mapped_column(Numeric(20, 12))
     model: Mapped[str] = mapped_column(String(128))
     provider: Mapped[str] = mapped_column(String(128))
+    billing_unit: Mapped[str] = mapped_column(String(24), default="token")
+    billable_units: Mapped[Decimal] = mapped_column(Numeric(20, 8), default=0)
+    unit_price_usd: Mapped[Decimal | None] = mapped_column(Numeric(20, 12))
     response_provider: Mapped[str | None] = mapped_column(String(128))
     prompt_tokens: Mapped[int | None] = mapped_column(Integer)
     completion_tokens: Mapped[int | None] = mapped_column(Integer)
