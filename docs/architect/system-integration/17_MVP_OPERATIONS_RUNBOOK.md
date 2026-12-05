@@ -5,7 +5,8 @@ Tài liệu trạng thái triển khai riêng ngày 2026-12-05. Chỉ dùng proj
 ## Trạng thái hiện tại
 
 - Cloud Run service/job chưa deploy; Gateway ingress chưa mở.
-- Đã provision project/budget alerts, 13 service identities, 18 Secret Manager objects và 6 signing-key versions, 3 private GCS buckets, 5 Task queues, Artifact Registry `lumi-mvp`, và 37 scoped IAM bindings. DB/SMTP/provider Secret Manager objects chưa có payload.
+- Đã provision project/budget alerts, 13 service identities, 18 Secret Manager objects và 6 signing-key versions, 3 private GCS buckets, 5 Task queues, Artifact Registry `lumi-mvp`, và 37 scoped IAM bindings. Database/SMTP/provider Secret Manager objects chưa có payload.
+- Cả 5 Task queues đang `PAUSED`, không có Task; chưa tạo Cloud Scheduler job. Ba bucket dữ liệu chưa có object.
 - Cloud Build đã tạo immutable images cho 7 workload components: Core, Document, Learning, Notification, AI, Web, Gateway. Đây chỉ là build evidence, không phải Cloud Run health/readiness.
 - Neon project Testing riêng dùng Free plan/PostgreSQL 16/Asia Pacific Singapore đã tạo. Chưa tạo DB/roles hoặc upload DB URLs; đang chờ file owner URL trong ignored `.testing`.
 - Core bootstrap còn chờ SMTP credential MVP riêng vì staff invitation/reset bắt buộc theo Business Rules/API Contract. Không tái sử dụng credential staging/Production.
