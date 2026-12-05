@@ -1,0 +1,52 @@
+FROM python:3.12-slim AS builder
+WORKDIR /build
+COPY services/rag/requirements-data.txt ./
+RUN pip wheel --no-cache-dir --wheel-dir /wheels -r requirements-data.txt
+
+FROM python:3.12-slim AS runtime
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN groupadd --gid 10002 rag && useradd --uid 10002 --gid rag --no-create-home rag
+COPY --from=builder /wheels /tmp/wheels
+RUN pip install --no-cache-dir --no-index /tmp/wheels/* && rm -rf /tmp/wheels
+WORKDIR /srv
+COPY services ./services
+USER rag
+EXPOSE 8010
+CMD ["python", "-m", "services.rag.worker.asgi"]
+
+
+FROM runtime AS test
+USER root
+COPY services/rag/requirements-data.txt /tmp/requirements-data.txt
+COPY services/rag/requirements-data-dev.txt /tmp/requirements-data-dev.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-data-dev.txt \
+    && rm -f /tmp/requirements-data.txt /tmp/requirements-data-dev.txt
+USER rag
+CMD ["python", "-m", "pytest"]
+
+FROM python:3.12-slim AS ops
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN groupadd --gid 10002 rag && useradd --uid 10002 --gid rag --no-create-home rag
+COPY --from=builder /wheels /tmp/wheels
+RUN pip install --no-cache-dir --no-index /tmp/wheels/* && rm -rf /tmp/wheels
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates wget gnupg \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && wget -qO- https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+        | gpg --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg \
+    && . /etc/os-release \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+        > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-16 \
+    && rm -rf /var/lib/apt/lists/* \
+    && pg_dump --version
+WORKDIR /srv
+COPY services ./services
+USER rag
+CMD ["python", "-m", "services.rag.ingestion.backup_cli"]
+
+
+FROM runtime AS api
+USER rag
+CMD ["python", "-m", "services.rag.worker.asgi"]

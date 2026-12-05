@@ -1,14 +1,22 @@
 services:
   db:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-rag_course}
       POSTGRES_USER: ${POSTGRES_USER:-rag_course}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-local-only}
+      RAG_AI_USER: ${RAG_AI_USER:-rag_ai}
+      RAG_AI_PASSWORD: ${RAG_AI_PASSWORD:-change-me-ai-local-only}
+      RAG_DOCUMENT_USER: ${RAG_DOCUMENT_USER:-rag_document}
+      RAG_DOCUMENT_PASSWORD: ${RAG_DOCUMENT_PASSWORD:-change-me-document-local-only}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./services/rag/docker/postgres-init.sh:/docker-entrypoint-initdb.d/20-rag-ai.sh:ro
+    networks:
+      - rag-data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rag_course} -d ${POSTGRES_DB:-rag_course}"]
       interval: 5s
@@ -31,6 +39,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    networks:
+      - rag-data
   core:
     image: ${CORE_IMAGE:-rag-course-core:local}
     build: ./services/core
@@ -66,6 +76,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    networks:
+      - default
+      - rag-data
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
       interval: 10s
@@ -100,6 +113,368 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    networks:
+      - default
+      - rag-data
+  document-migrate:
+    build:
+      context: .
+      dockerfile: services/document/Dockerfile
+    environment:
+      DOCUMENT_DATABASE_URL: ${DOCUMENT_MIGRATION_DATABASE_URL:-postgresql+psycopg://rag_document:change-me-document-local-only@db:5432/rag_course}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - rag-data
+  rag-migrate:
+    build: ./services/rag
+    environment:
+      RAG_DATABASE_URL: ${RAG_MIGRATION_DATABASE_URL:-postgresql+psycopg://rag_ai:change-me-ai-local-only@db:5432/rag_course}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - rag-data
+  security-init:
+    image: postgres:16-alpine
+    command: ["sh", "/usr/local/bin/postgres-security.sh"]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-change-me-local-only}
+      POSTGRES_ADMIN_USER: ${POSTGRES_USER:-rag_course}
+      POSTGRES_DB: ${POSTGRES_DB:-rag_course}
+      RAG_DOCUMENT_USER: ${RAG_DOCUMENT_USER:-rag_document}
+      RAG_AI_USER: ${RAG_AI_USER:-rag_ai}
+      RAG_DOCUMENT_RUNTIME_USER: ${RAG_DOCUMENT_RUNTIME_USER:-rag_document_runtime}
+      RAG_DOCUMENT_RUNTIME_PASSWORD: ${RAG_DOCUMENT_RUNTIME_PASSWORD:-change-me-document-runtime-local-only}
+      RAG_AI_RUNTIME_USER: ${RAG_AI_RUNTIME_USER:-rag_ai_runtime}
+      RAG_AI_RUNTIME_PASSWORD: ${RAG_AI_RUNTIME_PASSWORD:-change-me-ai-runtime-local-only}
+    volumes:
+      - ./services/rag/docker/postgres-security.sh:/usr/local/bin/postgres-security.sh:ro
+    depends_on:
+      document-migrate:
+        condition: service_completed_successfully
+      rag-migrate:
+        condition: service_completed_successfully
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - rag-data
+  rustfs:
+    image: rustfs/rustfs:1.0.5
+    restart: unless-stopped
+    command: ["/data"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${RAG_S3_ACCESS_KEY:-rustfs-local}
+      RUSTFS_SECRET_KEY: ${RAG_S3_SECRET_KEY:-change-me-rustfs-local-only}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_OBS_LOGGER_LEVEL: error
+    ports:
+      - "127.0.0.1:${RUSTFS_API_PORT:-9000}:9000"
+      - "127.0.0.1:${RUSTFS_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - rustfs-data:/data
+    networks:
+      - rag-data
+  qdrant:
+    image: qdrant/qdrant:v1.15.4
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    networks:
+      - rag-data
+  rustfs-init:
+    build: ./services/rag
+    command: ["python", "-m", "services.rag.storage.bootstrap"]
+    depends_on:
+      rustfs:
+        condition: service_started
+    environment:
+      RAG_S3_ENDPOINT_URL: http://rustfs:9000
+      RAG_S3_ACCESS_KEY: ${RAG_S3_ACCESS_KEY:-rustfs-local}
+      RAG_S3_SECRET_KEY: ${RAG_S3_SECRET_KEY:-change-me-rustfs-local-only}
+      RAG_S3_BUCKET: ${RAG_S3_BUCKET:-lumi-rag-local}
+      RAG_BACKUP_S3_BUCKET: ${RAG_BACKUP_S3_BUCKET:-lumi-rag-backup-local}
+      RAG_S3_REGION: ${RAG_S3_REGION:-us-east-1}
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - rag-data
+  rag-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.rag-api
+      target: runtime
+    environment:
+      DOCUMENT_DATABASE_URL: ${DOCUMENT_DATABASE_URL:-postgresql+psycopg://rag_document_runtime:change-me-document-runtime-local-only@db:5432/rag_course}
+      RAG_DATABASE_URL: ${RAG_DATABASE_URL:-postgresql+psycopg://rag_ai_runtime:change-me-ai-runtime-local-only@db:5432/rag_course}
+      RAG_S3_ENDPOINT_URL: http://rustfs:9000
+      RAG_S3_ACCESS_KEY: ${RAG_S3_ACCESS_KEY:-rustfs-local}
+      RAG_S3_SECRET_KEY: ${RAG_S3_SECRET_KEY:-change-me-rustfs-local-only}
+      RAG_S3_BUCKET: ${RAG_S3_BUCKET:-lumi-rag-local}
+      RAG_BACKUP_S3_BUCKET: ${RAG_BACKUP_S3_BUCKET:-lumi-rag-backup-local}
+      RAG_S3_REGION: ${RAG_S3_REGION:-us-east-1}
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      RAG_ENV: ${RAG_ENV:-local}
+      RAG_API_TOKEN: ${RAG_API_TOKEN:-local-rag-token}
+      RAG_API_READ_TOKEN: ${RAG_API_READ_TOKEN:-}
+      RAG_API_WRITE_TOKEN: ${RAG_API_WRITE_TOKEN:-}
+      RAG_API_ADMIN_TOKEN: ${RAG_API_ADMIN_TOKEN:-}
+      RAG_API_READ_TOKEN_PREVIOUS: ${RAG_API_READ_TOKEN_PREVIOUS:-}
+      RAG_API_WRITE_TOKEN_PREVIOUS: ${RAG_API_WRITE_TOKEN_PREVIOUS:-}
+      RAG_API_ADMIN_TOKEN_PREVIOUS: ${RAG_API_ADMIN_TOKEN_PREVIOUS:-}
+      RAG_WORK_ROOT: /tmp
+      RAG_WORKER_CONCURRENCY: ${RAG_WORKER_CONCURRENCY:-2}
+      RAG_TENANT_RUNNING_LIMIT: ${RAG_TENANT_RUNNING_LIMIT:-1}
+      RAG_GLOBAL_RUNNING_LIMIT: ${RAG_GLOBAL_RUNNING_LIMIT:-4}
+      RAG_TENANT_QUEUE_LIMIT: ${RAG_TENANT_QUEUE_LIMIT:-20}
+      RAG_GLOBAL_QUEUE_LIMIT: ${RAG_GLOBAL_QUEUE_LIMIT:-100}
+      RAG_IDP_TIMEOUT_SECONDS: ${RAG_IDP_TIMEOUT_SECONDS:-900}
+      RAG_CORPUS_TIMEOUT_SECONDS: ${RAG_CORPUS_TIMEOUT_SECONDS:-600}
+      RAG_DB_STATEMENT_TIMEOUT_MS: ${RAG_DB_STATEMENT_TIMEOUT_MS:-60000}
+      RAG_DB_CONNECT_TIMEOUT_SECONDS: ${RAG_DB_CONNECT_TIMEOUT_SECONDS:-5}
+      RAG_DB_POOL_SIZE: ${RAG_DB_POOL_SIZE:-5}
+      RAG_DB_MAX_OVERFLOW: ${RAG_DB_MAX_OVERFLOW:-4}
+      RAG_DB_POOL_TIMEOUT_SECONDS: ${RAG_DB_POOL_TIMEOUT_SECONDS:-5}
+      RAG_S3_CONNECT_TIMEOUT_SECONDS: ${RAG_S3_CONNECT_TIMEOUT_SECONDS:-5}
+      RAG_S3_READ_TIMEOUT_SECONDS: ${RAG_S3_READ_TIMEOUT_SECONDS:-60}
+      RAG_QDRANT_TIMEOUT_SECONDS: ${RAG_QDRANT_TIMEOUT_SECONDS:-60}
+      RAG_ALERT_QUEUE_AGE_SECONDS: ${RAG_ALERT_QUEUE_AGE_SECONDS:-300}
+      RAG_ALERT_RETRY_RATIO: ${RAG_ALERT_RETRY_RATIO:-0.2}
+      RAG_TLS_CERT_FILE: ${RAG_TLS_CERT_FILE:-}
+      RAG_TLS_KEY_FILE: ${RAG_TLS_KEY_FILE:-}
+      RAG_TLS_KEY_PASSWORD: ${RAG_TLS_KEY_PASSWORD:-}
+      RAG_HEALTHCHECK_URL: ${RAG_HEALTHCHECK_URL:-http://127.0.0.1:8010/health/ready}
+    depends_on:
+      db:
+        condition: service_healthy
+      document-migrate:
+        condition: service_completed_successfully
+      rag-migrate:
+        condition: service_completed_successfully
+      security-init:
+        condition: service_completed_successfully
+      rustfs-init:
+        condition: service_completed_successfully
+      qdrant:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${RAG_API_PORT:-8010}:8010"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - default
+      - rag-data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen(os.environ['RAG_HEALTHCHECK_URL'], timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+  rag-test:
+    build:
+      context: .
+      dockerfile: Dockerfile.rag-api
+      target: test
+    profiles:
+      - test
+    environment:
+      DOCUMENT_TEST_DATABASE_URL: postgresql+psycopg://rag_document:change-me-document-local-only@db:5432/rag_course
+      RAG_TEST_DATABASE_URL: postgresql+psycopg://rag_ai:change-me-ai-local-only@db:5432/rag_course
+      RAG_S3_ENDPOINT_URL: http://rustfs:9000
+      RAG_S3_BUCKET: lumi-rag-local
+      RAG_S3_ACCESS_KEY: rustfs-local
+      RAG_S3_SECRET_KEY: change-me-rustfs-local-only
+      RAG_TEST_S3_ENDPOINT_URL: http://rustfs:9000
+      RAG_TEST_S3_BUCKET: lumi-rag-local
+      RAG_TEST_S3_ACCESS_KEY: rustfs-local
+      RAG_TEST_S3_SECRET_KEY: change-me-rustfs-local-only
+      QDRANT_URL: http://qdrant:6333
+      RAG_WORK_ROOT: /tmp
+      PYTEST_ADDOPTS: -p no:cacheprovider
+    depends_on:
+      security-init:
+        condition: service_completed_successfully
+      rustfs-init:
+        condition: service_completed_successfully
+      qdrant:
+        condition: service_started
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - rag-data
+  rag-backup:
+    build:
+      context: .
+      dockerfile: Dockerfile.rag-api
+      target: ops
+    profiles:
+      - ops
+    environment:
+      DOCUMENT_DATABASE_URL: ${DOCUMENT_DATABASE_URL:-postgresql+psycopg://rag_document_runtime:change-me-document-runtime-local-only@db:5432/rag_course}
+      RAG_DATABASE_URL: ${RAG_DATABASE_URL:-postgresql+psycopg://rag_ai_runtime:change-me-ai-runtime-local-only@db:5432/rag_course}
+      RAG_S3_ENDPOINT_URL: http://rustfs:9000
+      RAG_S3_ACCESS_KEY: ${RAG_S3_ACCESS_KEY:-rustfs-local}
+      RAG_S3_SECRET_KEY: ${RAG_S3_SECRET_KEY:-change-me-rustfs-local-only}
+      RAG_S3_BUCKET: ${RAG_S3_BUCKET:-lumi-rag-local}
+      RAG_BACKUP_S3_BUCKET: ${RAG_BACKUP_S3_BUCKET:-lumi-rag-backup-local}
+      RAG_S3_REGION: ${RAG_S3_REGION:-us-east-1}
+      QDRANT_URL: http://qdrant:6333
+    depends_on:
+      security-init:
+        condition: service_completed_successfully
+      rustfs-init:
+        condition: service_completed_successfully
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - rag-data
+  prometheus:
+    image: prom/prometheus:v3.3.0
+    profiles:
+      - observability
+    volumes:
+      - ./services/rag/docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./services/rag/docker/prometheus-rules.yml:/etc/prometheus/rules.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      rag-api:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - default
+      - rag-data
+  grafana:
+    image: grafana/grafana:12.0.0
+    profiles:
+      - observability
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me-grafana-local-only}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./services/rag/docker/grafana/datasources.yml:/etc/grafana/provisioning/datasources/lumi.yml:ro
+      - ./services/rag/docker/grafana/dashboards.yml:/etc/grafana/provisioning/dashboards/lumi.yml:ro
+      - ./services/rag/docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3002}:3000"
+    depends_on:
+      prometheus:
+        condition: service_started
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - default
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    profiles:
+      - observability
+    volumes:
+      - ./services/rag/docker/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    depends_on:
+      prometheus:
+        condition: service_started
+      alert-sink:
+        condition: service_started
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - default
+      - rag-data
+  alert-sink:
+    build:
+      context: .
+      dockerfile: Dockerfile.rag-api
+      target: runtime
+    profiles:
+      - observability
+    command: ["python", "-m", "services.rag.worker.webhook_receiver"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - rag-data
   web:
     build:
       context: ./apps/web
@@ -114,3 +489,11 @@ services:
         condition: service_healthy
 volumes:
   pgdata:
+  rustfs-data:
+  qdrant-data:
+  prometheus-data:
+  grafana-data:
+  alertmanager-data:
+networks:
+  rag-data:
+    internal: true

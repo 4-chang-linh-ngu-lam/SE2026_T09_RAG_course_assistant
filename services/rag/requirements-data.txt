@@ -1,0 +1,14 @@
+boto3>=1.35,<2
+jsonschema>=4
+latex2mathml>=3
+numpy>=1.26,<3
+opencv-python-headless>=4.6
+Pillow>=10
+PyMuPDF>=1.24
+PyYAML>=6
+SQLAlchemy>=2.0,<3
+psycopg[binary]>=3.2,<4
+alembic>=1.13,<2
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+qdrant-client>=1.15,<1.16

@@ -1,0 +1,14 @@
+.git
+.venv
+node_modules
+.pytest_cache
+.ruff_cache
+__pycache__
+*.pyc
+*.pyo
+*.egg-info
+.env
+.env.*
+tools
+apps/web/node_modules
+apps/web/.next
