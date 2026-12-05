@@ -18,6 +18,7 @@ def test_backend_profile_is_private_bounded_and_uses_scoped_identity(tmp_path, s
     assert f"lumi-mvp-{service}@pelagic-cat-492008-i2.iam.gserviceaccount.com" in command
     assert f"lumi-mvp-{service}-database-url:latest" in " ".join(command)
     assert f"lumi-mvp-{service}-service-jwt-key:latest" in " ".join(command)
+    assert ("--use-http2" in command) is (service == "document")
 
 
 def test_profile_rejects_mutable_images_and_missing_configuration(tmp_path):

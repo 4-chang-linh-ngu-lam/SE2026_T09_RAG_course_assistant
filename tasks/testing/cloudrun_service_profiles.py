@@ -42,7 +42,7 @@ class ServiceProfile:
                 "SECRET_KEY=lumi-mvp-core-user-jwt-secret:latest",
                 "SMTP_PASSWORD=lumi-mvp-smtp-password:latest",
             ])
-        return [
+        command = [
             "gcloud", "run", "deploy", f"lumi-mvp-{self.service}",
             "--project", PROJECT, "--region", self.region, "--image", self.image,
             "--service-account", identity, "--no-allow-unauthenticated",
@@ -51,6 +51,9 @@ class ServiceProfile:
             "--timeout", "300s", "--env-vars-file", str(self.environment_file),
             "--set-secrets", ",".join(secret_refs), "--quiet",
         ]
+        if self.service == "document":
+            command.append("--use-http2")
+        return command
 
 
 def main() -> None:

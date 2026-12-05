@@ -20,7 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "ruff>=0.8,<1", "openapi-spec-validator>=0.7,<1"]
-cloudrun = ["google-cloud-storage>=2.18,<4"]
+cloudrun = ["google-cloud-storage>=2.18,<4", "hypercorn>=0.17,<1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

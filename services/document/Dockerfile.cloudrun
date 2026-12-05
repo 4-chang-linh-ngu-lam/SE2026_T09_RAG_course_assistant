@@ -4,10 +4,11 @@ ARG DOCUMENT_BASE_IMAGE
 FROM ${DOCUMENT_BASE_IMAGE}
 USER root
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends clamav \
+    && apt-get install -y --no-install-recommends clamav clamav-freshclam \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/lib/clamav \
     && chown document:document /var/lib/clamav
 USER document
 ENV DOCUMENT_MALWARE_SCANNER_MODE=on_demand \
     DOCUMENT_MALWARE_SCANNER_SIGNATURES=/var/lib/clamav
+CMD ["python", "-m", "document_service.cloudrun_server"]
