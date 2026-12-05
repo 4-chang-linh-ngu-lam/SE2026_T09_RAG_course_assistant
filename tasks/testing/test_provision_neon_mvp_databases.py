@@ -6,6 +6,7 @@ from tasks.testing.provision_neon_mvp_databases import (
     _is_pg_true,
     _read_protected_urls,
     database_grants_sql,
+    database_schema_owner_sql,
     parse_owner_url,
     pgpass_escape,
     role_and_database_sql,
@@ -60,19 +61,24 @@ def test_database_creation_sql_disables_public_connect_and_creates_nonprivileged
     sql = role_and_database_sql("core", "migration-secret", "runtime-secret")
 
     assert "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT" in sql
-    assert 'OWNER "lumi_core_migrator"' in sql
+    assert 'OWNER "neondb_owner"' in sql
     assert "REVOKE CONNECT, TEMPORARY ON DATABASE \"lumi_mvp_core\" FROM PUBLIC" in sql
-    assert 'GRANT "lumi_core_migrator" TO "neondb_owner" WITH SET TRUE' in sql
-    assert 'GRANT "lumi_core_migrator" TO "neondb_owner" WITH SET FALSE' in sql
     assert "PASSWORD 'migration-secret'" in sql
     assert "PASSWORD 'runtime-secret'" in sql
+
+
+def test_database_schema_owner_gives_ddl_to_migrator_and_usage_to_runtime_only():
+    sql = database_schema_owner_sql("core")
+
+    assert "REVOKE ALL PRIVILEGES ON SCHEMA public FROM PUBLIC" in sql
+    assert 'GRANT CREATE ON SCHEMA public TO "lumi_core_migrator"' in sql
+    assert 'GRANT USAGE ON SCHEMA public TO "lumi_core_runtime"' in sql
+    assert "GRANT CREATE" not in sql.split("lumi_core_runtime", 1)[-1]
 
 
 def test_runtime_privileges_are_dml_only_with_dml_default_privileges():
     sql = database_grants_sql("learning")
 
-    assert "REVOKE ALL PRIVILEGES ON SCHEMA public FROM PUBLIC" in sql
-    assert "GRANT USAGE ON SCHEMA public TO \"lumi_learning_runtime\"" in sql
     assert "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES" in sql
     assert "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES" in sql
     assert "ALTER DEFAULT PRIVILEGES FOR ROLE \"lumi_learning_migrator\"" in sql

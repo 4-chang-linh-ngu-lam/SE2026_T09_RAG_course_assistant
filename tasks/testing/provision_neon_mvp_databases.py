@@ -101,14 +101,17 @@ def database_access_sql(service: str) -> str:
 
 
 def database_creation_sql(service: str) -> str:
-    database, migrator, _runtime = service_names(service)
-    migrator_id = quote_ident(migrator)
-    owner_id = quote_ident("neondb_owner")
+    database, _migrator, _runtime = service_names(service)
+    return f"CREATE DATABASE {quote_ident(database)} OWNER {quote_ident('neondb_owner')};\n"
+
+
+def database_schema_owner_sql(service: str) -> str:
+    _database, migrator, runtime = service_names(service)
     return "\n".join(
         (
-            "GRANT " + migrator_id + " TO " + owner_id + " WITH SET TRUE, INHERIT FALSE, ADMIN TRUE;",
-            "CREATE DATABASE " + quote_ident(database) + " OWNER " + migrator_id + ";",
-            "GRANT " + migrator_id + " TO " + owner_id + " WITH SET FALSE, INHERIT FALSE, ADMIN TRUE;",
+            "REVOKE ALL PRIVILEGES ON SCHEMA public FROM PUBLIC;",
+            "GRANT CREATE ON SCHEMA public TO " + quote_ident(migrator) + ";",
+            "GRANT USAGE ON SCHEMA public TO " + quote_ident(runtime) + ";",
         )
     ) + "\n"
 
@@ -125,8 +128,6 @@ def database_grants_sql(service: str) -> str:
     _database, migrator, runtime = service_names(service)
     return "\n".join(
         (
-            "REVOKE ALL PRIVILEGES ON SCHEMA public FROM PUBLIC;",
-            "GRANT USAGE ON SCHEMA public TO " + quote_ident(runtime) + ";",
             "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO " + quote_ident(runtime) + ";",
             "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO " + quote_ident(runtime) + ";",
             "ALTER DEFAULT PRIVILEGES FOR ROLE " + quote_ident(migrator) + " IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO " + quote_ident(runtime) + ";",
@@ -393,10 +394,17 @@ def provision(
                 existing_databases[database] = migrator
             _run_psql(
                 connection,
-                database=database,
-                username=migrator,
+                database=connection.database,
+                username=connection.username,
                 pgpass_file=pgpass_file,
                 sql=database_access_sql(service),
+            )
+            _run_psql(
+                connection,
+                database=database,
+                username=connection.username,
+                pgpass_file=pgpass_file,
+                sql=database_schema_owner_sql(service),
             )
             _run_psql(
                 connection,
