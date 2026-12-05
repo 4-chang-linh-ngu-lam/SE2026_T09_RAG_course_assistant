@@ -22,6 +22,8 @@
 !services/document/migrations/
 !services/document/migrations/**
 !services/document/alembic.ini
+!gateway/
+!gateway/cloudrun.conf
 **/__pycache__/
 **/*.py[cod]
 **/*.egg-info/
