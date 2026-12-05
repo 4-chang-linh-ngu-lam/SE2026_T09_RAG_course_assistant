@@ -4,6 +4,7 @@ from tasks.testing.provision_neon_mvp_databases import (
     SERVICES,
     OwnerConnection,
     _is_pg_true,
+    _read_protected_urls,
     database_grants_sql,
     parse_owner_url,
     pgpass_escape,
@@ -61,6 +62,8 @@ def test_database_creation_sql_disables_public_connect_and_creates_nonprivileged
     assert "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT" in sql
     assert 'OWNER "lumi_core_migrator"' in sql
     assert "REVOKE CONNECT, TEMPORARY ON DATABASE \"lumi_mvp_core\" FROM PUBLIC" in sql
+    assert 'GRANT "lumi_core_migrator" TO "neondb_owner" WITH SET TRUE' in sql
+    assert 'GRANT "lumi_core_migrator" TO "neondb_owner" WITH SET FALSE' in sql
     assert "PASSWORD 'migration-secret'" in sql
     assert "PASSWORD 'runtime-secret'" in sql
 
@@ -89,6 +92,29 @@ def test_service_database_url_encodes_generated_credentials_and_requires_tls():
 
 def test_pgpass_escapes_delimiter_and_backslash():
     assert pgpass_escape(r"a:b\c") == r"a\:b\\c"
+
+
+def test_existing_protected_urls_support_safe_resume_after_partial_creation(tmp_path):
+    connection = parse_owner_url(OWNER_URL)
+    passwords = {}
+    for service in SERVICES:
+        database, migrator, runtime = service_names(service)
+        for kind, username in (("migration", migrator), ("runtime", runtime)):
+            secret_name = (
+                f"lumi-mvp-{service}-migration-database-url"
+                if kind == "migration"
+                else f"lumi-mvp-{service}-database-url"
+            )
+            password = f"{service}-{kind}-secret"
+            passwords[(service, kind)] = password
+            tmp_path.joinpath(f"{secret_name}.url").write_text(
+                url_for(connection, database, username, password), encoding="utf-8"
+            )
+
+    urls, credentials = _read_protected_urls(tmp_path, connection)
+
+    assert len(urls) == 10
+    assert credentials["core"] == (passwords[("core", "migration")], passwords[("core", "runtime")])
 
 
 @pytest.mark.parametrize("value", ["t", "true", "TRUE", "1"])

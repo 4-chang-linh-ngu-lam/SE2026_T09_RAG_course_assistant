@@ -70,17 +70,55 @@ def service_names(service: str) -> tuple[str, str, str]:
     return (f"lumi_mvp_{service}", f"lumi_{service}_migrator", f"lumi_{service}_runtime")
 
 
-def role_and_database_sql(service: str, migration_password: str, runtime_password: str) -> str:
-    database, migrator, runtime = service_names(service)
+def role_creation_sql(service: str, migration_password: str, runtime_password: str) -> str:
+    _, migrator, runtime = service_names(service)
     return "\n".join(
         (
             "CREATE ROLE " + quote_ident(migrator) + " LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD " + quote_literal(migration_password) + ";",
             "CREATE ROLE " + quote_ident(runtime) + " LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD " + quote_literal(runtime_password) + ";",
-            "CREATE DATABASE " + quote_ident(database) + " OWNER " + quote_ident(migrator) + ";",
+        )
+    ) + "\n"
+
+
+def create_role_sql(username: str, password: str) -> str:
+    return (
+        "CREATE ROLE "
+        + quote_ident(username)
+        + " LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD "
+        + quote_literal(password)
+        + ";\n"
+    )
+
+
+def database_access_sql(service: str) -> str:
+    database, migrator, runtime = service_names(service)
+    return "\n".join(
+        (
             "REVOKE CONNECT, TEMPORARY ON DATABASE " + quote_ident(database) + " FROM PUBLIC;",
             "GRANT CONNECT ON DATABASE " + quote_ident(database) + " TO " + quote_ident(migrator) + ", " + quote_ident(runtime) + ";",
         )
     ) + "\n"
+
+
+def database_creation_sql(service: str) -> str:
+    database, migrator, _runtime = service_names(service)
+    migrator_id = quote_ident(migrator)
+    owner_id = quote_ident("neondb_owner")
+    return "\n".join(
+        (
+            "GRANT " + migrator_id + " TO " + owner_id + " WITH SET TRUE, INHERIT FALSE, ADMIN TRUE;",
+            "CREATE DATABASE " + quote_ident(database) + " OWNER " + migrator_id + ";",
+            "GRANT " + migrator_id + " TO " + owner_id + " WITH SET FALSE, INHERIT FALSE, ADMIN TRUE;",
+        )
+    ) + "\n"
+
+
+def role_and_database_sql(service: str, migration_password: str, runtime_password: str) -> str:
+    return (
+        role_creation_sql(service, migration_password, runtime_password)
+        + database_creation_sql(service)
+        + database_access_sql(service)
+    )
 
 
 def database_grants_sql(service: str) -> str:
@@ -120,6 +158,47 @@ def url_for(connection: OwnerConnection, database: str, username: str, password:
         + database
         + "?sslmode=require"
     )
+
+
+def _read_protected_urls(output_dir: Path, connection: OwnerConnection) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+    expected = set()
+    for service in SERVICES:
+        expected.add(f"lumi-mvp-{service}-migration-database-url.url")
+        expected.add(f"lumi-mvp-{service}-database-url.url")
+    if not output_dir.is_dir():
+        raise FileNotFoundError("Protected Neon URL directory is unavailable")
+    paths = {path.name: path for path in output_dir.glob("*.url") if path.is_file()}
+    if set(paths) != expected:
+        raise RuntimeError("Protected Neon URL directory does not contain the complete expected URL set")
+    urls: dict[str, str] = {}
+    credentials: dict[str, tuple[str, str]] = {}
+    for service in SERVICES:
+        database, migrator, runtime = service_names(service)
+        service_passwords = {}
+        for kind, username in (("migration", migrator), ("runtime", runtime)):
+            secret_name = (
+                f"lumi-mvp-{service}-migration-database-url"
+                if kind == "migration"
+                else f"lumi-mvp-{service}-database-url"
+            )
+            value = paths[f"{secret_name}.url"].read_text(encoding="utf-8").strip()
+            parsed = urlsplit(value)
+            if (
+                parsed.scheme != "postgresql+psycopg"
+                or parsed.hostname != connection.host
+                or parsed.port != connection.port
+                or unquote(parsed.username or "") != username
+                or unquote(parsed.path.removeprefix("/")) != database
+                or parse_qs(parsed.query).get("sslmode", [None])[-1] != "require"
+            ):
+                raise RuntimeError("Protected Neon URL metadata is inconsistent with the owner endpoint")
+            password = unquote(parsed.password or "")
+            if not password:
+                raise RuntimeError("Protected Neon URL is missing a password")
+            service_passwords[kind] = password
+            urls[secret_name] = value
+        credentials[service] = (service_passwords["migration"], service_passwords["runtime"])
+    return urls, credentials
 
 
 def _write_private_file(path: Path, content: str) -> None:
@@ -190,28 +269,32 @@ def provision(
         _restrict_windows_acl(owner_url_file, "R")
     connection = parse_owner_url(owner_url_file.read_text(encoding="utf-8"))
     output_dir = output_dir.resolve()
-    if output_dir.exists():
-        raise FileExistsError("Refusing to overwrite an existing protected database URL directory")
+    recovering = output_dir.exists()
+    if recovering:
+        urls, credentials = _read_protected_urls(output_dir, connection)
+    else:
+        credentials = {
+            service: (secrets.token_urlsafe(36), secrets.token_urlsafe(36)) for service in SERVICES
+        }
+        urls = {}
+        for service, (migration_password, runtime_password) in credentials.items():
+            database, migrator, runtime = service_names(service)
+            urls[f"lumi-mvp-{service}-migration-database-url"] = url_for(
+                connection, database, migrator, migration_password
+            )
+            urls[f"lumi-mvp-{service}-database-url"] = url_for(
+                connection, database, runtime, runtime_password
+            )
 
-    credentials = {
-        service: (secrets.token_urlsafe(36), secrets.token_urlsafe(36)) for service in SERVICES
-    }
-    urls: dict[str, str] = {}
     pgpass_lines = [
         ":".join(map(pgpass_escape, (connection.host, str(connection.port), "*", connection.username, connection.password)))
     ]
     for service, (migration_password, runtime_password) in credentials.items():
-        database, migrator, runtime = service_names(service)
+        _, migrator, runtime = service_names(service)
         for username, password in ((migrator, migration_password), (runtime, runtime_password)):
             pgpass_lines.append(
                 ":".join(map(pgpass_escape, (connection.host, str(connection.port), "*", username, password)))
             )
-        urls[f"lumi-mvp-{service}-migration-database-url"] = url_for(
-            connection, database, migrator, migration_password
-        )
-        urls[f"lumi-mvp-{service}-database-url"] = url_for(
-            connection, database, runtime, runtime_password
-        )
 
     with tempfile.TemporaryDirectory(prefix="lumi-neon-pgpass-") as temporary:
         pgpass_file = Path(temporary) / "pgpass"
@@ -234,16 +317,42 @@ def provision(
 
         names = [name for service in SERVICES for name in service_names(service)]
         name_sql = ",".join(quote_literal(name) for name in names)
-        existing_roles = _run_psql(
+        role_rows = _run_psql(
             connection, database=connection.database, username=connection.username, pgpass_file=pgpass_file,
-            sql=f"SELECT rolname FROM pg_roles WHERE rolname IN ({name_sql});\n",
-        ).stdout.strip()
-        existing_databases = _run_psql(
+            sql=(
+                "SELECT rolname || '|' || rolcanlogin::text || '|' || rolsuper::text || '|' || rolcreatedb::text || '|' || "
+                f"rolcreaterole::text || '|' || rolreplication::text || '|' || rolbypassrls::text || '|' || rolinherit::text FROM pg_roles WHERE rolname IN ({name_sql});\n"
+            ),
+        ).stdout.strip().splitlines()
+        expected_roles = {name for service in SERVICES for name in service_names(service)[1:]}
+        existing_role_records = {}
+        for row in role_rows:
+            name, *flags = row.strip().split("|")
+            if name not in expected_roles or flags != ["true", "false", "false", "false", "false", "false", "false"]:
+                raise RuntimeError("Existing Neon MVP role has unexpected attributes")
+            existing_role_records[name] = True
+        database_rows = _run_psql(
             connection, database=connection.database, username=connection.username, pgpass_file=pgpass_file,
-            sql=f"SELECT datname FROM pg_database WHERE datname IN ({name_sql});\n",
-        ).stdout.strip()
-        if existing_roles or existing_databases:
-            raise RuntimeError("MVP database or role names already exist; refusing partial overwrite")
+            sql=f"SELECT datname || '|' || pg_get_userbyid(datdba) FROM pg_database WHERE datname IN ({name_sql});\n",
+        ).stdout.strip().splitlines()
+        expected_databases = {service_names(service)[0]: service_names(service)[1] for service in SERVICES}
+        existing_databases = {}
+        for row in database_rows:
+            name, owner = row.strip().split("|", 1)
+            if expected_databases.get(name) != owner:
+                raise RuntimeError("Existing Neon MVP database has unexpected owner")
+            existing_databases[name] = owner
+        if (existing_role_records or existing_databases) and not recovering:
+            raise RuntimeError("MVP database or role names already exist without the protected recovery URL set")
+
+        for role_name in existing_role_records:
+            _run_psql(
+                connection,
+                database=connection.database,
+                username=role_name,
+                pgpass_file=pgpass_file,
+                sql="SELECT current_user;\n",
+            )
 
         if upload_secret_versions:
             for secret_name in urls:
@@ -253,22 +362,42 @@ def provision(
                     capture_output=True,
                     timeout=30,
                 )
-        output_dir.mkdir(parents=True, mode=0o700)
-        os.chmod(output_dir, 0o700)
-        if os.name == "nt":
-            _restrict_windows_acl(output_dir, "F", directory=True)
-        for secret_name, value in urls.items():
-            _write_private_file(output_dir / f"{secret_name}.url", value + "\n")
+        if not recovering:
+            output_dir.mkdir(parents=True, mode=0o700)
+            os.chmod(output_dir, 0o700)
+            if os.name == "nt":
+                _restrict_windows_acl(output_dir, "F", directory=True)
+            for secret_name, value in urls.items():
+                _write_private_file(output_dir / f"{secret_name}.url", value + "\n")
 
         for service, (migration_password, runtime_password) in credentials.items():
+            database, migrator, runtime = service_names(service)
+            for role, password in ((migrator, migration_password), (runtime, runtime_password)):
+                if role not in existing_role_records:
+                    _run_psql(
+                        connection,
+                        database=connection.database,
+                        username=connection.username,
+                        pgpass_file=pgpass_file,
+                        sql=create_role_sql(role, password),
+                    )
+                    existing_role_records[role] = True
+            if database not in existing_databases:
+                _run_psql(
+                    connection,
+                    database=connection.database,
+                    username=connection.username,
+                    pgpass_file=pgpass_file,
+                    sql=database_creation_sql(service),
+                )
+                existing_databases[database] = migrator
             _run_psql(
                 connection,
-                database=connection.database,
-                username=connection.username,
+                database=database,
+                username=migrator,
                 pgpass_file=pgpass_file,
-                sql=role_and_database_sql(service, migration_password, runtime_password),
+                sql=database_access_sql(service),
             )
-            database, migrator, runtime = service_names(service)
             _run_psql(
                 connection,
                 database=database,
