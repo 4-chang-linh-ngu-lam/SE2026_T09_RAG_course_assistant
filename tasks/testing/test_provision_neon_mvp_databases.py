@@ -5,6 +5,7 @@ from tasks.testing.provision_neon_mvp_databases import (
     OwnerConnection,
     _is_pg_true,
     _read_protected_urls,
+    _write_private_file,
     database_grants_sql,
     database_schema_owner_sql,
     parse_owner_url,
@@ -98,6 +99,15 @@ def test_service_database_url_encodes_generated_credentials_and_requires_tls():
 
 def test_pgpass_escapes_delimiter_and_backslash():
     assert pgpass_escape(r"a:b\c") == r"a\:b\\c"
+
+
+def test_secret_url_file_has_no_trailing_newline(tmp_path):
+    payload = "postgresql+psycopg://runtime:secret@example.neon.tech/db?sslmode=require"
+    target = tmp_path / "db.url"
+
+    _write_private_file(target, payload)
+
+    assert target.read_bytes() == payload.encode("utf-8")
 
 
 def test_existing_protected_urls_support_safe_resume_after_partial_creation(tmp_path):

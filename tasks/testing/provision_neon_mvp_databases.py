@@ -203,6 +203,8 @@ def _read_protected_urls(output_dir: Path, connection: OwnerConnection) -> tuple
 
 
 def _write_private_file(path: Path, content: str) -> None:
+    if os.name == "nt" and path.exists():
+        _restrict_windows_acl(path, "F")
     path.write_text(content, encoding="utf-8")
     os.chmod(path, 0o600)
     if os.name == "nt":
@@ -368,8 +370,8 @@ def provision(
             os.chmod(output_dir, 0o700)
             if os.name == "nt":
                 _restrict_windows_acl(output_dir, "F", directory=True)
-            for secret_name, value in urls.items():
-                _write_private_file(output_dir / f"{secret_name}.url", value + "\n")
+        for secret_name, value in urls.items():
+            _write_private_file(output_dir / f"{secret_name}.url", value)
 
         for service, (migration_password, runtime_password) in credentials.items():
             database, migrator, runtime = service_names(service)
@@ -442,7 +444,24 @@ def provision(
                         raise RuntimeError("Cross-service database connection was unexpectedly permitted")
 
         if upload_secret_versions:
-            for secret_name in urls:
+            for secret_name, value in urls.items():
+                versions_result = run_gcloud(
+                    ["gcloud", "secrets", "versions", "list", secret_name, "--project", PROJECT, "--format=value(name)"],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                versions = [row.strip() for row in versions_result.stdout.splitlines() if row.strip()]
+                if versions:
+                    latest = run_gcloud(
+                        ["gcloud", "secrets", "versions", "access", "latest", "--secret", secret_name, "--project", PROJECT],
+                        check=False,
+                        capture_output=True,
+                        timeout=30,
+                    )
+                    if latest.returncode == 0 and latest.stdout == value.encode("utf-8"):
+                        continue
                 run_gcloud(
                     [
                         "gcloud",
