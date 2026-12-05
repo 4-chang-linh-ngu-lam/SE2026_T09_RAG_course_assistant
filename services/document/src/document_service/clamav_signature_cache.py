@@ -153,7 +153,7 @@ class GcsClamAVSignatureCache:
             try:
                 try:
                     subprocess.run(
-                        [freshclam, "--datadir", str(stage), "--stdout", "--no-warnings"],
+                        [freshclam, f"--datadir={stage}", "--stdout", "--no-warnings"],
                         check=True, timeout=timeout, stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )

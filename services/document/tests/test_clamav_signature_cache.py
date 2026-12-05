@@ -83,20 +83,38 @@ def signature_cache(tmp_path):
     return cache, client, now
 
 
-def _fake_freshclam(monkeypatch, files=None, *, exit_code=0):
+def _fake_freshclam(monkeypatch, files=None, *, exit_code=0, commands=None):
     import document_service.clamav_signature_cache as module
 
     monkeypatch.setattr(module.shutil, "which", lambda _name: "freshclam")
 
     def run(command, **kwargs):
         del kwargs
+        if commands is not None:
+            commands.append(command)
         if exit_code:
             raise subprocess.CalledProcessError(exit_code, command)
-        directory = command[command.index("--datadir") + 1]
+        directory = next(
+            argument.split("=", 1)[1]
+            for argument in command
+            if argument.startswith("--datadir=")
+        )
         for name, data in (files or {"main.cvd": b"main", "daily.cvd": b"daily"}).items():
             (module.Path(directory) / name).write_bytes(data)
 
     monkeypatch.setattr(module.subprocess, "run", run)
+
+
+def test_freshclam_uses_a_single_datadir_argument(signature_cache, monkeypatch):
+    cache, _client, _ = signature_cache
+    commands = []
+    _fake_freshclam(monkeypatch, commands=commands)
+
+    cache.refresh_from_upstream()
+
+    assert len(commands) == 1
+    assert sum(argument.startswith("--datadir=") for argument in commands[0]) == 1
+    assert "--datadir" not in commands[0]
 
 
 def test_refresh_publishes_immutable_snapshot_and_installs_verified_files(
