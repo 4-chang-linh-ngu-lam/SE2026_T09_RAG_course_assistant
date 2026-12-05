@@ -226,7 +226,7 @@ class GcsClamAVSignatureCache:
 def _inspect_database(directory: Path) -> datetime:
     if shutil.which("sigtool") is None:
         raise SignatureCacheError("sigtool is unavailable for signature validation")
-    outputs = []
+    daily_builds = []
     freshness_databases = set()
     for path in directory.iterdir():
         if path.is_file() and GcsClamAVSignatureCache._SAFE_NAME.fullmatch(path.name):
@@ -240,15 +240,18 @@ def _inspect_database(directory: Path) -> datetime:
             for line in result.stdout.splitlines():
                 if line.lower().startswith("build time:"):
                     build_at = _parse_time(line.split(":", 1)[1].strip())
-                    if path.name.split(".", 1)[0] in {"main", "daily"}:
-                        outputs.append(build_at)
-                        freshness_databases.add(path.name.split(".", 1)[0])
+                    database_name = path.name.split(".", 1)[0]
+                    if database_name in {"main", "daily"}:
+                        freshness_databases.add(database_name)
+                    if database_name == "daily":
+                        daily_builds.append(build_at)
                     break
             else:
                 raise SignatureCacheError("ClamAV signature build time is missing")
     if freshness_databases != {"main", "daily"}:
         raise SignatureCacheError("Main and daily ClamAV signatures failed integrity validation")
-    return min(outputs)
+    # Main and bytecode bundles may be static; daily is ClamAV's rolling freshness signal.
+    return min(daily_builds)
 
 
 def _parse_time(value: object) -> datetime:
