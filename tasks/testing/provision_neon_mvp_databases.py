@@ -110,7 +110,7 @@ def database_schema_owner_sql(service: str) -> str:
     return "\n".join(
         (
             "REVOKE ALL PRIVILEGES ON SCHEMA public FROM PUBLIC;",
-            "GRANT CREATE ON SCHEMA public TO " + quote_ident(migrator) + ";",
+            "GRANT USAGE, CREATE ON SCHEMA public TO " + quote_ident(migrator) + ";",
             "GRANT USAGE ON SCHEMA public TO " + quote_ident(runtime) + ";",
         )
     ) + "\n"
@@ -336,7 +336,7 @@ def provision(
             connection, database=connection.database, username=connection.username, pgpass_file=pgpass_file,
             sql=f"SELECT datname || '|' || pg_get_userbyid(datdba) FROM pg_database WHERE datname IN ({name_sql});\n",
         ).stdout.strip().splitlines()
-        expected_databases = {service_names(service)[0]: service_names(service)[1] for service in SERVICES}
+        expected_databases = {service_names(service)[0]: connection.username for service in SERVICES}
         existing_databases = {}
         for row in database_rows:
             name, owner = row.strip().split("|", 1)

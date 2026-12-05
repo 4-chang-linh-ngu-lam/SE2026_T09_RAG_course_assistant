@@ -71,7 +71,7 @@ def test_database_schema_owner_gives_ddl_to_migrator_and_usage_to_runtime_only()
     sql = database_schema_owner_sql("core")
 
     assert "REVOKE ALL PRIVILEGES ON SCHEMA public FROM PUBLIC" in sql
-    assert 'GRANT CREATE ON SCHEMA public TO "lumi_core_migrator"' in sql
+    assert 'GRANT USAGE, CREATE ON SCHEMA public TO "lumi_core_migrator"' in sql
     assert 'GRANT USAGE ON SCHEMA public TO "lumi_core_runtime"' in sql
     assert "GRANT CREATE" not in sql.split("lumi_core_runtime", 1)[-1]
 
