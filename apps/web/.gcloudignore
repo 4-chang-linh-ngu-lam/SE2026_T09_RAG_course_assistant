@@ -1,0 +1,14 @@
+node_modules/
+.next/
+.next-preview/
+out/
+coverage/
+tests/
+test-results/
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+*.key
+*.pem
+*.secret
