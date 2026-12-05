@@ -53,7 +53,8 @@ def render_bindings(
         for caller in callers:
             commands.append([
                 "gcloud", "run", "services", "add-iam-policy-binding", f"lumi-mvp-{target}",
-                "--project", PROJECT, "--member", f"serviceAccount:lumi-mvp-{caller}@{PROJECT}.iam.gserviceaccount.com",
+                "--project", PROJECT, "--region", "asia-southeast1",
+                "--member", f"serviceAccount:lumi-mvp-{caller}@{PROJECT}.iam.gserviceaccount.com",
                 "--role", "roles/run.invoker", "--quiet",
             ])
     for service, secrets in RUNTIME_SECRETS.items():
