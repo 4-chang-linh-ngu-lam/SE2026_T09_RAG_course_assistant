@@ -9,6 +9,7 @@ import pytest
 from document_service.clamav_signature_cache import (
     GcsClamAVSignatureCache,
     SignatureCacheError,
+    _inspect_database,
     _parse_time,
 )
 
@@ -128,6 +129,48 @@ def test_parse_sigtool_documented_build_time_with_utc_offset():
 def test_parse_build_time_rejects_missing_timezone():
     with pytest.raises(SignatureCacheError, match="must have a timezone"):
         _parse_time("05 Dec 2026 15:52")
+
+
+def test_freshness_uses_main_and_daily_not_unchanged_bytecode_database(tmp_path, monkeypatch):
+    import document_service.clamav_signature_cache as module
+
+    for name in ("main.cvd", "daily.cvd", "bytecode.cvd"):
+        (tmp_path / name).write_bytes(b"signature")
+    monkeypatch.setattr(module.shutil, "which", lambda _name: "sigtool")
+    builds = {
+        "main.cvd": "05 Dec 2026 15:51 +0000",
+        "daily.cvd": "05 Dec 2026 15:52 +0000",
+        "bytecode.cvd": "01 Jan 2000 00:00 +0000",
+    }
+
+    def sigtool(command, **kwargs):
+        del kwargs
+        filename = module.Path(command[-1]).name
+        return subprocess.CompletedProcess(
+            command, 0, stdout=f"Build time: {builds[filename]}\n", stderr=""
+        )
+
+    monkeypatch.setattr(module.subprocess, "run", sigtool)
+
+    assert _inspect_database(tmp_path) == datetime(2026, 12, 5, 15, 51, tzinfo=UTC)
+
+
+def test_freshness_requires_main_and_daily_databases(tmp_path, monkeypatch):
+    import document_service.clamav_signature_cache as module
+
+    for name in ("main.cvd", "bytecode.cvd"):
+        (tmp_path / name).write_bytes(b"signature")
+    monkeypatch.setattr(module.shutil, "which", lambda _name: "sigtool")
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(
+            command, 0, stdout="Build time: 05 Dec 2026 15:51 +0000\n", stderr=""
+        ),
+    )
+
+    with pytest.raises(SignatureCacheError, match="Main and daily"):
+        _inspect_database(tmp_path)
 
 
 def test_refresh_publishes_immutable_snapshot_and_installs_verified_files(

@@ -227,6 +227,7 @@ def _inspect_database(directory: Path) -> datetime:
     if shutil.which("sigtool") is None:
         raise SignatureCacheError("sigtool is unavailable for signature validation")
     outputs = []
+    freshness_databases = set()
     for path in directory.iterdir():
         if path.is_file() and GcsClamAVSignatureCache._SAFE_NAME.fullmatch(path.name):
             try:
@@ -238,11 +239,14 @@ def _inspect_database(directory: Path) -> datetime:
                 raise SignatureCacheError("ClamAV signature integrity check failed") from None
             for line in result.stdout.splitlines():
                 if line.lower().startswith("build time:"):
-                    outputs.append(_parse_time(line.split(":", 1)[1].strip()))
+                    build_at = _parse_time(line.split(":", 1)[1].strip())
+                    if path.name.split(".", 1)[0] in {"main", "daily"}:
+                        outputs.append(build_at)
+                        freshness_databases.add(path.name.split(".", 1)[0])
                     break
             else:
                 raise SignatureCacheError("ClamAV signature build time is missing")
-    if len(outputs) < 2:
+    if freshness_databases != {"main", "daily"}:
         raise SignatureCacheError("Main and daily ClamAV signatures failed integrity validation")
     return min(outputs)
 
