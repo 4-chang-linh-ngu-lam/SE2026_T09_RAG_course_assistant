@@ -107,12 +107,14 @@ def database_creation_sql(service: str) -> str:
 
 
 def database_schema_owner_sql(service: str) -> str:
+    schema = service_names(service)[0].removeprefix("lumi_mvp_")
     _database, migrator, runtime = service_names(service)
+    schema_id = quote_ident(schema)
     return "\n".join(
         (
-            "REVOKE ALL PRIVILEGES ON SCHEMA public FROM PUBLIC;",
-            "GRANT USAGE, CREATE ON SCHEMA public TO " + quote_ident(migrator) + ";",
-            "GRANT USAGE ON SCHEMA public TO " + quote_ident(runtime) + ";",
+            "CREATE SCHEMA IF NOT EXISTS " + schema_id + " AUTHORIZATION " + quote_ident(migrator) + ";",
+            "REVOKE ALL PRIVILEGES ON SCHEMA " + schema_id + " FROM PUBLIC;",
+            "GRANT USAGE ON SCHEMA " + schema_id + " TO " + quote_ident(runtime) + ";",
         )
     ) + "\n"
 
@@ -126,13 +128,15 @@ def role_and_database_sql(service: str, migration_password: str, runtime_passwor
 
 
 def database_grants_sql(service: str) -> str:
+    schema = service_names(service)[0].removeprefix("lumi_mvp_")
     _database, migrator, runtime = service_names(service)
+    schema_id = quote_ident(schema)
     return "\n".join(
         (
-            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO " + quote_ident(runtime) + ";",
-            "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO " + quote_ident(runtime) + ";",
-            "ALTER DEFAULT PRIVILEGES FOR ROLE " + quote_ident(migrator) + " IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO " + quote_ident(runtime) + ";",
-            "ALTER DEFAULT PRIVILEGES FOR ROLE " + quote_ident(migrator) + " IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO " + quote_ident(runtime) + ";",
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA " + schema_id + " TO " + quote_ident(runtime) + ";",
+            "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA " + schema_id + " TO " + quote_ident(runtime) + ";",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE " + quote_ident(migrator) + " IN SCHEMA " + schema_id + " GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO " + quote_ident(runtime) + ";",
+            "ALTER DEFAULT PRIVILEGES FOR ROLE " + quote_ident(migrator) + " IN SCHEMA " + schema_id + " GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO " + quote_ident(runtime) + ";",
             "SELECT current_database();",
         )
     ) + "\n"
@@ -405,7 +409,7 @@ def provision(
             _run_psql(
                 connection,
                 database=database,
-                username=connection.username,
+                username=migrator,
                 pgpass_file=pgpass_file,
                 sql=database_schema_owner_sql(service),
             )

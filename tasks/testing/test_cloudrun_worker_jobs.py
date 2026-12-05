@@ -55,6 +55,11 @@ def test_worker_jobs_are_one_shot_and_use_immutable_state(tmp_path, service):
     assert command[command.index("--max-retries") + 1] == "0"
     assert command[command.index("--args") + 1] == f"-m,{WORKERS[service][0]},--once"
     assert "lumi-mvp-" + service + "-database-url:latest" in " ".join(command)
+    if service == "core":
+        secrets = " ".join(command)
+        assert "lumi-mvp-core-user-jwt-secret:latest" in secrets
+        assert "SMTP_USERNAME=lumi-mvp-smtp-username:latest" in secrets
+        assert "SMTP_PASSWORD=lumi-mvp-smtp-password:latest" in secrets
 
 
 def test_worker_rejects_mutable_image(tmp_path):

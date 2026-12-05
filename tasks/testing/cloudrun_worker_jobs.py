@@ -56,7 +56,13 @@ class WorkerJob:
             f"/var/run/lumi/service-jwt.pem=lumi-mvp-{self.service}-service-jwt-key:latest",
         ]
         if self.service == "core":
-            secrets.append("SECRET_KEY=lumi-mvp-core-user-jwt-secret:latest")
+            secrets.extend(
+                [
+                    "SECRET_KEY=lumi-mvp-core-user-jwt-secret:latest",
+                    "SMTP_USERNAME=lumi-mvp-smtp-username:latest",
+                    "SMTP_PASSWORD=lumi-mvp-smtp-password:latest",
+                ]
+            )
         if self.service == "ai":
             secret_files = {
                 "LLM_API_KEY_FILE": ("/run/secrets/ai-llm-provider.key", "lumi-mvp-ai-llm-provider-key"),
