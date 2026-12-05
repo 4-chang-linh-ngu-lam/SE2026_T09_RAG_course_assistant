@@ -48,11 +48,13 @@ def test_generated_cloudrun_environments_have_inline_public_trust_and_no_secret_
         web_image=IMAGE, config_file=output / "gateway.yaml",
     )
     core = yaml.safe_load((output / "core.yaml").read_text(encoding="utf-8"))
+    assert json.loads(core["CORS_ORIGINS"]) == ["https://lumi.example.edu"]
     trust = json.loads(core["SERVICE_JWT_TRUSTED_KEYS_JSON"])
     assert trust
     assert all("public_key_pem" in item and "public_key_file" not in item for item in trust.values())
     assert core["SERVICE_JWT_PRIVATE_KEY_FILE"] == "/var/run/lumi/service-jwt.pem"
     ai = yaml.safe_load((output / "ai.yaml").read_text(encoding="utf-8"))
+    assert json.loads(ai["AI_CORS_ORIGINS"]) == ["https://lumi.example.edu"]
     assert ai["AI_BUDGET_LEDGER_BACKEND"] == "postgres"
     assert ai["AI_OCR_BACKEND"] == "disabled"
     assert ai["LLAMA_MODE"] == "disabled"

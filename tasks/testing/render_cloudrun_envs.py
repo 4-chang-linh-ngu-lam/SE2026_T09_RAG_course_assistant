@@ -107,6 +107,7 @@ def render_environment_files(
     web_origin_value = f"https://{web.netloc}"
     service_envs["core"].update({
         "PUBLIC_WEB_URL": web_origin_value, "WEB_ORIGIN": web_origin_value,
+        "CORS_ORIGINS": json.dumps([web_origin_value], separators=(",", ":")),
         "NOTIFICATION_API_URL": origins["notification"],
         "COOKIE_SECURE": "true",
     })
@@ -149,6 +150,7 @@ def render_environment_files(
     })
     service_envs["ai"].update({
         "LUMI_ENVIRONMENT": "production", "AI_ENVIRONMENT": "service",
+        "AI_CORS_ORIGINS": json.dumps([web_origin_value], separators=(",", ":")),
         "AI_INDEX_ROOT": "/var/lib/lumi-ai-index", "AI_INDEX_STORAGE_BACKEND": "gcs",
         "AI_INDEX_GCS_BUCKET_NAME": ai_bucket, "AI_INDEX_GCS_PREFIX": "rag/indexes",
         "AI_BUDGET_LEDGER_BACKEND": "postgres", "CLOUD_RUN_IAM_AUTH_ENABLED": "true",
