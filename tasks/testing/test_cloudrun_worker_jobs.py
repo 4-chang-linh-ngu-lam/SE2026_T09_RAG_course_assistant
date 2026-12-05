@@ -53,7 +53,7 @@ def test_worker_jobs_are_one_shot_and_use_immutable_state(tmp_path, service):
     assert command[command.index("--tasks") + 1] == "1"
     assert command[command.index("--parallelism") + 1] == "1"
     assert command[command.index("--max-retries") + 1] == "0"
-    assert command[command.index("--args") + 1] == f"-m,{WORKERS[service][0]},--once"
+    assert f"--args=-m,{WORKERS[service][0]},--once" in command
     assert "lumi-mvp-" + service + "-database-url:latest" in " ".join(command)
     if service == "core":
         secrets = " ".join(command)
@@ -75,7 +75,7 @@ def test_reconciliation_job_is_bounded_and_uses_durable_cli(tmp_path, service):
     env.write_text(yaml.safe_dump(_env(service)), encoding="utf-8")
     command = WorkerJob(service, IMAGE, "asia-southeast1", env, kind="reconcile").command()
     assert command[4] == f"lumi-mvp-{service}-reconcile"
-    args = command[command.index("--args") + 1]
+    args = next(argument for argument in command if argument.startswith("--args="))
     assert "reconcile_tasks" in args
     assert "--limit,100" in args
     assert command[command.index("--max-retries") + 1] == "0"

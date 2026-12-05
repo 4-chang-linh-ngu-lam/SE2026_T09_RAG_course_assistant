@@ -50,6 +50,7 @@ class WorkerJob:
         else:
             arguments = (mode,)
             job_name = f"lumi-mvp-{self.service}-worker"
+        command_args = ("-m", module, *arguments)
         database_variable = "DATABASE_URL" if self.service == "core" else f"{self.service.upper()}_DATABASE_URL"
         secrets = [
             f"{database_variable}=lumi-mvp-{self.service}-database-url:latest",
@@ -79,7 +80,7 @@ class WorkerJob:
             "gcloud", "run", "jobs", "deploy", job_name,
             "--project", PROJECT, "--region", self.region, "--image", self.image,
             "--service-account", f"lumi-mvp-{self.service}@{PROJECT}.iam.gserviceaccount.com",
-            "--command", "python", "--args", ",".join(("-m", module, *arguments)),
+            "--command", "python", f"--args={','.join(command_args)}",
             "--env-vars-file", str(self.environment_file), "--set-secrets", ",".join(secrets),
             "--tasks", "1", "--parallelism", "1", "--max-retries", "0",
             "--task-timeout", "600s", "--quiet",
