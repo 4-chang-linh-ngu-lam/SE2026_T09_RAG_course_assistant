@@ -17,6 +17,7 @@ WORKDIR /srv
 COPY services/ai/alembic.ini ./
 COPY services/ai/migrations ./migrations
 COPY services/rag ./rag
+RUN python -c "import idp.ingest"
 USER ai
 EXPOSE 8001
 CMD ["python", "-m", "app"]
