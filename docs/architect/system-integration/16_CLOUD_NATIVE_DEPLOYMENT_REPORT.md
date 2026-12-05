@@ -2,6 +2,8 @@
 
 Cập nhật 2026-12-03. Branch `integration/team-consolidation`; baseline khi bắt đầu `22ba76c92e7f630e0c11c027af8b12bf021cb6ae`. Đây là báo cáo code/offline evidence, không phải deployment/runtime acceptance.
 
+> Trạng thái mới nhất nằm trong mục [Checkpoint C+D — runtime triển khai riêng](#checkpoint-cd--runtime-trien-khai-rieng-2026-12-05) ở cuối tài liệu; các mục cũ được giữ làm lịch sử.
+
 ## Verdict
 
 | Gate | Trạng thái | Evidence / lý do |
@@ -192,3 +194,49 @@ Mục này cập nhật các trạng thái implementation của báo cáo trư�
 | DEP-RV10 | PASS | `packages/service-auth/build/` là bản sao package sinh ra khi build; đã thêm ignore riêng, giữ nguyên thư mục có sẵn. |
 
 Kiểm thử offline Python 3.12: shared Service Auth Cloud Tasks + IAM 9 passed; Core notification contract/delivery/dispatch 25 passed; Notification inbox/worker 17 passed; Document scanner/GCS/local storage 44 passed, Document dispatch/ingestion 18 passed; Learning outbox/worker 11 passed; AI budget/embedding/rerank/LLM/indexing 61 passed, AI Cloud Run ingestion gate 6 passed, AI dispatch 5 passed; deployment scripts 18 passed. Các con số là theo từng bộ thực chạy, không cộng chéo các lần chạy có overlap. Ruff trên file thay đổi được các nhóm chạy đạt; `git diff --check` cần chạy lại cho diff cuối. GCP/Neon, PostgreSQL 16, Docker image, ClamAV thật và AI inference thật NOT RUN. Không tạo resources, không gọi paid API.
+
+## Checkpoint C+D — runtime triển khai riêng — 2026-12-05
+
+### Tài nguyên và phạm vi
+
+- Project MVP riêng: `lumi-mvp-se2026-20261205`, region `asia-southeast1`; không sửa project Core đang chạy `pelagic-cat-492008-i2`, staging hay Production.
+- Đã tạo budget alert toàn project `$2/tháng` và Cloud Run spend cap riêng `$0.25/tháng`. Budget toàn project chỉ cảnh báo; Cloud Run cap không bao gồm GCS, Secret Manager, Artifact Registry, Cloud Tasks/Scheduler, Cloud Build hay AI provider. Actual billing export chưa cập nhật/xác minh; không khẳng định actual spend.
+- Đã tạo 13 service identities, 18 Secret Manager objects (database/SMTP/provider objects chưa có payload), 6 active versions cho 5 Service JWT keys và Core user JWT, 3 private GCS buckets, 5 Cloud Tasks queues, Artifact Registry `lumi-mvp`; đã gắn 37 bucket/queue/task/scheduler/secret access bindings scoped theo service. Mọi lệnh nhắm project MVP riêng.
+- Đã đọc lại metadata của cả 3 buckets: `ASIA-SOUTHEAST1`, uniform bucket-level access `true`, public access prevention `enforced`. Bucket IAM không cấp public principal.
+- Cloud Build tạo image thành công cho Core, Document, Learning, Notification, AI, Web và Gateway. Gateway build đầu thiếu `gateway/cloudrun.conf` do `.dockerignore`; đã bổ sung allowlist và build lại thành công. Web build đầu bị dừng khi context 588 MiB; `apps/web/.gcloudignore` thu nhỏ context thực chạy còn 2.5 MiB, sau đó build thành công. Build identity thiếu quyền source bucket đã được giới hạn bằng bucket-scoped `objectViewer`; Artifact Registry writer gắn vào repo MVP và Cloud Logging writer gắn trong project MVP.
+- Chưa deploy Cloud Run service/job/revision; Gateway ingress chưa mở. Chưa có database/role/connection từ Neon trong GCP. Chưa chạy migration, health/readiness, runtime smoke, E2E, backup/restore hoặc performance test.
+
+### Core hiện hữu và AI stack
+
+- Core staging hiện hữu trả health/readiness và OpenAPI, nhưng `/internal/v1/auth/introspect` và `/internal/v1/authorization/check` trả 404 trong read-only probe. Integration HEAD cần hai contract này; do đó không dùng Core staging trong MVP hiện tại và không sửa staging/Production. Cần deploy Core từ integration source vào project MVP hoặc AI/Core owner thống nhất contract.
+- Đề xuất LLM ngắn gọn để TL duyệt: OpenRouter `openai/gpt-5.5-20260423`, provider `openai/flex`, không fallback; application ledger cap `$2.50` riêng. Embedding/reranking/OCR giữ provider-specific adapters và corpus identity theo DEP-D11/owner decisions; không bật local neural inference, không gửi paid inference trong checkpoint này.
+- Chưa provision AI provider secret, chưa xác minh account hard limit/auto-recharge/quota trong lượt này, chưa phát sinh inference.
+
+### Acceptance gates
+
+| Gate | Trạng thái | Evidence / việc còn lại |
+|---|---|---|
+| Billing/project isolation | PARTIAL | Project, budget alert và Cloud Run cap đã tạo riêng; actual spend/late billing và dịch vụ ngoài cap chưa đo. |
+| Secret/IAM/GCS/Queues | PARTIAL | Resource metadata và scoped bindings tạo thành công; cần kiểm tra effective access trong Cloud Run. |
+| Immutable image builds | PASS | Bảy image có SHA-256 digest; không chứng minh readiness/runtime behavior. |
+| Neon PG16 runtime | BLOCKED | Project Free riêng PG16 tồn tại; chưa có owner URL trong `.testing`, chưa tạo service DB/role, chưa migrate. |
+| Core staff invitation bootstrap | BLOCKED | Business Rules/API yêu cầu SMTP cho staff invitation/reset; credential SMTP MVP riêng chưa có. Không dùng credential staging/Production. |
+| AI external inference | BLOCKED | Chưa bật provider key hoặc kiểm tra account cap, auto-recharge, RPM/TPM; cần provider safety gate. |
+| Cloud Run deployment/readiness | NOT RUN | Không deploy service/job; không claim health/readiness. |
+| Cross-service E2E / 2–3 users | NOT RUN | Chưa có stack runtime, database, seed/SMTP. |
+| Actual costs | NOT VERIFIED | GCP billing lag; `$2` là alert, `$0.25` chỉ Cloud Run cap, không phải hard all-in cap. |
+| Overall MVP | BLOCKED | Chờ Neon owner URL và SMTP MVP credential qua ignored Testing files; sau đó provision DB/roles, secrets, migrations, private services, IAM smoke; Gateway cuối cùng. |
+
+Image digests gắn tag source/runtime tương ứng với code ở `df1c738` (không thay đổi application source sau các build; commits `f035423`/`df1c738` chỉ sửa build ignore/context):
+
+| Component | SHA-256 digest |
+|---|---|
+| Core | `sha256:8295dbac1a7e471ac925ea23d9b475cbdd3045f6466fc9e8a1e8c09b3c8dfa59` |
+| Document | `sha256:04e6626c7d2f7cc98b0fc8fe414c58be3b8ba22f8b63f78bfa520e79a24d649d` |
+| Learning | `sha256:5ea50e33d9ac7ef6588a3fa80809fb354f8851e64aa1dc205b8caf8b0edd5545` |
+| Notification | `sha256:d93d5350511d34e5229d4b29bb851b78bc97b62434c5ba0a01ca5e1fbcf84ab5` |
+| AI | `sha256:93f653a0e38d15d2608faada4a0eea6404bf9f3102cf87352a9c8dfad0f1e72f` |
+| Web | `sha256:60378789c0254ec8c3ecdb59b8803bd5ac0ea33a8a8ac1471e694e49c4111dd9` |
+| Gateway | `sha256:04e6857436fee753ce4818165e90bfe0ce74037672ea180d3099846097ec6ca3` |
+
+Narrow local evidence lượt này: provisioning/gcloud Windows 65 targeted tests PASS; Service JWT Windows ACL + bucket provisioning 36 tests PASS trên Python 3.12.16; Gateway profile 4 tests PASS; Web source scan không thấy `.testing`, `.env`, `.key` hoặc `.pem`; Docker daemon local không khả dụng. Git commits đã push trong lượt này: `5ff31d3`, `dda2cc4`, `f035423`, `df1c738`.

@@ -1,12 +1,15 @@
 # Runbook vận hành Lumi MVP trên Cloud Run
 
-Tài liệu trạng thái chuẩn bị. Môi trường MVP chưa provision; không chạy các lệnh này với project/credentials production. Cloud provisioning chỉ được bắt đầu sau khi billing/quota gates trong `16_CLOUD_NATIVE_DEPLOYMENT_REPORT.md` đạt.
+Tài liệu trạng thái triển khai riêng ngày 2026-12-05. Chỉ dùng project MVP cô lập `lumi-mvp-se2026-20261205` tại `asia-southeast1`; tuyệt đối không dùng project/Core staging hoặc Production. Trạng thái thực tế mới nhất được ghi bên dưới và trong `16_CLOUD_NATIVE_DEPLOYMENT_REPORT.md`.
 
 ## Trạng thái hiện tại
 
-- Chưa có Cloud Run MVP services, GCS bucket, Task queues, Neon MVP databases hoặc MVP secrets.
-- Có script giới hạn để chuẩn bị migration jobs và điều khiển Gateway ingress/queues; chỉ được kiểm tra offline, chưa xác minh cloud runtime.
-- Cloud Run IAM transport implementation chưa chứng minh permission bindings thực tế.
+- Cloud Run service/job chưa deploy; Gateway ingress chưa mở.
+- Đã provision project/budget alerts, 13 service identities, 18 Secret Manager objects và 6 signing-key versions, 3 private GCS buckets, 5 Task queues, Artifact Registry `lumi-mvp`, và 37 scoped IAM bindings. DB/SMTP/provider Secret Manager objects chưa có payload.
+- Cloud Build đã tạo immutable images cho 7 workload components: Core, Document, Learning, Notification, AI, Web, Gateway. Đây chỉ là build evidence, không phải Cloud Run health/readiness.
+- Neon project Testing riêng dùng Free plan/PostgreSQL 16/Asia Pacific Singapore đã tạo. Chưa tạo DB/roles hoặc upload DB URLs; đang chờ file owner URL trong ignored `.testing`.
+- Core bootstrap còn chờ SMTP credential MVP riêng vì staff invitation/reset bắt buộc theo Business Rules/API Contract. Không tái sử dụng credential staging/Production.
+- Cloud Run IAM transport implementation và IAM resource bindings đã có; effective invoker/auth behavior vẫn chưa runtime-verified.
 
 ## Inventory dự kiến cho MVP
 
@@ -17,7 +20,7 @@ Các tên dưới đây là inventory dành riêng cho MVP, chưa được tạo
 | Cloud Run services | `lumi-mvp-gateway`, `lumi-mvp-core`, `lumi-mvp-document`, `lumi-mvp-learning`, `lumi-mvp-notification`, `lumi-mvp-ai` | Chỉ Gateway public; service accounts riêng và IAM invoker theo caller graph. |
 | Runtime service accounts | `lumi-mvp-gateway`, `lumi-mvp-core`, `lumi-mvp-document`, `lumi-mvp-learning`, `lumi-mvp-notification`, `lumi-mvp-ai` | Identity GCP riêng; không tạo JSON private key. |
 | Migration identity | `lumi-mvp-migration` | Tách runtime; quyền DB và secret chỉ cho migration đang chạy. |
-| Scheduled reconciler identities | `lumi-mvp-core-scheduler`, `lumi-mvp-document-scheduler`, `lumi-mvp-learning-scheduler`, `lumi-mvp-notification-scheduler`, `lumi-mvp-ai-scheduler` | OAuth identity từng service; chỉ `roles/run.invoker` trên reconcile Job tương ứng. Cloud Scheduler service agent chỉ được act-as identities này. |
+| Scheduled reconciler identities | `lumi-mvp-core-scheduler`, `lumi-mvp-document-scheduler`, `lumi-mvp-learning-scheduler`, `lumi-mvp-notification-sched`, `lumi-mvp-ai-scheduler` | OAuth identity từng service; Notification ID rút gọn theo giới hạn 30 ký tự GCP. Chỉ `roles/run.invoker` trên reconcile Job tương ứng. |
 | ClamAV refresh identity | `lumi-mvp-clamav-refresh` | Chỉ ghi bucket signature snapshot; Document runtime chỉ đọc snapshot. |
 | DB URL secrets | `lumi-mvp-core-database-url`, `lumi-mvp-document-database-url`, `lumi-mvp-learning-database-url`, `lumi-mvp-notification-database-url`, `lumi-mvp-ai-database-url` | Neon credentials riêng; mỗi runtime chỉ đọc URL của mình. Migration URL/role riêng cần xác minh hỗ trợ Neon. |
 | Migration DB URL secrets | `lumi-mvp-core-migration-database-url`, `lumi-mvp-document-migration-database-url`, `lumi-mvp-learning-migration-database-url`, `lumi-mvp-notification-migration-database-url`, `lumi-mvp-ai-migration-database-url` | Neon migration roles riêng; chỉ identity `lumi-mvp-migration` được đọc. Chưa provision. |
