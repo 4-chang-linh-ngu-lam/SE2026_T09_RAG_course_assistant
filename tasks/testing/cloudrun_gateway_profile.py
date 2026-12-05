@@ -9,13 +9,13 @@ from __future__ import annotations
 import argparse
 import re
 import shlex
-import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
 
 from tasks.testing.cloudrun_migration_jobs import _IMAGE, _REGION, PROJECT
+from tasks.testing.gcloud_cli import run_gcloud
 
 _ALLOWED_ENV = {
     "CORE_API_URL", "DOCUMENT_API_URL", "LEARNING_API_URL", "NOTIFICATION_API_URL",
@@ -136,7 +136,7 @@ def main() -> int:
     if args.apply:
         if not args.billing_quota_and_isolation_verified or not args.backend_invoker_bindings_verified:
             parser.error("Gateway apply requires verified billing/isolation and backend invoker bindings")
-        subprocess.run(command, check=True, timeout=300)
+        run_gcloud(command, check=True, timeout=300)
     else:
         print(f"Rendered {args.output}.")
         print(shlex.join(command))

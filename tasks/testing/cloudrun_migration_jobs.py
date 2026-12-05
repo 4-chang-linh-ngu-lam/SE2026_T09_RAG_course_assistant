@@ -9,11 +9,16 @@ from __future__ import annotations
 import argparse
 import re
 import shlex
-import subprocess
 from dataclasses import dataclass
+
+from tasks.testing.gcloud_cli import run_gcloud
 
 PROJECT = "lumi-mvp-se2026-20261205"
 SERVICES = ("core", "document", "learning", "notification", "ai")
+SCHEDULER_SERVICE_ACCOUNTS = {
+    service: ("lumi-mvp-notification-sched" if service == "notification" else f"lumi-mvp-{service}-scheduler")
+    for service in SERVICES
+}
 _REGION = re.compile(r"^[a-z]+(?:-[a-z0-9]+)+[0-9]$")
 _IMAGE = re.compile(r"^[a-z0-9.-]+-docker\.pkg\.dev/[^\s@]+@sha256:[0-9a-f]{64}$")
 
@@ -56,7 +61,7 @@ def main() -> None:
         return
     if not (args.billing_quota_and_isolation_verified and args.migration_identity_and_secret_verified):
         parser.error("Apply requires verified billing/quota/isolation and migration identity/secret gates")
-    subprocess.run(command, check=True, timeout=180)
+    run_gcloud(command, check=True, timeout=180)
 
 
 if __name__ == "__main__":

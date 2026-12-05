@@ -5,9 +5,14 @@ from __future__ import annotations
 import argparse
 import re
 import shlex
-import subprocess
 
-from tasks.testing.cloudrun_migration_jobs import _REGION, PROJECT, SERVICES
+from tasks.testing.cloudrun_migration_jobs import (
+    _REGION,
+    PROJECT,
+    SCHEDULER_SERVICE_ACCOUNTS,
+    SERVICES,
+)
+from tasks.testing.gcloud_cli import run_gcloud
 
 _CRON = re.compile(r"^[0-9*/,-]+\s+[0-9*/,-]+\s+[0-9*/,-]+\s+[0-9*/,-]+\s+[0-9*/,-]+$")
 DEFAULT_SCHEDULE = "17 * * * *"
@@ -28,7 +33,8 @@ def command(service: str, project_number: str, region: str, schedule: str = DEFA
         "--schedule", schedule, "--time-zone", "Etc/UTC",
         "--uri", target, "--http-method", "POST", "--message-body", "{}",
         "--attempt-deadline", "60s", "--max-retry-attempts", "0",
-        "--oauth-service-account-email", f"lumi-mvp-{service}-scheduler@{PROJECT}.iam.gserviceaccount.com",
+        "--oauth-service-account-email",
+        f"{SCHEDULER_SERVICE_ACCOUNTS[service]}@{PROJECT}.iam.gserviceaccount.com",
         "--oauth-token-scope", "https://www.googleapis.com/auth/cloud-platform", "--quiet",
     ]
 
@@ -46,7 +52,7 @@ def main() -> int:
     if args.apply and not args.billing_quota_and_isolation_verified:
         parser.error("Apply requires verified billing, quota and isolation gates")
     if args.apply:
-        subprocess.run(plan, check=True, timeout=180)
+        run_gcloud(plan, check=True, timeout=180)
     else:
         print(shlex.join(plan))
     return 0

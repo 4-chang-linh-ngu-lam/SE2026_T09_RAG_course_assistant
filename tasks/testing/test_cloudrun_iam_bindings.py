@@ -1,6 +1,11 @@
 import pytest
 
-from tasks.testing.cloudrun_iam_bindings import PROJECT, SERVICES, render_bindings
+from tasks.testing.cloudrun_iam_bindings import (
+    PROJECT,
+    SCHEDULER_SERVICE_ACCOUNTS,
+    SERVICES,
+    render_bindings,
+)
 
 
 def test_cloudrun_iam_plan_is_mvp_scoped_and_never_makes_backend_public():
@@ -36,6 +41,7 @@ def test_scheduler_job_invoke_and_oauth_impersonation_are_scoped_per_service():
     ]
     assert len(scheduler_bindings) == len(SERVICES)
     assert all(command[command.index("--role") + 1] == "roles/iam.serviceAccountUser" for command in scheduler_bindings)
+    assert all(len(account_id) <= 30 for account_id in SCHEDULER_SERVICE_ACCOUNTS.values())
 
 
 def test_ai_provider_secret_access_is_opt_in_and_scoped_to_ai_runtime():

@@ -7,8 +7,9 @@ Secret objects and the account gates must already be provisioned/verified.
 from __future__ import annotations
 
 import argparse
-import subprocess
 from pathlib import Path
+
+from tasks.testing.gcloud_cli import run_gcloud
 
 PROJECT = "lumi-mvp-se2026-20261205"
 SERVICE_KEYS = ("core", "document", "learning", "notification", "ai")
@@ -49,12 +50,12 @@ def main() -> int:
         parser.error("Apply requires verified billing, quota and isolation gates")
     # Preflight every destination before uploading any signing material.
     for secret, _path in files:
-        subprocess.run(
+        run_gcloud(
             ["gcloud", "secrets", "describe", secret, "--project", PROJECT, "--quiet"],
             check=True, capture_output=True, timeout=30,
         )
     for command in commands:
-        subprocess.run(command, check=True, capture_output=True, timeout=60)
+        run_gcloud(command, check=True, capture_output=True, timeout=60)
     print(f"Uploaded {len(commands)} protected MVP signing Secret Manager versions.")
     return 0
 

@@ -4,10 +4,11 @@ import argparse
 import json
 import re
 import shlex
-import subprocess
 from pathlib import Path
 
 import yaml
+
+from tasks.testing.gcloud_cli import run_gcloud
 
 PROJECT = "lumi-mvp-se2026-20261205"
 REGION = re.compile(r"^[a-z]+(?:-[a-z0-9]+)+[0-9]$")
@@ -119,7 +120,7 @@ def cancel_active_worker_executions(region: str, jobs: list[str]) -> list[str]:
         raise ValueError("Active-execution cancellation requires MVP worker job names")
     cancelled = []
     for job in jobs:
-        listing = subprocess.run(
+        listing = run_gcloud(
             ["gcloud", "run", "jobs", "executions", "list", "--job", job,
              "--project", PROJECT, "--region", region, "--format=json"],
             check=True, capture_output=True, text=True, timeout=30,
@@ -138,7 +139,7 @@ def cancel_active_worker_executions(region: str, jobs: list[str]) -> list[str]:
             if not isinstance(name, str) or not name:
                 raise RuntimeError("Cloud Run execution identity is unavailable")
             execution_id = name.rsplit("/", 1)[-1]
-            subprocess.run(
+            run_gcloud(
                 ["gcloud", "run", "jobs", "executions", "cancel", execution_id,
                  "--project", PROJECT, "--region", region, "--quiet"],
                 check=True, timeout=120,
@@ -174,7 +175,7 @@ def main() -> int:
         parser.error("Restoring external AI requires verified provider/model/quota/budget approval")
     for command in planned:
         if args.apply:
-            subprocess.run(command, check=True, timeout=120)
+            run_gcloud(command, check=True, timeout=120)
         else:
             print(shlex.join(command))
     if args.apply and args.state == "off" and args.worker_job:

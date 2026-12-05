@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import argparse
 import shlex
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from tasks.testing.cloudrun_migration_jobs import _IMAGE, _REGION, PROJECT, SERVICES
 from tasks.testing.cloudrun_service_env import validate_service_environment
+from tasks.testing.gcloud_cli import run_gcloud
 
 WORKERS = {
     "core": ("app.background_worker", "--once"),
@@ -97,7 +97,7 @@ def main() -> int:
     ):
         parser.error("Apply requires verified billing/quota/isolation and secret/IAM gates")
     if args.apply:
-        subprocess.run(command, check=True, timeout=180)
+        run_gcloud(command, check=True, timeout=180)
     else:
         print(shlex.join(command))
     return 0

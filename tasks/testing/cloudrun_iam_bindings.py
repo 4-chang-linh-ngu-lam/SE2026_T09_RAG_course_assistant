@@ -9,9 +9,13 @@ from __future__ import annotations
 import argparse
 import re
 import shlex
-import subprocess
 
-from tasks.testing.cloudrun_migration_jobs import PROJECT, SERVICES
+from tasks.testing.cloudrun_migration_jobs import (
+    PROJECT,
+    SCHEDULER_SERVICE_ACCOUNTS,
+    SERVICES,
+)
+from tasks.testing.gcloud_cli import run_gcloud
 
 PROJECT_NUMBER = re.compile(r"^[0-9]{6,20}$")
 BUCKET = re.compile(r"^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$")
@@ -109,7 +113,7 @@ def render_bindings(
             "--member", f"serviceAccount:service-{project_number}@gcp-sa-cloudtasks.iam.gserviceaccount.com",
             "--role", "roles/iam.serviceAccountUser", "--quiet",
         ])
-        scheduler_identity = f"lumi-mvp-{source}-scheduler@{PROJECT}.iam.gserviceaccount.com"
+        scheduler_identity = f"{SCHEDULER_SERVICE_ACCOUNTS[source]}@{PROJECT}.iam.gserviceaccount.com"
         commands.append([
             "gcloud", "run", "jobs", "add-iam-policy-binding", f"lumi-mvp-{source}-reconcile",
             "--project", PROJECT, "--region", "asia-southeast1",
@@ -149,7 +153,7 @@ def main() -> int:
         parser.error("Apply requires verified billing, quota and isolation gates")
     for command in plan:
         if args.apply:
-            subprocess.run(command, check=True, timeout=120)
+            run_gcloud(command, check=True, timeout=120)
         else:
             print(shlex.join(command))
     return 0

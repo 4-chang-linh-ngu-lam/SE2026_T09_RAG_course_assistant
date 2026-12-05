@@ -77,7 +77,7 @@ def test_off_cancels_only_running_mvp_job_executions_and_keeps_database_rows(mon
         calls.append(command)
         return Result()
 
-    monkeypatch.setattr("tasks.testing.cloudrun_mvp_switch.subprocess.run", run)
+    monkeypatch.setattr("tasks.testing.cloudrun_mvp_switch.run_gcloud", run)
     cancelled = cancel_active_worker_executions("asia-southeast1", ["lumi-mvp-ai-worker"])
     assert cancelled == ["exec-running"]
     assert calls[0][3:6] == ["executions", "list", "--job"]

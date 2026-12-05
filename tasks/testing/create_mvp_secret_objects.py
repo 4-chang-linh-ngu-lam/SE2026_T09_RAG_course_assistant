@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import argparse
-import subprocess
+
+from tasks.testing.gcloud_cli import run_gcloud
 
 PROJECT = "lumi-mvp-se2026-20261205"
 DATABASES = ("core", "document", "learning", "notification", "ai")
@@ -47,15 +48,15 @@ def main() -> int:
     if not args.billing_quota_and_isolation_verified:
         parser.error("Apply requires verified billing, quota and environment isolation")
     for name in names:
-        probe = subprocess.run(
+        probe = run_gcloud(
             ["gcloud", "secrets", "describe", name, "--project", PROJECT, "--quiet"],
-            check=False, capture_output=True, timeout=30,
+            check=False, capture_output=True, text=True, timeout=30,
         )
         if probe.returncode == 0:
             continue
         if "NOT_FOUND" not in probe.stderr and "not found" not in probe.stderr.lower():
             raise RuntimeError(f"Cannot verify existing Secret Manager object {name}; refusing to create")
-        subprocess.run(create_command(name), check=True, timeout=60, capture_output=True)
+        run_gcloud(create_command(name), check=True, timeout=60, capture_output=True)
     print(f"Verified {len(names)} MVP Secret Manager objects; no secret versions or payloads were created.")
     return 0
 

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import argparse
 import shlex
-import subprocess
 
 from tasks.testing.cloudrun_migration_jobs import _REGION, PROJECT, SERVICES
+from tasks.testing.gcloud_cli import run_gcloud
 
 
 def queue_command(action: str, service: str, region: str) -> list[str]:
@@ -41,8 +41,8 @@ def main() -> int:
         return 0
     if not args.billing_quota_and_isolation_verified:
         parser.error("Apply requires verified billing, quota and isolation gates")
-    probe = subprocess.run(describe, check=False, capture_output=True, text=True, timeout=30)
-    subprocess.run(update if probe.returncode == 0 else create, check=True, timeout=120)
+    probe = run_gcloud(describe, check=False, capture_output=True, text=True, timeout=30)
+    run_gcloud(update if probe.returncode == 0 else create, check=True, timeout=120)
     return 0
 
 

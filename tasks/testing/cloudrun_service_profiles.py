@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import shlex
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,6 +17,7 @@ from tasks.testing.cloudrun_service_env import (
     service_key_file_environment_name,
     validate_service_environment,
 )
+from tasks.testing.gcloud_cli import run_gcloud
 
 PORTS = {"core": 8000, "document": 8100, "learning": 8200, "notification": 8300, "ai": 8001}
 MEMORY = {"core": "512Mi", "document": "4Gi", "learning": "512Mi", "notification": "512Mi", "ai": "1Gi"}
@@ -89,7 +89,7 @@ def main() -> None:
     if args.apply:
         if not args.billing_quota_and_isolation_verified or not args.secret_versions_and_iam_verified:
             parser.error("Apply requires verified billing/quota/isolation and secret/IAM gates")
-        subprocess.run(command, check=True, timeout=300)
+        run_gcloud(command, check=True, timeout=300)
     else:
         print(shlex.join(command))
 

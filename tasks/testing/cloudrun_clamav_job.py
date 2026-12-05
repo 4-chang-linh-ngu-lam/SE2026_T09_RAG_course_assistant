@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import argparse
 import shlex
-import subprocess
 from pathlib import Path
 
 from tasks.testing.cloudrun_migration_jobs import _IMAGE, _REGION, PROJECT
+from tasks.testing.gcloud_cli import run_gcloud
 
 
 def command(image: str, region: str, environment_file: Path) -> list[str]:
@@ -41,7 +41,7 @@ def main() -> int:
     if args.apply and not args.billing_quota_and_isolation_verified:
         parser.error("Apply requires verified billing, quota and isolation gates")
     if args.apply:
-        subprocess.run(plan, check=True, timeout=180)
+        run_gcloud(plan, check=True, timeout=180)
     else:
         print(shlex.join(plan))
     return 0
