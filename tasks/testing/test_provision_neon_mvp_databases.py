@@ -6,6 +6,7 @@ from tasks.testing.provision_neon_mvp_databases import (
     _is_pg_true,
     _read_protected_urls,
     _write_private_file,
+    database_access_sql,
     database_grants_sql,
     database_schema_owner_sql,
     parse_owner_url,
@@ -84,6 +85,13 @@ def test_runtime_privileges_are_dml_only_with_dml_default_privileges():
     assert "GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES" in sql
     assert "ALTER DEFAULT PRIVILEGES FOR ROLE \"lumi_learning_migrator\"" in sql
     assert "GRANT CREATE" not in sql
+
+
+def test_only_migration_role_can_create_schemas_in_its_own_database():
+    sql = database_access_sql("core")
+
+    assert 'GRANT CREATE ON DATABASE "lumi_mvp_core" TO "lumi_core_migrator"' in sql
+    assert 'GRANT CREATE ON DATABASE "lumi_mvp_core" TO "lumi_core_runtime"' not in sql
 
 
 def test_service_database_url_encodes_generated_credentials_and_requires_tls():

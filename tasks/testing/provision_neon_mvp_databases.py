@@ -96,6 +96,7 @@ def database_access_sql(service: str) -> str:
         (
             "REVOKE CONNECT, TEMPORARY ON DATABASE " + quote_ident(database) + " FROM PUBLIC;",
             "GRANT CONNECT ON DATABASE " + quote_ident(database) + " TO " + quote_ident(migrator) + ", " + quote_ident(runtime) + ";",
+            "GRANT CREATE ON DATABASE " + quote_ident(database) + " TO " + quote_ident(migrator) + ";",
         )
     ) + "\n"
 
