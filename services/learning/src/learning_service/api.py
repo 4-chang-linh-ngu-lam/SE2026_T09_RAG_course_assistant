@@ -2259,6 +2259,16 @@ async def publish_result(
         fail(404, "NOT_FOUND")
     if attempt.status == "PUBLISHED":
         return {"status": attempt.status}
+    if attempt.status == "GRADING":
+        total = len(_item_rows(session, attempt.assessment_version_id))
+        graded = int(
+            session.scalar(
+                select(func.count(Grade.id)).where(Grade.attempt_id == attempt.id)
+            )
+            or 0
+        )
+        if total > 0 and graded == total:
+            attempt.status = "GRADED"
     if attempt.status != "GRADED":
         fail(409, "GRADING_INCOMPLETE")
     now = datetime.now(UTC)

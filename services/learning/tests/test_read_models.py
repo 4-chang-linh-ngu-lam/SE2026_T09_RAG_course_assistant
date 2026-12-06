@@ -232,6 +232,47 @@ def test_objective_submission_autogrades_and_can_be_published_with_runtime_autof
     assert result["effective_grade"]["at"] is not None
 
 
+def test_publish_result_recovers_complete_pre_fix_grading_attempt_without_db_repair(session):
+    data = fixture(session, assessment_type="ASSIGNMENT", with_assignment=True)
+    teacher = user("LECTURER", data["teacher_id"])
+    data["attempt"].status = "GRADING"
+    session.add(
+        Grade(
+            attempt_id=data["attempt"].id,
+            assessment_item_id=data["item"].id,
+            score=1,
+            feedback=None,
+            graded_by=None,
+            confirmed_at=datetime.now(UTC),
+        )
+    )
+    session.commit()
+    session.autoflush = False
+
+    published = asyncio.run(
+        publish_result(data["attempt"].id, request(CoreAuthorization()), teacher, session)
+    )
+
+    assert published["status"] == "PUBLISHED"
+    assert data["attempt"].status == "PUBLISHED"
+
+
+def test_publish_result_does_not_recover_incomplete_grading_attempt(session):
+    data = fixture(session, assessment_type="ASSIGNMENT", with_assignment=True)
+    teacher = user("LECTURER", data["teacher_id"])
+    data["attempt"].status = "GRADING"
+    session.commit()
+    session.autoflush = False
+
+    with pytest.raises(HTTPException) as incomplete:
+        asyncio.run(
+            publish_result(data["attempt"].id, request(CoreAuthorization()), teacher, session)
+        )
+
+    assert incomplete.value.status_code == 409
+    assert data["attempt"].status == "GRADING"
+
+
 def test_assignment_publish_is_atomic_and_idempotent(session):
     from learning_service.api import AssignmentPublishInput
 

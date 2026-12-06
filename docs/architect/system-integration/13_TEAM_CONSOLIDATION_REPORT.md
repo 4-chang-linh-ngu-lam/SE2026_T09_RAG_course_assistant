@@ -904,3 +904,31 @@ Section này supersedes trạng thái dữ liệu/Teacher/roster của Section 2
 | PostgreSQL 16 suites, worker fencing/restart, backup/restore, load/SLO | NOT RUN | Migration evidence cũ không được tính là test-suite PASS. |
 
 Cuối phiên đã áp dụng `cloudrun_mvp_switch.py off` và xác minh Gateway ingress `internal`, năm queues PAUSED, năm reconcile schedules PAUSED, `AI_EXTERNAL_PROVIDER_APPROVED=false`, `LLAMA_MODE=disabled`; không còn worker execution cần hủy. Actual billing spend không xác minh trong lượt này; không có paid inference. Verdict: **MVP NOT READY / NOT READY FOR MAIN MERGE**.
+
+## 26. Phase 6 Checkpoint D — recovery attempt cũ (2026-12-06)
+
+Preflight trên `integration/team-consolidation`: fetch và `pull --ff-only` thành công, HEAD `34a5616101ae5bc09b078fea703cc3c203b772a5`, working tree ban đầu chỉ có thay đổi cục bộ trong Learning API và tests. Không sửa DB trực tiếp.
+
+### Learning recovery fix
+
+Attempt `59b50d03-0a11-490e-8284-4647bfbe490e` bị treo ở `GRADING` trước auto-grade fix, nhưng đã có Grade cho toàn bộ câu trong immutable assessment version. `POST /attempts/{attempt_id}/publish-result` nay chỉ phục hồi `GRADING` thành `GRADED` khi số Grade persistence khớp chính xác tổng số câu (> 0); attempt còn thiếu Grade tiếp tục nhận `409 GRADING_INCOMPLETE`. Sau đó luồng công bố hiện hành vẫn ghi trạng thái `PUBLISHED`, thời gian công bố và outbox trong transaction.
+
+Regression tests kiểm tra attempt đủ Grade được công bố khi `autoflush=False`, và attempt thiếu Grade bị chặn. Python 3.12.16: `services/learning/tests/test_read_models.py` **10 passed**; Ruff trên hai file Learning thay đổi **PASS**; `git diff --check` **PASS**.
+
+Đã build image qua Cloud Build `2f839ad6-6b45-406e-9a55-5d1c019b5ec9` (**SUCCESS**, image digest `sha256:b7630d5f4e7f67efd146e07859cfce540ca52b4468cd4324e950de0641cb76e5`) và triển khai MVP Learning revision `lumi-mvp-learning-00008-lpn` (Ready). Teacher UI gửi yêu cầu công bố attempt nói trên; Cloud Run access log ghi `POST .../publish-result` **200** (2.36s), kế tiếp `GET .../grading` **200**; sau reload trang Teacher hiển thị điểm hiệu lực **10/10** và thời điểm công bố. Đây là bằng chứng runtime cho recovery/công bố một attempt, không phải PostgreSQL 16 integration hoặc multi-user acceptance.
+
+### Acceptance delta và gates
+
+| Gate | Trạng thái sau lượt này | Bằng chứng / việc còn lại |
+|---|---|---|
+| Learning recovery cho attempt cũ đủ Grade | PASS giới hạn | Unit regression và UI/API MVP trên đúng attempt; chỉ một record được kiểm chứng. |
+| Attempt GRADING thiếu Grade | PASS (unit) | Regression xác nhận không được phục hồi và vẫn trả 409. |
+| Document upload/scan/index/Tutor/citation/revocation | BLOCKED / NOT RUN | Chưa có provider approval/inference, upload hoặc source fixture runtime. |
+| Teacher analytics mở rộng | BLOCKED | Live adapter / backend projection còn thiếu. |
+| Student thứ hai, cross-class isolation | BLOCKED / NOT RUN | Tài khoản thứ hai chưa active và chưa có lớp thứ hai. |
+| Notification 503/dedup/restart/fencing | PARTIAL | Inbox có thông báo; atomic dispatch, dedupe và restart chưa chứng minh. |
+| PostgreSQL 16 suites, worker restart/fencing | NOT RUN | Không dùng database runtime để chạy integration suite; chưa có isolated test target xác minh. |
+| Backup/restore cô lập, 2–3 CCU, billing | NOT RUN | Chưa chạy trong lượt này; actual spend không xác minh. |
+| MVP OFF | VERIFIED sau closeout | Sau test, Gateway ingress `internal`, toàn bộ năm queues và năm reconcile schedules PAUSED, AI provider false/LLM disabled, không còn worker execution đang hoạt động. |
+
+Không gọi paid AI API, không tác động Production. Verdict vẫn **MVP NOT READY / NOT READY FOR MAIN MERGE**; các gate chưa chạy không được tính PASS.
