@@ -26,6 +26,13 @@ def test_cloudrun_iam_plan_is_mvp_scoped_and_never_makes_backend_public():
         if command[1:4] == ["run", "services", "add-iam-policy-binding"]
     ]
     assert all(command[command.index("--region") + 1] == "asia-southeast1" for command in service_bindings)
+    assert any(
+        command[4] == "lumi-mvp-learning"
+        and command[command.index("--member") + 1]
+        == f"serviceAccount:lumi-mvp-notification@{PROJECT}.iam.gserviceaccount.com"
+        and command[command.index("--role") + 1] == "roles/run.invoker"
+        for command in service_bindings
+    )
 
 
 def test_cloud_tasks_service_agent_only_gets_token_user_binding_on_mvp_signers():

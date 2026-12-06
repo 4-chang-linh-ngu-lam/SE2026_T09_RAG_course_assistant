@@ -130,6 +130,9 @@ def render_environment_files(
         "DOCUMENT_GCS_BUCKET_NAME": document_bucket, "DOCUMENT_GCS_PREFIX": "documents",
         "DOCUMENT_CLOUD_RUN_IAM_AUTH_ENABLED": "true",
         "DOCUMENT_CORE_API_URL": origins["core"], "DOCUMENT_AI_MODE": "http",
+        "DOCUMENT_CORE_AUTHORIZATION_TIMEOUT_SECONDS": source[
+            "DOCUMENT_CORE_AUTHORIZATION_TIMEOUT_SECONDS"
+        ],
         "DOCUMENT_AI_API_URL": origins["ai"], "DOCUMENT_INTERNAL_URL": origins["document"],
         "DOCUMENT_MALWARE_SCANNER_MODE": "on_demand",
         "DOCUMENT_MALWARE_SCANNER_SIGNATURES": "/var/lib/clamav",

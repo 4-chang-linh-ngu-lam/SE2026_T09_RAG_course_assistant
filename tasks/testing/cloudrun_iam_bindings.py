@@ -22,7 +22,7 @@ BUCKET = re.compile(r"^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$")
 SERVICE_CALLERS = {
     "core": ("gateway", "document", "learning", "notification", "ai"),
     "document": ("gateway", "learning", "ai"),
-    "learning": ("gateway", "ai"),
+    "learning": ("gateway", "ai", "notification"),
     "notification": ("gateway", "core", "learning"),
     "ai": ("gateway", "document", "learning"),
 }
