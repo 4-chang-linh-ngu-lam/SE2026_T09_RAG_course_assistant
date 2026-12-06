@@ -241,3 +241,11 @@ Image digests gắn tag source/runtime tương ứng với code ở `df1c738` (k
 | Gateway | `sha256:04e6857436fee753ce4818165e90bfe0ce74037672ea180d3099846097ec6ca3` |
 
 Narrow local evidence lượt này: kết hợp provisioning/gcloud Windows, Service JWT Windows ACL, bucket provisioning và Neon provisioner **116 targeted tests PASS trên Python 3.12.16**. Đây là unit/config/script evidence, không phải PostgreSQL integration. Gateway profile 4 tests PASS; Web source scan không thấy `.testing`, `.env`, `.key` hoặc `.pem`; Docker daemon local không khả dụng. Git commits đã push trong lượt này gồm `5ff31d3`, `dda2cc4`, `f035423`, `df1c738`, `431fb70`, `6169371`.
+
+## Checkpoint D — runtime acceptance update (2026-12-06)
+
+Git baseline `e78422c77cc3ac5115577e148987f13038858bc1` was fetched and pulled with `--ff-only`; local branch was current. The latest runtime evidence, detailed acceptance matrix and continuation requirements are in [13_TEAM_CONSOLIDATION_REPORT.md, Section 24](13_TEAM_CONSOLIDATION_REPORT.md#24-phase-6-checkpoint-d--runtime-gates-and-data-readiness-2026-12-06).
+
+**Verified:** isolated MVP services Ready; Admin and one active synthetic Student sign-in; Student-to-Admin route denial; notification-list retrieval (empty); actual MVP ON/OFF controls. ON exposed Gateway (HTTP 200), resumed five queues and five reconcile schedules. OFF set internal Gateway ingress (external HTTP 404), paused all queues/schedules and kept AI external provider false/LLM disabled. Current temporary test state is Gateway public, queues RUNNING, periodic schedules PAUSED, AI inference disabled. No paid AI request or Production change.
+
+**PARTIAL/BLOCKED:** there are two student accounts (one active demo and one pending), one Admin and no active Teacher, academic year, homeroom, course class or subject catalog. Therefore upload/index/citation, Teacher Tutor, assignment, D6 assessment, grading, analytics, notification delivery, revocation/cross-class isolation and two-student E2E were not run. Teacher invitation requires an approved recipient and user activation. AI Tutor with real citation remains blocked on provider credential/quota approval. PostgreSQL 16 test suites, recovery/fencing, backup/restore, load and actual billing cost remain open. **Checkpoint D partial; MVP NOT READY for acceptance.**

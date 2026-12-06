@@ -1,20 +1,19 @@
 # Runbook vận hành Lumi MVP trên Cloud Run
 
-Tài liệu vận hành cho project MVP cô lập `lumi-mvp-se2026-20261205` tại `asia-southeast1`; tuyệt đối không dùng project/Core staging hoặc Production. **Lưu ý:** các trạng thái “chưa deploy/chưa provision” trong snapshot cũ bên dưới đã bị supersede bởi [Phase 6 runtime update, Section 23](13_TEAM_CONSOLIDATION_REPORT.md#23-phase-6-isolated-mvp-runtime-update--2026-12-06). Không chạy lại lệnh provision/bootstrap từ trạng thái cũ. Xác nhận trạng thái hiện tại và paused workers trước mọi thao tác vận hành.
+Tài liệu vận hành cho project MVP cô lập `lumi-mvp-se2026-20261205` tại `asia-southeast1`; tuyệt đối không dùng project/Core staging hoặc Production. **Trạng thái mới nhất:** xem [Phase 6 Checkpoint D, Section 24](13_TEAM_CONSOLIDATION_REPORT.md#24-phase-6-checkpoint-d--runtime-gates-and-data-readiness-2026-12-06). Snapshot và inventory kế hoạch cũ bên dưới không phải as-built; không chạy lại lệnh provision/bootstrap từ trạng thái cũ.
 
 ## Trạng thái hiện tại
 
-- Cloud Run service/job chưa deploy; Gateway ingress chưa mở.
-- Đã provision project/budget alerts, 13 service identities, 18 Secret Manager objects và 6 signing-key versions, 3 private GCS buckets, 5 Task queues, Artifact Registry `lumi-mvp`, và 37 scoped IAM bindings. Database/SMTP/provider Secret Manager objects chưa có payload.
-- Cả 5 Task queues đang `PAUSED`, không có Task; chưa tạo Cloud Scheduler job. Ba bucket dữ liệu chưa có object.
-- Cloud Build đã tạo immutable images cho 7 workload components: Core, Document, Learning, Notification, AI, Web, Gateway. Đây chỉ là build evidence, không phải Cloud Run health/readiness.
-- Neon project Testing riêng dùng Free plan/PostgreSQL 16/Asia Pacific Singapore đã tạo. Owner URL nằm trong ignored `.testing/neon-owner-url.txt`; recovery đã tạo Core database/roles nhưng chưa hoàn tất grants/URL upload. Database owner là `neondb_owner`; migrator chỉ có CREATE trong DB/schema riêng, runtime chỉ có USAGE+DML.
-- `.testing/mvp-smtp.env` là template rỗng. Core bootstrap còn chờ SMTP credential MVP riêng vì staff invitation/reset bắt buộc theo Business Rules/API Contract. Không tái sử dụng credential staging/Production.
-- Cloud Run IAM transport implementation và IAM resource bindings đã có; effective invoker/auth behavior vẫn chưa runtime-verified.
+- Năm backend service Core, Document, Learning, Notification, AI và Gateway đang Ready trong Cloud Run. Gateway ingress hiện `all`; Gateway public root trả 200 khi MVP ON. Backend direct health requests chưa xác thực trả 403.
+- Neon PG16 riêng có năm service databases/roles và các migration đã hoàn tất; PostgreSQL integration suites chưa chạy.
+- Năm Cloud Tasks queues đang RUNNING; năm reconciliation schedulers đang PAUSED để tránh lịch chạy nền trong lúc chờ owner activation. Không có pending Cloud Tasks tại lần kiểm tra gần nhất.
+- AI external inference bị tắt; không có paid inference. ClamAV signature snapshot đã refresh; điều này chưa phải upload/scan/ingestion E2E.
+- Admin đã đăng nhập; có hai tài khoản Student (một active demo, một pending), một Admin; chưa có Teacher, homeroom, year, course class hoặc subject catalog.
+- Chi phí billing thực tế chưa xác minh. Mọi thao tác tiếp theo chỉ nhắm project MVP; không dùng hoặc sửa project Production/Core hiện hữu.
 
-## Inventory dự kiến cho MVP
+## Inventory dự kiến (planning snapshot, không phải as-built)
 
-Các tên dưới đây là inventory dành riêng cho MVP, chưa được tạo và chưa phải bằng chứng IAM đã cấu hình. Dùng cùng project được duyệt, region và resource IDs xác nhận trước khi provision.
+Đây là inventory kế hoạch ban đầu, không phải as-built và không phải bằng chứng IAM đã cấu hình. Trạng thái thực tế hiện hành được ghi ở Section 24 của consolidated report; chỉ chạy provision khi có quyết định mới.
 
 | Loại | Tên dự kiến | Nguồn / quyền sử dụng |
 |---|---|---|

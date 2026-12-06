@@ -820,3 +820,36 @@ The Core staff invitation was delivered by the isolated MVP SMTP configuration. 
 The relevant local evidence is Python 3.12: `tasks/testing/test_cloudrun_service_envs.py` 3 passed and Core `tests/identity/test_http_security.py` 25 passed; changed-file Ruff, `git diff --check`, and the HEAD-aligned remote check passed. HEAD at this runtime checkpoint is `5207b90efe3c6461b7ec6a33d9be563703cc677c` on both local and remote; the working tree was clean before this report update.
 
 Actual billing spend, billing alert effectiveness as a cap, and Neon remaining quota were not verified. PostgreSQL persistence/concurrency test suites, full service-to-service E2E, document upload through indexing, real AI inference/citations, grant-revocation races, recovery/fencing, notification delivery, backup/restore and 2–3-user acceptance remain PARTIAL/BLOCKED/NOT RUN as applicable. No acceptance status is promoted from configuration or smoke evidence alone. **MVP acceptance and main-merge readiness remain NOT READY.**
+
+## 24. Phase 6 Checkpoint D — runtime gates and data readiness (2026-12-06)
+
+### Runtime evidence
+
+- Git preflight: branch `integration/team-consolidation`, baseline `e78422c77cc3ac5115577e148987f13038858bc1`; `fetch` + `pull --ff-only` reported already up to date. The report commit is pushed separately.
+- Isolated MVP Cloud Run services Core, Document, Learning, Notification and AI plus Gateway were Ready during the run. Direct unauthenticated health requests to the five backend services returned HTTP 403. Gateway `/` returned HTTP 200 while ON.
+- MVP switch was exercised in both directions using `cloudrun_mvp_switch.py`: ON produced Gateway ingress `all`, Gateway HTTP 200, five queues RUNNING and five reconcile schedules ENABLED. OFF produced Gateway ingress `internal` (external Gateway HTTP 404), five queues PAUSED, five schedules PAUSED and no active worker execution to cancel. AI approval remained false and LLM mode disabled; no paid AI inference ran. For continued manual testing, Gateway was re-enabled, queues remain RUNNING and all five periodic reconcile schedules are PAUSED. No pending Cloud Tasks were present at preflight.
+- Admin login succeeded through the Gateway. The active synthetic Student account `phase6_student_demo` logged in and its dashboard showed zero class memberships. A Student attempting `/admin/accounts` received the access-denied page. This verifies one role boundary; it is not cross-class isolation evidence.
+- Student notifications loaded after refresh and showed zero items. Gateway and Notification `GET /api/v1/notifications` returned HTTP 200 (first request ~6.8s, subsequent request ~0.32s). No notification delivery or deduplication was exercised.
+- Admin UI reports two student accounts (one active demo, one pending) and one staff account (Admin). Homeroom, school year, course class and subject catalogs are empty; there is no active Teacher. The class create form requires academic year, semester, grade, subject, homeroom, active primary Teacher and an allowed audit reason. No class, teacher invitation or roster change was submitted.
+
+### Acceptance matrix for this checkpoint
+
+| Capability | Result | Evidence / remaining work |
+|---|---|---|
+| MVP ON/OFF | PARTIAL PASS | Both transitions and ingress/queue/scheduler states verified. Final temporary test state: public Gateway, queues RUNNING, reconcile schedules PAUSED, AI inference disabled. |
+| Admin/Student authentication | PASS (smoke only) | Admin and one active synthetic Student signed in; no broader session/revocation suite. |
+| Student/Admin authorization | PARTIAL PASS | Student route to Admin accounts denied. Cross-class and resource-level isolation require class data. |
+| Notifications | PARTIAL | Authenticated list retrieval succeeds and is empty; no event delivery/deduplication. |
+| Teacher/class/roster | BLOCKED | No active Teacher or school-year/homeroom/catalog data. Staff invite needs a user-controlled email destination and the invitee must set a password; pending Student activation is not verified. |
+| Document upload/scan/ingestion/indexing | NOT RUN | No class, document fixture or user grant; ClamAV/GCS readiness from prior setup is not an end-to-end upload test. |
+| AI Tutor/citation | BLOCKED | External AI is disabled and no provider credentials/budget confirmation were used; no paid inference. |
+| Assignment/Practice/Assessment/grading/analytics | BLOCKED | Requires active Teacher, course class, student roster and Learning fixtures. |
+| Revocation/cross-class isolation/recovery/fencing | NOT RUN | No eligible synthetic class/resource or worker fault campaign was run. |
+| PostgreSQL 16 acceptance tests | NOT RUN | Migrations and role isolation were verified earlier; test suites, transaction/concurrency/restore gates remain open. |
+| Backup/restore, load, actual costs | NOT RUN / NOT VERIFIED | No backup restore or load campaign; billing export/quota usage not observed in this checkpoint. |
+
+### Readiness and required continuation inputs
+
+**Checkpoint D partial; MVP NOT READY for acceptance.** No test or runtime gate is marked PASS from an unexecuted workflow. Production was not touched and no paid AI API was called.
+
+To continue the blocked business flows, the owner must provide/approve a destination for the Teacher invitation (the form sends a one-time activation link) and activate that Teacher by setting their password. Confirm that the already pending second student is disposable test data and activate it, or authorize a new synthetic Student. After that, create a synthetic homeroom/course with an approved academic year/semester/subject/grade, assign the active Teacher and enroll only the approved demo Students. Then run upload-to-citation, assignment/submission/grading, analytics, notification delivery, revocation and cross-class tests. External AI/citation acceptance still requires approved provider credentials/quota and stays BLOCKED without them.
