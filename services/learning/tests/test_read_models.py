@@ -14,11 +14,14 @@ from learning_service.api import (
     attempt_grading_detail,
     create_and_publish_assignment,
     get_assessment,
+    get_result,
     list_classroom_assessments,
     list_practice_questions,
     own_assignment_attempts,
     practice_feedback,
     practice_history,
+    publish_result,
+    submit_attempt,
 )
 from learning_service.core_clients import CorePrincipal
 from learning_service.db import Base
@@ -29,6 +32,8 @@ from learning_service.models import (
     Assignment,
     Attempt,
     AttemptAnswer,
+    Grade,
+    GradeHistory,
     OutboxEvent,
     Question,
     QuestionVersion,
@@ -162,6 +167,69 @@ def test_assignment_attempt_history_is_student_owned_and_grading_views_are_staff
     session.commit()
     history = asyncio.run(attempt_grade_history(data["attempt"].id, request(core), student, session))
     assert history["items"] == []
+
+
+def test_attempt_grading_detail_reads_grade_history_rows(session):
+    data = fixture(session, assessment_type="ASSIGNMENT", with_assignment=True)
+    teacher = user("LECTURER", data["teacher_id"])
+    reason = "Đã đối chiếu câu trả lời với đáp án đã lưu."
+    changed_at = datetime.now(UTC)
+    grade = Grade(
+        attempt_id=data["attempt"].id,
+        assessment_item_id=data["item"].id,
+        score=1,
+        feedback="Đáp án chính xác.",
+        graded_by=teacher.sub,
+    )
+    session.add(grade)
+    session.flush()
+    session.add(
+        GradeHistory(
+            grade_id=grade.id,
+            old_score=None,
+            new_score=1,
+            reason=reason,
+            changed_by=teacher.sub,
+            changed_at=changed_at,
+        )
+    )
+    session.commit()
+
+    detail = asyncio.run(
+        attempt_grading_detail(data["attempt"].id, request(CoreAuthorization()), teacher, session)
+    )
+
+    assert detail["items"][0]["grade"]["history"][0]["reason"] == reason
+    assert detail["pending_proposal"]["reason"] == reason
+    assert detail["pending_proposal"]["proposed_by"] == str(teacher.sub)
+    assert detail["grade_version"] == 1
+
+
+def test_objective_submission_autogrades_and_can_be_published_with_runtime_autoflush_disabled(session):
+    data = fixture(session, assessment_type="ASSIGNMENT", with_assignment=True)
+    data["attempt"].status = "IN_PROGRESS"
+    data["attempt"].submitted_at = None
+    session.commit()
+    session.autoflush = False
+
+    student = user("STUDENT", data["student_id"])
+    teacher = user("LECTURER", data["teacher_id"])
+    submitted = asyncio.run(
+        submit_attempt(data["attempt"].id, request(CoreAuthorization()), student, session)
+    )
+    assert submitted["status"] == "GRADED"
+
+    published = asyncio.run(
+        publish_result(data["attempt"].id, request(CoreAuthorization()), teacher, session)
+    )
+    assert published["status"] == "PUBLISHED"
+
+    result = asyncio.run(
+        get_result(data["attempt"].id, request(CoreAuthorization()), student, session)
+    )
+    assert result["released"] is True
+    assert result["effective_grade"]["score"] == "10.00"
+    assert result["effective_grade"]["at"] is not None
 
 
 def test_assignment_publish_is_atomic_and_idempotent(session):

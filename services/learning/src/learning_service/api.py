@@ -1478,9 +1478,18 @@ async def attempt_grading_detail(
     answers = {answer.assessment_item_id: answer for answer in session.scalars(select(AttemptAnswer).where(AttemptAnswer.attempt_id == attempt.id)).all()}
     grades = {grade.assessment_item_id: grade for grade in session.scalars(select(Grade).where(Grade.attempt_id == attempt.id)).all()}
     items = []
+    all_changes = []
     for item, version, question in _item_rows(session, attempt.assessment_version_id):
         grade = grades.get(item.id)
         history = session.scalars(select(GradeHistory).where(GradeHistory.grade_id == grade.id).order_by(GradeHistory.changed_at, GradeHistory.id)).all() if grade else []
+        all_changes.extend(
+            {
+                "reason": entry.reason,
+                "changed_by": str(entry.changed_by),
+                "changed_at": entry.changed_at,
+            }
+            for entry in history
+        )
         items.append({
             "item_id": str(item.id), "type": question.type,
             "question": question_data(question, version, reveal=True),
@@ -1491,7 +1500,6 @@ async def attempt_grading_detail(
         })
     assessment = session.get(Assessment, session.get(AssessmentVersion, attempt.assessment_version_id).assessment_id)
     revision = grade_version(session, attempt.id)
-    all_changes = [change for grade in grades.values() for change in grade.history]
     latest_change = max(all_changes, key=lambda entry: entry["changed_at"], default=None)
     pending = None
     if grades and attempt.status != "PUBLISHED":
@@ -1955,6 +1963,9 @@ def _autograde(session: Session, attempt: Attempt, now: datetime):
         else:
             grade.score = score
             grade.confirmed_at = now
+    # The production session disables autoflush, so pending objective grades must be
+    # persisted to the session before counting them to decide whether grading is complete.
+    session.flush()
     count = len(_item_rows(session, attempt.assessment_version_id))
     graded = len(session.scalars(select(Grade.id).where(Grade.attempt_id == attempt.id)).all())
     attempt.status = "GRADED" if count == graded else "GRADING"
@@ -2190,6 +2201,11 @@ async def get_result(
         })
     grade_history = [entry for item in questions for entry in item["grade_history"]]
     latest_history = max(grade_history, key=lambda entry: entry["changed_at"], default=None)
+    effective_at = (
+        latest_history["changed_at"]
+        if latest_history
+        else max((grade.published_at for grade in grades if grade.published_at), default=attempt.submitted_at)
+    )
     return {
         "attempt_id": str(attempt.id),
         "classroom_id": str(assessment.classroom_id),
@@ -2206,7 +2222,7 @@ async def get_result(
         ],
         "score_10": score,
         "selected_score_10": selected_score,
-        "effective_grade": ({"version": grade_version(session, attempt.id), "score": str(selected_score) if selected_score is not None else None, "feedback": "\n".join(dict.fromkeys(g.feedback for g in grades if g.feedback)), "reason": latest_history["reason"] if latest_history else "", "at": latest_history["changed_at"] if latest_history else None, "approved_by": None} if published and selected_score is not None else None),
+        "effective_grade": ({"version": grade_version(session, attempt.id), "score": str(selected_score) if selected_score is not None else None, "feedback": "\n".join(dict.fromkeys(g.feedback for g in grades if g.feedback)), "reason": latest_history["reason"] if latest_history else "", "at": effective_at, "approved_by": None} if published and selected_score is not None else None),
         "questions": questions,
         "grade_history": grade_history,
         "appeal": {"allowed": False, "reason": "APPEAL_API_UNAVAILABLE", "status": "NONE", "submitted_reason": None},
