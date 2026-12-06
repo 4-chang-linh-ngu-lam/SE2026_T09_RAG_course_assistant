@@ -148,3 +148,11 @@ Xem consolidated report Section 27. PostgreSQL 16.16 targeted regressions đạt
 Runtime D6 draft/question đã được tạo và gửi reviewer theo UI; publish action bị disable với Teacher hiện tại, nên D6 attempt remains BLOCKED pending reviewer Teacher khác. Document synthetic upload trả 201 nhưng downstream AI ingestion 422; indexing/Tutor/citation/revocation BLOCKED do AI/provider/corpus gate. Expanded analytics, active second Student/cross-class, Notification 503 root cause/recovery, full backup/restore, worker fencing/restart và 2–3 CCU chưa đạt.
 
 MVP được chuyển OFF sau kiểm thử: Gateway ingress `internal` (public health URL trả 404), năm queues và năm reconcile schedules PAUSED, AI external approval false/LLM disabled. Billing UI snapshot hiển thị Cloud Run cap ₫6.750/tháng với khoảng ₫3.032,31 dùng; project budget $2/tháng với ₫20,36/₫53.870 dùng sau savings. Dữ liệu cost có độ trễ; project budget không có hard cap. Không paid inference hoặc production change. Verdict **MVP NOT READY / NOT READY FOR MAIN MERGE**.
+
+### Phase 6 critical path — 2026-12-07
+
+Xem consolidated report Section 28. Document HTTP 422 do mismatch Idempotency-Key đã sửa; Document API revision `lumi-mvp-document-00009-dp9` Ready bằng Cloud Run overlay giữ on-demand ClamAV, Notification logging revision `lumi-mvp-notification-00004-6gb` Ready. Synthetic retry được AI chấp nhận HTTP 202; file-scoped source retrieval và canonical parsing đi qua, nhưng index kết thúc `INDEXING_NOT_READY` vì AI embedding/corpus chưa cấu hình. Không gọi paid inference.
+
+OpenRouter key hiện unlimited, workspace không có spend limit; balance/auto-recharge chưa xác minh. Không chạy inference cho tới khi key/account hard cap ≤`$2.50`, auto-recharge OFF, balance/RPM/TPM xác nhận và AI owner/TL chốt embedding/corpus, rerank và OCR stack. Notification 503 lịch sử chưa có root cause; log mới đã deploy nhưng chưa có lỗi mới để đối chiếu. D6 reviewer thứ hai, Student demo thứ hai, analytics privacy decision, full restore/fencing/load vẫn BLOCKED/NOT RUN.
+
+Cuối lượt Gateway ingress được xác minh `internal` (public 404), năm queues/năm schedules PAUSED, không có running jobs. Billing API không cho đọc budget do `billingbudgets.googleapis.com` chưa bật/thiếu quota project; không thay đổi billing. **MVP OFF / NOT READY FOR MAIN MERGE.**
