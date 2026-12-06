@@ -853,3 +853,54 @@ Actual billing spend, billing alert effectiveness as a cap, and Neon remaining q
 **Checkpoint D partial; MVP NOT READY for acceptance.** No test or runtime gate is marked PASS from an unexecuted workflow. Production was not touched and no paid AI API was called.
 
 To continue the blocked business flows, the owner must provide/approve a destination for the Teacher invitation (the form sends a one-time activation link) and activate that Teacher by setting their password. Confirm that the already pending second student is disposable test data and activate it, or authorize a new synthetic Student. After that, create a synthetic homeroom/course with an approved academic year/semester/subject/grade, assign the active Teacher and enroll only the approved demo Students. Then run upload-to-citation, assignment/submission/grading, analytics, notification delivery, revocation and cross-class tests. External AI/citation acceptance still requires approved provider credentials/quota and stays BLOCKED without them.
+
+## 25. Phase 6 Checkpoint D — retest E2E, runtime fixes and shutdown (2026-12-06)
+
+Section này supersedes trạng thái dữ liệu/Teacher/roster của Section 24. Git preflight chạy trên `integration/team-consolidation`: fetch/pull `--ff-only` thành công, local/remote HEAD lúc bắt đầu là `a9c82d547422d0401b9115d8ab0975c90f0c421e`. Toàn bộ thao tác runtime chỉ ở project MVP `lumi-mvp-se2026-20261205`, region `asia-southeast1`; không gọi paid AI API và không tác động Production.
+
+### Runtime fixes
+
+| Finding | Root cause | Sửa và bằng chứng |
+|---|---|---|
+| Document class list trả 503 | Cloud Run environment renderer bỏ `DOCUMENT_CORE_AUTHORIZATION_TIMEOUT_SECONDS`; Document identity client fail closed nếu thiếu timeout. | Renderer truyền giá trị `3` từ Testing environment và có regression assertion. Python 3.12: renderer tests **3 passed**; Document public/Core identity/Core authorization tests **26 passed**. Revision Document `lumi-mvp-document-00007-5cl`; lớp trả HTTP 200 và UI hiển thị trạng thái chưa có tài liệu. Chưa upload tệp. |
+| Teacher activity page luôn unavailable | `live.ts` không compose `t.activities`, dù Assessment/Assignment adapters đã có. | Thêm model từ lớp được Core ủy quyền và danh sách lớp được gán. Frontend regression **2 passed**, typecheck và boundary check PASS. Cloud Build `e9f08626-7f10-4309-9586-48d3008caffb`, Web image `sha256:8f81019283ff56f596c2c1d0c3bc740dd99da08c07c6b1ccba724fae9090f105`, Gateway revision `lumi-mvp-gateway-00004-hsz`. |
+| Learning grading detail trả 500 | Handler truy cập `Grade.history`, thuộc tính không có trên model; lịch sử nằm trong bảng `GradeHistory`. | Lấy history từ truy vấn `GradeHistory`; regression kiểm tra history/reason/proposer. |
+| Objective-only assignment không thể công bố điểm | Runtime session dùng `autoflush=False`; `_autograde` đếm `Grade` trước khi flush các hàng mới, để attempt ở `GRADING`. | Flush trước khi đếm. Regression với session `autoflush=False` kiểm tra submit → `GRADED` → publish. Lượt đầu tạo trước fix còn `GRADING`; không sửa trực tiếp DB. Lượt retest mới được chấm và công bố thành công. |
+| Student result contract mismatch | `effective_grade.at` là null khi auto-grade không có `GradeHistory`, trong khi frontend yêu cầu timestamp hợp lệ. | Với auto-grade, dùng thời điểm publish của Grade (fallback submitted_at). Regression kiểm tra score/timestamp; Student result sau redeploy tải được. Learning revision `lumi-mvp-learning-00006-ngd`, image `sha256:b936696ba69d49a6e97faef6017aeee09e563fa0f647ea173df0fd0d3c40dacf`. |
+| Notification worker không thể resolve Learning recipients | Notification runtime service account thiếu `roles/run.invoker` trên Learning Cloud Run. | Thêm caller vào `SERVICE_CALLERS["learning"]`, regression IAM assertion (**8 passed**) và áp dụng binding riêng cho MVP. Sau fix Notification → Learning và Notification → Core recipient resolution trả HTTP 200. |
+
+### E2E evidence
+
+- Teacher đã kích hoạt và là giáo viên chính; Student demo đang active và được ghi danh vào `Toán 6A-P6-DEMO`. Một Student demo khác vẫn pending.
+- Qua Teacher UI đã tạo câu hỏi một đáp án, lưu vào đề, duyệt câu hỏi, gửi duyệt và công bố Assessment; sau đó giao thành Assignment.
+- Student chọn đáp án, autosave xác nhận `1/1`, nộp bài và nhận biên nhận. Trên Assignment retest sau bản auto-grade fix, Teacher công bố điểm; Student result page hiển thị **10/10** và thời điểm công bố. Lượt trước fix còn GRADING và không được dùng làm PASS.
+- Document class listing trả 200 và không có tài liệu. Upload/scan/index/PDF preview/Tutor citation chưa chạy; AI external vẫn OFF.
+- Student inbox sau đăng nhập lại đúng Student hiển thị `Bài tập mới` và `Kết quả đã sẵn sàng`. Worker one-shot hoàn tất; trong lượt thử ban đầu có 503 dispatch chưa xác nhận và 403 do IAM thiếu, binding đã sửa. Không có bằng chứng dedupe/restart/atomicity đầy đủ.
+- Teacher `/teacher/classes/{id}/analytics` vẫn hiển thị chưa kết nối dịch vụ. `t.analytics` chưa có live adapter; backend DTO hiện có không đủ trường cho class analytics view, nên capability này BLOCKED, không tự suy diễn dữ liệu.
+
+### Local verification — Python 3.12.16
+
+| Check | Result |
+|---|---|
+| `services/learning/tests/test_read_models.py` | **8 passed** |
+| `tasks/testing/test_cloudrun_iam_bindings.py` + `test_cloudrun_service_envs.py` | **11 passed** |
+| `apps/web/tests/live-teacher-activities.test.ts` | **2 passed** |
+| `npm run typecheck`, `npm run check:boundaries` | PASS |
+| Ruff trên Learning/IAM/renderer changed files | PASS |
+| `git diff --check` | PASS (line-ending warnings trên Windows) |
+
+### Acceptance và chi phí
+
+| Criterion | Status | Evidence / remaining gate |
+|---|---|---|
+| Authentication/classroom và một Teacher + một Student | PASS (smoke) | UI/Gateway thật; không chứng minh cross-class. |
+| Assessment author/review/publish; Assignment attempt/autosave/submit | PASS cho retest | UI thật; lượt đầu trước fix còn ở trạng thái chờ. |
+| Auto-grade, teacher publication, Student result | PASS cho một retest | 10/10 hiển thị sau bản Learning mới. |
+| Document class listing | PASS giới hạn | HTTP 200, dữ liệu rỗng; upload/scan/index chưa kiểm chứng. |
+| In-app Notification delivery | PASS giới hạn | Assignment và published-result notifications hiện trong Student inbox; dedupe/restart/atomicity NOT RUN. |
+| Analytics mở rộng | BLOCKED | Live adapter thiếu; endpoint summary chưa đáp ứng model hiện có. |
+| D6 restricted-attempt enforcement | NOT RUN | Chưa có restricted policy/attempt fixture. |
+| AI/RAG citation, source revocation, cross-class isolation | BLOCKED/NOT RUN | AI provider OFF; chỉ một lớp/Student active; chưa upload nguồn. |
+| PostgreSQL 16 suites, worker fencing/restart, backup/restore, load/SLO | NOT RUN | Migration evidence cũ không được tính là test-suite PASS. |
+
+Cuối phiên đã áp dụng `cloudrun_mvp_switch.py off` và xác minh Gateway ingress `internal`, năm queues PAUSED, năm reconcile schedules PAUSED, `AI_EXTERNAL_PROVIDER_APPROVED=false`, `LLAMA_MODE=disabled`; không còn worker execution cần hủy. Actual billing spend không xác minh trong lượt này; không có paid inference. Verdict: **MVP NOT READY / NOT READY FOR MAIN MERGE**.
