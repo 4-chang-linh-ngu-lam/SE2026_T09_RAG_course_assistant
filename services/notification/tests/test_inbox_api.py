@@ -29,8 +29,13 @@ def make_core_event(*, event_id=None, status="ACTIVE"):
     )
 
 
-def send(session, event, source="core"):
-    return accept_event(event, SimpleNamespace(service_id=source), session)
+def send(session, event, source="core", trace_header=None):
+    return accept_event(
+        event,
+        SimpleNamespace(service_id=source),
+        session,
+        trace_header=trace_header,
+    )
 
 
 def test_event_and_job_are_committed_atomically_before_ack(session_factory):
@@ -87,7 +92,9 @@ def test_database_commit_failure_never_returns_durable_acceptance():
     session.rollback.assert_called_once()
 
 
-def test_dispatch_runs_after_commit_and_failure_preserves_job(session_factory, monkeypatch):
+def test_dispatch_runs_after_commit_and_failure_preserves_job(
+    session_factory, monkeypatch, caplog
+):
     from lumi_service_auth.cloud_tasks import TaskDispatchError
 
     event = make_core_event()
@@ -100,13 +107,22 @@ def test_dispatch_runs_after_commit_and_failure_preserves_job(session_factory, m
                 select(NotificationJob.id).where(NotificationJob.event_id == event_id)
             ) is not None
         attempts.append(event_id)
-        raise TaskDispatchError("unknown")
+        raise TaskDispatchError("unconfirmed") from RuntimeError("sensitive provider detail")
 
     monkeypatch.setattr("notification_service.internal_api.dispatch_notification", failed_dispatch)
     with session_factory() as session, pytest.raises(HTTPException) as error:
-        send(session, event)
+        send(
+            session,
+            event,
+            trace_header="6c9a8bff89d70331a79d1f6f3beabb2e/42;o=1",
+        )
     assert error.value.status_code == 503
     assert attempts == [event.event_id]
+    assert str(event.event_id) in caplog.text
+    assert str(event.request_id) in caplog.text
+    assert "trace_id=6c9a8bff89d70331a79d1f6f3beabb2e" in caplog.text
+    assert "RuntimeError" in caplog.text
+    assert "sensitive provider detail" not in caplog.text
     with session_factory() as session:
         assert session.scalar(select(func.count()).select_from(NotificationJob)) == 1
 

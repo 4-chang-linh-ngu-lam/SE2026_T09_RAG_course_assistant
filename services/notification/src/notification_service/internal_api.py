@@ -1,6 +1,8 @@
+import logging
+import re
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from lumi_service_auth.cloud_tasks import TaskDispatchError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -18,6 +20,8 @@ from notification_service.models import EventInbox, NotificationJob
 from notification_service.task_dispatch import dispatch_notification
 
 router = APIRouter()
+_LOGGER = logging.getLogger(__name__)
+_SAFE_PROVIDER_CODE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
 EventProducer = Annotated[
     object,
     Depends(require_internal_service(callers={"core", "learning"})),
@@ -25,11 +29,31 @@ EventProducer = Annotated[
 DB = Depends(get_db)
 
 
+def _dispatch_failure_fields(error: TaskDispatchError) -> tuple[str, str | None]:
+    cause = error.__cause__
+    while isinstance(cause, TaskDispatchError) and cause.__cause__ is not None:
+        cause = cause.__cause__
+    source = cause or error
+    raw_code = getattr(source, "code", None)
+    if callable(raw_code):
+        try:
+            raw_code = raw_code()
+        except (RuntimeError, TypeError, ValueError):
+            raw_code = None
+    provider_code = getattr(raw_code, "name", None) or raw_code
+    if isinstance(provider_code, int):
+        provider_code = str(provider_code)
+    if not isinstance(provider_code, str) or not _SAFE_PROVIDER_CODE.fullmatch(provider_code):
+        provider_code = None
+    return type(source).__name__, provider_code
+
+
 @router.post("/internal/v1/events", response_model=EventAccepted, status_code=202)
 def accept_event(
     body: EventEnvelope,
     producer: EventProducer,
     session: Session = DB,
+    trace_header: Annotated[str | None, Header(alias="X-Cloud-Trace-Context")] = None,
 ):
     if producer.service_id != body.source:
         raise HTTPException(403, "EVENT_SOURCE_MISMATCH")
@@ -96,8 +120,21 @@ def accept_event(
         raise HTTPException(503, "EVENT_PERSISTENCE_UNAVAILABLE") from None
     try:
         dispatch_notification(body.event_id)
-    except TaskDispatchError:
+    except TaskDispatchError as error:
         # The committed job remains durable. The producer can retry the same
         # event identity, and bounded reconciliation must handle ambiguous sends.
+        trace_match = re.fullmatch(
+            r"([0-9a-fA-F]{32})(?:/[0-9]+(?:;o=[01])?)?", trace_header or ""
+        )
+        cause_type, provider_code = _dispatch_failure_fields(error)
+        _LOGGER.error(
+            "Notification event dispatch unconfirmed event_id=%s request_id=%s "
+            "trace_id=%s cause_type=%s provider_code=%s",
+            body.event_id,
+            body.request_id,
+            trace_match.group(1).lower() if trace_match else "unavailable",
+            cause_type,
+            provider_code or "unavailable",
+        )
         raise HTTPException(503, "EVENT_DISPATCH_UNCONFIRMED") from None
     return EventAccepted(event_id=body.event_id)
