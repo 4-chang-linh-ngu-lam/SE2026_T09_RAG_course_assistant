@@ -123,7 +123,9 @@ class HttpAIClient(AIClient):
                 "file_url": self._file_url(request),
                 "file_headers": {"X-Ingestion-Job-ID": str(request.local_job_id)},
             },
-            idempotency_key=request.idempotency_key,
+            # The AI contract keys remote submissions by the persistent local job UUID;
+            # Document keeps its own richer key for its local retry/deduplication rules.
+            idempotency_key=str(request.local_job_id),
             expected_remote_job_id=None,
         )
 

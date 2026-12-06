@@ -122,12 +122,18 @@ def test_http_client_uses_idempotency_service_jwt_and_document_job_file_contract
     )
     try:
         result = asyncio.run(client.submit_ingestion(request))
+        replay = asyncio.run(client.submit_ingestion(request))
     finally:
         asyncio.run(client._client.aclose())
 
     assert result.remote_job_id == "ai-job-1"
+    assert replay.remote_job_id == result.remote_job_id
     assert result.status == AIJobStatus.PROCESSING
-    assert observed[0].headers["Idempotency-Key"] == request.idempotency_key
+    assert [item.headers["Idempotency-Key"] for item in observed] == [
+        str(request.local_job_id),
+        str(request.local_job_id),
+    ]
+    assert all(item.headers["Idempotency-Key"] != request.idempotency_key for item in observed)
     assert observed[0].headers["X-Correlation-ID"] == str(request.correlation_id)
     assert all(
         value is not None and value > 0 for value in observed[0].extensions["timeout"].values()
