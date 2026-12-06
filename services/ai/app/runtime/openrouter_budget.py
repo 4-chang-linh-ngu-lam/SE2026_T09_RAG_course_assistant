@@ -28,6 +28,15 @@ class _PostgresCursor:
     def __init__(self, rows=()):
         self._rows = list(rows)
 
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        row = self.fetchone()
+        if row is None:
+            raise StopIteration
+        return row
+
     def fetchone(self):
         return self._rows.pop(0) if self._rows else None
 

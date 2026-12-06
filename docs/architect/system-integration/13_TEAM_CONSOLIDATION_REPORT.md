@@ -932,3 +932,47 @@ Regression tests kiểm tra attempt đủ Grade được công bố khi `autoflu
 | MVP OFF | VERIFIED sau closeout | Sau test, Gateway ingress `internal`, toàn bộ năm queues và năm reconcile schedules PAUSED, AI provider false/LLM disabled, không còn worker execution đang hoạt động. |
 
 Không gọi paid AI API, không tác động Production. Verdict vẫn **MVP NOT READY / NOT READY FOR MAIN MERGE**; các gate chưa chạy không được tính PASS.
+
+## 27. Phase 6 Checkpoint D — runtime closeout mới nhất (2026-12-06)
+
+### Runtime evidence và fixes
+
+- D6: tạo bài kiểm tra tổng hợp `D6-P6-SMOKE`, lưu cấu hình grading policy `LATEST` và duyệt câu hỏi qua UI. Gửi bản đề đến bước giáo viên chính thẩm định; nút phê duyệt/công bố bị disable trong phiên Teacher hiện tại. Không tự duyệt hoặc gọi API bypass. Chưa có immutable published assessment/assignment/attempt, vì vậy D6 restricted-attempt enforcement **BLOCKED**, không phải PASS. Cần một reviewer Teacher khác được cấp quyền theo Business Rules.
+- Document/RAG: upload PDF tổng hợp qua UI/API trả HTTP 201 và tạo Document/version bền vững. One-shot Document worker hoàn tất nhưng downstream AI ingestion trả HTTP 422 `AI_REQUEST_REJECTED`; document chuyển FAILED, không có serving index. Không có paid inference. Upload/recording **PASS giới hạn**; indexing, Tutor, citation/source mapping và revocation **BLOCKED/NOT RUN** do provider/corpus identity/assets chưa được owner chấp thuận và external AI tắt.
+- Analytics mở rộng **BLOCKED**: Teacher live adapter/backend projection còn thiếu, chưa xác định đủ semantics/denominator privacy để đánh giá cohort. Không tự đặt policy.
+- Student thứ hai/cross-class isolation **BLOCKED/NOT RUN**: chỉ một Student demo active và một lớp đã được thiết lập; tài khoản thứ hai chưa active.
+- Notification dispatch trả HTTP 503 trong năm request đã quan sát trước đó. Inbox nhận notification từ Assignment/result ở luồng trước, nhưng lần này không xác định được nguyên nhân 503; durable dispatch/retry/dedup/fencing vẫn **PARTIAL**, không tuyên bố reliability acceptance.
+
+Hai lỗi PostgreSQL 16 được tái hiện/sửa trong worktree:
+
+1. `services/ai/app/runtime/openrouter_budget.py`: `_PostgresCursor` chưa iterable, khiến luồng đọc aggregate/ledger PostgreSQL lỗi. Đã bổ sung iterator chuẩn; trên PostgreSQL **16.16** chạy `services/ai/tests/test_postgres.py`: **11 passed, 0 skipped**.
+2. `services/core/app/modules/identity/models.py`: `CredentialDelivery.available_at` chỉ có server-side `now()`, có thể nằm vài mili giây sau application UTC clock và làm lần gửi credential đầu bị trì hoãn ngoài ý muốn. Thêm Python UTC default, giữ nguyên server default; không đổi schema. Trên PostgreSQL **16.16** chạy `services/core/tests/identity/test_router.py`: **28 passed, 0 skipped**.
+
+Các kiểm thử PG16 theo module Core đã chạy trước đó trên cùng cluster cô lập đạt **258 passed, 1 skipped**; đây là tập module được nhắm mục tiêu, không phải full Core suite. Document PostgreSQL schema/role module đạt **14/14**. AI/Core reruns nêu trên là bằng chứng trực tiếp sau source fixes. PostgreSQL 16.16 là local loopback test cluster, không phải Neon acceptance. Ruff trên hai Python files đã sửa và `git diff --check` **PASS**.
+
+Database-only backup/restore smoke trước đó trên PG16 kiểm tra được hai synthetic rows sau restore; không chứng minh full-service, GCS/file, point-in-time hoặc recovery-time acceptance. Không có backup/restore campaign đầy đủ, 2–3 CCU/load/SLO hoặc worker restart/fencing campaign.
+
+### Spend và trạng thái MVP
+
+Sau xác minh lại trong Cloud Console, màn hình budget hiển thị Cloud Run spend cap **₫6.750/tháng**, mức dùng khoảng **₫3.032,31**; project budget hiển thị **$2/tháng**, mức dùng **₫20,36 / ₫53.870** sau dòng savings. Console cảnh báo dữ liệu chi phí có thể trễ đến 24 giờ; các con số là snapshot giao diện, không phải final invoice. Budget project không có hard spend cap (status “Not applicable”); chỉ Cloud Run cap ở trạng thái Configured. Không thay đổi billing/budget, không paid inference.
+
+Đã đưa Gateway ingress từ `all` về `internal` sau UI test và xác minh endpoint công khai trả HTTP **404**, ingress và ingress-status đều `internal`. Cả năm Cloud Tasks queues PAUSED và cả năm reconciliation schedules PAUSED; AI revision có `AI_EXTERNAL_PROVIDER_APPROVED=false`, `LLAMA_MODE=disabled`. MVP **OFF đã xác minh**. Không thay đổi Production.
+
+### Acceptance matrix delta
+
+| Gate | Trạng thái | Bằng chứng / blocker |
+|---|---|---|
+| AI PostgreSQL ledger | PASS (targeted) | PostgreSQL 16.16, `test_postgres.py`: 11 passed. |
+| Core credential delivery | PASS (targeted) | PostgreSQL 16.16, `test_router.py`: 28 passed. |
+| D6 restricted attempt | BLOCKED | Assessment đang chờ reviewer khác phê duyệt/công bố; chưa có attempt fixture. |
+| Document upload | PASS giới hạn | Synthetic upload 201, Document/version được tạo; không chứng minh indexing. |
+| Document indexing/Tutor/citations/revocation | BLOCKED/NOT RUN | AI ingestion 422; provider/corpus identity/assets chưa được chấp thuận; không paid request. |
+| Analytics mở rộng | BLOCKED | Adapter/projection và privacy semantics còn thiếu. |
+| Student thứ hai/cross-class | BLOCKED/NOT RUN | Chưa có Student thứ hai active và lớp thứ hai. |
+| Notification 503 recovery/dedup/fencing | PARTIAL | Năm HTTP 503 quan sát được nhưng nguyên nhân chưa được xác định; delivery smoke trước đó không chứng minh atomicity. |
+| PG16 service suites | PARTIAL | Các module targeted chạy; Core không phải full suite, không thay thế runtime production-like acceptance. |
+| Full backup/restore, worker restart/fencing, 2–3 CCU | NOT RUN | Chưa chạy campaign tương ứng. |
+| Billing | PARTIAL | Chỉ snapshot Cloud Console; dữ liệu có độ trễ, chưa có final invoice. |
+| MVP OFF | PASS | Gateway internal/HTTP 404; queues và schedules PAUSED; AI external off. |
+
+Verdict: **MVP NOT READY / NOT READY FOR MAIN MERGE**. Các blocker còn lại cần reviewer Teacher để duyệt đề D6, AI/Document owner approval cho provider/corpus contract, hoàn thiện analytics adapter/privacy semantics, kích hoạt Student thử nghiệm thứ hai, xử lý/quan sát Notification 503, cùng full restore/reliability/load/runtime acceptance. Local PostgreSQL 16.16 cluster đã dừng sau khi lưu test counts; một số binary/data artifacts bị ignore trong `.testing/` còn giữ lại do thao tác dọn đệ quy bị môi trường từ chối. Không còn PostgreSQL test process chạy nền; artifacts này không được đưa vào commit.

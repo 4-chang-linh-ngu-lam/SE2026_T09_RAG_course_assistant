@@ -140,3 +140,11 @@ Kết thúc lượt test đã chuyển MVP OFF: Gateway ingress `internal`, năm
 ### Phase 6 Checkpoint D — recovery attempt cũ (2026-12-06)
 
 Đã bổ sung điều kiện phục hồi có kiểm soát cho attempt `GRADING` chỉ khi persisted Grade rows bao phủ đủ toàn bộ câu; regression kiểm tra cả trường hợp thiếu Grade. Learning MVP revision `lumi-mvp-learning-00008-lpn` đã công bố attempt tồn đọng qua endpoint/UI chính thức; Teacher view xác nhận điểm 10/10. Python 3.12: Learning read-model tests **10 passed**, changed-file Ruff và `git diff --check` PASS. Không sửa DB trực tiếp. PostgreSQL 16, Student thứ hai/cross-class, Document/RAG, analytics mở rộng, Notification reliability, backup/restore, billing và tải 2–3 CCU tiếp tục BLOCKED/NOT RUN; xem consolidated report Section 26. Lượt này kết thúc với MVP OFF đã xác minh (Gateway internal, năm queues và năm schedules PAUSED, AI provider false/LLM disabled). **MVP vẫn NOT READY / NOT READY FOR MAIN MERGE.**
+
+### Phase 6 Checkpoint D — final runtime delta (2026-12-06)
+
+Xem consolidated report Section 27. PostgreSQL 16.16 targeted regressions đạt: AI budget ledger **11/11**, Core identity router **28/28**; hai fix xử lý cursor PostgreSQL không iterable và lệch thời điểm tạo credential-delivery row giữa app/server clock. Ruff và `git diff --check` PASS. Đây không phải full service-suite acceptance.
+
+Runtime D6 draft/question đã được tạo và gửi reviewer theo UI; publish action bị disable với Teacher hiện tại, nên D6 attempt remains BLOCKED pending reviewer Teacher khác. Document synthetic upload trả 201 nhưng downstream AI ingestion 422; indexing/Tutor/citation/revocation BLOCKED do AI/provider/corpus gate. Expanded analytics, active second Student/cross-class, Notification 503 root cause/recovery, full backup/restore, worker fencing/restart và 2–3 CCU chưa đạt.
+
+MVP được chuyển OFF sau kiểm thử: Gateway ingress `internal` (public health URL trả 404), năm queues và năm reconcile schedules PAUSED, AI external approval false/LLM disabled. Billing UI snapshot hiển thị Cloud Run cap ₫6.750/tháng với khoảng ₫3.032,31 dùng; project budget $2/tháng với ₫20,36/₫53.870 dùng sau savings. Dữ liệu cost có độ trễ; project budget không có hard cap. Không paid inference hoặc production change. Verdict **MVP NOT READY / NOT READY FOR MAIN MERGE**.
