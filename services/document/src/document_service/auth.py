@@ -1,5 +1,6 @@
 """FastAPI adapter for the shared Lumi Service JWT verifier."""
 
+import logging
 from collections.abc import Iterable
 from enum import StrEnum
 from typing import Annotated
@@ -19,6 +20,7 @@ from document_service.core_identity import CoreIdentityClient, CoreIdentityError
 from document_service.service_auth import service_auth_config
 
 service_bearer = HTTPBearer(auto_error=False, scheme_name="ServiceJWT")
+_LOGGER = logging.getLogger(__name__)
 DOCUMENT_SERVICE_IDENTITY = "document"
 DOCUMENT_SERVICE_AUDIENCE = "document"
 DOCUMENT_AI_CALLER = "ai"
@@ -142,7 +144,8 @@ async def require_document_user(
             credentials.credentials,
             correlation_id=correlation_id,
         )
-    except CoreIdentityError:
+    except CoreIdentityError as error:
+        _LOGGER.warning("Core identity verification unavailable; error_type=%s", type(error).__name__)
         raise HTTPException(status_code=503, detail="IDENTITY_UNAVAILABLE") from None
     if principal is None:
         raise HTTPException(

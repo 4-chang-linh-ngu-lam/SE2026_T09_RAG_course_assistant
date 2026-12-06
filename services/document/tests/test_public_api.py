@@ -126,7 +126,7 @@ def test_public_routes_require_user_authentication_before_reaching_dependencies(
     assert response.headers["WWW-Authenticate"] == "Bearer"
 
 
-def test_document_read_fails_closed_for_core_denial_and_dependency_failure(tmp_path, monkeypatch):
+def test_document_read_fails_closed_for_core_denial_and_dependency_failure(tmp_path, monkeypatch, caplog):
     from document_service import public_api
 
     document_id = uuid4()
@@ -180,6 +180,8 @@ def test_document_read_fails_closed_for_core_denial_and_dependency_failure(tmp_p
         failure = client.get(f"/api/v1/documents/{document_id}")
     assert failure.status_code == 503
     assert "Core timeout" not in failure.text
+    assert "CoreAuthorizationUnavailable" in caplog.text
+    assert "Core timeout" not in caplog.text
 
 
 def test_class_preview_is_bound_to_active_class_grant_and_exact_pdf_version(

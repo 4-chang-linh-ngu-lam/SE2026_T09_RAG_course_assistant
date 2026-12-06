@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Iterator
 from typing import Annotated
 from urllib.parse import quote
@@ -75,6 +76,7 @@ Storage = Annotated[StorageBackend, Depends(get_storage_backend)]
 UploadScanner = Annotated[MalwareScanner, Depends(get_upload_scanner)]
 
 router = APIRouter(prefix="/api/v1", tags=["Document"])
+_LOGGER = logging.getLogger(__name__)
 
 
 def _require_lecturer(actor: CoreUserPrincipal) -> None:
@@ -101,7 +103,8 @@ def _core_action(
 
     try:
         return from_thread.run(check)
-    except CoreAuthorizationError:
+    except CoreAuthorizationError as error:
+        _LOGGER.warning("Core class authorization unavailable; error_type=%s", type(error).__name__)
         raise HTTPException(status_code=503, detail="AUTHORIZATION_UNAVAILABLE") from None
 
 
