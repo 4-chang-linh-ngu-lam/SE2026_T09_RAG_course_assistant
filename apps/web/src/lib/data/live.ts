@@ -9,6 +9,7 @@ import { createLiveAssessmentPort } from './live-assessment';
 import { createUnavailablePracticeAuthoringPort } from './practice-authoring-unavailable';
 import { createLiveAssignmentPort } from './live-assignment';
 import { createLiveTutorPort } from './live-tutor';
+import { enrichLiveClassOverview } from './live-class-overview';
 import type { DataAdapter } from './port';
 import { ApiError } from '../api/errors';
 
@@ -39,6 +40,10 @@ export const adapter: DataAdapter = {
   learning,
   workspace: {
     async load(routeId, params, signal) {
+      if (routeId === 's.overview' || routeId === 't.overview') {
+        const base = await core.workspace.load(routeId, params, signal);
+        return enrichLiveClassOverview(base, routeId, params, signal, { document, learning, assessment });
+      }
       if (['t.library', 't.libraryDocument', 't.documents', 's.documents', 's.reader', 's.notes'].includes(routeId)) return document.loadWorkspace(routeId, params, signal);
       if (routeId === 's.tutor' || routeId === 't.tutor') return tutor.loadWorkspace(routeId, params, signal);
       if (['s.practice', 's.practiceAttempt', 's.practiceResult'].includes(routeId)) return learning.loadWorkspace(routeId, params, signal);
