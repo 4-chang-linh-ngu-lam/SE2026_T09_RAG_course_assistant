@@ -10,6 +10,7 @@ import { createUnavailablePracticeAuthoringPort } from './practice-authoring-una
 import { createLiveAssignmentPort } from './live-assignment';
 import { createLiveTutorPort } from './live-tutor';
 import { enrichLiveClassOverview } from './live-class-overview';
+import { withTeacherActivitiesWorkspace } from './live-teacher-activities';
 import type { DataAdapter } from './port';
 import { ApiError } from '../api/errors';
 
@@ -43,6 +44,16 @@ export const adapter: DataAdapter = {
       if (routeId === 's.overview' || routeId === 't.overview') {
         const base = await core.workspace.load(routeId, params, signal);
         return enrichLiveClassOverview(base, routeId, params, signal, { document, learning, assessment });
+      }
+      if (routeId === 't.activities') {
+        const classId = params.classId;
+        if (!classId) return { kind: 'unavailable', message: 'Thiếu mã lớp trong đường dẫn.' };
+        const [base, assigned] = await Promise.all([
+          core.workspace.load('t.overview', { classId }, signal),
+          core.workspace.load('t.classes', {}, signal),
+        ]);
+        const assignedClasses = assigned.kind === 'ready' ? assigned.classes ?? [] : [];
+        return withTeacherActivitiesWorkspace(base, classId, assignedClasses);
       }
       if (['t.library', 't.libraryDocument', 't.documents', 's.documents', 's.reader', 's.notes'].includes(routeId)) return document.loadWorkspace(routeId, params, signal);
       if (routeId === 's.tutor' || routeId === 't.tutor') return tutor.loadWorkspace(routeId, params, signal);
