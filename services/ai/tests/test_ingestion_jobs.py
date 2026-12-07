@@ -8,10 +8,41 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from app.main import create_app
-from app.modules.indexing.ingestion import process_next_ingestion_job, recover_stale_ingestion_jobs
+from app.modules.indexing.ingestion import (
+    _canonical_rejection_event,
+    process_next_ingestion_job,
+    recover_stale_ingestion_jobs,
+)
 from app.modules.indexing.ingestion_models import IngestionJob
 from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
 from app.runtime.rag_runtime import RagRuntime
+
+
+def test_canonical_rejection_event_uses_only_fixed_gate_categories():
+    assert _canonical_rejection_event(None) == "ingestion_canonical_report_rejected"
+    assert _canonical_rejection_event({"ingestion_pass": False}) == "ingestion_canonical_structure_rejected"
+    assert _canonical_rejection_event({"ingestion_pass": True, "ingestion_quality_pass": False}) == (
+        "ingestion_canonical_quality_rejected"
+    )
+    assert _canonical_rejection_event(
+        {"ingestion_pass": True, "ingestion_quality_pass": True, "ingestion_review_assisted_pass": False}
+    ) == "ingestion_canonical_review_rejected"
+    assert _canonical_rejection_event(
+        {
+            "ingestion_pass": True,
+            "ingestion_quality_pass": True,
+            "ingestion_review_assisted_pass": True,
+            "output_validation_errors": ["private-source-path"],
+        }
+    ) == "ingestion_canonical_output_validation_rejected"
+    assert _canonical_rejection_event(
+        {
+            "ingestion_pass": True,
+            "ingestion_quality_pass": True,
+            "ingestion_review_assisted_pass": True,
+            "output_validation_errors": [],
+        }
+    ) == "ingestion_canonical_publish_policy_rejected"
 
 
 def test_document_submit_is_durable_idempotent_and_poll_is_identity_scoped(

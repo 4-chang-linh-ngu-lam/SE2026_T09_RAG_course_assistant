@@ -73,6 +73,20 @@ class _CanonicalDocument:
         return "Tài liệu lớp học"
 
 
+def _canonical_rejection_event(report: object) -> str:
+    if not isinstance(report, dict):
+        return "ingestion_canonical_report_rejected"
+    if report.get("ingestion_pass") is not True:
+        return "ingestion_canonical_structure_rejected"
+    if report.get("ingestion_quality_pass") is not True:
+        return "ingestion_canonical_quality_rejected"
+    if report.get("ingestion_review_assisted_pass") is not True:
+        return "ingestion_canonical_review_rejected"
+    if report.get("output_validation_errors"):
+        return "ingestion_canonical_output_validation_rejected"
+    return "ingestion_canonical_publish_policy_rejected"
+
+
 def recover_stale_ingestion_jobs(database: Database, stale_after_seconds: int) -> int:
     now = datetime.now(UTC)
     cutoff = now - timedelta(seconds=stale_after_seconds)
@@ -276,7 +290,7 @@ async def _download_and_parse(
         except InputError as exc:
             raise _RejectedSourceError("ingestion_canonical_input_rejected") from exc
         if not isinstance(report, dict) or report.get("ingestion_auto_publish_pass") is not True:
-            raise _RejectedSourceError("ingestion_canonical_quality_rejected")
+            raise _RejectedSourceError(_canonical_rejection_event(report))
         canonical_path = Path(report.get("canonical_path", ""))
         try:
             resolved_output = output_dir.resolve(strict=True)
