@@ -14,6 +14,10 @@ function invalid(): never {
   throw new ApiError('CONTRACT_MISMATCH', 'Dữ liệu audit chưa đúng hợp đồng Core.', 502);
 }
 
+function invalidAnalytics(): never {
+  throw new ApiError('CONTRACT_MISMATCH', 'Dữ liệu thống kê lớp chưa đúng hợp đồng Learning.', 502);
+}
+
 function record(value: unknown): Row {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Row : invalid();
 }
@@ -29,6 +33,16 @@ function number(value: unknown): number {
 
 function nonnegativeInteger(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : invalid();
+}
+
+function analyticsCount(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : invalidAnalytics();
+}
+
+function analyticsAverage(value: unknown): number | null {
+  if (value === null) return null;
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
+  return Number.isFinite(parsed) && parsed >= 0 && parsed <= 10 ? parsed : invalidAnalytics();
 }
 
 function nullableText(value: unknown): string | null {
@@ -62,6 +76,47 @@ export function createLiveIntelligencePort(session: LiveIdentitySession, loadCor
   return {
     ...unavailable,
     async load(routeId, params, filter, signal): Promise<IntelligencePage> {
+      if (routeId === 't.analytics') {
+        const actor = session.currentUser() ?? await session.identity.restore();
+        if (!actor) throw new ApiError('UNAUTHENTICATED', 'Phiên đăng nhập đã hết hạn.', 401);
+        if (!actor.roles.includes('LECTURER') || actor.status !== 'ACTIVE') throw new ApiError('FORBIDDEN', 'Chỉ giáo viên đang hoạt động mới xem được thống kê lớp.', 403);
+        const classId = params.classId;
+        if (!classId || !loadCore) throw new ApiError('UNAVAILABLE', 'Chưa thể xác minh lớp học hiện tại.', 503);
+        const classData = await loadCore('t.classes', {}, signal);
+        if (classData.kind !== 'ready' || !Array.isArray(classData.classes)) throw new ApiError('UNAVAILABLE', classData.kind === 'unavailable' ? classData.message : 'Chưa thể xác minh lớp học hiện tại.', 503);
+        const classSummary = classData.classes.find(item => item.id === classId);
+        if (!classSummary) throw new ApiError('FORBIDDEN', 'Lớp không thuộc phân công giảng dạy hiện hành.', 403);
+        const safeClassSummary: ClassSummary = {
+          id: classSummary.id,
+          code: classSummary.code,
+          name: classSummary.name,
+          status: classSummary.status,
+          metadata: '',
+        };
+        const response = await session.authenticated(request => request('learningClassAnalytics', {
+          pathParams: { classId }, signal,
+        }));
+        if (typeof response !== 'object' || response === null || Array.isArray(response)) return invalidAnalytics();
+        const summary = response as Row;
+        const attempts = analyticsCount(summary.attempts);
+        const publishedAttempts = analyticsCount(summary.published_attempts);
+        if (publishedAttempts > attempts) return invalidAnalytics();
+        if (
+          summary.completion !== null
+          || summary.completion_evidence !== 'ASSIGNED_STUDENT_SNAPSHOT_UNAVAILABLE'
+          || (summary.evidence !== 'AVAILABLE' && summary.evidence !== 'INSUFFICIENT_DATA')
+        ) return invalidAnalytics();
+        return {
+          kind: 'class-summary',
+          classSummary: safeClassSummary,
+          attempts,
+          publishedAttempts,
+          averageScore10: analyticsAverage(summary.average_score_10),
+          evidence: summary.evidence,
+          completion: null,
+          completionEvidence: 'ASSIGNED_STUDENT_SNAPSHOT_UNAVAILABLE',
+        };
+      }
       if (routeId === 's.progress') {
         const actor = session.currentUser() ?? await session.identity.restore();
         if (!actor) throw new ApiError('UNAUTHENTICATED', 'Phiên đăng nhập đã hết hạn.', 401);

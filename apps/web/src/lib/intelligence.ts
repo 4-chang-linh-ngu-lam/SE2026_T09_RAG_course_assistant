@@ -19,6 +19,7 @@ export type ReportPreview = {id:string;scope:ReportScope;classes:ReportClassSumm
 export type ExportJob = {id:string;ownerId:string;title:string;format:'PDF'|'XLSX';status:'QUEUED'|'PROCESSING'|'READY'|'FAILED';scope:ReportScope;classNames:string[];createdAt:string;completedAt:string|null;error:string|null;fileName:string|null;size:number|null};
 export type IntelligencePage =
  | {kind:'student';classSummary:ClassSummary;studentId:string;studentName:string;asOf:string;from:string;limitedHistory:boolean;evidence:LearningEvidence[];topics:TopicEvidence[];availableActivities:ActivityOption[];selectedResourceIds:string[];resourceSelectionMode:ResourceSelectionMode}
+ | {kind:'class-summary';classSummary:ClassSummary;attempts:number;publishedAttempts:number;averageScore10:number|null;evidence:'AVAILABLE'|'INSUFFICIENT_DATA';completion:null;completionEvidence:'ASSIGNED_STUDENT_SNAPSHOT_UNAVAILABLE'}
  | {kind:'class';classSummary:ClassSummary;asOf:string;from:string;rosterCount:number;activities:ActivityAggregate[];availableActivities:ActivityOption[];selectedResourceIds:string[];resourceSelectionMode:ResourceSelectionMode;topics:TopicEvidence[];students:{id:string;name:string;officialResults:number;practiceAttempts:number}[];tutor:TutorAggregateView}
  | {kind:'requests';items:AdminDataRequest[];unavailableReason?:string}
  | {kind:'audit';items:IntelligenceAuditRecord[];nextCursor?:string|null;unavailableReason?:string}
