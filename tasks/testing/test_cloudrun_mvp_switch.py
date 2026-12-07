@@ -54,7 +54,10 @@ def test_external_ai_restore_requires_secret_free_configuration_file(tmp_path):
     config.write_text(
         "CLOUD_RUN_IAM_AUTH_ENABLED: 'true'\nAI_BUDGET_LEDGER_BACKEND: postgres\n"
         "LLAMA_MODE: openai_compatible\nAI_EXTERNAL_PROVIDER_APPROVED: true\n"
-        "AI_OCR_EXTERNAL_API_KEY_FILE: /run/secrets/ocr-key\n",
+        "AI_OCR_EXTERNAL_API_KEY_FILE: /run/secrets/ocr-key\n"
+        "AI_RERANKER_EXTERNAL_MAX_REQUEST_TOKENS: 8192\n"
+        "AI_EMBEDDING_TOKENIZER_ENCODING: cl100k_base\n"
+        "LLM_CONTEXT_TOKENS: 32768\n",
         encoding="utf-8",
     )
     plan = commands("on", "asia-southeast1", ["lumi-mvp-ai"], ai_configuration=str(config))

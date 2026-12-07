@@ -75,11 +75,11 @@ def commands(
         for name, value in raw.items():
             if not isinstance(name, str) or not isinstance(value, (str, int, float, bool)):
                 raise TypeError("AI restoration config must contain scalar environment values")
-            if re.search(
-                r"(?:SECRET|PASSWORD|TOKEN|DATABASE_URL|PRIVATE_KEY|API_KEY)(?!_FILE)",
-                name,
+            secret_variable = re.compile(
+                r"(?:SECRET|PASSWORD|DATABASE_URL|PRIVATE_KEY|API_KEY|(?:ACCESS|REFRESH|AUTH|SESSION|SERVICE_JWT)_TOKEN)$",
                 re.IGNORECASE,
-            ):
+            )
+            if secret_variable.search(name) and not name.upper().endswith("_FILE"):
                 raise ValueError("AI restoration config cannot contain secret payload variables")
             if isinstance(value, str) and ("sk-or-v1-" in value or "BEGIN PRIVATE KEY" in value):
                 raise ValueError("AI restoration config cannot contain credential values")
