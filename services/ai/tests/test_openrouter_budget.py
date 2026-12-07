@@ -347,6 +347,67 @@ def test_operator_reconciles_unknown_usage_from_verified_provider_evidence(tmp_p
     assert audit == ("provider-activity-123", "operator_verified_usage")
 
 
+def test_operator_corrects_settled_cost_from_provider_generation_evidence(tmp_path: Path):
+    budget = _budget(tmp_path / "budget.sqlite3")
+    reservation = _reserve(budget)
+    assert reservation is not None
+    budget.settle(
+        reservation,
+        {"cost": "0.001", "prompt_tokens": 100, "completion_tokens": 20},
+        provider="OpenRouter",
+    )
+
+    budget.reconcile_settled_cost(
+        reservation,
+        operator_reference="openrouter-generation-gen-123",
+        actual_cost="0.0014",
+        provider="DeepInfra",
+        prompt_tokens=120,
+        completion_tokens=30,
+    )
+
+    assert budget.snapshot()["spent_usd"] == "0.001400000000"
+    assert budget.snapshot()["halted"] is False
+    with budget._connection() as connection:
+        audit = connection.execute(
+            "SELECT actual_usd,response_provider,prompt_tokens,completion_tokens,reconciled_by,reconciliation_note "
+            "FROM openrouter_budget_reservations WHERE id=?",
+            (reservation,),
+        ).fetchone()
+    assert audit == (
+        "0.001400000000",
+        "DeepInfra",
+        120,
+        30,
+        "openrouter-generation-gen-123",
+        "provider_verified_settled_cost_adjustment",
+    )
+
+
+def test_settled_cost_reconciliation_halts_if_actual_exceeds_budget(tmp_path: Path):
+    budget = _budget(tmp_path / "budget.sqlite3", cap="0.01")
+    reservation = _reserve(budget)
+    assert reservation is not None
+    budget.settle(
+        reservation,
+        {"cost": "0.001", "prompt_tokens": 100, "completion_tokens": 20},
+        provider="OpenRouter",
+    )
+
+    with pytest.raises(OpenRouterBudgetError, match="exceeded reservation or cap"):
+        budget.reconcile_settled_cost(
+            reservation,
+            operator_reference="openrouter-generation-gen-overrun",
+            actual_cost="0.02",
+            provider="DeepInfra",
+            prompt_tokens=100,
+            completion_tokens=20,
+        )
+
+    assert budget.snapshot()["spent_usd"] == "0.020000000000"
+    assert budget.snapshot()["halted"] is True
+
+
 def test_operator_no_charge_reconciliation_requires_explicit_confirmation(tmp_path: Path):
     budget = _budget(tmp_path / "budget.sqlite3")
     reservation = _reserve(budget)

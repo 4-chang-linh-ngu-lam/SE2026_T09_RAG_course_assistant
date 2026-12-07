@@ -379,10 +379,15 @@ class Settings(BaseSettings):
                 raise ValueError("External OCR requires a verified unique language allowlist")
             if endpoint.scheme != "https" or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
                 raise ValueError("External OCR endpoint must be credential-free HTTPS")
-            if not all((self.ai_external_provider_approved, self.ai_ocr_external_quota_verified,
+            ocr_rate_limit_safe = self.ai_ocr_external_quota_verified or (
+                endpoint is not None
+                and endpoint.host == "openrouter.ai"
+                and self.ai_openrouter_local_rate_limits_enforced
+            )
+            if not all((self.ai_external_provider_approved, ocr_rate_limit_safe,
                         self.ai_ocr_external_billing_safety_confirmed,
                         self.ai_ocr_external_maximum_price_guaranteed)):
-                raise ValueError("External OCR requires provider approval, OpenRouter quota, billing safety and bounded request cost")
+                raise ValueError("External OCR requires provider approval, verified quota or OpenRouter local limits, billing safety and bounded request cost")
             if self.ai_budget_ledger_backend != "postgres" and self.cloud_run_iam_auth_enabled:
                 raise ValueError("Cloud Run OCR requires the shared PostgreSQL budget ledger")
             if self.ai_budget_ledger_backend == "postgres" and self.ai_database_url is None:

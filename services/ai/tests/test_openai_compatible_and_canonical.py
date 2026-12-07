@@ -168,7 +168,7 @@ def test_mistral_ocr_uses_shared_openrouter_key_and_pinned_model(tmp_path):
         ai_ocr_external_model="mistralai/mistral-small-3.2-24b-instruct",
         ai_ocr_external_provider="openrouter",
         ai_ocr_external_price_per_page_usd=Decimal("0.0023192"),
-        ai_ocr_external_quota_verified=True,
+        ai_ocr_external_quota_verified=False,
         ai_ocr_external_billing_safety_confirmed=True,
         ai_ocr_external_maximum_price_guaranteed=True,
         ai_ocr_external_rpm_limit=1,

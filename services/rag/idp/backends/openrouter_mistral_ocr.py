@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-from decimal import ROUND_CEILING, Decimal
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,8 +15,8 @@ from PIL import Image
 
 _ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 _OPENROUTER_PROVIDER = "DeepInfra"
-_PROMPT_PRICE = Decimal("0.06")
-_COMPLETION_PRICE = Decimal("0.16")
+_PROMPT_PRICE = Decimal("0.075")
+_COMPLETION_PRICE = Decimal("0.20")
 _MAX_PROMPT_TOKENS = 20_000
 _MAX_COMPLETION_TOKENS = 4096
 
@@ -207,6 +207,7 @@ class OpenRouterMistralOCRBackend:
             usage = body["usage"]
             prompt_tokens = usage["prompt_tokens"]
             completion_tokens = usage["completion_tokens"]
+            reported_cost = usage["cost"]
             if (
                 type(prompt_tokens) is not int
                 or not 0 <= prompt_tokens <= self.max_prompt_tokens
@@ -214,15 +215,14 @@ class OpenRouterMistralOCRBackend:
                 or not 0 <= completion_tokens <= self.max_completion_tokens
             ):
                 raise ValueError("OpenRouter OCR usage or response identity is invalid")
+            cost = Decimal(str(reported_cost))
+            if not cost.is_finite() or cost < 0:
+                raise ValueError("OpenRouter reported cost is invalid")
         except (ValueError, TypeError, KeyError, IndexError, UnicodeDecodeError) as exc:
             suffix = f"_{generation_id}" if generation_id else ""
             self.budget.mark_unknown(reservation, reason=f"ocr_usage_unknown{suffix}")
             raise OCRProviderUnavailable("OpenRouter OCR response is invalid; budget is held") from exc
 
-        cost = (
-            Decimal(prompt_tokens) * self.prompt_price + Decimal(completion_tokens) * self.completion_price
-        ) / Decimal(1_000_000)
-        cost = cost.quantize(Decimal("0.000000000001"), rounding=ROUND_CEILING)
         self.budget.settle(
             reservation,
             {"cost": str(cost), "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens},

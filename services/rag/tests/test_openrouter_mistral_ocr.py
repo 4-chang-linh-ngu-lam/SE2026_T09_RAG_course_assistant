@@ -58,7 +58,7 @@ def test_openrouter_mistral_ocr_pins_provider_and_settles_shared_budget(tmp_path
             headers={"x-generation-id": "gen-fixture-123"},
             json={
                 "model": MODEL,
-                "usage": {"prompt_tokens": 100, "completion_tokens": 30},
+                "usage": {"prompt_tokens": 100, "completion_tokens": 30, "cost": "0.0000135"},
                 "choices": [{"message": {"content": json.dumps(_payload())}}],
             },
         )
@@ -101,7 +101,7 @@ def test_openrouter_mistral_ocr_holds_budget_if_usage_is_invalid(tmp_path):
                 200,
                 json={
                     "model": MODEL,
-                    "usage": {"prompt_tokens": 25_000, "completion_tokens": 1},
+                    "usage": {"prompt_tokens": 25_000, "completion_tokens": 1, "cost": "0.0018752"},
                     "choices": [{"message": {"content": json.dumps(_payload())}}],
                 },
             )
@@ -135,7 +135,7 @@ def test_openrouter_mistral_ocr_settles_cost_for_invalid_structured_output(tmp_p
                 200,
                 json={
                     "model": MODEL,
-                    "usage": {"prompt_tokens": 20, "completion_tokens": 12},
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 12, "cost": "0.0000039"},
                     "choices": [{"message": {"content": "not-json"}}],
                 },
             )
@@ -170,7 +170,7 @@ def test_openrouter_mistral_ocr_settles_cost_and_captures_id_on_model_identity_m
                 headers={"x-generation-id": "gen-mismatch-123"},
                 json={
                     "model": "mistralai/mistral-small-3.2-alias",
-                    "usage": {"prompt_tokens": 20, "completion_tokens": 12},
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 12, "cost": "0.0000039"},
                     "choices": [{"message": {"content": json.dumps(_payload())}}],
                 },
             )

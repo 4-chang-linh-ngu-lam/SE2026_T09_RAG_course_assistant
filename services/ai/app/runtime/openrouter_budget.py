@@ -679,6 +679,64 @@ class OpenRouterBudget:
             logger.error("openrouter_budget_reconciliation_overrun usage_recorded=true")
             raise OpenRouterBudgetError("Reconciled provider cost exceeded reservation; budget remains halted")
 
+    def reconcile_settled_cost(
+        self,
+        reservation_id: str,
+        *,
+        operator_reference: str,
+        actual_cost: Decimal | str | float,
+        provider: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        reasoning_tokens: int | None = None,
+    ) -> None:
+        """Correct a SETTLED amount when provider generation evidence supersedes estimates."""
+        if (
+            not operator_reference
+            or len(operator_reference) > 120
+            or any(character in operator_reference for character in "\r\n")
+            or not isinstance(provider, str)
+            or not provider
+            or any(type(value) is not int or value < 0 for value in (prompt_tokens, completion_tokens))
+            or (reasoning_tokens is not None and (type(reasoning_tokens) is not int or reasoning_tokens < 0))
+        ):
+            raise OpenRouterBudgetError("Provider cost reconciliation evidence is invalid")
+        actual = _money(actual_cost)
+        now = time.time()
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            reservation = connection.execute(
+                "SELECT status,estimate_usd,actual_usd FROM openrouter_budget_reservations WHERE id=?",
+                (reservation_id,),
+            ).fetchone()
+            if reservation is None or reservation[0] != "SETTLED" or reservation[2] is None:
+                connection.rollback()
+                raise OpenRouterBudgetError("Only a SETTLED reservation can be corrected from provider evidence")
+            previous = _money(reservation[2])
+            estimate = _money(reservation[1])
+            state = self._state(connection)
+            spent, reserved = _money(state[1]), _money(state[2])
+            corrected_spend = spent - previous + actual
+            overrun = actual > estimate or corrected_spend + reserved > self.budget_usd
+            halt_reason = "provider_cost_exceeded_reservation_or_cap" if overrun else state[5]
+            connection.execute(
+                "UPDATE openrouter_budget_reservations SET actual_usd=?,response_provider=?,prompt_tokens=?,"
+                "completion_tokens=?,reasoning_tokens=?,reconciled_by=?,reconciliation_note=?,reconciled_at=?,updated_at=? "
+                "WHERE id=?",
+                (
+                    str(actual), provider, prompt_tokens, completion_tokens, reasoning_tokens,
+                    operator_reference, "provider_verified_settled_cost_adjustment", now, now, reservation_id,
+                ),
+            )
+            connection.execute(
+                "UPDATE openrouter_budget_state SET spent_usd=?,halted=?,halt_reason=?,updated_at=? WHERE singleton=1",
+                (str(corrected_spend), int(bool(state[3]) or overrun), halt_reason, now),
+            )
+            connection.commit()
+        if overrun:
+            logger.error("openrouter_budget_settled_cost_overrun usage_recorded=true")
+            raise OpenRouterBudgetError("Provider-verified settled cost exceeded reservation or cap; budget halted")
+
     def settle(self, reservation_id: str, usage: Mapping, *, provider: str | None) -> None:
         if not isinstance(usage, Mapping):
             self.mark_unknown(reservation_id, reason="usage_object_missing")
@@ -809,8 +867,8 @@ def create_openrouter_budget(
             return None
         budget_values = {
             "budget_usd": settings.ai_openrouter_budget_usd,
-            "prompt_price_per_million": Decimal("0.06"),
-            "completion_price_per_million": Decimal("0.16"),
+            "prompt_price_per_million": Decimal("0.075"),
+            "completion_price_per_million": Decimal("0.20"),
             "max_concurrent_requests": settings.ai_openrouter_max_concurrent_requests,
             "max_requests_per_minute": min(
                 settings.ai_openrouter_max_requests_per_minute,
