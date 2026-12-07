@@ -63,6 +63,7 @@ class Settings(BaseSettings):
     ai_index_gcs_prefix: str = "rag/indexes"
     ai_embedding_model_path: Path | None = None
     ai_embedding_tokenizer_path: Path | None = None
+    ai_embedding_tokenizer_encoding: Literal["cl100k_base"] | None = None
     ai_embedding_repo: str | None = None
     ai_embedding_revision: str | None = None
     ai_embedding_variant: str | None = None
@@ -74,6 +75,7 @@ class Settings(BaseSettings):
     ai_embedding_external_api_key_file: Path | None = None
     ai_embedding_external_model: str | None = None
     ai_embedding_external_provider: str | None = None
+    ai_embedding_external_openrouter_provider: Literal["openai"] | None = None
     ai_embedding_external_dimensions: int | None = Field(default=None, ge=1, le=65536)
     ai_embedding_external_max_request_tokens: int | None = Field(default=None, ge=1)
     ai_embedding_external_price_per_million: Decimal | None = Field(default=None, gt=0)
@@ -93,6 +95,7 @@ class Settings(BaseSettings):
     ai_reranker_external_api_key_file: Path | None = None
     ai_reranker_external_model: str | None = None
     ai_reranker_external_provider: str | None = None
+    ai_reranker_external_openrouter_provider: Literal["cohere"] | None = None
     ai_reranker_external_max_request_tokens: int | None = Field(default=None, ge=1)
     ai_reranker_external_max_documents: int = Field(default=32, ge=1, le=1000)
     ai_reranker_external_price_per_million: Decimal | None = Field(default=None, gt=0)
@@ -101,6 +104,7 @@ class Settings(BaseSettings):
     ai_reranker_external_rpm_limit: int | None = Field(default=None, ge=1)
     ai_reranker_external_tpm_limit: int | None = Field(default=None, ge=1)
     ai_ocr_backend: Literal["local", "external", "disabled"] = "local"
+    ai_ocr_external_auth_mode: Literal["api_key"] = "api_key"
     ai_ocr_external_endpoint: AnyHttpUrl | None = None
     ai_ocr_external_api_key: SecretStr | None = None
     ai_ocr_external_api_key_file: Path | None = None
@@ -146,6 +150,7 @@ class Settings(BaseSettings):
     ai_openrouter_max_concurrent_requests: int = Field(default=1, ge=1, le=8)
     ai_openrouter_max_requests_per_minute: int = Field(default=1, ge=1, le=60)
     ai_openrouter_provider_quota_verified: bool = False
+    ai_openrouter_local_rate_limits_enforced: bool = False
     ai_openrouter_provider_rpm_limit: int | None = Field(default=None, ge=1, le=10_000)
     ai_openrouter_provider_tpm_limit: int | None = Field(default=None, ge=1, le=10_000_000)
     ai_openrouter_billing_safety_confirmed: bool = False
@@ -244,18 +249,42 @@ class Settings(BaseSettings):
                     raise ValueError("Configure exactly one external embedding key source")
                 self.ai_embedding_external_api_key = SecretStr(api_key)
             endpoint = self.ai_embedding_external_endpoint
+            openrouter_embedding = endpoint is not None and endpoint.host == "openrouter.ai"
+            tokenizer_configured = bool(
+                self.ai_embedding_tokenizer_path or self.ai_embedding_tokenizer_encoding
+            )
             if not all((endpoint, self.ai_embedding_external_api_key, self.ai_embedding_external_model,
                         self.ai_embedding_external_provider, self.ai_embedding_external_dimensions,
                         self.ai_embedding_external_max_request_tokens,
-                        self.ai_embedding_external_price_per_million, self.ai_embedding_tokenizer_path,
+                        self.ai_embedding_external_price_per_million, tokenizer_configured,
                         self.ai_embedding_external_rpm_limit, self.ai_embedding_external_tpm_limit)):
                 raise ValueError("External embedding requires explicit endpoint, model, tokenizer and budget limits")
             if endpoint.scheme != "https" or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
                 raise ValueError("External embedding endpoint must be credential-free HTTPS")
+            if self.ai_embedding_tokenizer_path and self.ai_embedding_tokenizer_encoding:
+                raise ValueError("Configure only one external embedding tokenizer source")
+            if openrouter_embedding:
+                if (
+                    self.ai_embedding_external_model != "openai/text-embedding-3-small"
+                    or self.ai_embedding_external_openrouter_provider != "openai"
+                    or self.ai_embedding_tokenizer_encoding != "cl100k_base"
+                    or self.ai_embedding_tokenizer_path is not None
+                    or self.ai_embedding_external_dimensions != 1024
+                ):
+                    raise ValueError("OpenRouter embeddings must pin the approved model, dimension and tokenizer")
+                if not (
+                    self.ai_embedding_external_quota_verified
+                    or self.ai_openrouter_local_rate_limits_enforced
+                ):
+                    raise ValueError("OpenRouter embeddings require verified or explicitly enforced rate limits")
+            elif self.ai_embedding_external_openrouter_provider is not None:
+                raise ValueError("OpenRouter embedding routing requires an OpenRouter endpoint")
             if not self.ai_external_provider_approved or self.llama_mode != "openai_compatible":
                 raise ValueError("External embedding requires the approved shared budget ledger")
-            if not self.ai_embedding_external_quota_verified:
-                raise ValueError("External embedding provider quota must be verified")
+            if not self.ai_embedding_external_quota_verified and not (
+                openrouter_embedding and self.ai_openrouter_local_rate_limits_enforced
+            ):
+                raise ValueError("Embedding provider quota must be verified or bounded by OpenRouter local limits")
             max_rpm = (self.ai_openrouter_max_requests_per_minute
                        if self.llm_api_base and self.llm_api_base.host == "openrouter.ai"
                        else self.ai_external_max_requests_per_minute)
@@ -274,6 +303,7 @@ class Settings(BaseSettings):
                     raise ValueError("Configure exactly one external reranker key source")
                 self.ai_reranker_external_api_key = SecretStr(api_key)
             endpoint = self.ai_reranker_external_endpoint
+            openrouter_reranker = endpoint is not None and endpoint.host == "openrouter.ai"
             if not all((endpoint, self.ai_reranker_external_api_key, self.ai_reranker_external_model,
                         self.ai_reranker_external_provider, self.ai_reranker_external_max_request_tokens,
                         self.ai_reranker_external_price_per_million, self.ai_reranker_external_rpm_limit,
@@ -281,9 +311,25 @@ class Settings(BaseSettings):
                 raise ValueError("External reranker requires explicit endpoint, model and budget limits")
             if endpoint.scheme != "https" or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
                 raise ValueError("External reranker endpoint must be credential-free HTTPS")
+            if openrouter_reranker:
+                if (
+                    self.ai_reranker_external_model != "cohere/rerank-5-fast"
+                    or self.ai_reranker_external_openrouter_provider != "cohere"
+                ):
+                    raise ValueError("OpenRouter reranking must pin the accepted Cohere model/provider")
+                if not (
+                    self.ai_reranker_external_quota_verified
+                    or self.ai_openrouter_local_rate_limits_enforced
+                ):
+                    raise ValueError("OpenRouter reranking requires verified or enforced rate limits")
+            elif self.ai_reranker_external_openrouter_provider is not None:
+                raise ValueError("OpenRouter reranking requires an OpenRouter endpoint")
             if not self.ai_external_provider_approved or self.llama_mode != "openai_compatible":
                 raise ValueError("External reranker requires the approved shared budget ledger")
-            if not self.ai_reranker_external_quota_verified or not self.ai_reranker_external_maximum_guaranteed:
+            if (not self.ai_reranker_external_quota_verified
+                and not (openrouter_reranker and self.ai_openrouter_local_rate_limits_enforced)):
+                raise ValueError("Reranker quota must be verified or bounded by OpenRouter local limits")
+            if not self.ai_reranker_external_maximum_guaranteed:
                 raise ValueError("External reranker quota and billable token maximum must be verified")
             max_rpm = (self.ai_openrouter_max_requests_per_minute
                        if self.llm_api_base and self.llm_api_base.host == "openrouter.ai"
@@ -292,7 +338,7 @@ class Settings(BaseSettings):
                     or max_rpm * self.ai_reranker_external_max_request_tokens > self.ai_reranker_external_tpm_limit):
                 raise ValueError("Shared budget rate exceeds external reranker provider quota")
         if self.ai_ocr_backend == "external":
-            if self.ai_ocr_external_api_key_file is not None:
+            if self.ai_ocr_external_auth_mode == "api_key" and self.ai_ocr_external_api_key_file is not None:
                 try:
                     api_key = self.ai_ocr_external_api_key_file.read_text(encoding="ascii").strip()
                 except (OSError, UnicodeError):
@@ -301,10 +347,29 @@ class Settings(BaseSettings):
                     raise ValueError("Configure exactly one external OCR key source")
                 self.ai_ocr_external_api_key = SecretStr(api_key)
             endpoint = self.ai_ocr_external_endpoint
-            if not all((endpoint, self.ai_ocr_external_api_key, self.ai_ocr_external_model,
-                        self.ai_ocr_external_provider, self.ai_ocr_external_price_per_page_usd,
-                        self.ai_ocr_external_rpm_limit)):
-                raise ValueError("External OCR requires endpoint, model, price, quota and credentials")
+            common_ocr_fields = (
+                endpoint,
+                self.ai_ocr_external_model,
+                self.ai_ocr_external_provider,
+                self.ai_ocr_external_price_per_page_usd,
+                self.ai_ocr_external_rpm_limit,
+            )
+            if not all(common_ocr_fields) or (
+                self.ai_ocr_external_auth_mode == "api_key"
+                and self.ai_ocr_external_api_key is None
+            ):
+                raise ValueError("External OCR requires endpoint, model, price and quota")
+            if self.ai_ocr_external_api_key is None:
+                raise ValueError("External OCR API-key authentication requires a credential")
+            if (
+                endpoint is None
+                or str(endpoint) != "https://openrouter.ai/api/v1/chat/completions"
+                or self.ai_ocr_external_provider != "openrouter"
+                or self.ai_ocr_external_model != "mistralai/mistral-small-3.2-24b-instruct"
+            ):
+                raise ValueError("OCR must use the pinned Mistral model through OpenRouter")
+            if self.ai_ocr_external_price_per_page_usd < Decimal("0.0014336"):
+                raise ValueError("OCR per-page ceiling must cover the maximum token reservation")
             if not self.ai_ocr_external_languages or any(
                 not isinstance(language, str) or not language.strip()
                 for language in self.ai_ocr_external_languages
@@ -315,7 +380,7 @@ class Settings(BaseSettings):
             if not all((self.ai_external_provider_approved, self.ai_ocr_external_quota_verified,
                         self.ai_ocr_external_billing_safety_confirmed,
                         self.ai_ocr_external_maximum_price_guaranteed)):
-                raise ValueError("External OCR requires provider approval, verified quota, billing safety and a guaranteed per-page price")
+                raise ValueError("External OCR requires provider approval, OpenRouter quota, billing safety and bounded request cost")
             if self.ai_budget_ledger_backend != "postgres" and self.cloud_run_iam_auth_enabled:
                 raise ValueError("Cloud Run OCR requires the shared PostgreSQL budget ledger")
             if self.ai_budget_ledger_backend == "postgres" and self.ai_database_url is None:
@@ -433,15 +498,20 @@ class Settings(BaseSettings):
             elif self.ai_database_url is None:
                 raise ValueError("PostgreSQL AI budget ledger requires AI_DATABASE_URL")
 
-            if provider_quota_verified:
+            local_rate_limits_enforced = (
+                is_openrouter and self.ai_openrouter_local_rate_limits_enforced
+            )
+            if is_openrouter and not (provider_quota_verified or local_rate_limits_enforced):
+                raise ValueError("OpenRouter requires a verified provider quota or approved local rate limits")
+            if provider_quota_verified or local_rate_limits_enforced:
                 if provider_rpm_limit is None or provider_tpm_limit is None:
-                    raise ValueError("Verified provider quota requires explicit RPM and TPM limits")
+                    raise ValueError("Provider or local quota requires explicit RPM and TPM limits")
                 if max_requests_per_minute > provider_rpm_limit:
-                    raise ValueError("Local AI RPM exceeds the verified provider RPM")
+                    raise ValueError("Local AI RPM exceeds the configured RPM limit")
                 prompt_limit = self.llm_context_tokens or 16_384
                 completion_limit = self.llama_output_ceiling
                 if max_requests_per_minute * (prompt_limit + completion_limit) > provider_tpm_limit:
-                    raise ValueError("Local maximum token rate exceeds the verified provider TPM")
+                    raise ValueError("Local maximum token rate exceeds the configured TPM limit")
         if self.ai_ingestion_backoff_min_seconds > self.ai_ingestion_backoff_max_seconds:
             raise ValueError("AI ingestion backoff minimum must not exceed its maximum")
         if self.llama_mode == "local":

@@ -22,6 +22,7 @@ class ExternalReranker:
         max_documents,
         price_per_million,
         budget,
+        openrouter_provider=None,
         client=None,
     ):
         url = urlsplit(endpoint)
@@ -56,6 +57,15 @@ class ExternalReranker:
             model,
             provider,
         )
+        if url.hostname == "openrouter.ai":
+            if (
+                openrouter_provider != "cohere"
+                or model != "cohere/rerank-5-fast"
+            ):
+                raise ValueError("OpenRouter reranking must pin the accepted Cohere model/provider")
+        elif openrouter_provider is not None:
+            raise ValueError("OpenRouter provider routing requires an OpenRouter endpoint")
+        self.openrouter_provider = openrouter_provider
         self.max_request_tokens, self.max_documents = max_request_tokens, max_documents
         self.price, self.budget = price, budget
         self.client = client or httpx.Client(timeout=30, follow_redirects=False)
@@ -66,6 +76,11 @@ class ExternalReranker:
             "provider": provider,
             "max_request_tokens": max_request_tokens,
         }
+        if openrouter_provider is not None:
+            self.identity["routing"] = {
+                "only": [openrouter_provider],
+                "allow_fallbacks": False,
+            }
 
     def score(self, query, texts, *, batch_size=8):
         del batch_size
@@ -81,9 +96,11 @@ class ExternalReranker:
             raise ValueError("Invalid reranker candidates")
         if not texts:
             return np.empty(0, dtype=np.float32), {"items": 0}
-        # No generic tokenizer can safely predict billed reranker tokens. Limit
-        # the bytes as well as reserving the provider-enforced request maximum.
-        if sum(len(value.encode("utf-8")) for value in (query, *texts)) > 2_000_000:
+        # Each billed token contains at least one UTF-8 byte. This strict upper
+        # bound keeps reserved usage from understating a request without using
+        # an unapproved local reranker tokenizer.
+        max_input_bytes = self.max_request_tokens if self.openrouter_provider else 2_000_000
+        if sum(len(value.encode("utf-8")) for value in (query, *texts)) > max_input_bytes:
             raise ValueError("Reranker request is too large")
         reservation = self.budget.reserve(
             max_prompt_tokens=self.max_request_tokens,
@@ -94,16 +111,26 @@ class ExternalReranker:
             completion_price_per_million=0,
         )
         try:
+            request_body = {
+                "model": self.model,
+                "query": query,
+                "documents": list(texts),
+            }
+            if self.openrouter_provider is not None:
+                request_body.update(
+                    top_n=len(texts),
+                    provider={
+                        "only": [self.openrouter_provider],
+                        "allow_fallbacks": False,
+                    },
+                )
+            else:
+                request_body["max_tokens"] = self.max_request_tokens
             with self.client.stream(
                 "POST",
                 self.endpoint,
                 headers={"Authorization": f"Bearer {self.api_key}"},
-                json={
-                    "model": self.model,
-                    "query": query,
-                    "documents": list(texts),
-                    "max_tokens": self.max_request_tokens,
-                },
+                json=request_body,
             ) as response:
                 if response.status_code != 200:
                     self.budget.mark_unknown(

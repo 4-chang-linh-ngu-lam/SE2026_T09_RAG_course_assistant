@@ -256,6 +256,7 @@ class RagRuntime:
                             api_key=config.ai_reranker_external_api_key.get_secret_value(),
                             model=config.ai_reranker_external_model,
                             provider=config.ai_reranker_external_provider,
+                            openrouter_provider=config.ai_reranker_external_openrouter_provider,
                             max_request_tokens=config.ai_reranker_external_max_request_tokens,
                             max_documents=config.ai_reranker_external_max_documents,
                             price_per_million=config.ai_reranker_external_price_per_million,
@@ -384,17 +385,23 @@ class RagRuntime:
         with self._encoder_lock:
             if self._encoder is None:
                 if config.ai_embedding_backend == "external":
-                    from rag.chunking.token_budget import LocalTokenizer
+                    from rag.chunking.token_budget import LocalTokenizer, TiktokenCounter
                     from rag.embedding.external_embedding import ExternalEmbedding
 
                     try:
+                        counter = (
+                            TiktokenCounter(config.ai_embedding_tokenizer_encoding)
+                            if config.ai_embedding_tokenizer_encoding is not None
+                            else LocalTokenizer(config.ai_embedding_tokenizer_path)
+                        )
                         self._encoder = ExternalEmbedding(
                             endpoint=str(config.ai_embedding_external_endpoint),
                             api_key=config.ai_embedding_external_api_key.get_secret_value(),
                             model=config.ai_embedding_external_model,
                             provider=config.ai_embedding_external_provider,
+                            openrouter_provider=config.ai_embedding_external_openrouter_provider,
                             dimensions=config.ai_embedding_external_dimensions,
-                            counter=LocalTokenizer(config.ai_embedding_tokenizer_path),
+                            counter=counter,
                             max_request_tokens=config.ai_embedding_external_max_request_tokens,
                             price_per_million=config.ai_embedding_external_price_per_million,
                             budget=self.external_ai_budget,
@@ -447,22 +454,25 @@ class RagRuntime:
             return None
         with self._external_ocr_lock:
             if self._external_ocr is None:
-                from rag.idp.backends.external_ocr import ExternalOCRBackend
-
                 config = self.settings
-                if self.external_ai_budget is None or config.ai_ocr_external_api_key is None:
+                if self.external_ai_budget is None:
                     raise AppError(503)
                 try:
-                    self._external_ocr = ExternalOCRBackend(
-                        endpoint=str(config.ai_ocr_external_endpoint),
+                    common = {
+                        "endpoint": str(config.ai_ocr_external_endpoint),
+                        "model": config.ai_ocr_external_model,
+                        "provider": config.ai_ocr_external_provider,
+                        "languages": tuple(config.ai_ocr_external_languages),
+                        "max_image_bytes": config.ai_ocr_external_max_image_bytes,
+                        "budget": self.external_ai_budget,
+                    }
+                    from rag.idp.backends.openrouter_mistral_ocr import OpenRouterMistralOCRBackend
+
+                    if config.ai_ocr_external_api_key is None:
+                        raise ValueError("OpenRouter OCR key is unavailable")
+                    self._external_ocr = OpenRouterMistralOCRBackend(
+                        **common,
                         api_key=config.ai_ocr_external_api_key.get_secret_value(),
-                        model=config.ai_ocr_external_model,
-                        provider=config.ai_ocr_external_provider,
-                        languages=tuple(config.ai_ocr_external_languages),
-                        price_per_page_usd=config.ai_ocr_external_price_per_page_usd,
-                        maximum_page_price_guaranteed=config.ai_ocr_external_maximum_price_guaranteed,
-                        max_image_bytes=config.ai_ocr_external_max_image_bytes,
-                        budget=self.external_ai_budget,
                     )
                 except (ImportError, OSError, TypeError, ValueError):
                     raise AppError(503) from None

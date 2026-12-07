@@ -15,10 +15,7 @@ SECRET_NAMES = (
     "lumi-mvp-core-user-jwt-secret",
     "lumi-mvp-smtp-username",
     "lumi-mvp-smtp-password",
-    "lumi-mvp-ai-llm-provider-key",
-    "lumi-mvp-ai-embedding-provider-key",
-    "lumi-mvp-ai-reranker-provider-key",
-    "lumi-mvp-ai-ocr-provider-key",
+    "lumi-mvp-ai-openrouter-key",
 )
 
 

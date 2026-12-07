@@ -66,10 +66,10 @@ class WorkerJob:
             )
         if self.service == "ai":
             secret_files = {
-                "LLM_API_KEY_FILE": ("/run/secrets/ai-llm-provider.key", "lumi-mvp-ai-llm-provider-key"),
-                "AI_EMBEDDING_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-embedding-provider.key", "lumi-mvp-ai-embedding-provider-key"),
-                "AI_RERANKER_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-reranker-provider.key", "lumi-mvp-ai-reranker-provider-key"),
-                "AI_OCR_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-ocr-provider.key", "lumi-mvp-ai-ocr-provider-key"),
+                "LLM_API_KEY_FILE": ("/run/secrets/ai-openrouter.key", "lumi-mvp-ai-openrouter-key"),
+                "AI_EMBEDDING_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-openrouter.key", "lumi-mvp-ai-openrouter-key"),
+                "AI_RERANKER_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-openrouter.key", "lumi-mvp-ai-openrouter-key"),
+                "AI_OCR_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-openrouter.key", "lumi-mvp-ai-openrouter-key"),
             }
             for variable, (mount_path, secret_name) in secret_files.items():
                 if variable in environment:

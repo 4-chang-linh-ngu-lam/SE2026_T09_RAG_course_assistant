@@ -29,6 +29,7 @@ class ExternalEmbedding:
         max_request_tokens,
         price_per_million,
         budget,
+        openrouter_provider=None,
         client=None,
     ):
         url = urlsplit(endpoint)
@@ -69,6 +70,15 @@ class ExternalEmbedding:
             model,
             provider,
         )
+        if url.hostname == "openrouter.ai":
+            if (
+                openrouter_provider != "openai"
+                or model != "openai/text-embedding-3-small"
+            ):
+                raise ValueError("OpenRouter embeddings must pin the accepted OpenAI model/provider")
+        elif openrouter_provider is not None:
+            raise ValueError("OpenRouter provider routing requires an OpenRouter endpoint")
+        self.openrouter_provider = openrouter_provider
         self.dimensions, self.counter, self.max_request_tokens = (
             dimensions,
             counter,
@@ -87,6 +97,11 @@ class ExternalEmbedding:
             "passage_prefix": "",
             "query_prefix": "",
         }
+        if openrouter_provider is not None:
+            self.identity["routing"] = {
+                "only": [openrouter_provider],
+                "allow_fallbacks": False,
+            }
 
     def encode(
         self,
@@ -129,15 +144,21 @@ class ExternalEmbedding:
                 completion_price_per_million=0,
             )
             try:
+                request_body = {
+                    "model": self.model,
+                    "input": batch,
+                    "dimensions": self.dimensions,
+                }
+                if self.openrouter_provider is not None:
+                    request_body["provider"] = {
+                        "only": [self.openrouter_provider],
+                        "allow_fallbacks": False,
+                    }
                 with self.client.stream(
                     "POST",
                     self.endpoint,
                     headers={"Authorization": f"Bearer {self.api_key}"},
-                    json={
-                        "model": self.model,
-                        "input": batch,
-                        "dimensions": self.dimensions,
-                    },
+                    json=request_body,
                 ) as response:
                     if response.status_code != 200:
                         self.budget.mark_unknown(

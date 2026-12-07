@@ -258,7 +258,7 @@ def test_unverified_provider_quota_blocks_inference_before_any_reservation(tmp_p
         billing_safety_confirmed=True,
     )
 
-    with pytest.raises(OpenRouterBudgetError, match="provider RPM/TPM limits"):
+    with pytest.raises(OpenRouterBudgetError, match="rate limits"):
         budget.reserve(
             max_prompt_tokens=1024,
             max_completion_tokens=64,
@@ -266,6 +266,34 @@ def test_unverified_provider_quota_blocks_inference_before_any_reservation(tmp_p
             provider="openai/flex",
         )
     assert budget.snapshot()["reservation_counts"] == {}
+
+
+def test_explicit_local_rate_limits_bound_openrouter_when_provider_has_no_plan_quota(tmp_path: Path):
+    budget = OpenRouterBudget(
+        tmp_path / "budget.sqlite3",
+        budget_usd=Decimal("2.50"),
+        prompt_price_per_million=Decimal("2.50"),
+        completion_price_per_million=Decimal("15.00"),
+        max_concurrent_requests=1,
+        max_requests_per_minute=1,
+        local_rate_limits_enforced=True,
+        provider_quota_verified=False,
+        provider_rpm_limit=1,
+        provider_tpm_limit=1100,
+        billing_safety_confirmed=True,
+    )
+    reservation = _reserve(budget)
+    assert reservation is not None
+    assert budget.snapshot()["provider_quota_verified"] is False
+    assert budget.snapshot()["local_rate_limits_enforced"] is True
+    budget.reject(reservation, status_code=422)
+    with pytest.raises(OpenRouterBudgetError, match="requests-per-minute limit"):
+        budget.reserve(
+            max_prompt_tokens=1000,
+            max_completion_tokens=100,
+            model="openai/gpt-5.5",
+            provider="openai/flex",
+        )
 
 
 def test_unknown_usage_halts_spending_and_keeps_reservation(tmp_path: Path):

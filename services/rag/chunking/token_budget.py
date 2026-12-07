@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from typing import ClassVar
 
 
 class LocalTokenizer:
     """Count the complete embedding input, including tokenizer special tokens."""
 
     def __init__(self, path: str | Path):
-        from tokenizers import Tokenizer
         import tokenizers
+        from tokenizers import Tokenizer
 
         path = Path(path).resolve(strict=True)
         payload = path.read_bytes()
@@ -29,10 +30,47 @@ class LocalTokenizer:
         return len(self._tokenizer.encode(text, add_special_tokens=True).ids)
 
 
+class TiktokenCounter:
+    """Use OpenAI's exact public BPE encoding for models that require it."""
+
+    def __init__(self, encoding_name: str):
+        import tiktoken
+
+        if encoding_name != "cl100k_base":
+            raise ValueError("Only the approved cl100k_base embedding tokenizer is supported")
+        encoding = tiktoken.get_encoding(encoding_name)
+        mergeable_ranks = getattr(encoding, "_mergeable_ranks", None)
+        special_tokens = getattr(encoding, "_special_tokens", None)
+        if not isinstance(mergeable_ranks, dict) or not isinstance(special_tokens, dict):
+            raise TypeError("Installed tiktoken encoding does not expose its stable vocabulary")
+        digest = hashlib.sha256()
+        for token, rank in sorted(mergeable_ranks.items(), key=lambda entry: entry[1]):
+            digest.update(int(rank).to_bytes(4, "big"))
+            digest.update(len(token).to_bytes(4, "big"))
+            digest.update(token)
+        for token, rank in sorted(special_tokens.items(), key=lambda entry: entry[1]):
+            encoded = token.encode("utf-8")
+            digest.update(int(rank).to_bytes(4, "big"))
+            digest.update(len(encoded).to_bytes(4, "big"))
+            digest.update(encoded)
+        self._encoding = encoding
+        self.identity = {
+            "kind": "tiktoken",
+            "unit": "tokens",
+            "encoding": encoding_name,
+            "sha256": digest.hexdigest(),
+            "runtime_version": tiktoken.__version__,
+            "add_special_tokens": False,
+        }
+
+    def count(self, text: str) -> int:
+        return len(self._encoding.encode_ordinary(text))
+
+
 class Utf8Budget:
     """Explicit byte budget for diagnostics, NOT an embedding token estimate."""
 
-    identity = {"kind": "utf8", "unit": "utf8_bytes", "version": 1}
+    identity: ClassVar = {"kind": "utf8", "unit": "utf8_bytes", "version": 1}
 
     def count(self, text: str) -> int:
         return len(text.encode("utf-8"))
@@ -43,7 +81,7 @@ class PrefixCounter:
 
     def __init__(self, counter, prefix: str):
         if not isinstance(prefix, str):
-            raise ValueError("prefix must be a string")
+            raise TypeError("prefix must be a string")
         self.counter, self.prefix = counter, prefix
         self.identity = {"kind": "prefixed_counter", "unit": counter.identity["unit"],
                          "prefix": prefix, "counter": dict(counter.identity)}

@@ -60,9 +60,9 @@ def test_ai_provider_secret_access_is_opt_in_and_scoped_to_ai_runtime():
     plan = render_bindings("123456789012", include_ai_provider_secrets=True)
     provider_bindings = [
         command for command in plan
-        if "provider-key" in " ".join(command) and "lumi-mvp-ai-" in " ".join(command)
+        if "lumi-mvp-ai-openrouter-key" in " ".join(command)
     ]
-    assert len(provider_bindings) == 4
+    assert len(provider_bindings) == 1
     assert all("serviceAccount:lumi-mvp-ai@lumi-mvp-se2026-20261205.iam.gserviceaccount.com" in command for command in provider_bindings)
 
 

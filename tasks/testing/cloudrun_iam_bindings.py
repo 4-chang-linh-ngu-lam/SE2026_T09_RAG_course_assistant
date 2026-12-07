@@ -66,10 +66,7 @@ def render_bindings(
                 "--role", "roles/secretmanager.secretAccessor", "--quiet",
             ])
     if include_ai_provider_secrets:
-        for secret in (
-            "lumi-mvp-ai-llm-provider-key", "lumi-mvp-ai-embedding-provider-key",
-            "lumi-mvp-ai-reranker-provider-key", "lumi-mvp-ai-ocr-provider-key",
-        ):
+        for secret in ("lumi-mvp-ai-openrouter-key",):
             commands.append([
                 "gcloud", "secrets", "add-iam-policy-binding", secret,
                 "--project", PROJECT,

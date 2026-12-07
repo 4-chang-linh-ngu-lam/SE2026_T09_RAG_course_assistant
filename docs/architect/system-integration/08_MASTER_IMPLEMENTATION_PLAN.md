@@ -155,4 +155,8 @@ Xem consolidated report Section 28. Document HTTP 422 do mismatch Idempotency-Ke
 
 OpenRouter key hiện unlimited, workspace không có spend limit; balance/auto-recharge chưa xác minh. Không chạy inference cho tới khi key/account hard cap ≤`$2.50`, auto-recharge OFF, balance/RPM/TPM xác nhận và AI owner/TL chốt embedding/corpus, rerank và OCR stack. Notification 503 lịch sử chưa có root cause; log mới đã deploy nhưng chưa có lỗi mới để đối chiếu. D6 reviewer thứ hai, Student demo thứ hai, analytics privacy decision, full restore/fencing/load vẫn BLOCKED/NOT RUN.
 
+### Cập nhật AI routing — 2026-12-07
+
+Technical Lead chốt dùng chung một OpenRouter key và ledger cho LLM, embedding, reranking và OCR. OCR dùng `mistralai/mistral-small-3.2-24b-instruct`, provider `mistralai`, fallback tắt; không dùng OpenAI key hoặc Google Document AI. Adapter per-page strict JSON→hOCR/TSV và provisioning shared secret đã được thêm, với OCR/config/provisioning tests **97 passed** và Ruff PASS. Không có inference; corpus quality/source mapping, owner acceptance và runtime OCR vẫn là gates. Xem [Consolidated report §29](13_TEAM_CONSOLIDATION_REPORT.md#29-cập-nhật-lựa-chọn-ai-provider-2026-12-07).
+
 Cuối lượt Gateway ingress được xác minh `internal` (public 404), năm queues/năm schedules PAUSED, không có running jobs. Billing API không cho đọc budget do `billingbudgets.googleapis.com` chưa bật/thiếu quota project; không thay đổi billing. **MVP OFF / NOT READY FOR MAIN MERGE.**

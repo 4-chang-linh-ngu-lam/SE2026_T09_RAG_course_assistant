@@ -977,6 +977,12 @@ Sau xác minh lại trong Cloud Console, màn hình budget hiển thị Cloud Ru
 
 Verdict: **MVP NOT READY / NOT READY FOR MAIN MERGE**. Các blocker còn lại cần reviewer Teacher để duyệt đề D6, AI/Document owner approval cho provider/corpus contract, hoàn thiện analytics adapter/privacy semantics, kích hoạt Student thử nghiệm thứ hai, xử lý/quan sát Notification 503, cùng full restore/reliability/load/runtime acceptance. Local PostgreSQL 16.16 cluster đã dừng sau khi lưu test counts; một số binary/data artifacts bị ignore trong `.testing/` còn giữ lại do thao tác dọn đệ quy bị môi trường từ chối. Không còn PostgreSQL test process chạy nền; artifacts này không được đưa vào commit.
 
+### 29. Cập nhật lựa chọn AI provider (2026-12-07)
+
+Theo chỉ đạo mới nhất của Technical Lead, LLM, embedding, reranking và OCR đều dùng chung một OpenRouter key và shared PostgreSQL budget ledger. OCR được pin vào `mistralai/mistral-small-3.2-24b-instruct` với provider `mistralai`; không dùng OpenAI key hoặc Google Document AI cho OCR. Adapter gửi từng trang ảnh, yêu cầu JSON word boxes rồi chuyển sang hOCR/TSV; request định mức tối đa 8,192 input và 4,096 output token, với giá list OpenRouter $0.075/M input và $0.20/M output (tối đa dự trù $0.0014336/page). OpenRouter provider fallback bị tắt.
+
+Đây mới là cấu hình/adapter và test mock; **không có OCR inference hoặc xác minh quality thực tế**. AI external vẫn OFF. Không kích hoạt indexing/corpus re-index trước khi AI owner xác nhận OCR/canonical/source mapping và embedding identity; giữ nguyên last-known-good corpus. Tài khoản OpenRouter và shared API key không được in vào log hoặc báo cáo.
+
 ## 28. Phase 6 critical-path continuation (2026-12-07)
 
 ### Document → AI ingestion and indexing

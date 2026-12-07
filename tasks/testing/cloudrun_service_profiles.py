@@ -51,16 +51,17 @@ class ServiceProfile:
             ])
         if self.service == "ai":
             secret_files = {
-                "LLM_API_KEY_FILE": ("/run/secrets/ai-llm-provider.key", "lumi-mvp-ai-llm-provider-key"),
-                "AI_EMBEDDING_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-embedding-provider.key", "lumi-mvp-ai-embedding-provider-key"),
-                "AI_RERANKER_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-reranker-provider.key", "lumi-mvp-ai-reranker-provider-key"),
-                "AI_OCR_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-ocr-provider.key", "lumi-mvp-ai-ocr-provider-key"),
+                "LLM_API_KEY_FILE": ("/run/secrets/ai-openrouter.key", "lumi-mvp-ai-openrouter-key"),
+                "AI_EMBEDDING_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-openrouter.key", "lumi-mvp-ai-openrouter-key"),
+                "AI_RERANKER_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-openrouter.key", "lumi-mvp-ai-openrouter-key"),
+                "AI_OCR_EXTERNAL_API_KEY_FILE": ("/run/secrets/ai-openrouter.key", "lumi-mvp-ai-openrouter-key"),
             }
             for variable, (mount_path, secret_name) in secret_files.items():
                 if variable in environment:
                     if environment[variable] != mount_path:
                         raise ValueError(f"{variable} must use its declared Secret Manager mount path")
                     secret_refs.append(f"{mount_path}={secret_name}:latest")
+        secret_refs = list(dict.fromkeys(secret_refs))
         command = [
             "gcloud", "run", "deploy", f"lumi-mvp-{self.service}",
             "--project", PROJECT, "--region", self.region, "--image", self.image,

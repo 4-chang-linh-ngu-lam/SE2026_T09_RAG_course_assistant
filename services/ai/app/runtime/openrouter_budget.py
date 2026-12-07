@@ -159,6 +159,7 @@ class OpenRouterBudget:
         max_concurrent_requests: int = 1,
         max_requests_per_minute: int = 60,
         provider_quota_verified: bool = False,
+        local_rate_limits_enforced: bool = False,
         provider_rpm_limit: int | None = None,
         provider_tpm_limit: int | None = None,
         billing_safety_confirmed: bool = False,
@@ -171,6 +172,7 @@ class OpenRouterBudget:
         self.max_concurrent_requests = max_concurrent_requests
         self.max_requests_per_minute = max_requests_per_minute
         self.provider_quota_verified = provider_quota_verified
+        self.local_rate_limits_enforced = local_rate_limits_enforced
         self.provider_rpm_limit = provider_rpm_limit
         self.provider_tpm_limit = provider_tpm_limit
         self.billing_safety_confirmed = billing_safety_confirmed
@@ -183,9 +185,11 @@ class OpenRouterBudget:
             raise OpenRouterBudgetError("OpenRouter requests-per-minute cap must be between 1 and 60")
         if type(provider_quota_verified) is not bool:
             raise OpenRouterBudgetError("OpenRouter provider quota verification must be explicit")
+        if type(local_rate_limits_enforced) is not bool:
+            raise OpenRouterBudgetError("OpenRouter local rate-limit enforcement must be explicit")
         if type(billing_safety_confirmed) is not bool:
             raise OpenRouterBudgetError("OpenRouter billing safety confirmation must be explicit")
-        if provider_quota_verified and (
+        if (provider_quota_verified or local_rate_limits_enforced) and (
             type(provider_rpm_limit) is not int
             or provider_rpm_limit < max_requests_per_minute
             or type(provider_tpm_limit) is not int
@@ -420,8 +424,12 @@ class OpenRouterBudget:
             raise OpenRouterBudgetError("External AI billing unit is invalid")
         if not self.billing_safety_confirmed:
             raise OpenRouterBudgetError("OpenRouter billing safety is unverified; inference is blocked")
-        if not self.provider_quota_verified or self.provider_rpm_limit is None or self.provider_tpm_limit is None:
-            raise OpenRouterBudgetError("Verified OpenRouter provider RPM/TPM limits are required before inference")
+        if not (self.provider_quota_verified or self.local_rate_limits_enforced):
+            raise OpenRouterBudgetError(
+                "Verified provider quota or approved local rate limits are required before inference"
+            )
+        if self.provider_rpm_limit is None or self.provider_tpm_limit is None:
+            raise OpenRouterBudgetError("Explicit provider or local RPM/TPM limits are required")
         if self.max_requests_per_minute > self.provider_rpm_limit:
             raise OpenRouterBudgetError("Local OpenRouter RPM exceeds the verified provider RPM")
         if (max_prompt_tokens + max_completion_tokens) * self.max_requests_per_minute > self.provider_tpm_limit:
@@ -765,6 +773,7 @@ class OpenRouterBudget:
             "max_concurrent_requests": self.max_concurrent_requests,
             "max_requests_per_minute": self.max_requests_per_minute,
             "provider_quota_verified": self.provider_quota_verified,
+            "local_rate_limits_enforced": self.local_rate_limits_enforced,
             "billing_safety_confirmed": self.billing_safety_confirmed,
             "provider_rpm_limit": self.provider_rpm_limit,
             "provider_tpm_limit": self.provider_tpm_limit,
@@ -883,6 +892,9 @@ def create_openrouter_budget(
         "max_concurrent_requests": max_concurrent,
         "max_requests_per_minute": max_rpm,
         "provider_quota_verified": quota_verified,
+        "local_rate_limits_enforced": (
+            settings.ai_openrouter_local_rate_limits_enforced if is_openrouter else False
+        ),
         "provider_rpm_limit": provider_rpm,
         "provider_tpm_limit": provider_tpm,
         "billing_safety_confirmed": billing_confirmed,

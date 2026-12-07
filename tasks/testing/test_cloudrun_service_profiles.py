@@ -67,3 +67,25 @@ def test_profile_rejects_mutable_images_and_missing_configuration(tmp_path):
         ServiceProfile("core", "image:latest", "asia-southeast1", tmp_path / "x").command()
     with pytest.raises(ValueError, match="configuration"):
         ServiceProfile("core", IMAGE, "asia-southeast1", tmp_path / "x").command()
+
+
+def test_ai_profile_mounts_one_shared_openrouter_secret_for_all_model_adapters(tmp_path):
+    values = _env("ai")
+    openrouter_path = "/run/secrets/ai-openrouter.key"
+    values.update(
+        {
+            "LLM_API_KEY_FILE": openrouter_path,
+            "AI_EMBEDDING_EXTERNAL_API_KEY_FILE": openrouter_path,
+            "AI_RERANKER_EXTERNAL_API_KEY_FILE": openrouter_path,
+            "AI_OCR_EXTERNAL_API_KEY_FILE": openrouter_path,
+        }
+    )
+    config = tmp_path / "ai.yaml"
+    config.write_text(yaml.safe_dump(values), encoding="utf-8")
+
+    command = ServiceProfile("ai", IMAGE, "asia-southeast1", config).command()
+    secret_flags = command[command.index("--set-secrets") + 1]
+    assert secret_flags.count("/run/secrets/ai-openrouter.key=") == 1
+    assert "/run/secrets/ai-openrouter.key=lumi-mvp-ai-openrouter-key:latest" in secret_flags
+    assert "lumi-mvp-ai-embedding-provider-key" not in secret_flags
+    assert "lumi-mvp-ai-reranker-provider-key" not in secret_flags

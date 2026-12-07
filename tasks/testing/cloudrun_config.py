@@ -8,7 +8,8 @@ from pathlib import Path
 import yaml
 
 _SECRET_KEY = re.compile(
-    r"(?:SECRET|PASSWORD|TOKEN|DATABASE_URL|PRIVATE_KEY|API_KEY)(?!_FILE)", re.IGNORECASE
+    r"(?:SECRET|PASSWORD|DATABASE_URL|PRIVATE_KEY|API_KEY)(?!_FILE)|TOKEN(?!S(?:_|$)|IZER)",
+    re.IGNORECASE,
 )
 
 

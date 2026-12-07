@@ -5,6 +5,7 @@ import httpx
 import numpy as np
 import pytest
 from rag.chunking.chunking import CHUNKING_VERSION
+from rag.chunking.token_budget import TiktokenCounter
 from rag.embedding.external_embedding import ExternalEmbedding
 from rag.retrieval.corpus import corpus_is_compatible
 
@@ -29,6 +30,15 @@ class Budget:
 
     def mark_unknown(self, reservation, *, reason):
         self.events.append(("unknown", reservation, reason))
+
+
+def test_cl100k_tokenizer_uses_stable_vocabulary_identity():
+    first = TiktokenCounter("cl100k_base")
+    second = TiktokenCounter("cl100k_base")
+    assert first.count("Hello world") == 2
+    assert first.identity == second.identity
+    assert first.identity["encoding"] == "cl100k_base"
+    assert len(first.identity["sha256"]) == 64
 
 
 def make_adapter(handler):
@@ -69,6 +79,39 @@ def test_embedding_reserves_global_budget_and_normalizes_and_maps_indices():
     assert budget.events[0][1]["max_prompt_tokens"] == 20
     assert budget.events[1][2]["cost"] == "8.0000E-8"
     assert adapter.identity["normalization"] == "l2"
+
+
+def test_openrouter_embedding_pins_one_provider_without_fallback():
+    def handler(request):
+        payload = json.loads(request.content)
+        assert payload["model"] == "openai/text-embedding-3-small"
+        assert payload["provider"] == {"only": ["openai"], "allow_fallbacks": False}
+        return httpx.Response(
+            200,
+            json={
+                "model": "openai/text-embedding-3-small",
+                "data": [{"index": 0, "embedding": [1, 0]}],
+                "usage": {"total_tokens": 1},
+            },
+        )
+
+    adapter = ExternalEmbedding(
+        endpoint="https://openrouter.ai/api/v1/embeddings",
+        api_key="testing-key",
+        model="openai/text-embedding-3-small",
+        provider="openrouter",
+        openrouter_provider="openai",
+        dimensions=2,
+        counter=Counter(),
+        max_request_tokens=20,
+        price_per_million="0.02",
+        budget=Budget(),
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    vectors, _ = adapter.encode(["hello"], role="passage")
+    np.testing.assert_allclose(vectors, [[1, 0]])
+    assert adapter.identity["routing"] == {"only": ["openai"], "allow_fallbacks": False}
 
 
 def test_unknown_usage_and_timeout_keep_reservation():
