@@ -242,7 +242,9 @@ def test_ingestion_worker_verifies_job_scoped_file_checksum_and_publishes_index(
         assert status.json()["index_ref"] == str(indexed.corpus_generation_id)
 
 
-def test_ingestion_worker_checksum_mismatch_fails_without_ready_index(service_auth, sqlite_db):
+def test_ingestion_worker_checksum_mismatch_fails_without_ready_index(
+    service_auth, sqlite_db, caplog
+):
     settings = service_auth.settings(
         ai_database_url=None,
         document_api_url="http://document.test",
@@ -295,6 +297,7 @@ def test_ingestion_worker_checksum_mismatch_fails_without_ready_index(service_au
         finally:
             client.portal.call(document_http.aclose)
         assert counts["ingestion_failed"] == 1
+        assert "ingestion_source_checksum_rejected" in caplog.messages
         with sqlite_db.SessionLocal() as session:
             row = session.get(IngestionJob, UUID(remote_id))
             assert row.status.value == "FAILED"

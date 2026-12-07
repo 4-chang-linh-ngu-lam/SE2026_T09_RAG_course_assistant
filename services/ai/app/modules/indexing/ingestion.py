@@ -20,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.common.db import Database
 from app.common.errors import AppError
+from app.common.logging import logger
 from app.config import Settings
 from app.integrations.http import service_headers
 from app.modules.indexing.builder import build_and_publish_version
@@ -42,7 +43,8 @@ class _RetryableSourceError(Exception):
 
 
 class _RejectedSourceError(Exception):
-    pass
+    def __init__(self, event: str) -> None:
+        self.event = event
 
 
 @dataclass(frozen=True)
@@ -240,29 +242,29 @@ async def _download_and_parse(
                 if response.status_code in {408, 425, 429} or response.status_code >= 500:
                     raise _RetryableSourceError
                 if response.status_code != 200:
-                    raise _RejectedSourceError
+                    raise _RejectedSourceError("ingestion_source_http_rejected")
                 if response.headers.get("X-Correlation-ID") != correlation_id:
                     raise _RetryableSourceError
                 raw_size = response.headers.get("Content-Length")
                 if raw_size is not None and (
                     not raw_size.isascii() or not raw_size.isdigit() or int(raw_size) > settings.ai_ingestion_max_file_bytes
                 ):
-                    raise _RejectedSourceError
+                    raise _RejectedSourceError("ingestion_source_metadata_rejected")
                 content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
                 suffix = _MIME_SUFFIX.get(content_type)
                 if suffix is None:
-                    raise _RejectedSourceError
+                    raise _RejectedSourceError("ingestion_source_metadata_rejected")
                 source_path = source_path.with_suffix(suffix)
                 with source_path.open("wb") as target:
                     async for chunk in response.aiter_bytes(64 * 1024):
                         size += len(chunk)
                         if size > settings.ai_ingestion_max_file_bytes:
-                            raise _RejectedSourceError
+                            raise _RejectedSourceError("ingestion_source_metadata_rejected")
                         digest.update(chunk)
                         target.write(chunk)
                 expected_hash = response.headers.get("X-Content-SHA256", "")
                 if not re.fullmatch(r"[a-fA-F0-9]{64}", expected_hash) or digest.hexdigest() != expected_hash.lower():
-                    raise _RejectedSourceError
+                    raise _RejectedSourceError("ingestion_source_checksum_rejected")
         except httpx.RequestError:
             raise _RetryableSourceError from None
 
@@ -272,23 +274,23 @@ async def _download_and_parse(
                 partial(ingest_file, source_path, output_dir, vlm_mode="off")
             )
         except InputError as exc:
-            raise _RejectedSourceError from exc
+            raise _RejectedSourceError("ingestion_canonical_input_rejected") from exc
         if not isinstance(report, dict) or report.get("ingestion_auto_publish_pass") is not True:
-            raise _RejectedSourceError
+            raise _RejectedSourceError("ingestion_canonical_quality_rejected")
         canonical_path = Path(report.get("canonical_path", ""))
         try:
             resolved_output = output_dir.resolve(strict=True)
             resolved_canonical = canonical_path.resolve(strict=True)
             if resolved_canonical.parent != resolved_output or not resolved_canonical.is_file():
-                raise _RejectedSourceError
+                raise _RejectedSourceError("ingestion_canonical_output_rejected")
             artifact = json.loads(resolved_canonical.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
-            raise _RejectedSourceError from None
+            raise _RejectedSourceError("ingestion_canonical_output_rejected") from None
         if not isinstance(artifact, dict) or artifact.get("schema_version") not in {
             "idp-canonical-1",
             "idp-canonical-2",
         }:
-            raise _RejectedSourceError
+            raise _RejectedSourceError("ingestion_canonical_schema_rejected")
         return artifact
 
 
@@ -347,24 +349,36 @@ async def process_next_ingestion_job(
         if outcome in {"published", "already_ready"}:
             counts["ingestion_completed"] = 1
         else:
+            logger.warning("ingestion_index_not_ready")
             if await run_in_threadpool(
                 _finish_failed, database, claim, "INDEXING_NOT_READY"
             ):
                 counts["ingestion_failed"] = 1
     except _RetryableSourceError:
+        logger.warning("ingestion_dependency_retry")
         if await run_in_threadpool(_schedule_retry, database, claim, settings):
             counts["ingestion_retried"] = 1
     except AppError as exc:
         if exc.status_code == 409:
             return counts
         if exc.status_code == 503:
+            logger.warning("ingestion_dependency_retry")
             if await run_in_threadpool(_schedule_retry, database, claim, settings):
                 counts["ingestion_retried"] = 1
-        elif await run_in_threadpool(
+        else:
+            logger.warning("ingestion_app_rejected")
+            if await run_in_threadpool(
+                _finish_failed, database, claim, "INGESTION_REJECTED"
+            ):
+                counts["ingestion_failed"] = 1
+    except _RejectedSourceError as exc:
+        logger.warning(exc.event)
+        if await run_in_threadpool(
             _finish_failed, database, claim, "INGESTION_REJECTED"
         ):
             counts["ingestion_failed"] = 1
-    except (_RejectedSourceError, OSError, ValueError, TypeError, RuntimeError):
+    except (OSError, ValueError, TypeError, RuntimeError):
+        logger.warning("ingestion_runtime_rejected")
         if await run_in_threadpool(
             _finish_failed, database, claim, "INGESTION_REJECTED"
         ):

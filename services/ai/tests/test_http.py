@@ -103,6 +103,10 @@ def test_log_filter_discards_chat_and_erases_exception_data():
     assert redact.filter(allowed)
     assert allowed.getMessage() == "request_failed"
     assert allowed.exc_info is None
+    ingestion_rejection = logging.LogRecord(
+        "app.ai", 30, "", 0, "ingestion_source_checksum_rejected", (), None
+    )
+    assert redact.filter(ingestion_rejection)
 
 
 def test_internal_summary_checks_service_jwt_and_suppresses_small_topics(service_auth):
