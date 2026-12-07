@@ -14,6 +14,8 @@ PROJECT = "lumi-mvp-se2026-20261205"
 REGION = re.compile(r"^[a-z]+(?:-[a-z0-9]+)+[0-9]$")
 QUEUE = re.compile(r"^lumi-mvp-[a-z0-9-]{1,60}$")
 JOB = re.compile(r"^lumi-mvp-[a-z0-9-]{1,60}$")
+ENV_UPDATE_DELIMITER = "~"
+AI_RESTORE_PREFIXES = ("AI_", "LLM_", "LLAMA_")
 
 def commands(
     state: str,
@@ -83,7 +85,7 @@ def commands(
                 raise ValueError("AI restoration config cannot contain secret payload variables")
             if isinstance(value, str) and ("sk-or-v1-" in value or "BEGIN PRIVATE KEY" in value):
                 raise ValueError("AI restoration config cannot contain credential values")
-            if "|" in str(value):
+            if ENV_UPDATE_DELIMITER in str(value):
                 raise ValueError("AI config contains the reserved gcloud update delimiter")
         if raw.get("CLOUD_RUN_IAM_AUTH_ENABLED") not in {True, "true", "True"}:
             raise ValueError("AI restoration requires Cloud Run IAM")
@@ -95,16 +97,22 @@ def commands(
             "AI_EMBEDDING_BACKEND", "AI_RERANKER_BACKEND", "AI_OCR_BACKEND"
         )) and raw.get("LLAMA_MODE") != "openai_compatible":
             raise ValueError("AI config does not select an explicitly approved external provider")
-        env_updates = "^|^" + "|".join(
+        restorable = {
+            name: value for name, value in raw.items()
+            if name.startswith(AI_RESTORE_PREFIXES)
+        }
+        if not restorable:
+            raise ValueError("AI restoration config has no AI runtime settings")
+        env_updates = f"^{ENV_UPDATE_DELIMITER}^" + ENV_UPDATE_DELIMITER.join(
             f"{name}={str(value).lower() if isinstance(value, bool) else value}"
-            for name, value in sorted(raw.items())
+            for name, value in sorted(restorable.items())
         )
         ai_restore = [[
             "gcloud", "run", "services", "update", "lumi-mvp-ai", "--project", PROJECT,
-            "--region", region, "--update-env-vars", env_updates, "--quiet",
+            "--region", region, f"--update-env-vars={env_updates}", "--quiet",
         ], [
             "gcloud", "run", "jobs", "update", "lumi-mvp-ai-worker", "--project", PROJECT,
-            "--region", region, "--update-env-vars", env_updates, "--quiet",
+            "--region", region, f"--update-env-vars={env_updates}", "--quiet",
         ]]
     reconcile_commands = [
         ["gcloud", "run", "jobs", "execute", job, "--project", PROJECT,

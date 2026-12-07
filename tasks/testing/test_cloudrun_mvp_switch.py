@@ -57,14 +57,23 @@ def test_external_ai_restore_requires_secret_free_configuration_file(tmp_path):
         "AI_OCR_EXTERNAL_API_KEY_FILE: /run/secrets/ocr-key\n"
         "AI_RERANKER_EXTERNAL_MAX_REQUEST_TOKENS: 8192\n"
         "AI_EMBEDDING_TOKENIZER_ENCODING: cl100k_base\n"
+        "SERVICE_JWT_TRUSTED_KEYS_JSON: '{\"issuer\":{\"scopes\":[\"read\",\"write\"]}}'\n"
         "LLM_CONTEXT_TOKENS: 32768\n",
         encoding="utf-8",
     )
     plan = commands("on", "asia-southeast1", ["lumi-mvp-ai"], ai_configuration=str(config))
     assert plan[-3][4] == "lumi-mvp-ai"
     assert plan[-2][4] == "lumi-mvp-ai-worker"
-    assert "--update-env-vars" in plan[-3]
+    env_arg = next(arg for arg in plan[-3] if arg.startswith("--update-env-vars="))
+    assert env_arg.startswith("--update-env-vars=^~^")
+    assert "LLM_CONTEXT_TOKENS=32768" in env_arg
+    assert "AI_EXTERNAL_PROVIDER_APPROVED=true" in env_arg
+    assert "SERVICE_JWT_TRUSTED_KEYS_JSON" not in env_arg
+    assert "CLOUD_RUN_IAM_AUTH_ENABLED" not in env_arg
     assert "--env-vars-file" not in plan[-3]
+    config.write_text("AI_OCR_EXTERNAL_MODEL: 'invalid~delimiter'\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="reserved gcloud update delimiter"):
+        commands("on", "asia-southeast1", ["lumi-mvp-ai"], ai_configuration=str(config))
     config.write_text("AI_OCR_EXTERNAL_API_KEY: sk-or-v1-leak\n", encoding="utf-8")
     with pytest.raises(ValueError, match="secret payload"):
         commands("on", "asia-southeast1", ["lumi-mvp-ai"], ai_configuration=str(config))
