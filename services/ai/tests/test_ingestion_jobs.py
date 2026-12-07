@@ -7,6 +7,7 @@ import httpx
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from app.common.errors import AppError
 from app.main import create_app
 from app.modules.indexing.ingestion import (
     _canonical_rejection_event,
@@ -334,6 +335,65 @@ def test_ingestion_worker_checksum_mismatch_fails_without_ready_index(
             assert row.status.value == "FAILED"
             assert row.index_ref is None
             assert session.get(IndexedDocumentVersion, version_id) is None
+
+
+def test_ingestion_worker_logs_pipeline_retry_without_exposing_source_data(
+    service_auth, sqlite_db, monkeypatch, caplog
+):
+    settings = service_auth.settings(
+        ai_database_url=None,
+        document_api_url="http://document.test",
+    )
+    app = create_app(settings)
+    local_job_id, document_id, version_id = uuid4(), uuid4(), uuid4()
+    payload = {
+        "local_job_id": str(local_job_id),
+        "document_id": str(document_id),
+        "version_id": str(version_id),
+        "file_url": f"http://document.test/internal/v1/versions/{version_id}/file",
+        "file_headers": {"X-Ingestion-Job-ID": str(local_job_id)},
+    }
+
+    async def parsed(*_args, **_kwargs):
+        return {"schema_version": "idp-canonical-1", "pages": []}
+
+    async def indexing_unavailable(*_args, **_kwargs):
+        raise AppError(503)
+
+    monkeypatch.setattr("app.modules.indexing.ingestion._download_and_parse", parsed)
+    monkeypatch.setattr("app.modules.indexing.ingestion.build_and_publish_version", indexing_unavailable)
+    caplog.set_level("WARNING", logger="app.ai")
+
+    with TestClient(app) as client:
+        app.state.database = sqlite_db
+        accepted = client.post(
+            "/internal/v1/ingestion-jobs",
+            json=payload,
+            headers={
+                "Authorization": f"Bearer {service_auth.token('document', {'ai:ingestion:submit'})}",
+                "Idempotency-Key": str(local_job_id),
+            },
+        )
+        remote_id = UUID(accepted.json()["job_id"])
+        document_http = httpx.AsyncClient()
+        try:
+            counts = client.portal.call(
+                process_next_ingestion_job,
+                sqlite_db,
+                app.state.runtime,
+                settings,
+                document_http,
+                str(uuid4()),
+            )
+        finally:
+            client.portal.call(document_http.aclose)
+
+    assert counts["ingestion_retried"] == 1
+    assert "ingestion_pipeline_retry" in caplog.messages
+    with sqlite_db.SessionLocal() as session:
+        row = session.get(IngestionJob, remote_id)
+        assert row.status.value == "ACCEPTED"
+        assert row.error_code is None
 
 
 def test_ingestion_worker_restart_releases_only_stale_lease_without_changing_job_identity(

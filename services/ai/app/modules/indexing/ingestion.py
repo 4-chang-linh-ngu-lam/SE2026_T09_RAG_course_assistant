@@ -369,14 +369,14 @@ async def process_next_ingestion_job(
             ):
                 counts["ingestion_failed"] = 1
     except _RetryableSourceError:
-        logger.warning("ingestion_dependency_retry")
+        logger.warning("ingestion_source_retry")
         if await run_in_threadpool(_schedule_retry, database, claim, settings):
             counts["ingestion_retried"] = 1
     except AppError as exc:
         if exc.status_code == 409:
             return counts
         if exc.status_code == 503:
-            logger.warning("ingestion_dependency_retry")
+            logger.warning("ingestion_pipeline_retry")
             if await run_in_threadpool(_schedule_retry, database, claim, settings):
                 counts["ingestion_retried"] = 1
         else:
