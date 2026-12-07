@@ -1,3 +1,4 @@
+import logging
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -110,18 +111,22 @@ def test_ai_reconciliation_refuses_when_paused():
         reconcile_due_ai(MagicMock(), AICloudTasksSettings(), attempt=1, stale_after_seconds=60)
 
 
-def test_ai_reconciliation_keeps_unconfirmed_job_and_obeys_limit(monkeypatch):
+def test_ai_reconciliation_keeps_unconfirmed_job_and_obeys_limit(monkeypatch, caplog):
     from lumi_service_auth.cloud_tasks import TaskDispatchError
 
     job_id = uuid4()
     session = MagicMock()
     session.scalars.return_value.all.return_value = [job_id]
+    caplog.set_level(logging.WARNING, logger="app.ai")
 
     def fail(_configuration, kind, row_id, *, attempt):
         assert (kind, row_id, attempt) == ("ingestion", job_id, 9)
-        raise TaskDispatchError("unconfirmed")
+        error = TaskDispatchError("unconfirmed")
+        error.__cause__ = type("PermissionDenied", (Exception,), {"code": lambda _self: 403})()
+        raise error
 
     monkeypatch.setattr("app.runtime.task_dispatch.dispatch_ai", fail)
     assert reconcile_due_ai(session, _configuration(), attempt=9, stale_after_seconds=60, limit=1) == (0, 1)
+    assert "ai_task_dispatch_permission_denied" in caplog.messages
     session.commit.assert_not_called()
     assert session.scalars.call_count == 1

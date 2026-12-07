@@ -1,6 +1,5 @@
 """Opt-in Cloud Tasks wake-ups for AI's durable background queues."""
 
-import logging
 from datetime import timedelta
 from uuid import UUID
 
@@ -15,7 +14,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import and_, event, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-logger = logging.getLogger(__name__)
+from app.common.logging import logger
+
 _TRACKED_KEY = "lumi_ai_pending_wakeups"
 
 
