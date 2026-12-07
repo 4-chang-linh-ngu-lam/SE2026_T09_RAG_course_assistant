@@ -809,8 +809,8 @@ def create_openrouter_budget(
             return None
         budget_values = {
             "budget_usd": settings.ai_openrouter_budget_usd,
-            "prompt_price_per_million": Decimal("0.075"),
-            "completion_price_per_million": Decimal("0.20"),
+            "prompt_price_per_million": Decimal("0.06"),
+            "completion_price_per_million": Decimal("0.16"),
             "max_concurrent_requests": settings.ai_openrouter_max_concurrent_requests,
             "max_requests_per_minute": min(
                 settings.ai_openrouter_max_requests_per_minute,

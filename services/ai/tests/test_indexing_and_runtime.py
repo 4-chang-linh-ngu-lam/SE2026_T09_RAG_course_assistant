@@ -120,8 +120,8 @@ def test_cloud_run_mistral_ocr_profile_requires_shared_openrouter_budget_and_app
     )
     budget = create_openrouter_budget(local)
     assert budget.budget_usd == Decimal("2.50")
-    assert budget.prompt_price == Decimal("0.075")
-    assert budget.completion_price == Decimal("0.20")
+    assert budget.prompt_price == Decimal("0.06")
+    assert budget.completion_price == Decimal("0.16")
 
 
 def _build_for_test(client, database, runtime, document, document_id, version_id):

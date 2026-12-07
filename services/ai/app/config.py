@@ -110,6 +110,7 @@ class Settings(BaseSettings):
     ai_ocr_external_api_key_file: Path | None = None
     ai_ocr_external_model: str | None = None
     ai_ocr_external_provider: str | None = None
+    ai_ocr_external_openrouter_provider: str = "DeepInfra"
     ai_ocr_external_languages: list[str] = Field(default_factory=lambda: ["vie", "eng"])
     ai_ocr_external_price_per_page_usd: Decimal | None = Field(default=None, gt=0)
     ai_ocr_external_max_image_bytes: int = Field(default=20_000_000, ge=1, le=50_000_000)
@@ -366,8 +367,9 @@ class Settings(BaseSettings):
                 or str(endpoint) != "https://openrouter.ai/api/v1/chat/completions"
                 or self.ai_ocr_external_provider != "openrouter"
                 or self.ai_ocr_external_model != "mistralai/mistral-small-3.2-24b-instruct"
+                or self.ai_ocr_external_openrouter_provider != "DeepInfra"
             ):
-                raise ValueError("OCR must use the pinned Mistral model through OpenRouter")
+                raise ValueError("OCR must use the pinned Mistral model and DeepInfra route through OpenRouter")
             if self.ai_ocr_external_price_per_page_usd < Decimal("0.0023192"):
                 raise ValueError("OCR per-page ceiling must cover the maximum token reservation")
             if not self.ai_ocr_external_languages or any(

@@ -180,7 +180,7 @@ def test_mistral_ocr_uses_shared_openrouter_key_and_pinned_model(tmp_path):
     assert settings.ai_ocr_external_api_key is not None
     assert settings.ai_openrouter_local_rate_limits_enforced is True
 
-    with pytest.raises(ValueError, match="pinned Mistral model through OpenRouter"):
+    with pytest.raises(ValueError, match="pinned Mistral model and DeepInfra route"):
         _base_settings(
             llama_mode="openai_compatible",
             llm_api_base="https://openrouter.ai/api/v1",

@@ -979,9 +979,42 @@ Verdict: **MVP NOT READY / NOT READY FOR MAIN MERGE**. Các blocker còn lại c
 
 ### 29. Cập nhật lựa chọn AI provider (2026-12-07)
 
-Theo chỉ đạo mới nhất của Technical Lead, LLM, embedding, reranking và OCR đều dùng chung một OpenRouter key và shared PostgreSQL budget ledger. OCR được pin vào `mistralai/mistral-small-3.2-24b-instruct` với provider `mistralai`; không dùng OpenAI key hoặc Google Document AI cho OCR. Adapter gửi từng trang ảnh, yêu cầu JSON word boxes rồi chuyển sang hOCR/TSV; mỗi OCR request dự trù tối đa 20,000 input và 4,096 output token, tương ứng $0.0023192 theo giá list $0.075/M input, $0.20/M output. Usage ngoài bound giữ reservation và khiến ledger fail closed để reconciliation. OpenRouter provider fallback bị tắt.
+Theo chỉ đạo mới nhất của Technical Lead, LLM, embedding, reranking và OCR đều dùng chung một OpenRouter key và shared PostgreSQL budget ledger. OCR baseline là `mistralai/mistral-small-3.2-24b-instruct`, provider host pin `DeepInfra`; không dùng OpenAI key hoặc Google Document AI cho OCR. Adapter gửi từng trang ảnh, yêu cầu JSON word boxes rồi chuyển sang hOCR/TSV; baseline rates là $0.06/M input và $0.16/M output. Usage ngoài bound giữ reservation và khiến ledger fail closed để reconciliation. Model/provider selection cuối cùng chờ benchmark; OpenRouter provider fallback bị tắt.
 
-Đây mới là cấu hình/adapter và test mock; targeted OCR, AI-budget, embedding/reranking và provisioning suites **111 passed**, Ruff và `git diff --check` PASS. **Không có OCR inference hoặc xác minh quality thực tế**; AI external vẫn OFF. Không kích hoạt indexing/corpus re-index trước khi AI owner xác nhận OCR/canonical/source mapping và embedding identity; giữ nguyên last-known-good corpus. Tài khoản OpenRouter và shared API key không được in vào log hoặc báo cáo.
+Đây mới là cấu hình/adapter và test mock; targeted OCR, AI-budget, embedding/reranking và provisioning suites **111 passed**, Ruff và `git diff --check` PASS. Sau đó có một controlled OpenRouter OCR request để xác minh route/contract; xem kết quả và UNKNOWN ledger tại Section 29. Không kích hoạt indexing/corpus re-index trước khi AI owner xác nhận OCR/canonical/source mapping và embedding identity; giữ nguyên last-known-good corpus. Tài khoản OpenRouter và shared API key không được in vào log hoặc báo cáo.
+
+## 29. OCR/VLM benchmark and independent runtime gates (2026-12-07)
+
+### Model and cost preflight
+
+OpenRouter public model catalog and endpoint metadata confirmed exact IDs, image input, JSON Schema/structured-output support, request `max_tokens`, active provider route status (`status=0`) and current route pricing. Availability/uptime is a point-in-time observation, not an SLA.
+
+| Candidate | Exact model ID | Pinned active host | Input / output per 1M tokens | Image + structured output |
+|---|---|---|---:|---|
+| DeepSeek V4.1 Flash (1017) | `deepseek/deepseek-v4.1-flash-1017` | Ambient | $0.045 / $0.25 | Yes |
+| Qwen 3.8 Flash | `qwen/qwen3.8-flash` | Alibaba | $0.15 / $0.47 | Yes |
+| Ling 3.0 Flash VL | `inclusionai/ling-3.0-flash-vl` | DeepInfra | $0.06 / $0.18 | Yes |
+| Mistral Small 3.2 baseline | `mistralai/mistral-small-3.2-24b-instruct` | DeepInfra | $0.06 / $0.16 | Yes |
+
+The planned common set contains 10 synthetic pages: Vietnamese text, math formula, table, standalone scan, scanned mixed-PDF page, columns, figure, rotated PDF, multipage page 20, and a synthetic slide. With provider routing pinned (`provider.only`, `allow_fallbacks=false`), 20,000 input / 3,072 output token reservations, and the configured one-request-per-minute local limit, the calculated worst-case spend for all 40 calls is **$0.0955632**, below the **$0.10** benchmark cap.
+
+### Actual inference result and blocker
+
+The first request, DeepSeek V4.1 Flash 1017 through Ambient, returned an HTTP 200 response that failed the adapter's response identity/usage contract. No JSON validity, CER, formula, table, source-mapping or latency-quality result can be scored from it. The benchmark stopped before request 2; there was no fallback or retry. OpenRouter key usage changed from `$0` to `$0.00079995`, leaving `$2.49920005` of its `$2.50` hard key limit. The app ledger retains reservation **$0.001668** as **UNKNOWN** and is halted; the old adapter did not retain an `X-Generation-Id` or token counts, so this reservation is not reconciled and no candidate is selected. Adapter regression fixes now retain generation IDs on future calls and settle usage when identity/output is invalid but usage is known; this does not resolve the first request. Updated targeted OCR/AI-budget/provisioning tests: **113 passed**, Ruff and `git diff --check` PASS. Do not resume paid inference until operator evidence resolves the existing reservation and the response contract issue is fixed.
+
+Catalog references: [DeepSeek V4.1 Flash 1017](https://openrouter.ai/deepseek/deepseek-v4.1-flash-1017), [Qwen 3.8 Flash](https://openrouter.ai/qwen/qwen3.8-flash), [Ling 3.0 Flash VL](https://openrouter.ai/inclusionai/ling-3.0-flash-vl), [Mistral Small 3.2](https://openrouter.ai/mistralai/mistral-small-3.2-24b-instruct). These support the model-level modality/parameter checks; endpoint routes and prices above were verified directly from OpenRouter endpoint metadata on 2026-12-07.
+
+### Independent acceptance evidence
+
+- Isolated local PostgreSQL **16.16** targeted tests: Core notification/PostgreSQL **17 passed**, Document schema/role safety **14 passed**, AI PostgreSQL **11 passed**. These are the named suites only, not the entire prior set of PostgreSQL-skipped tests.
+- Analytics live aggregate adapter: frontend targeted tests **5 passed**, `npm run typecheck` and `npm run check:boundaries` passed. This is implementation/mock evidence; live Cloud Run authorization/read-model acceptance remains **PARTIAL / NOT RUN**.
+- The earlier local PostgreSQL 16 cluster was preserved; temporary clusters created for this verification were stopped and removed. Existing ignored `.testing` database artifacts were not deleted.
+
+### Remaining Phase 6 gates
+
+AI OCR benchmark/model choice and RAG real inference are **BLOCKED** by the UNKNOWN ledger reservation and absent quality evidence. Document upload→scan→index→Tutor/citation/revocation, D6 and cross-class isolation, Notification 503/recovery, full backup/restore, worker restart/fencing, and 2–3 CCU remain **NOT RUN** or blocked by the existing owner/test-account gates. No service was deployed or switched ON in this update; retain MVP OFF. Verdict remains **NOT READY FOR MAIN MERGE**.
+
+MVP-OFF verification after the tests: Cloud Run Gateway ingress `internal`; all 5 Cloud Tasks queues and all 5 reconciliation schedules `PAUSED`; 0 active Cloud Run Job executions; deployed AI flags `AI_EXTERNAL_PROVIDER_APPROVED=false`, `LLAMA_MODE=disabled`, `AI_OCR_BACKEND=disabled`. No deployment or cloud-setting change was made.
 
 ## 28. Phase 6 critical-path continuation (2026-12-07)
 

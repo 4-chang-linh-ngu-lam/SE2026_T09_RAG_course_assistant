@@ -463,6 +463,7 @@ class RagRuntime:
                         "model": config.ai_ocr_external_model,
                         "provider": config.ai_ocr_external_provider,
                         "languages": tuple(config.ai_ocr_external_languages),
+                        "openrouter_provider": config.ai_ocr_external_openrouter_provider,
                         "max_image_bytes": config.ai_ocr_external_max_image_bytes,
                         "budget": self.external_ai_budget,
                     }
