@@ -39,8 +39,16 @@ def _env(service):
                        "DOCUMENT_MALWARE_SCANNER_MODE":"on_demand",
                        "DOCUMENT_MALWARE_SIGNATURES_BUCKET":"lumi-mvp-clamav-signatures"})
     if service == "ai":
-        values.update({"AI_INDEX_STORAGE_BACKEND":"gcs", "AI_INDEX_GCS_BUCKET_NAME":"lumi-mvp-ai-artifacts",
-                       "AI_BUDGET_LEDGER_BACKEND":"postgres", "AI_OCR_BACKEND":"disabled"})
+        values.update({
+            "AI_INDEX_STORAGE_BACKEND": "gcs",
+            "AI_INDEX_GCS_BUCKET_NAME": "lumi-mvp-ai-artifacts",
+            "AI_BUDGET_LEDGER_BACKEND": "postgres",
+            "AI_OCR_BACKEND": "disabled",
+            "LLM_API_KEY_FILE": "/run/secrets/ai-openrouter.key",
+            "AI_EMBEDDING_EXTERNAL_API_KEY_FILE": "/run/secrets/ai-openrouter.key",
+            "AI_RERANKER_EXTERNAL_API_KEY_FILE": "/run/secrets/ai-openrouter.key",
+            "AI_OCR_EXTERNAL_API_KEY_FILE": "/run/secrets/ai-openrouter.key",
+        })
     return values
 
 
@@ -55,6 +63,10 @@ def test_worker_jobs_are_one_shot_and_use_immutable_state(tmp_path, service):
     assert command[command.index("--max-retries") + 1] == "0"
     assert f"--args=-m,{WORKERS[service][0]},--once" in command
     assert "lumi-mvp-" + service + "-database-url:latest" in " ".join(command)
+    if service == "ai":
+        secret_flags = command[command.index("--set-secrets") + 1]
+        assert secret_flags.count("/run/secrets/ai-openrouter.key=") == 1
+        assert "/run/secrets/ai-openrouter.key=lumi-mvp-ai-openrouter-key:latest" in secret_flags
     if service == "core":
         secrets = " ".join(command)
         assert "lumi-mvp-core-user-jwt-secret:latest" in secrets

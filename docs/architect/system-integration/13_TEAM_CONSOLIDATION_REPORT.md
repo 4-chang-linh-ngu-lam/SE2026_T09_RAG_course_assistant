@@ -979,9 +979,9 @@ Verdict: **MVP NOT READY / NOT READY FOR MAIN MERGE**. Các blocker còn lại c
 
 ### 29. Cập nhật lựa chọn AI provider (2026-12-07)
 
-Theo chỉ đạo mới nhất của Technical Lead, LLM, embedding, reranking và OCR đều dùng chung một OpenRouter key và shared PostgreSQL budget ledger. OCR được pin vào `mistralai/mistral-small-3.2-24b-instruct` với provider `mistralai`; không dùng OpenAI key hoặc Google Document AI cho OCR. Adapter gửi từng trang ảnh, yêu cầu JSON word boxes rồi chuyển sang hOCR/TSV; request định mức tối đa 8,192 input và 4,096 output token, với giá list OpenRouter $0.075/M input và $0.20/M output (tối đa dự trù $0.0014336/page). OpenRouter provider fallback bị tắt.
+Theo chỉ đạo mới nhất của Technical Lead, LLM, embedding, reranking và OCR đều dùng chung một OpenRouter key và shared PostgreSQL budget ledger. OCR được pin vào `mistralai/mistral-small-3.2-24b-instruct` với provider `mistralai`; không dùng OpenAI key hoặc Google Document AI cho OCR. Adapter gửi từng trang ảnh, yêu cầu JSON word boxes rồi chuyển sang hOCR/TSV; mỗi OCR request dự trù tối đa 20,000 input và 4,096 output token, tương ứng $0.0023192 theo giá list $0.075/M input, $0.20/M output. Usage ngoài bound giữ reservation và khiến ledger fail closed để reconciliation. OpenRouter provider fallback bị tắt.
 
-Đây mới là cấu hình/adapter và test mock; **không có OCR inference hoặc xác minh quality thực tế**. AI external vẫn OFF. Không kích hoạt indexing/corpus re-index trước khi AI owner xác nhận OCR/canonical/source mapping và embedding identity; giữ nguyên last-known-good corpus. Tài khoản OpenRouter và shared API key không được in vào log hoặc báo cáo.
+Đây mới là cấu hình/adapter và test mock; targeted OCR, AI-budget, embedding/reranking và provisioning suites **111 passed**, Ruff và `git diff --check` PASS. **Không có OCR inference hoặc xác minh quality thực tế**; AI external vẫn OFF. Không kích hoạt indexing/corpus re-index trước khi AI owner xác nhận OCR/canonical/source mapping và embedding identity; giữ nguyên last-known-good corpus. Tài khoản OpenRouter và shared API key không được in vào log hoặc báo cáo.
 
 ## 28. Phase 6 critical-path continuation (2026-12-07)
 

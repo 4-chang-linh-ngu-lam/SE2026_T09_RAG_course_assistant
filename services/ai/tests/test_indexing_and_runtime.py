@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from decimal import Decimal
 from functools import partial
 from typing import ClassVar
 from uuid import uuid4
@@ -22,6 +23,7 @@ from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
 from app.modules.tutor.canonical_fallback import ensure_canonical_cache
 from app.modules.tutor.generation import locate_citations
 from app.modules.tutor.streaming import TurnResult
+from app.runtime.openrouter_budget import create_openrouter_budget
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -73,7 +75,7 @@ def test_cloud_run_ai_profile_rejects_local_neural_runtime_and_artifacts():
         Settings(**common, llama_mode="disabled", ai_embedding_model_path="/models/local.onnx")
 
 
-def test_cloud_run_ocr_only_profile_requires_fixed_page_cost_and_approval():
+def test_cloud_run_mistral_ocr_profile_requires_shared_openrouter_budget_and_approval(tmp_path):
     common = {
         "cloud_run_iam_auth_enabled": True,
         "ai_index_storage_backend": "gcs",
@@ -82,19 +84,44 @@ def test_cloud_run_ocr_only_profile_requires_fixed_page_cost_and_approval():
         "ai_database_url": "postgresql+psycopg://user:password@localhost:5432/ai",
         "llama_mode": "disabled",
         "ai_ocr_backend": "external",
-        "ai_ocr_external_endpoint": "https://ocr.example.test/v1/recognize",
+        "ai_ocr_external_endpoint": "https://openrouter.ai/api/v1/chat/completions",
         "ai_ocr_external_api_key": "test-only-key",
-        "ai_ocr_external_model": "test-ocr-v1",
-        "ai_ocr_external_provider": "test-provider",
-        "ai_ocr_external_price_per_page_usd": "0.001",
+        "ai_ocr_external_model": "mistralai/mistral-small-3.2-24b-instruct",
+        "ai_ocr_external_provider": "openrouter",
+        "ai_ocr_external_price_per_page_usd": "0.002",
         "ai_ocr_external_rpm_limit": 1,
         "ai_ocr_external_quota_verified": True,
         "ai_ocr_external_billing_safety_confirmed": True,
+        "ai_ocr_external_maximum_price_guaranteed": True,
         "ai_external_provider_approved": True,
+        "ai_openrouter_local_rate_limits_enforced": True,
+        "ai_openrouter_billing_safety_confirmed": True,
+        "ai_openrouter_max_requests_per_minute": 1,
+        "ai_openrouter_max_concurrent_requests": 1,
+        "ai_openrouter_provider_rpm_limit": 1,
+        "ai_openrouter_provider_tpm_limit": 25_000,
     }
-    with pytest.raises(ValueError, match="guaranteed per-page price"):
+    with pytest.raises(ValueError, match="per-page ceiling"):
         Settings(**common)
-    assert Settings(**common, ai_ocr_external_maximum_price_guaranteed=True).ai_ocr_backend == "external"
+    common["ai_ocr_external_price_per_page_usd"] = "0.0023192"
+    assert Settings(**common).ai_ocr_backend == "external"
+    local = Settings(
+        **{
+            **common,
+            "cloud_run_iam_auth_enabled": False,
+            "ai_index_storage_backend": "local",
+            "ai_index_gcs_bucket_name": None,
+            "ai_budget_ledger_backend": "sqlite",
+            "ai_database_url": None,
+            "ai_index_root": tmp_path,
+            "lumi_environment": "testing",
+            "ai_environment": "testing",
+        }
+    )
+    budget = create_openrouter_budget(local)
+    assert budget.budget_usd == Decimal("2.50")
+    assert budget.prompt_price == Decimal("0.075")
+    assert budget.completion_price == Decimal("0.20")
 
 
 def _build_for_test(client, database, runtime, document, document_id, version_id):

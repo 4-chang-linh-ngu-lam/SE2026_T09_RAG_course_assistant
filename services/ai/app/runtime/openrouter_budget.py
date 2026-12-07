@@ -807,25 +807,20 @@ def create_openrouter_budget(
     ):
         if settings.ai_ocr_backend != "external":
             return None
-        # OCR has a fixed page price and uses one reservation unit per image.
-        # Keep the single global ledger and cap; unit-specific details remain
-        # in the OCR provider response, while estimate/settlement use USD.
-        price = settings.ai_ocr_external_price_per_page_usd * Decimal(1_000_000)
         budget_values = {
-            "budget_usd": settings.ai_external_budget_usd,
-            "prompt_price_per_million": price,
-            "completion_price_per_million": price,
-            "max_concurrent_requests": settings.ai_external_max_concurrent_requests,
+            "budget_usd": settings.ai_openrouter_budget_usd,
+            "prompt_price_per_million": Decimal("0.075"),
+            "completion_price_per_million": Decimal("0.20"),
+            "max_concurrent_requests": settings.ai_openrouter_max_concurrent_requests,
             "max_requests_per_minute": min(
-                settings.ai_external_max_requests_per_minute,
+                settings.ai_openrouter_max_requests_per_minute,
                 settings.ai_ocr_external_rpm_limit,
             ),
-            "provider_quota_verified": True,
-            "provider_rpm_limit": settings.ai_ocr_external_rpm_limit,
-            # The Cloud Tasks/HTTP request rate is bounded separately; one OCR
-            # page is the provider's billable unit, not an LLM token count.
-            "provider_tpm_limit": settings.ai_ocr_external_rpm_limit,
-            "billing_safety_confirmed": settings.ai_ocr_external_billing_safety_confirmed,
+            "provider_quota_verified": settings.ai_openrouter_provider_quota_verified,
+            "local_rate_limits_enforced": settings.ai_openrouter_local_rate_limits_enforced,
+            "provider_rpm_limit": settings.ai_openrouter_provider_rpm_limit,
+            "provider_tpm_limit": settings.ai_openrouter_provider_tpm_limit,
+            "billing_safety_confirmed": settings.ai_openrouter_billing_safety_confirmed,
             "reconcile_limits": reconcile_limits,
         }
         if settings.ai_budget_ledger_backend == "postgres":

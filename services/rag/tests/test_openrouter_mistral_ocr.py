@@ -99,7 +99,7 @@ def test_openrouter_mistral_ocr_holds_budget_if_usage_is_invalid(tmp_path):
                 200,
                 json={
                     "model": MODEL,
-                    "usage": {"prompt_tokens": 20_000, "completion_tokens": 1},
+                    "usage": {"prompt_tokens": 25_000, "completion_tokens": 1},
                     "choices": [{"message": {"content": json.dumps(_payload())}}],
                 },
             )

@@ -18,7 +18,7 @@ _MODEL = "mistralai/mistral-small-3.2-24b-instruct"
 _PROVIDER = "mistralai"
 _PROMPT_PRICE = Decimal("0.075")
 _COMPLETION_PRICE = Decimal("0.20")
-_MAX_PROMPT_TOKENS = 8192
+_MAX_PROMPT_TOKENS = 20_000
 _MAX_COMPLETION_TOKENS = 4096
 
 

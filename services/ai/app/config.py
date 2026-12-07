@@ -368,7 +368,7 @@ class Settings(BaseSettings):
                 or self.ai_ocr_external_model != "mistralai/mistral-small-3.2-24b-instruct"
             ):
                 raise ValueError("OCR must use the pinned Mistral model through OpenRouter")
-            if self.ai_ocr_external_price_per_page_usd < Decimal("0.0014336"):
+            if self.ai_ocr_external_price_per_page_usd < Decimal("0.0023192"):
                 raise ValueError("OCR per-page ceiling must cover the maximum token reservation")
             if not self.ai_ocr_external_languages or any(
                 not isinstance(language, str) or not language.strip()

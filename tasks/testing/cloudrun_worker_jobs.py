@@ -76,6 +76,7 @@ class WorkerJob:
                     if environment[variable] != mount_path:
                         raise ValueError(f"{variable} must use its declared Secret Manager mount path")
                     secrets.append(f"{mount_path}={secret_name}:latest")
+        secrets = list(dict.fromkeys(secrets))
         return [
             "gcloud", "run", "jobs", "deploy", job_name,
             "--project", PROJECT, "--region", self.region, "--image", self.image,
