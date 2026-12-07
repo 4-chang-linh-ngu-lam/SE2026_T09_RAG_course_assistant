@@ -1048,3 +1048,21 @@ OpenRouter UI cho thấy key hiện tại **unlimited**, usage `$0`; workspace b
 ### Closeout state
 
 Sau test đã đặt Gateway ingress `internal` và xác minh public URL **404**; cả năm queues và năm reconcile schedules PAUSED; không còn running Cloud Run executions. AI external provider vẫn false, LLM disabled. **MVP OFF.** Verdict: **NOT READY / NOT READY FOR MAIN MERGE**. Owner actions còn lại: cung cấp email/activation cho Teacher reviewer thứ hai và Student demo thứ hai; chốt embedding/corpus identity, Cohere/OCR choices, provider-side key spend cap ≤`$2.50` cùng auto-recharge OFF/balance; duyệt FRS-LI privacy semantics. Runtime gates sau owner decisions gồm indexing/Tutor/citation, Notification dispatch diagnostics/dedup, cross-class, full PG16 concurrency/fencing/restart, isolated service+GCS backup/restore và 2–3 CCU.
+
+## 30. Phase 6 runtime continuation after AI-DEP04-R2 (2026-12-07)
+
+### Deployment and configuration
+
+- Web `npm run build` **PASS**; Cloud Build `081226e7-1d1c-4758-ba9f-48f4c1aa5382` succeeded with image `sha256:2c87bb331552b713cdf632c00ef41dde204e7d2755175bc6cffef272e4a5c7a7`. Gateway revision `lumi-mvp-gateway-00006-xxr` serves the analytics adapter sidecar. Core revision `lumi-mvp-core-00008-c8v` now trusts the MVP Gateway origin; a synthetic nonexistent-account login returned `401 UNAUTHENTICATED`, confirming the previous CSRF-origin rejection was corrected.
+- AI Cloud Build `bad02b22-5c2d-4325-b800-01423cab81a3` succeeded with image `sha256:ff02d0aacb037765ac0839a1621b8f376da7b4ae81977b0212e5b1f54586edef`. AI revision `00014` loaded the approved shared-OpenRouter configuration and the worker used the same secret mount. Neither Document nor AI queues were resumed and no Cloud Run execution ran. AI revision `lumi-mvp-ai-00015-5sl` is the final OFF revision.
+- Mistral OCR config uses OpenRouter `mistralai/mistral-small-3.2-24b-instruct` pinned to DeepInfra, standard route. External pricing is $0.075/M input and $0.20/M output; reservation ceiling is $0.0023192/page; settlement now uses provider `usage.cost`. Provider-confirmed charges for the three synthetic smoke pages were reconciled into the local AI ledger; the remote AI ledger also showed the matching `$0.001669375` spent, `$0` reserved, unhalted.
+
+### Live validation and blockers
+
+The new Gateway login page returned **200**. Initial authentication failed CSRF because Core `PUBLIC_WEB_URL`/`CORS_ORIGINS` still had the prior Gateway origin; after the Core revision update, a synthetic login request reached authentication and returned **401 UNAUTHENTICATED**. I could not complete a real Teacher login because the active Teacher password was not autofilled for the MVP origin; I did not guess or enter a password. Therefore live Teacher analytics, Document upload/scan, indexing, Tutor citation/revocation, and teacher/student authorization flows remain **BLOCKED/NOT RUN**. No real document was uploaded, and no corpus was activated.
+
+The three Mistral smoke responses were structurally valid with page-bounded source boxes. CER/formula accuracy remains **NOT ACCEPTED** because the one-off scorer used incomplete expected transcripts for the Vietnamese and formula pages, and generation content was not retained. No table was included. PostgreSQL 16.16 targeted suites remain Core **17 passed**, Document **14 passed**, AI **11 passed**; frontend analytics mocks **5 passed**, typecheck, boundary checks and production build **PASS**. These do not substitute for full runtime E2E.
+
+### Final OFF verification
+
+Gateway is `internal` and its public URL returns **404**; all five queues and five reconcile schedules are `PAUSED`; there are **0** active Cloud Run executions; AI flags are `AI_EXTERNAL_PROVIDER_APPROVED=false`, `LLAMA_MODE=disabled`, embedding/reranker local and OCR disabled. Provider key usage is **$0.001669375** with **$2.498330625** remaining from the `$2.50` hard limit. GCP actual billing was not queryable because the Billing Budgets API remained unavailable; no billing settings or Production resources changed. MVP remains **OFF / NOT READY FOR MAIN MERGE**. The next independent runtime step requires a Teacher login in the MVP UI; after that, retest authorized analytics and Document flows, then proceed to D6/cross-class and remaining reliability gates.
