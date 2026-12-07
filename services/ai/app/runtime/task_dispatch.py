@@ -19,6 +19,27 @@ logger = logging.getLogger(__name__)
 _TRACKED_KEY = "lumi_ai_pending_wakeups"
 
 
+def _dispatch_failure_event(error: TaskDispatchError) -> str:
+    cause = error.__cause__
+    if cause is None:
+        return "ai_task_dispatch_unconfirmed"
+    code = getattr(cause, "code", None)
+    try:
+        code = code() if callable(code) else code
+        code = getattr(code, "value", code)
+    except (AttributeError, TypeError, ValueError):
+        code = None
+    if code == 403 or type(cause).__name__ == "PermissionDenied":
+        return "ai_task_dispatch_permission_denied"
+    if code == 409 or type(cause).__name__ == "AlreadyExists":
+        return "ai_task_dispatch_conflict"
+    if code == 429 or type(cause).__name__ == "ResourceExhausted":
+        return "ai_task_dispatch_rate_limited"
+    if isinstance(code, int) and 500 <= code <= 599:
+        return "ai_task_dispatch_provider_unavailable"
+    return "ai_task_dispatch_unconfirmed"
+
+
 class AICloudTasksSettings(BaseSettings):
     enabled: bool = False
     project: str = ""
@@ -76,8 +97,10 @@ def install_ai_wakeup_hooks(factory: sessionmaker, configuration: AICloudTasksSe
         for kind, row_id in session.info.pop(_TRACKED_KEY, set()):
             try:
                 dispatch_ai(configuration, kind, row_id)
-            except (TaskDispatchError, ValueError):
-                logger.warning("AI worker wake-up is unconfirmed")
+            except TaskDispatchError as error:
+                logger.warning(_dispatch_failure_event(error))
+            except ValueError:
+                logger.warning("ai_task_dispatch_invalid_target")
 
     def after_rollback(session):
         session.info.pop(_TRACKED_KEY, None)
@@ -126,7 +149,8 @@ def reconcile_due_ai(
             total += 1
             try:
                 dispatch_ai(configuration, kind, row_id, attempt=attempt)
-            except TaskDispatchError:
+            except TaskDispatchError as error:
+                logger.warning(_dispatch_failure_event(error))
                 failed += 1
             else:
                 sent += 1

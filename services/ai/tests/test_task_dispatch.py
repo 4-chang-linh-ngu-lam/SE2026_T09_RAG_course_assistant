@@ -2,12 +2,14 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from lumi_service_auth.cloud_tasks import TaskDispatchError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.modules.indexing.recovery_models import IndexRecoveryJob
 from app.runtime.task_dispatch import (
     AICloudTasksSettings,
+    _dispatch_failure_event,
     install_ai_wakeup_hooks,
     reconcile_due_ai,
 )
@@ -40,6 +42,24 @@ def _job():
         id=uuid4(), recovery_key=uuid4(), document_id=uuid4(), document_version_id=uuid4(),
         expected_index_ref="v1", target_compatibility_id="profile-v1",
     )
+
+
+@pytest.mark.parametrize(
+    ("code", "error_type", "expected"),
+    [
+        (403, "PermissionDenied", "ai_task_dispatch_permission_denied"),
+        (409, "AlreadyExists", "ai_task_dispatch_conflict"),
+        (429, "ResourceExhausted", "ai_task_dispatch_rate_limited"),
+        (503, "ServiceUnavailable", "ai_task_dispatch_provider_unavailable"),
+        (None, "TransportError", "ai_task_dispatch_unconfirmed"),
+    ],
+)
+def test_task_dispatch_failure_logs_only_safe_category(code, error_type, expected):
+    cause_type = type(error_type, (Exception,), {"code": lambda _self: code})
+    cause = cause_type()
+    error = TaskDispatchError("do not log provider message")
+    error.__cause__ = cause
+    assert _dispatch_failure_event(error) == expected
 
 
 def test_ai_recovery_wakeup_only_after_commit(factory, monkeypatch):
