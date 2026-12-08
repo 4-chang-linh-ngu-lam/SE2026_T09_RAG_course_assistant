@@ -4,6 +4,7 @@ from typing import ClassVar
 from uuid import UUID, uuid4
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
@@ -337,8 +338,15 @@ def test_ingestion_worker_checksum_mismatch_fails_without_ready_index(
             assert session.get(IndexedDocumentVersion, version_id) is None
 
 
-def test_ingestion_worker_logs_pipeline_retry_without_exposing_source_data(
-    service_auth, sqlite_db, monkeypatch, caplog
+@pytest.mark.parametrize(
+    ("failing_stage", "expected_event"),
+    [
+        ("source", "ingestion_source_dependency_retry"),
+        ("index", "ingestion_index_dependency_retry"),
+    ],
+)
+def test_ingestion_worker_logs_stage_specific_dependency_retry_without_source_data(
+    service_auth, sqlite_db, monkeypatch, caplog, failing_stage, expected_event
 ):
     settings = service_auth.settings(
         ai_database_url=None,
@@ -354,14 +362,20 @@ def test_ingestion_worker_logs_pipeline_retry_without_exposing_source_data(
         "file_headers": {"X-Ingestion-Job-ID": str(local_job_id)},
     }
 
+    async def dependency_unavailable(*_args, **_kwargs):
+        raise AppError(503)
+
     async def parsed(*_args, **_kwargs):
         return {"schema_version": "idp-canonical-1", "pages": []}
 
-    async def indexing_unavailable(*_args, **_kwargs):
-        raise AppError(503)
-
-    monkeypatch.setattr("app.modules.indexing.ingestion._download_and_parse", parsed)
-    monkeypatch.setattr("app.modules.indexing.ingestion.build_and_publish_version", indexing_unavailable)
+    monkeypatch.setattr(
+        "app.modules.indexing.ingestion._download_and_parse",
+        dependency_unavailable if failing_stage == "source" else parsed,
+    )
+    monkeypatch.setattr(
+        "app.modules.indexing.ingestion.build_and_publish_version",
+        dependency_unavailable,
+    )
     caplog.set_level("WARNING", logger="app.ai")
 
     with TestClient(app) as client:
@@ -389,7 +403,7 @@ def test_ingestion_worker_logs_pipeline_retry_without_exposing_source_data(
             client.portal.call(document_http.aclose)
 
     assert counts["ingestion_retried"] == 1
-    assert "ingestion_pipeline_retry" in caplog.messages
+    assert caplog.messages == [expected_event]
     with sqlite_db.SessionLocal() as session:
         row = session.get(IngestionJob, remote_id)
         assert row.status.value == "ACCEPTED"

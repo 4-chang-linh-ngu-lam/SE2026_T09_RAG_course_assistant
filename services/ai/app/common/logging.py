@@ -15,6 +15,8 @@ SAFE_EVENTS = frozenset(
         "ingestion_source_metadata_rejected",
         "ingestion_source_checksum_rejected",
         "ingestion_source_retry",
+        "ingestion_source_dependency_retry",
+        "ingestion_index_dependency_retry",
         "ingestion_pipeline_retry",
         "ingestion_canonical_input_rejected",
         "ingestion_canonical_quality_rejected",

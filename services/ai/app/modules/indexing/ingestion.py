@@ -347,10 +347,12 @@ async def process_next_ingestion_job(
         )
     )
     counts = {"ingestion_completed": 0, "ingestion_failed": 0, "ingestion_retried": 0}
+    retry_stage = "source"
     try:
         artifact = await _download_and_parse(claim, settings, client, correlation_id)
         if lease_lost.is_set():
             return counts
+        retry_stage = "index"
         outcome = await build_and_publish_version(
             database,
             runtime,
@@ -376,7 +378,12 @@ async def process_next_ingestion_job(
         if exc.status_code == 409:
             return counts
         if exc.status_code == 503:
-            logger.warning("ingestion_pipeline_retry")
+            event = (
+                "ingestion_source_dependency_retry"
+                if retry_stage == "source"
+                else "ingestion_index_dependency_retry"
+            )
+            logger.warning(event)
             if await run_in_threadpool(_schedule_retry, database, claim, settings):
                 counts["ingestion_retried"] = 1
         else:
