@@ -25,8 +25,13 @@ from app.bootstrap import register_routers
 from app.common.config import settings
 from app.common.db import get_db
 from app.common.errors import AppError, register_error_handlers
-from app.common.outbox import OutboxEvent, record_outbox_event
+from app.common.outbox import (
+    NOTIFICATION_RECONCILIATION_HOLD,
+    OutboxEvent,
+    record_outbox_event,
+)
 from app.common.pagination import Pagination
+from app.common.task_dispatch import reconcile_core_outbox
 from app.modules.classroom.models import ClassMembership, EnrollmentMode, School
 from app.modules.classroom.schemas import (
     ClassCreateRequest,
@@ -237,6 +242,28 @@ def test_auto_roster_sync_and_mode_change_produce_notifications(system):
     system.classroom.set_roster(system.users["admin"], room.id, [])
     assert drain_outbox(session_factory=system.factory) == 1
     assert len(_rows(system, system.users["late"].id)) == 3
+
+
+def test_core_reconciler_does_not_dispatch_held_notification(database, monkeypatch):
+    monkeypatch.setattr(settings, "core_cloud_tasks_dispatch_enabled", True)
+    with database.factory.begin() as session:
+        event = record_outbox_event(
+            session,
+            event_type="ASSIGNMENT_PUBLISHED",
+            aggregate_id=uuid4(),
+            payload_json={"synthetic": True},
+        )
+        event.last_error_code = NOTIFICATION_RECONCILIATION_HOLD
+        event.available_at = datetime.now(UTC) - timedelta(minutes=1)
+
+    dispatched = []
+    monkeypatch.setattr(
+        "app.common.task_dispatch.dispatch_core_outbox",
+        lambda event_id, *, attempt=0: dispatched.append((event_id, attempt)),
+    )
+    with database.factory() as session:
+        assert reconcile_core_outbox(session, attempt=42, limit=10) == (0, 0)
+    assert dispatched == []
 
 
 def test_producer_rollback_and_outbox_write_failure_are_atomic(system, monkeypatch):

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from app.common.db import Base
 
 OUTBOX_SCHEMA_VERSION = 2
+NOTIFICATION_RECONCILIATION_HOLD = "NOTIFICATION_RECONCILIATION_REQUIRED"
 
 
 class OutboxEvent(Base):

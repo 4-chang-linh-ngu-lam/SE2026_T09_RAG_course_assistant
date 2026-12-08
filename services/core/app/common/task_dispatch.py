@@ -28,7 +28,7 @@ def reconcile_core_outbox(session: Session, *, attempt: int, limit: int = 100) -
     """Wake due outbox work once; a later operator cycle may retry uncertain sends."""
     from lumi_service_auth.cloud_tasks import TaskDispatchError
 
-    from app.common.outbox import OutboxEvent
+    from app.common.outbox import NOTIFICATION_RECONCILIATION_HOLD, OutboxEvent
 
     if not settings.core_cloud_tasks_dispatch_enabled:
         raise RuntimeError("Core Cloud Tasks dispatch is disabled")
@@ -38,7 +38,11 @@ def reconcile_core_outbox(session: Session, *, attempt: int, limit: int = 100) -
         raise ValueError("invalid reconciliation attempt")
     ids = session.scalars(
         select(OutboxEvent.id)
-        .where(OutboxEvent.published_at.is_(None), OutboxEvent.available_at <= func.now())
+        .where(
+            OutboxEvent.published_at.is_(None),
+            OutboxEvent.last_error_code.is_distinct_from(NOTIFICATION_RECONCILIATION_HOLD),
+            OutboxEvent.available_at <= func.now(),
+        )
         .order_by(OutboxEvent.available_at, OutboxEvent.id)
         .limit(limit)
     ).all()

@@ -2,10 +2,11 @@ from unittest.mock import MagicMock
 
 import pytest
 from lumi_service_auth.cloud_tasks import TaskDispatchError
+from sqlalchemy.dialects import postgresql
 
 from app.common.config import settings
 from app.common.db import transaction
-from app.common.outbox import record_outbox_event
+from app.common.outbox import NOTIFICATION_RECONCILIATION_HOLD, record_outbox_event
 from app.common.task_dispatch import reconcile_core_outbox
 
 
@@ -81,3 +82,14 @@ def test_reconciliation_keeps_unconfirmed_rows_for_later_retry(monkeypatch):
     monkeypatch.setattr("app.common.task_dispatch.dispatch_core_outbox", fail)
     assert reconcile_core_outbox(session, attempt=12, limit=1) == (0, 1)
     session.commit.assert_not_called()
+
+
+def test_reconciliation_excludes_events_on_durable_operator_hold(monkeypatch):
+    monkeypatch.setattr(settings, "core_cloud_tasks_dispatch_enabled", True)
+    session = _session()
+    session.scalars.return_value.all.return_value = []
+
+    assert reconcile_core_outbox(session, attempt=13, limit=1) == (0, 0)
+    query = session.scalars.call_args.args[0].compile(dialect=postgresql.dialect())
+    assert "IS DISTINCT FROM" in str(query)
+    assert NOTIFICATION_RECONCILIATION_HOLD in query.params.values()

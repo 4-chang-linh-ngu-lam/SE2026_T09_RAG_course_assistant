@@ -14,11 +14,10 @@ from sqlalchemy.orm import Session
 
 from app.common.config import Settings, settings
 from app.common.db import SessionLocal, transaction
-from app.common.outbox import OutboxEvent
+from app.common.outbox import NOTIFICATION_RECONCILIATION_HOLD, OutboxEvent
 from app.common.service_jwt import ServiceJwtConfigurationError, issue_service_jwt
 
 logger = logging.getLogger(__name__)
-_RECONCILIATION_HOLD = "NOTIFICATION_RECONCILIATION_REQUIRED"
 
 
 class NotificationDeliveryUnavailable(Exception):
@@ -142,7 +141,7 @@ def _claim(session: Session, now: datetime, lease_until: datetime):
         select(OutboxEvent)
         .where(
             OutboxEvent.published_at.is_(None),
-            OutboxEvent.last_error_code.is_distinct_from(_RECONCILIATION_HOLD),
+            OutboxEvent.last_error_code.is_distinct_from(NOTIFICATION_RECONCILIATION_HOLD),
             OutboxEvent.available_at <= now,
         )
         .order_by(OutboxEvent.available_at, OutboxEvent.created_at, OutboxEvent.id)
@@ -263,7 +262,7 @@ def _hold_delivery(session_factory, event_id: UUID, generation: int, *, reason: 
         )
         if event is None:
             return
-        event.last_error_code = _RECONCILIATION_HOLD
+        event.last_error_code = NOTIFICATION_RECONCILIATION_HOLD
 
 
 def _retry_after_seconds(value: str | None) -> int | None:
