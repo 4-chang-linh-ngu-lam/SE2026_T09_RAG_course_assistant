@@ -1093,3 +1093,28 @@ At the latest read-only runtime check, Gateway is `internal`; all five queues an
 - Script OFF đã được áp dụng trên project MVP. Readback xác nhận Gateway ingress `internal`, cả năm Cloud Tasks queues và năm reconcile Scheduler jobs `PAUSED`, AI flags `LLAMA_MODE=disabled`, `AI_OCR_BACKEND=disabled`, embedding backend `local`; worker executions mới nhất đều hoàn tất và script không tìm thấy execution cần hủy. MVP hiện **OFF**.
 - PostgreSQL 16 local data directory có sẵn nhưng các test URL env vars không được provision; host auth chỉ chấp nhận SCRAM và chưa có Testing credential dùng được. Đã không sửa `pg_hba.conf`/hạ auth; lần kiểm tra này **không chạy PostgreSQL integration suite**. Kết quả PG16 mục tiêu trước đó vẫn là evidence riêng, không được tính lại ở lượt này.
 - Không phát sinh thay đổi Production. Analytics live cho lớp demo đã được xác nhận ở §30; các gate Document/RAG/Tutor/citation/revocation, D6, Student/cross-class, Notification 503/dedup/recovery, full PostgreSQL 16 persistence/fencing, service/GCS backup-restore và 2–3 CCU còn **PARTIAL/BLOCKED/NOT RUN** như bảng acceptance hiện hành. Kết luận **NOT READY FOR MAIN MERGE**.
+
+## 32. Phase 6 production-readiness continuation (2026-12-09)
+
+### Implemented fixes and verification
+
+- Commit `df71bd0` sửa reconciler Core: query `reconcile_core_outbox()` loại event có `NOTIFICATION_RECONCILIATION_REQUIRED`, cùng invariant với worker claim. Điều này dừng tạo Cloud Tasks no-op cho event đang durable hold; không tự release hold và không giải thích nguyên nhân 503 lịch sử. Regression: Core Notification unit **13 passed**; PostgreSQL 16 test `test_core_reconciler_does_not_dispatch_held_notification` **1 passed** trên Neon Testing.
+- Commit `a9e3ecb` thêm safe event phân biệt AppError 503 ở source/download/OCR và index/build/publish: `ingestion_source_dependency_retry` / `ingestion_index_dependency_retry`. Không ghi exception message, prompt, file contents hoặc provider payload. AI `test_ingestion_jobs.py`: **8 passed**.
+- Commit `3a2161f` chỉ bổ sung Learning regression tests cho `recover_expired_leases` và stale worker lease-token fencing; không đổi policy/source. Learning `test_ai_integration.py`: **13 passed**.
+- Ruff trên changed files và `git diff --check`: **PASS**. Đây là unit/integration evidence, không thay thế Cloud Run runtime E2E.
+
+### PostgreSQL 16 verification
+
+- Neon Testing owner connection xác nhận server major **16**, role có `CREATEDB`, không phải superuser. Core tests dùng fixture tạo/dọn database tạm; không ghi trực tiếp vào database ứng dụng.
+- Core notification PostgreSQL suite: **17 passed**; Core administration PostgreSQL suite: **23 passed**. Các Core module khác được chạy tuần tự theo file/process isolation: **101 passed, 1 failed**. Failure là `tests/maintenance/test_database.py::test_actual_cli_seed_report_and_mapping_roundtrip`: child `app.maintenance seed-dev` vượt timeout test cố định 40 giây khi kết nối Neon. Root cause timeout chưa xác định; không tăng timeout hoặc sửa assertion để biến thành PASS. Đây không phải full Core suite PASS.
+- Trước đó report §28 ghi Core PG16 segmented **258 passed, 1 skipped** trên local loopback; giữ nguyên là evidence lịch sử/segmented, không nâng thành full-suite PASS. Document 14/14 và AI 11/11 PG16 targeted results tại §30 không được chạy lại vì source tương ứng không đổi.
+
+### Runtime, billing and privacy blockers
+
+- `gcloud billing projects describe` xác nhận billing đang bật cho project MVP; project-scoped Cloud Billing Budgets API trả **403**, vì vậy actual GCP spend hiện tại **UNVERIFIED**. Không thay đổi budget/cap, billing account, Production hay Vercel.
+- OpenRouter dashboard snapshot gần nhất (**2026-12-08**): key hard limit **$2.50**, total usage hiển thị **$0.003** (làm tròn), credits **$2.69**; Auto Top-Up chưa active. Không có paid inference chủ động trong continuation ngày 09/12; exact ledger parity sau usage snapshot chưa được kiểm tra lại.
+- MVP OFF được đọc lại sau các code commits: Gateway ingress `internal`; 5 queues và 5 reconcile schedules `PAUSED`; AI LLM/OCR disabled, embedding local; latest worker executions đều hoàn tất. Không build/deploy source commits mới, không chạy AI inference, không thay đổi Production.
+- Learning D6 implementation/unit coverage không cho thấy source defect, nhưng restricted assessment attempt live chưa chạy. Cross-class runtime vẫn NOT RUN. FRS-LI còn thiếu quyết định row-level visibility/current roster cho teacher, weak-topic threshold/time window/evidence cho recommendations, và Admin school aggregate route/DTO. Không thêm endpoint hoặc tự đặt policy.
+- Document ingestion/index/Tutor/citation/revocation và 503 source stage vẫn chưa được xác minh trên image mới; chỉ có local regression evidence. Notification 503 lịch sử chưa root-caused. Backup/restore, runtime fencing/restart, 2–3 CCU, full service PG16 suite, production IAM/secrets/migration/monitoring/rollback và owner release approval tiếp tục **BLOCKED/PARTIAL/NOT RUN**.
+
+**Verdict: NOT READY FOR PRODUCTION.** Release/cutover chưa được thực hiện; merge `main` và Production deployment chờ final acceptance cùng phê duyệt release theo ràng buộc hiện hành.
