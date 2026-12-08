@@ -15,7 +15,21 @@ QUESTION_PRODUCERS = {
     "idp-questions-4", "idp-questions-3", "idp-questions-2", "idp-questions-1",
 }
 START = re.compile(r"(?im)^\s*(?:(?:Câu|Question|Bài)\s+)?(\d+)[.):](?=\s|$|[^\W\d_])")
-BARE_START = re.compile(r"(?m)^\s*(\d+)\s+(?=[^\W\d_])")
+BARE_START = re.compile(r"(?m)^\s*(\d+)[ \t]+(?=[^\W\d_])")
+_BARE_UNIT_RE = re.compile(
+    r"^(?:"
+    r"mm|cm|dm|m|km|hm|dam|ha|kg|hg|dag|g|mg|ml|l|"
+    r"lít|lit|tấn|tạ|yến|giờ|gio|phút|phut|giây|giay|"
+    r"ngày|ngay|tuần|tuan|tháng|thang|năm|nam|thế\s+k[ỉỷ]|"
+    r"lần|lan|phần|phan|độ|do|đồng|dong|nghìn|nghin|ngàn|ngan|"
+    r"triệu|trieu|t[ỉỷ]|ti|trăm|tram|chục|chuc|tuổi|tuoi|"
+    r"bạn|ban|người|nguoi|cái|cai|chiếc|chiec|con|quả|qua|trái|trai|"
+    r"quyển|quyen|cuốn|cuon|tờ|to|viên|vien|gói|goi|hộp|hop|thùng|thung|"
+    r"bước|buoc|vòng|vong|điểm|diem|cạnh|canh|góc|goc|hình|hinh|"
+    r"m2|m3|cm2|cm3|dm2|dm3|mm2|mm3|km/h|m/s"
+    r")(?=$|[\s.,;:?!)/\\²³^])",
+    re.I,
+)
 OPTION = re.compile(r"(?<!\S)([A-Ha-h])[.)]")
 BARE_OPTION = re.compile(r"^\s*([A-Ha-h])\s*$")
 SKIP = {"PageHeader", "PageFooter", "Code", "CodeBlock"}
@@ -372,13 +386,21 @@ def analyze_questions(pages: list[dict], *, max_pages: int = 2, max_chars: int =
             events.append((0, len(text), "option", bare.group(1)))
         events.sort()
         in_shared = bool(explicit_shared and explicit_shared["collecting"])
+        will_be_active = active is not None
         filtered = []
         for event in events:
-            if event[2] == "shared_context":
+            _, e_end, e_kind, _ = event
+            if e_kind == "bare_question":
+                after = markers[e_end:].lstrip()
+                if _BARE_UNIT_RE.match(after) or (will_be_active and after[:1].islower()):
+                    continue
+            if e_kind == "shared_context":
                 in_shared = True
-            elif event[2] in {"question", "bare_question"}:
+                will_be_active = False
+            elif e_kind in {"question", "bare_question"}:
                 in_shared = False
-            if event[2] != "option" or not in_shared:
+                will_be_active = True
+            if e_kind != "option" or not in_shared:
                 filtered.append(event)
         events = filtered
         # Labels inside a worked solution ("Giải. a) ... b) ...") restate the

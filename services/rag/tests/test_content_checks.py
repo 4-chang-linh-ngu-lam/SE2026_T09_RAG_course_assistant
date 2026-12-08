@@ -103,7 +103,11 @@ def test_held_heading_names_the_section_of_an_orphan_formula():
     held = {b["block_id"]: b["held"] for b in doc["pages"][0]["blocks"]}
     assert held == {"h": True, "lead": True, "f": False}
     text, ranges = canonical_to_markdown(doc)
-    assert text == "## 2. CÁC TÍNH CHẤT CỦA PHÉP NHÂN VECTƠ VỚI MỘT SỐ\n\nk(\\vec{a}+\\vec{b})=k\\vec{a}+k\\vec{b}"
+    assert text == (
+        "## 2. CÁC TÍNH CHẤT CỦA PHÉP NHÂN VECTƠ VỚI MỘT SỐ\n\n"
+        "⟦Phần tài liệu chưa dùng được: đoạn văn⟧\n\n"  # held lead paragraph (ISS-06)
+        "k(\\vec{a}+\\vec{b})=k\\vec{a}+k\\vec{b}"
+    )
     assert ranges[0]["sections"][0]["title"].startswith("2. CÁC TÍNH CHẤT")
     assert "Vói" not in text  # held body text stays out
 

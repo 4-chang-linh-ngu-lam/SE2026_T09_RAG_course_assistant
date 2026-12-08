@@ -31,7 +31,7 @@ def quote_spans(evidence, quote):
             source_start = span["source_start"] + a - span["start"]
             entry = {"source_id": item["source_id"], "start": source_start,
                      "end": source_start + b - a}
-            if isinstance(span.get("page"), int) and span["page"] >= 1:
+            if type(span.get("page")) is int and span["page"] >= 1:
                 entry["page"] = span["page"]
             mapped.append(entry)
             cursor = b

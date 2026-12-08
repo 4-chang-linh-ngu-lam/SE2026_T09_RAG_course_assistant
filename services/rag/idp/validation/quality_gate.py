@@ -341,7 +341,10 @@ def audit_canonical(
                 block.get("type") in {"Text", "SectionHeader", "PageHeader", "Equation"}
                 and not block.get("excluded")
                 and not _block_has_payload(block)
-                and not (_all_flag_codes(block) & {"EMPTY_BLOCK", "EMPTY_BLOCK_RECOVERED", "EMPTY_BLOCK_LOW_CONFIDENCE"})
+                and not (_all_flag_codes(block) & {
+                    "EMPTY_BLOCK", "EMPTY_BLOCK_RECOVERED", "EMPTY_BLOCK_LOW_CONFIDENCE",
+                    "SLIDE_EMPTY", "SHEET_EMPTY",
+                })
             ):
                 empty_unflagged.append(block_id)
             confidence = block.get("confidence")

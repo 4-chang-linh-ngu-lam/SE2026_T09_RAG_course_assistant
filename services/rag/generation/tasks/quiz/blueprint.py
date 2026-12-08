@@ -11,12 +11,15 @@ import random
 from dataclasses import dataclass, field
 
 from ...runtime.sampling import derive_seed
+from ....search.retrieval_lexical import accent_fold
+from ....search.retrieval_plan import terms
 from .facts import LEVELS
 from .knowledge_units import KnowledgeUnit, section_matches
 
-ITEM_TYPES = ("single_choice", "multiple_choice", "true_false_4", "short_answer")
+ITEM_TYPES = ("single_choice", "multiple_choice", "true_false_4", "short_answer", "short_essay")
 PURPOSES = ("PRACTICE", "ASSESSMENT_DRAFT")
 MAX_ITEMS_PER_JOB = 100
+MAX_FOCUS_TOPIC_CHARS = 300
 LEVEL_LABELS = {"biet": "Biết", "hieu": "Hiểu", "van_dung": "Vận dụng"}
 
 
@@ -46,6 +49,7 @@ class QuizSpec:
     scope: tuple
     matrix: tuple
     options: QuizOptions = field(default_factory=QuizOptions)
+    focus_topic: str | None = None   # teacher's free-text focus; a ranking hint, never a filter
 
 
 def _err(code):
@@ -55,7 +59,7 @@ def _err(code):
 def parse_quiz_spec(data: dict) -> QuizSpec:
     if not isinstance(data, dict):
         raise _err("object")
-    allowed = {"class_id", "purpose", "scope", "grade", "subject", "language", "matrix", "options"}
+    allowed = {"class_id", "purpose", "scope", "grade", "subject", "language", "matrix", "options", "focus_topic"}
     if set(data) - allowed:
         raise _err("unknown_field")
     if not isinstance(data.get("class_id"), str) or not data["class_id"]:
@@ -100,7 +104,20 @@ def parse_quiz_spec(data: dict) -> QuizSpec:
             or type(options.parallel_forms) is not int or not 1 <= options.parallel_forms <= 2):
         raise _err("options")
     return QuizSpec(data["class_id"], data["purpose"], data["grade"], subject, language,
-                    tuple(scope), tuple(rows), options)
+                    tuple(scope), tuple(rows), options, _parse_focus_topic(data.get("focus_topic")))
+
+
+def _parse_focus_topic(value) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise _err("focus_topic")
+    # Collapse whitespace/control characters; the text only ever reaches a prompt
+    # as a data field, alongside the rule that evidence stays authoritative.
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())
+    if len(text) > MAX_FOCUS_TOPIC_CHARS:
+        raise _err("focus_topic")
+    return text or None
 
 
 def in_scope(unit: KnowledgeUnit, scope) -> bool:
@@ -154,17 +171,46 @@ def _facts_needed(row: MatrixRow) -> tuple[int, int]:
     return 1, 1
 
 
-def fill_blueprint(spec: QuizSpec, units, facts_by_ku: dict, *, seed: int) -> dict:
+def topic_tokens(text: str | None) -> set[str]:
+    if not isinstance(text, str) or not text.strip():
+        return set()
+    return {accent_fold(t) for t in terms(text) if len(t) >= 2}
+
+
+
+def fill_blueprint(
+    spec: QuizSpec,
+    units,
+    facts_by_ku: dict,
+    *,
+    seed: int,
+    matched_units_by_row: dict[int, list] | None = None,
+    allow_fact_reuse: bool = False,
+    focus_topic: str | None = None,
+) -> dict:
     """Assign facts to matrix cells. Returns ``{"slots", "shortages"}``."""
     rng = random.Random(seed)
     units = [u for u in units if not u.exercise and in_scope(u, spec.scope)]
+    focus_tokens = topic_tokens(focus_topic)
     used, kind_use, slots, shortages = set(), {}, [], []
+    fact_use_count: dict[str, int] = {}
+    used_pairs: set[tuple[str, str, str]] = set()
+
+    def _overlap(fact: dict) -> int:
+        if not focus_tokens:
+            return 0
+        stmt_tokens = topic_tokens(fact.get("statement", ""))
+        return len(focus_tokens & stmt_tokens)
+
     # Pass 1: one primary fact per slot, so every cell is served before any
     # slot takes extra context facts.
     candidates_by_row = {}
     for row_index, row in enumerate(spec.matrix):
-        candidates = [(u, f) for u in units if section_matches(u, row.section)
-                      for f in facts_by_ku.get(u.id, [])]
+        if matched_units_by_row is not None and row_index in matched_units_by_row:
+            row_units = [u for u in matched_units_by_row[row_index] if not u.exercise and in_scope(u, spec.scope)]
+        else:
+            row_units = [u for u in units if section_matches(u, row.section)]
+        candidates = [(u, f) for u in row_units for f in facts_by_ku.get(u.id, [])]
         rng.shuffle(candidates)
         candidates_by_row[row_index] = candidates
         filled = 0
@@ -172,14 +218,39 @@ def fill_blueprint(spec: QuizSpec, units, facts_by_ku: dict, *, seed: int) -> di
             pool = [(u, f) for u, f in candidates if f["id"] not in used]
             if not pool:
                 break
-            pool.sort(key=lambda uf: (uf[1]["level_hint"] != row.level, kind_use.get(uf[1]["kind"], 0)))
+            pool.sort(key=lambda uf: (
+                uf[1]["level_hint"] != row.level,
+                -_overlap(uf[1]),
+                kind_use.get(uf[1]["kind"], 0),
+            ))
             unit, primary = pool[0]
             used.add(primary["id"])
+            fact_use_count[primary["id"]] = fact_use_count.get(primary["id"], 0) + 1
+            used_pairs.add((primary["id"], row.type, row.level))
             kind_use[primary["kind"]] = kind_use.get(primary["kind"], 0) + 1
             slot_id = f"r{row_index}-{n}"
             slots.append({"slot_id": slot_id, "row_index": row_index, "type": row.type, "level": row.level,
                           "ku_id": unit.id, "fact_ids": [primary["id"]], "seed": derive_seed(seed, slot_id)})
             filled += 1
+        if allow_fact_reuse and filled < row.count and candidates:
+            for n in range(filled, row.count):
+                reuse_pool = list(candidates)
+                reuse_pool.sort(key=lambda uf: (
+                    fact_use_count.get(uf[1]["id"], 0),
+                    (uf[1]["id"], row.type, row.level) in used_pairs,
+                    uf[1]["level_hint"] != row.level,
+                    -_overlap(uf[1]),
+                    kind_use.get(uf[1]["kind"], 0),
+                ))
+                unit, primary = reuse_pool[0]
+                used.add(primary["id"])
+                fact_use_count[primary["id"]] = fact_use_count.get(primary["id"], 0) + 1
+                used_pairs.add((primary["id"], row.type, row.level))
+                kind_use[primary["kind"]] = kind_use.get(primary["kind"], 0) + 1
+                slot_id = f"r{row_index}-{n}"
+                slots.append({"slot_id": slot_id, "row_index": row_index, "type": row.type, "level": row.level,
+                              "ku_id": unit.id, "fact_ids": [primary["id"]], "seed": derive_seed(seed, slot_id)})
+                filled += 1
         if filled < row.count:
             shortages.append({"row_index": row_index, "section": row.section, "type": row.type,
                               "level": row.level, "requested": row.count, "filled": filled})

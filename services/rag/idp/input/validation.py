@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import re
 import shutil
 import subprocess
@@ -138,7 +139,10 @@ def _validate_text(path: Path) -> None:
     if not sample.strip():
         raise InputError("EMPTY_FILE", "file is empty")
     if sample.startswith((b"\xff\xfe", b"\xfe\xff")):
-        text = sample.decode("utf-16")
+        try:
+            text = codecs.getincrementaldecoder("utf-16")().decode(sample, final=len(sample) < 65536)
+        except UnicodeDecodeError as exc:
+            raise InputError("CORRUPT_FILE", f"invalid UTF-16 text: {exc}") from exc
     else:
         for encoding in ("utf-8-sig", "utf-8", "cp1258", "cp1252", "latin-1"):
             try:
@@ -240,9 +244,38 @@ def validate_input(
     elif kind in {"docx", "pptx", "xlsx"}:
         try:
             with zipfile.ZipFile(path) as archive:
-                _ = archive.namelist()
+                infos = archive.infolist()
         except (zipfile.BadZipFile, OSError) as exc:
             raise InputError("CORRUPT_FILE", f"invalid Office file: {exc}") from exc
+        max_members = 10_000
+        if len(infos) > max_members:
+            raise InputError(
+                "FILE_TOO_LARGE",
+                f"Office archive has {len(infos)} entries; limit is {max_members}",
+            )
+        max_uncompressed = min(limits.max_bytes * 20, 512 * 1024 * 1024)
+        total_uncompressed = 0
+        total_compressed = 0
+        for member in infos:
+            u_size = max(0, int(member.file_size))
+            c_size = max(0, int(member.compress_size))
+            total_uncompressed += u_size
+            total_compressed += c_size
+            if u_size > 10 * 1024 * 1024 and u_size > max(c_size, 1) * 100:
+                raise InputError(
+                    "FILE_TOO_LARGE",
+                    f"Office archive entry {member.filename!r} exceeds compression ratio limit",
+                )
+        if total_uncompressed > max_uncompressed:
+            raise InputError(
+                "FILE_TOO_LARGE",
+                f"Office archive uncompressed size is {total_uncompressed} bytes; limit is {max_uncompressed} bytes",
+            )
+        if total_uncompressed > 10 * 1024 * 1024 and total_uncompressed > max(total_compressed, 1) * 100:
+            raise InputError(
+                "FILE_TOO_LARGE",
+                f"Office archive compression ratio exceeds limit ({total_uncompressed} vs {total_compressed} bytes)",
+            )
     elif kind == "image":
         from PIL import Image
 

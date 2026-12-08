@@ -43,9 +43,9 @@
 
 | Method & Path | Quyền | Request / Response chính |
 |---|---|---|
-| `POST /classes/{class_id}/quiz/proposals` | Giáo viên lớp ACTIVE (`participate_current_class`) | `{scope, total (<=100), purpose?, subject?, language?, options?}` → `200` ma trận đề xuất P1 (`section`, `type`, `level`, `count`). |
+| `POST /classes/{class_id}/quiz/proposals` | Giáo viên lớp ACTIVE (`participate_current_class`) | `{scope, total (<=100), purpose?, subject?, language?, options?, focus_topic?}` → `200` ma trận đề xuất P1 (`section`, `type`, `level`, `count`). |
 | `GET /classes/{class_id}/quiz/jobs` | Giáo viên lớp ACTIVE | Danh sách job sinh câu hỏi của lớp (`limit` 1..50). |
-| `POST /classes/{class_id}/quiz/jobs` | Giáo viên lớp ACTIVE | `{scope, matrix, purpose?}` → `202 {id, status: "QUEUED"}`. |
+| `POST /classes/{class_id}/quiz/jobs` | Giáo viên lớp ACTIVE | `{scope, matrix, purpose?, focus_topic?}` → `202 {id, status: "QUEUED"}`. `focus_topic` (chuỗi ≤ 300 ký tự, tuỳ chọn) là phần giáo viên muốn chú trọng. Hệ thống ưu tiên đoạn nguồn và fact liên quan nhưng không vượt `scope` hoặc `matrix.section`; quá 300 ký tự trả `422`. |
 | `GET /classes/{class_id}/quiz/jobs/{job_id}` | Giáo viên lớp ACTIVE | Trạng thái & tiến độ (`QUEUED\|RUNNING\|COMPLETED\|FAILED`). |
 | `GET /classes/{class_id}/quiz/jobs/{job_id}/items` | Giáo viên lớp ACTIVE | Danh sách slot draft; đặt `item: null` khi nguồn của slot mất quyền grant. |
 | `POST /classes/{class_id}/quiz/items/{draft_id}/review` | Giáo viên lớp ACTIVE | `{decision: "accept"\|"edit"\|"reject"\|"regenerate", reason?, edited_item?}` → `200 {status}`. |

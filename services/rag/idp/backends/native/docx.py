@@ -76,8 +76,11 @@ def _inlines_text(inlines) -> str:
             out.append(" ")
         elif t in {"SoftBreak", "LineBreak"}:
             out.append("\n" if t == "LineBreak" else " ")
-        elif t in {"Emph", "Strong", "Strikeout", "Superscript", "Subscript", "SmallCaps", "Quoted"}:
+        elif t in {"Emph", "Strong", "Underline", "Strikeout", "Superscript", "Subscript", "SmallCaps", "Quoted"}:
             out.append(_inlines_text(c[1] if t == "Quoted" else c))
+        elif t == "Span":
+            if isinstance(c, list) and len(c) > 1:
+                out.append(_inlines_text(c[1]))
         elif t == "Code":
             out.append(str(c[1]) if isinstance(c, list) and len(c) > 1 else str(c))
         elif t == "Math":
@@ -106,6 +109,11 @@ def _inlines_md(inlines, assets: Path, latex: list, images: list) -> str:
             out.append("*" + _inlines_md(c, assets, latex, images) + "*")
         elif t == "Strong":
             out.append("**" + _inlines_md(c, assets, latex, images) + "**")
+        elif t == "Underline":
+            out.append(_inlines_md(c, assets, latex, images))
+        elif t == "Span":
+            if isinstance(c, list) and len(c) > 1:
+                out.append(_inlines_md(c[1], assets, latex, images))
         elif t == "Strikeout":
             out.append("~~" + _inlines_md(c, assets, latex, images) + "~~")
         elif t == "Superscript":
@@ -133,6 +141,28 @@ def _inlines_md(inlines, assets: Path, latex: list, images: list) -> str:
     return "".join(out)
 
 
+def _figure_parts(c) -> tuple[list, list]:
+    """Unpack Pandoc 3.x Figure [attr, [short_caption, cap_blocks], body_blocks] safely."""
+    if not isinstance(c, list):
+        return [], []
+    cap_raw = c[1] if len(c) > 1 else []
+    body_raw = c[2] if len(c) > 2 else []
+    cap_blocks: list = []
+    if isinstance(cap_raw, list):
+        if (
+            len(cap_raw) == 2
+            and isinstance(cap_raw[1], list)
+            and (cap_raw[0] is None or isinstance(cap_raw[0], list))
+        ):
+            cap_blocks = [b for b in cap_raw[1] if isinstance(b, dict)]
+            if not cap_blocks and isinstance(cap_raw[0], list):
+                cap_blocks = [{"t": "Plain", "c": cap_raw[0]}]
+        else:
+            cap_blocks = [b for b in cap_raw if isinstance(b, dict)]
+    body_blocks = [b for b in body_raw if isinstance(b, dict)] if isinstance(body_raw, list) else []
+    return cap_blocks, body_blocks
+
+
 def _blocks_text(blocks) -> str:
     out = []
     for b in blocks or []:
@@ -146,13 +176,17 @@ def _blocks_text(blocks) -> str:
             out.append(str(c[1]))
         elif t == "BlockQuote":
             out.append(_blocks_text(c))
+        elif t == "Div":
+            if isinstance(c, list) and len(c) > 1:
+                out.append(_blocks_text(c[1]))
         elif t == "Table":
             out.append(_table_text(c))
         elif t in {"BulletList", "OrderedList"}:
             items = c[1] if t == "OrderedList" else c
             out.append("\n".join(_blocks_text(x) for x in items))
         elif t == "Figure":
-            out.append(_blocks_text(c[1]) + "\n" + _blocks_text(c[2]))
+            cap_blocks, body_blocks = _figure_parts(c)
+            out.append(_blocks_text(cap_blocks) + "\n" + _blocks_text(body_blocks))
     return "\n".join(x for x in out if x.strip())
 
 
@@ -169,6 +203,9 @@ def _blocks_md(blocks, assets: Path, latex: list, images: list) -> str:
             out.append("```\n" + str(c[1]) + "\n```")
         elif t == "BlockQuote":
             out.append("> " + _blocks_md(c, assets, latex, images).replace("\n", "\n> "))
+        elif t == "Div":
+            if isinstance(c, list) and len(c) > 1:
+                out.append(_blocks_md(c[1], assets, latex, images))
         elif t == "Table":
             out.append(_table_html(c, assets, latex, images))
         elif t in {"BulletList", "OrderedList"}:
@@ -177,8 +214,9 @@ def _blocks_md(blocks, assets: Path, latex: list, images: list) -> str:
                 prefix = f"{idx}. " if t == "OrderedList" else "- "
                 out.append(prefix + _blocks_md(item, assets, latex, images).replace("\n", "\n  "))
         elif t == "Figure":
-            cap = _blocks_md(c[1], assets, latex, images)
-            body = _blocks_md(c[2], assets, latex, images)
+            cap_blocks, body_blocks = _figure_parts(c)
+            cap = _blocks_md(cap_blocks, assets, latex, images)
+            body = _blocks_md(body_blocks, assets, latex, images)
             out.append((cap + "\n" + body).strip())
     return "\n\n".join(x for x in out if x.strip())
 
@@ -331,24 +369,30 @@ def ast_to_blocks(ast_blocks, assets: Path) -> list[dict]:
                 if text.strip():
                     add("Text", text, md, latex=tex, images=[x[0] for x in imgs])
             elif t == "Figure":
-                cap = _blocks_text(c[1])
+                cap_blocks, body_blocks = _figure_parts(c)
+                cap = _blocks_text(cap_blocks)
                 tex, imgs = [], []
-                _blocks_md(c[2], assets, tex, imgs)
+                body_md = _blocks_md(body_blocks, assets, tex, imgs)
+                body_text = _blocks_text(body_blocks)
                 if imgs:
                     for asset, alt in imgs:
+                        caption_text = cap or alt
                         add(
                             "Picture",
-                            cap or alt,
-                            f"![{cap or alt}]({Path(asset).as_posix()})",
+                            caption_text,
+                            f"![{caption_text}]({Path(asset).as_posix()})",
+                            latex=tex,
                             images=[asset],
-                            flags=[] if cap else [{
+                            flags=[] if caption_text else [{
                                 "block_id": f"b{len(blocks):04d}",
                                 "code": "FIGURE_CAPTION_REVIEW",
                                 "severity": "warning",
                             }],
                         )
-                elif cap.strip():
-                    add("Text", cap, cap)
+                elif cap.strip() or body_text.strip():
+                    combined_text = "\n".join(x for x in (cap, body_text) if x.strip())
+                    combined_md = "\n\n".join(x for x in (cap, body_md) if x.strip())
+                    add("Text", combined_text, combined_md, latex=tex)
             elif t == "Div":
                 walk(c[1])
             elif t == "BlockQuote":

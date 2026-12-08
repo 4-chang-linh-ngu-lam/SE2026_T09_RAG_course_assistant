@@ -26,6 +26,16 @@ class SchedulerBusy(RuntimeError):
     code = "generator_busy"
 
 
+class SlotCancelled(RuntimeError):
+    """The caller's cancellation event fired while it waited for a slot."""
+
+    code = "slot_wait_cancelled"
+
+
+# How often a waiter with a cancellation event re-checks it.
+_CANCEL_POLL_SECONDS = 0.25
+
+
 @dataclass(frozen=True)
 class Lease:
     priority: int
@@ -45,7 +55,12 @@ class SlotScheduler:
         self._waits: dict[int, list[float]] = {p: [] for p in PRIORITIES}
 
     @contextmanager
-    def slot(self, priority: int = P0_INTERACTIVE, timeout: float | None = None):
+    def slot(self, priority: int = P0_INTERACTIVE, timeout: float | None = None, *, cancelled=None):
+        """Lease one slot. ``timeout=None`` waits without limit (background work only).
+
+        ``cancelled`` (a ``threading.Event``) is polled while waiting, so a stopped
+        or disconnected turn leaves the queue instead of waiting for its turn.
+        """
         if type(priority) is not int or priority not in PRIORITIES:
             raise ValueError("invalid priority")
         if timeout is not None and (
@@ -62,9 +77,17 @@ class SlotScheduler:
             heapq.heappush(self._queue, ticket)
             try:
                 while not (self._busy < self._slots and self._queue[0] == ticket):
+                    if cancelled is not None and cancelled.is_set():
+                        raise SlotCancelled("slot_wait_cancelled")
                     remaining = None if deadline is None else deadline - self._clock()
                     if remaining is not None and remaining <= 0:
                         raise SchedulerBusy("generator_busy")
+                    if cancelled is not None:
+                        remaining = (
+                            _CANCEL_POLL_SECONDS
+                            if remaining is None
+                            else min(remaining, _CANCEL_POLL_SECONDS)
+                        )
                     self._cond.wait(remaining)
                 heapq.heappop(self._queue)
                 waited = self._clock() - started

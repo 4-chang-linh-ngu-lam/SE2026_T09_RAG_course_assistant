@@ -56,14 +56,17 @@ def _slice(run, a, b):
                           "source_start": start, "source_end": start + y - x,
                           "text_sha256": hashlib.sha256(original["text"][x:y].encode()).hexdigest()})
     signature = f"{run['id']}:{a}:{b}"
+    child_ids = [cid for cid, x, y in run["children"] if max(x, a) < min(y, b)]
+    warnings = sorted({
+        w for cid in child_ids for w in run.get("child_warnings", {}).get(cid, ())
+    })
     return {"id": "passage_" + hashlib.sha256(signature.encode()).hexdigest()[:20],
         "level": "passage", "source_id": original["source_id"],
         "section_path": list(original["section_path"]), "text": text,
         "context_path": list(run["path"]),
         "search_text": contextualize(run["path"], text), "source_spans": spans,
-        **({"source_quality_warnings": list(original["source_quality_warnings"])}
-           if original.get("source_quality_warnings") else {}),
-        "child_ids": [cid for cid, x, y in run["children"] if max(x, a) < min(y, b)],
+        **({"source_quality_warnings": warnings} if warnings else {}),
+        "child_ids": child_ids,
         "parent_id": run["parent_id"], "parent_start": run["parent_start"] + a,
         "parent_end": run["parent_start"] + b}
 
@@ -99,6 +102,8 @@ def _runs(children, parents, ids):
                 spans.append((other, offset, end)); offset = end
             first = children[group[0]]
             runs.append({"id": ":".join(group), "record": record, "children": spans,
+                "child_warnings": {other: list(children[other].get("quality_warnings", []))
+                                   for other in group if children[other].get("quality_warnings")},
                 "path": list(first.get("context_path", first["section_path"])),
                 "parent_id": first["parent_id"], "parent_start": first["parent_start"],
                 "atomic": bool(parent.get("atomic")) or first.get("unit_kind", "prose") != "prose"
@@ -236,6 +241,16 @@ def passage_context(bundle, ranked_child_ids, *, query, allowed_child_ids, count
                 return None, {**trace, "fallback_reason": "candidate_limit"}
     # Identical intervals can arise from oversized units sharing one child.
     candidates = list({(c["record"]["id"], c["anchor"]["id"]): c for c in candidates}.values())
+    materialized_candidates, rows = [], []
+    for c in candidates:
+        mat = materialize(c["anchor"], children, parents, eligible)
+        if mat is None:
+            continue
+        key = f"candidate_{len(materialized_candidates)}"
+        c["key"] = key
+        materialized_candidates.append(c)
+        rows.append({**mat, "id": key, "context_path": runs[c["run"]]["path"]})
+    candidates = materialized_candidates
     if strategy in {"cross_encoder", "sentence_lexical"}:
         source_counts = {}
         for candidate in candidates:
@@ -253,10 +268,6 @@ def passage_context(bundle, ranked_child_ids, *, query, allowed_child_ids, count
                 "source_end": span["source_end"], "text_sha256": span["text_sha256"]}
                 for span in candidate["record"].get("source_spans", [])],
         } for candidate in candidates]
-    for i, c in enumerate(candidates):
-        c["key"] = f"candidate_{i}"
-    rows = [{**materialize(c["anchor"], children, parents, eligible), "id": c["key"],
-             "context_path": runs[c["run"]]["path"]} for c in candidates]
     scores = {}
     rank_details = {}
     if strategy == "bm25":
@@ -268,15 +279,20 @@ def passage_context(bundle, ranked_child_ids, *, query, allowed_child_ids, count
         from ..search.text_reranking import PairBudgetError
         trace["strategy"] = strategy
         trace["ranking"] = "local_cross_encoder_raw_logit"
-        try:
-            values, stats = reranker.score(query, [c["record"]["text"] for c in candidates])
-            values = [float(x) for x in values]
-            if len(values) != len(candidates) or any(not math.isfinite(x) for x in values):
-                raise ValueError("invalid cross-encoder output")
-        except PairBudgetError:
-            return None, {**trace, "fallback_reason": "cross_encoder_pair_budget"}
-        except Exception:
-            return None, {**trace, "fallback_reason": "cross_encoder_runtime"}
+        if not candidates:
+            if ids:
+                return None, {**trace, "candidate_passages": 0, "fallback_reason": "no_passage_fits"}
+            values, stats = [], {"items": 0}
+        else:
+            try:
+                values, stats = reranker.score(query, [c["record"]["text"] for c in candidates])
+                values = [float(x) for x in values]
+                if len(values) != len(candidates) or any(not math.isfinite(x) for x in values):
+                    raise ValueError("invalid cross-encoder output")
+            except PairBudgetError:
+                return None, {**trace, "fallback_reason": "cross_encoder_pair_budget"}
+            except Exception:
+                return None, {**trace, "fallback_reason": "cross_encoder_runtime"}
         scores = {c["key"]: float(value) for c, value in zip(candidates, values)}
         for candidate in candidates:
             candidate["score"] = scores[candidate["key"]]
@@ -347,8 +363,13 @@ def passage_context(bundle, ranked_child_ids, *, query, allowed_child_ids, count
                 else:
                     merged.append((a, b, rank))
             output.extend((rank, _slice(runs[ri], a, b)) for a, b, rank in merged)
-        return [materialize(r, children, parents, eligible)
-                for _, r in sorted(output, key=lambda x: (x[0], x[1]["id"]))]
+        views = []
+        for _, r in sorted(output, key=lambda x: (x[0], x[1]["id"])):
+            mat = materialize(r, children, parents, eligible)
+            if mat is None:
+                return None
+            views.append(mat)
+        return views
 
     selected, skipped, records, fingerprints = [], [], [], set()
     if strategy != "rank_lexical_density":
@@ -361,20 +382,23 @@ def passage_context(bundle, ranked_child_ids, *, query, allowed_child_ids, count
             if fingerprint in fingerprints:
                 continue
             proposed = compact(selected + [candidate])
-            if proposed == records:
+            if proposed is None or proposed == records:
                 continue
             if counter.count(render(proposed)) > max_tokens:
                 skipped.append(candidate)
                 continue
             selected.append(candidate); records = proposed; fingerprints.add(fingerprint)
     else:
-        remaining = list(ranked)
         density_attempts = []
-        unit_records, unit_costs = {}, {}
+        unit_records, unit_costs, remaining = {}, {}, []
         for candidate in ranked:
-            unit = compact([candidate])[0]
+            compacted = compact([candidate])
+            if not compacted:
+                continue
+            unit = compacted[0]
             unit_records[candidate["key"]] = unit
             unit_costs[candidate["key"]] = counter.count(render([unit]))
+            remaining.append(candidate)
         while remaining and len(selected) < max_passages:
             covered = []
             for record in records:
@@ -405,7 +429,9 @@ def passage_context(bundle, ranked_child_ids, *, query, allowed_child_ids, count
                 attempt["reason"] = "no_new_source_coverage"
             else:
                 proposed = compact(selected + [candidate])
-                if proposed == records:
+                if proposed is None:
+                    attempt["reason"] = "materialization"
+                elif proposed == records:
                     attempt["reason"] = "no_context_change"
                 else:
                     actual_count = counter.count(render(proposed))

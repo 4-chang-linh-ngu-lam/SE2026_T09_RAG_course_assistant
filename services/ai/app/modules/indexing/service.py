@@ -1,3 +1,4 @@
+import shutil
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -127,20 +128,50 @@ def publish_generation(
     return retriever
 
 
-REBUILD_NEEDED_ERROR_CODES = ("INDEX_UNCONFIGURED", "INDEX_NEEDS_REBUILD")
+REBUILD_NEEDED_ERROR_CODES = (
+    "INDEX_UNCONFIGURED",
+    "INDEX_NEEDS_REBUILD",
+    "INDEX_BUILD_FAILED",
+)
 
 
-def record_failed_build(session: Session, document_version_id: UUID, source_sha256: str) -> None:
+def record_failed_build(
+    session: Session,
+    document_version_id: UUID,
+    source_sha256: str,
+    *,
+    document_id: UUID | None = None,
+    retry_after_seconds: int = 60,
+) -> None:
     # A failed build may never overwrite an available publication.
+    model = IndexedDocumentVersion
+    now = datetime.now(UTC)
+    retry_at = now + timedelta(seconds=max(0, retry_after_seconds))
+    incoming = insert(model).values(
+        document_version_id=document_version_id,
+        source_sha256=source_sha256,
+        document_id=document_id,
+        status=IndexStatus.FAILED,
+        error_code="INDEX_BUILD_FAILED",
+        retry_after=retry_at,
+    )
+    set_values: dict = {
+        "status": IndexStatus.FAILED,
+        "corpus_generation_id": None,
+        "artifact_path": None,
+        "source_sha256": source_sha256,
+        "error_code": "INDEX_BUILD_FAILED",
+        "retry_after": retry_at,
+        "updated_at": incoming.excluded.updated_at,
+    }
+    if document_id is not None:
+        set_values["document_id"] = document_id
     session.execute(
-        insert(IndexedDocumentVersion)
-        .values(
-            document_version_id=document_version_id,
-            source_sha256=source_sha256,
-            status=IndexStatus.FAILED,
-            error_code="INDEX_BUILD_FAILED",
+        incoming.on_conflict_do_update(
+            index_elements=[model.document_version_id],
+            set_=set_values,
+            where=model.corpus_generation_id.is_(None),
         )
-        .on_conflict_do_nothing(index_elements=[IndexedDocumentVersion.document_version_id])
     )
 
 
@@ -248,6 +279,77 @@ def finish_unbuildable(database: Database, version_id: UUID, lease: datetime, co
             )
             .values(error_code=code, retry_after=None)
         )
+
+
+def _newest_mtime(directory: Path) -> float:
+    newest = directory.stat().st_mtime
+    for path in directory.rglob("*"):
+        newest = max(newest, path.stat().st_mtime)
+    return newest
+
+
+def collect_unreferenced_generations(
+    database: Database,
+    root: Path,
+    seen_unreferenced: dict[UUID, float],
+    *,
+    grace_seconds: float,
+    now: float,
+) -> int:
+    """Delete corpus generation directories no READY pointer uses (QAS-10 housekeeping).
+
+    A directory is removed only when (1) its name is a generation UUID, (2) no
+    ``indexed_document_versions`` row points at it, (3) nothing in it changed for
+    ``grace_seconds`` (an in-flight build keeps writing, so it is never touched),
+    and (4) it was already unreferenced on an earlier pass at least
+    ``grace_seconds`` ago (a just-replaced generation stays until requests that
+    read the old pointer are done). Retrievers keep vectors in memory, so cached
+    ones keep serving after deletion. Returns the number of directories removed.
+    """
+    try:
+        resolved = root.resolve(strict=True)
+        entries = [entry for entry in resolved.iterdir() if entry.is_dir()]
+    except OSError:
+        return 0
+    candidates: dict[UUID, Path] = {}
+    for entry in entries:
+        try:
+            generation = UUID(entry.name)
+        except ValueError:
+            continue
+        if str(generation) == entry.name:
+            candidates[generation] = entry
+    if not candidates:
+        seen_unreferenced.clear()
+        return 0
+    model = IndexedDocumentVersion
+    with database.SessionLocal() as session:
+        referenced = set(
+            session.scalars(
+                select(model.corpus_generation_id).where(model.corpus_generation_id.is_not(None))
+            )
+        )
+    for generation in list(seen_unreferenced):
+        if generation in referenced or generation not in candidates:
+            seen_unreferenced.pop(generation)
+    removed = 0
+    for generation, directory in candidates.items():
+        if generation in referenced:
+            continue
+        first_seen = seen_unreferenced.setdefault(generation, now)
+        try:
+            idle = now - _newest_mtime(directory)
+        except OSError:
+            continue
+        if idle < grace_seconds or now - first_seen < grace_seconds:
+            continue
+        try:
+            shutil.rmtree(directory)
+        except OSError:
+            continue
+        seen_unreferenced.pop(generation, None)
+        removed += 1
+    return removed
 
 
 def invalidate_grants(session: Session, runtime: RagRuntime, document_version_id: UUID) -> None:

@@ -635,7 +635,14 @@ def test_runtime_compatibility_probe_detects_broken_tessdata_and_bounded_toml(mo
     assert manifest["schema_version"] == "idp-runtime-compat-1"
     assert "pymupdf" in manifest["packages"]
 
-    doc_pyproject = tomllib.loads((REPO_ROOT / "services" / "document" / "pyproject.toml").read_text(encoding="utf-8"))
+
+def test_document_service_bounds_idp_dependency_versions():
+    # The Document service hosts the IDP worker; branches that ship the engine
+    # without services/document cannot check its manifest.
+    pyproject = REPO_ROOT / "services" / "document" / "pyproject.toml"
+    if not pyproject.is_file():
+        pytest.skip("services/document is not part of this checkout")
+    doc_pyproject = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     deps = doc_pyproject["project"]["dependencies"]
     bounded_targets = ("pymupdf", "pillow", "pdfplumber", "numpy", "opencv-python-headless", "pypandoc-binary")
     for target in bounded_targets:
@@ -1170,4 +1177,899 @@ def test_recovery_empty_ocr_keeps_nonempty_block_out_of_empty_block_and_escalate
         cache.close()
 
 
+# ---------------------------------------------------------------------------
+# 10. Workstream 4 IDP pipeline audit fixes
+# ---------------------------------------------------------------------------
 
+
+def test_zip_bomb_and_corrupt_utf16_validation(tmp_path):
+    import zipfile
+    from idp.input.validation import InputLimits, validate_input
+
+    # 1) Too many members (> 10_000)
+    many_docx = tmp_path / "many.docx"
+    with zipfile.ZipFile(many_docx, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("word/document.xml", "<w:document/>")
+        for idx in range(10_001):
+            zf.writestr(f"d/{idx}.txt", "")
+    with pytest.raises(InputError) as exc_many:
+        validate_input(many_docx)
+    assert exc_many.value.code == "FILE_TOO_LARGE"
+
+    # 2) Compression ratio bomb (> 10 MiB uncompressed and > 100x compressed)
+    ratio_docx = tmp_path / "ratio.docx"
+    with zipfile.ZipFile(ratio_docx, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", "<w:document/>")
+        zf.writestr("word/blob.xml", b"0" * (12 * 1024 * 1024))
+    with pytest.raises(InputError) as exc_ratio:
+        validate_input(ratio_docx)
+    assert exc_ratio.value.code == "FILE_TOO_LARGE"
+
+    # 3) Total uncompressed size exceeds min(limits.max_bytes * 20, 512 MiB)
+    cap_docx = tmp_path / "cap.docx"
+    with zipfile.ZipFile(cap_docx, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", "<w:document/>")
+        zf.writestr("word/pad.txt", b"x" * (2 * 1024 * 1024))
+    with pytest.raises(InputError) as exc_cap:
+        validate_input(cap_docx, limits=InputLimits(max_bytes=50_000))
+    assert exc_cap.value.code == "FILE_TOO_LARGE"
+
+    # 4) Corrupt UTF-16 fails cleanly with CORRUPT_FILE instead of UnicodeDecodeError
+    bad_utf16 = tmp_path / "bad_utf16.txt"
+    bad_utf16.write_bytes(b"\xff\xfea")
+    with pytest.raises(InputError) as exc_u16:
+        validate_input(bad_utf16)
+    assert exc_u16.value.code == "CORRUPT_FILE"
+
+
+def test_normalize_latex_preserves_arrows_and_strips_left_right_dot():
+    from idp.processing.formula import normalize_latex
+
+    assert normalize_latex(r"\left\{ x = 1 \right.") == r"\{ x = 1"
+    assert normalize_latex(r"\leftarrow \rightarrow \leftrightarrow") == r"\leftarrow \rightarrow \leftrightarrow"
+    assert normalize_latex(r"\left( \frac{1}{2} \right)") == r"( \frac{1}{2} )"
+    assert normalize_latex(r"a \\ left") == r"a \\ left"
+
+
+def test_eml_html_markdown_csv_fixes(tmp_path):
+    # 1) .eml works with fresh email.parser import and None payload guard
+    eml_path = tmp_path / "msg.eml"
+    eml_path.write_text(
+        "Subject: Bai tap\nFrom: a@example.com\nTo: b@example.com\n"
+        "Content-Type: text/plain; charset=\"utf-8\"\n\n"
+        "Noi dung thu.\n",
+        encoding="utf-8",
+    )
+    eml_pages = email_pages(eml_path, tmp_path / "assets", "general")
+    assert any("Noi dung thu." in b["text"] for b in eml_pages[0]["blocks"])
+
+    bad_part_eml = tmp_path / "multipart.eml"
+    bad_part_eml.write_text(
+        "Subject: Multi\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"B\"\n\n"
+        "--B\nContent-Type: text/plain; charset=\"unknown-x\"\nContent-Transfer-Encoding: base64\n\n"
+        "not-base64\n"
+        "--B\nContent-Type: text/plain; charset=\"utf-8\"\n\nFallback body\n--B--\n",
+        encoding="utf-8",
+    )
+    mp_pages = email_pages(bad_part_eml, tmp_path / "assets", "general")
+    assert any("Fallback body" in b["text"] or "not-base64" in b["text"] for b in mp_pages[0]["blocks"])
+
+    # 2) HTML: matched endtags, loose text flushed before </table>, empty heading skipped
+    html_path = tmp_path / "sample.html"
+    html_path.write_text(
+        "<html><body>"
+        "<h1>Muc 1</h1>"
+        "<h2>   </h2>"
+        "<ul><li><p>Item nested</p></li></ul>"
+        "Text before table"
+        "<table><tr><td>A</td><td>B</td></tr></table>"
+        "</body></html>",
+        encoding="utf-8",
+    )
+    h_blocks = html_pages(html_path, tmp_path / "assets", "general")[0]["blocks"]
+    assert [b["block_type"] for b in h_blocks] == ["SectionHeader", "Text", "Text", "Table"]
+    assert h_blocks[1]["text"] == "Item nested"
+    assert h_blocks[1]["section_path"] == ["Muc 1"]
+    assert h_blocks[2]["text"] == "Text before table"
+    assert h_blocks[3]["section_path"] == ["Muc 1"]
+
+    # 3) Markdown: trailing text after inline ![alt](src), section_path + newlines on fenced code
+    md_path = tmp_path / "sample.md"
+    md_path.write_text(
+        "# Sec A\n\n"
+        "```python\n"
+        "x = 1\n"
+        "y = 2\n"
+        "```\n\n"
+        "![fig](missing.png) Trailing explanation here.\n",
+        encoding="utf-8",
+    )
+    m_blocks = md_pages(md_path, tmp_path / "assets", "general")[0]["blocks"]
+    assert m_blocks[1]["text"] == "x = 1\ny = 2"
+    assert m_blocks[1]["section_path"] == ["Sec A"]
+    assert m_blocks[2]["block_type"] == "Picture"
+    assert m_blocks[3]["block_type"] == "Text"
+    assert "Trailing explanation here." in m_blocks[3]["text"]
+
+    # 4) CSV: 2000 rows is not truncated; 2001 rows caps at 2000 and flags TABLE_TRUNCATED
+    csv_2000 = tmp_path / "ok.csv"
+    csv_2000.write_text("\n".join(f"r{i},v{i}" for i in range(2000)), encoding="utf-8")
+    b_ok = csv_pages(csv_2000, tmp_path / "assets", "general")[0]["blocks"][0]
+    assert b_ok["review_flags"] == []
+    assert b_ok["table_html"].count("<tr>") == 2000
+
+    csv_2001 = tmp_path / "trunc.csv"
+    csv_2001.write_text("\n".join(f"r{i},v{i}" for i in range(2001)), encoding="utf-8")
+    b_trunc = csv_pages(csv_2001, tmp_path / "assets", "general")[0]["blocks"][0]
+    assert b_trunc["table_html"].count("<tr>") == 2000
+    assert any(f["code"] == "TABLE_TRUNCATED" and f["reason"] == "row limit 2000" for f in b_trunc["review_flags"])
+
+
+def test_docx_pandoc3_figure_underline_and_span(tmp_path):
+    from idp.backends.native.docx import ast_to_blocks
+
+    assets = tmp_path / "assets"
+    (assets / "media").mkdir(parents=True)
+    img = assets / "media" / "fig1.png"
+    img.write_bytes(b"png")
+
+    ast_blocks = [
+        {
+            "t": "Para",
+            "c": [
+                {"t": "Underline", "c": [{"t": "Str", "c": "Gach"}]},
+                {"t": "Space"},
+                {"t": "Span", "c": [["", [], []], [{"t": "Str", "c": "chu"}]]},
+            ],
+        },
+        {
+            "t": "Figure",
+            "c": [
+                ["fig1", [], []],
+                [None, [{"t": "Plain", "c": [{"t": "Str", "c": "Hinh 1"}]}]],
+                [
+                    {
+                        "t": "Para",
+                        "c": [
+                            {"t": "Image", "c": [["", [], []], [{"t": "Str", "c": "alt"}], ["media/fig1.png", ""]]}
+                        ],
+                    }
+                ],
+            ],
+        },
+    ]
+    blocks = ast_to_blocks(ast_blocks, assets)
+    assert blocks[0]["text"] == "Gach chu"
+    assert blocks[0]["markdown"] == "Gach chu"
+    assert blocks[1]["block_type"] == "Picture"
+    assert blocks[1]["text"] == "Hinh 1"
+    assert blocks[1]["asset_paths"] == [str(img.resolve())]
+
+
+def test_xlsx_and_pptx_structural_gate(tmp_path, monkeypatch):
+    import sys
+    import types
+    import openpyxl
+
+    # 1) XLSX: blank-only sheet emits SHEET_EMPTY; >100 cols emits column limit 100
+    wb = openpyxl.Workbook()
+    ws_blank = wb.active
+    ws_blank.title = "EmptySheet"
+    ws_blank.append([None, "", "   "])
+    ws_wide = wb.create_sheet("WideSheet")
+    ws_wide.append([f"H{i}" for i in range(105)])
+    ws_wide.append([str(i) for i in range(105)])
+    xlsx_path = tmp_path / "book.xlsx"
+    wb.save(xlsx_path)
+    wb.close()
+
+    x_pages = xlsx_pages(xlsx_path, tmp_path / "assets", "general")
+    assert x_pages[0]["blocks"][1]["review_flags"][0]["code"] == "SHEET_EMPTY"
+    wide_tbl = x_pages[1]["blocks"][1]
+    assert wide_tbl["review_flags"] == [{"code": "TABLE_TRUNCATED", "severity": "warning", "reason": "column limit 100"}]
+    x_doc = canonical_contract.normalize_canonical({
+        "schema_version": "idp-canonical-1",
+        "source_sha256": "f" * 64,
+        "pages": [
+            {
+                "page_id": p["page_id"],
+                "page_size": p["page_size"],
+                "status": "ok",
+                "blocks": [
+                    {**b, "type": b["block_type"], "source": "openpyxl"}
+                    for b in p["blocks"]
+                ],
+            }
+            for p in x_pages
+        ],
+    })
+    assert audit_canonical(x_doc, trusted_parsers={"openpyxl"})["checks"]["no_unflagged_empty_blocks"]["pass"] is True
+
+    # 2) PPTX: GROUP flatten/inherit, bbox clamping, zero-area skip, SLIDE_EMPTY valid bbox
+    class _ShapeType:
+        GROUP = 6
+        PICTURE = 13
+        TEXT_BOX = 17
+
+    class _Shape:
+        def __init__(self, *, shape_type=_ShapeType.TEXT_BOX, left=0, top=0, width=100, height=50, text="", shapes=None):
+            self.shape_type = shape_type
+            self.left = left
+            self.top = top
+            self.width = width
+            self.height = height
+            self.name = "shape"
+            self.shapes = shapes or []
+            self.has_text_frame = bool(text)
+            self.text_frame = types.SimpleNamespace(paragraphs=[types.SimpleNamespace(text=text)]) if text else None
+            self.has_table = False
+            self.has_chart = False
+
+    class _ShapesList(list):
+        title = None
+
+    slide1 = types.SimpleNamespace(shapes=_ShapesList([
+        _Shape(
+            shape_type=_ShapeType.GROUP,
+            left=10,
+            top=20,
+            width=300,
+            height=150,
+            shapes=[
+                _Shape(left=None, top=None, width=None, height=None, text="Inherited group text"),
+                _Shape(left=-50, top=10, width=500, height=80, text="Clamped box"),
+                _Shape(left=50, top=50, width=0, height=40, text="Zero area skipped"),
+            ],
+        ),
+    ]))
+    slide2 = types.SimpleNamespace(shapes=_ShapesList([]))
+    fake_pres = types.SimpleNamespace(slide_width=400, slide_height=300, slides=[slide1, slide2])
+
+    fake_pptx = types.ModuleType("pptx")
+    fake_pptx.Presentation = lambda _path: fake_pres
+    fake_enum = types.ModuleType("pptx.enum")
+    fake_shapes = types.ModuleType("pptx.enum.shapes")
+    fake_shapes.MSO_SHAPE_TYPE = _ShapeType
+    monkeypatch.setitem(sys.modules, "pptx", fake_pptx)
+    monkeypatch.setitem(sys.modules, "pptx.enum", fake_enum)
+    monkeypatch.setitem(sys.modules, "pptx.enum.shapes", fake_shapes)
+
+    p_pages = pptx_pages(tmp_path / "deck.pptx", tmp_path / "assets", "general")
+    assert [b["text"] for b in p_pages[0]["blocks"]] == ["Inherited group text", "Clamped box"]
+    assert p_pages[0]["blocks"][0]["bbox"] == [10.0, 20.0, 310.0, 170.0]
+    assert p_pages[0]["blocks"][1]["bbox"] == [0.0, 10.0, 400.0, 90.0]
+    assert p_pages[1]["blocks"][0]["bbox"] == [0.0, 0.0, 400.0, 300.0]
+    p_doc = canonical_contract.normalize_canonical({
+        "schema_version": "idp-canonical-1",
+        "source_sha256": "e" * 64,
+        "pages": [
+            {
+                "page_id": p["page_id"],
+                "page_size": p["page_size"],
+                "status": "ok",
+                "blocks": [{**b, "type": b["block_type"], "source": "python-pptx"} for b in p["blocks"]],
+            }
+            for p in p_pages
+        ],
+    })
+    p_audit = audit_canonical(p_doc, trusted_parsers={"python-pptx"})
+    assert p_audit["checks"]["blocks_valid"]["pass"] is True
+    assert p_audit["checks"]["no_unflagged_empty_blocks"]["pass"] is True
+
+
+def test_line_confidence_flags_low_prob_unconfirmed_math_operator():
+    from idp.evidence.cross_read import line_confidence
+
+    tokens = [("x", 0.99, []), (" + ", 0.12, []), ("5", 0.99, []), (" = ", 0.99, []), ("0", 0.99, [])]
+    assert line_confidence(tokens, "Text", "x - 5 = 0", {"x", "5", "0"}) == 0.12
+    assert line_confidence(tokens, "Equation", "x - 5 = 0", {"x", "5", "0"}) == 0.12
+    assert line_confidence(tokens, "Text", "x + 5 = 0", {"x", "5", "0"}) == 1.0
+
+
+def test_pdfplumber_table_bbox_aligns_with_cropbox(tmp_path):
+    from idp.backends.native.pdf import extract_pdf_native_pages
+
+    pdf_path = tmp_path / "crop_table.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=600, height=800)
+    for y in (200, 250, 300, 350):
+        page.draw_line((150, y), (450, y))
+    for x in (150, 300, 450):
+        page.draw_line((x, 200), (x, 350))
+    page.insert_text((160, 230), "Col1")
+    page.insert_text((310, 230), "Col2")
+    page.insert_text((160, 280), "Val1")
+    page.insert_text((310, 280), "Val2")
+    page.set_cropbox(fitz.Rect(100, 120, 500, 720))
+    doc.save(pdf_path)
+    doc.close()
+
+    pages = extract_pdf_native_pages(pdf_path, tmp_path / "assets", tables="on", table_engine="pdfplumber")
+    tbl = next(b for b in pages[0]["blocks"] if b["block_type"] == "Table")
+    assert tbl["bbox"][0] == pytest.approx(50.0, abs=2.0)
+    assert tbl["bbox"][1] == pytest.approx(80.0, abs=2.0)
+    assert tbl["bbox"][2] == pytest.approx(350.0, abs=2.0)
+    assert tbl["bbox"][3] == pytest.approx(230.0, abs=2.0)
+
+
+def test_vlm_full_mode_preserves_outside_blocks_formula_replaces_retry_restores_and_dict_str_readers(tmp_path):
+    from idp.pipeline.ocr_executor import execute_ocr_region_tasks
+
+    img_path = tmp_path / "scan.png"
+    Image.new("RGB", (600, 800), "white").save(img_path)
+
+    # 1) VLM_FORMULA removes source_block_ids in vlm_structured_ocr_tasks
+    cache1 = PageRenderCache(None, tmp_path / "rc1", precomputed_images={1: img_path})
+    try:
+        p1 = {
+            "page_id": 1,
+            "page_size": [600, 800],
+            "blocks": [{"block_id": "old_eq", "block_type": "Text", "bbox": [20, 20, 200, 70], "text": "x2"}],
+            "review": [],
+        }
+
+        class _EqReader:
+            def read_region_structured(self, _crop, _kind, timeout=10.0):
+                return {"latex": "x^{2}"}
+
+        vlm_structured_ocr_tasks(
+            p1,
+            [RegionTask(region_id="eq1", kind="Equation", bbox=[20, 20, 200, 70], action=RegionAction.VLM_FORMULA, source_block_ids=["old_eq"])],
+            tmp_path / "o1",
+            cache1,
+            AdaptiveScheduler(),
+            vl_reader=_EqReader(),
+            region_timeout_seconds=10.0,
+        )
+        assert {b["block_id"] for b in p1["blocks"]} == {"p0001_eq1"}
+    finally:
+        cache1.close()
+
+    # 2) vlm_mode="full" with page_regions preserves outside recovered blocks + accepts dict/str readers
+    cache2 = PageRenderCache(None, tmp_path / "rc2", precomputed_images={1: img_path})
+    try:
+        p2 = {
+            "page_id": 1,
+            "page_size": [600, 800],
+            "blocks": [
+                {"block_id": "inside", "block_type": "Text", "bbox": [40, 40, 280, 70], "text": "old", "source": "tesseract_ocr", "review_flags": []},
+                {"block_id": "recovered", "block_type": "Text", "bbox": [40, 500, 280, 540], "text": "Panel text outside layout", "source": "ocr_region_recovery", "review_flags": []},
+            ],
+            "review": [],
+        }
+        cfg = ParseConfig()
+        cfg_full = ParseConfig(router=cfg.router.__class__(vlm_mode="full"))
+        tasks2 = [
+            RegionTask(region_id="r0", kind="Text", bbox=[40, 40, 280, 70], action=RegionAction.VLM_TEXT, source_block_ids=["inside"], line_boxes=[(40, 40, 280, 70)]),
+        ]
+
+        class _StrReader:
+            identity = {"name": "str-vl"}
+
+            def __call__(self, _img, _kind):
+                return "New text from str"
+
+        execute_ocr_region_tasks(
+            p2, tasks2, tmp_path / "o2", tmp_path / "o2" / "assets",
+            image_path=img_path, lang="vie", render_cache=cache2,
+            scheduler=AdaptiveScheduler(), telemetry={"ocr_calls": 0},
+            config=cfg_full, vl_reader=_StrReader(), inc_ocr_calls=lambda *_a: None,
+        )
+        ids = {b["block_id"] for b in p2["blocks"]}
+        assert "recovered" in ids and "inside" not in ids
+        vl_blk = next(b for b in p2["blocks"] if b["text"] == "New text from str")
+        assert vl_blk["confidence"] is None
+        assert any(f["code"] == "VLM_UNSCORED_REVIEW" for f in vl_blk["review_flags"])
+
+        # Dict reader with {"tokens": ...} and {"text": ...}
+        p3 = {"page_id": 1, "page_size": [600, 800], "blocks": [], "review": []}
+        res = vl_reread_page(
+            p3, img_path, lambda _img, _k: {"tokens": [("Dict", 0.91, []), (" tokens", 0.95, [])]},
+            page_regions=[("Text", (10.0, 10.0, 200.0, 50.0), [(10.0, 10.0, 200.0, 50.0)])],
+        )
+        assert res["lines"] == 1
+        assert p3["blocks"][0]["text"] == "Dict tokens"
+        assert p3["blocks"][0]["confidence"] == 0.91
+    finally:
+        cache2.close()
+
+    # 3) run_scan_page_with_retry restores original render_cache._rendered[pid] on rejected retry
+    pdf_path = tmp_path / "retry_reject.pdf"
+    doc = fitz.open()
+    pg = doc.new_page(width=400, height=500)
+    pg.insert_text((40, 100), "Base render text")
+    doc.save(pdf_path)
+    doc.close()
+
+    cache3 = PageRenderCache(pdf_path, tmp_path / "rc3", RenderConfig(base_dpi=150, retry_dpi=360))
+    calls = {"n": 0}
+
+    def fake_ocr(_img_path, _work, _pid, *, lang, profile):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return [{"text": "Good base OCR text", "confidence": 40.0, "bbox": [20, 40, 200, 60]}]
+        return [{"text": "Bad", "confidence": 10.0, "bbox": [20, 40, 100, 60]}]
+
+    try:
+        cfg3 = ParseConfig(render=RenderConfig(base_dpi=150, retry_dpi=360))
+        page_out = run_scan_page_with_retry(
+            PageDecision(page_id=1, route=PageRoute.SCAN_FAST_OCR, level=1, render_required=True, ocr_required=True),
+            profile_width=400.0, profile_height=500.0, ocr_reason=None,
+            out_dir=tmp_path / "o3", assets_dir=tmp_path / "o3" / "assets",
+            lang="vie", profile_name="general", render_cache=cache3,
+            scheduler=AdaptiveScheduler(),
+            telemetry={"ocr_calls": 0, "region_actions": {}, "vlm_skipped_early_exit": 0, "vlm_budget_skipped": 0},
+            config=cfg3, detector=None, vl_reader=None, dual_reader=None,
+            region_router=RegionRouter(cfg3.router), recovery_options=RecoveryOptions(),
+            has_vlm=False, record_task_telemetry=lambda *_a: None,
+            inc_ocr_calls=lambda tel, n=1: tel.__setitem__("ocr_calls", tel["ocr_calls"] + n),
+            ocr_page_image_fn=fake_ocr, detect_panels_fn=lambda *_a: [],
+        )
+        assert page_out["render_provenance"]["dpi"] == 150
+        assert cache3._rendered[1].dpi == 150
+    finally:
+        cache3.close()
+
+
+def test_grid_table_reader_resize_clamping_and_rowspanned_table_html(tmp_path, monkeypatch):
+    from idp.processing import table as table_mod
+    from idp.backends import text_ocr
+
+    # 1) table_html emits <tr></tr> for fully rowspanned rows so topology round-trips cleanly
+    cells = [
+        {"row": 0, "column": 0, "rowspan": 2, "colspan": 1, "is_header": False, "text": "A"},
+        {"row": 0, "column": 1, "rowspan": 2, "colspan": 1, "is_header": False, "text": "B"},
+        {"row": 2, "column": 0, "rowspan": 1, "colspan": 1, "text": "C"},
+        {"row": 2, "column": 1, "rowspan": 1, "text": "D"},
+    ]
+    html_out = table_mod.table_html(cells)
+    assert html_out.count("<tr>") == 3
+    parsed = table_mod.parse_table_html(html_out)
+    assert parsed["rectangular"] is True
+    assert parsed["rows"] == 3 and parsed["columns"] == 2
+
+    # 2) GridTableReader handles resize rounding at right/bottom edge without ValueError
+    img_path = tmp_path / "tbl_odd.png"
+    img = Image.new("RGB", (301, 203), "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((10, 10, 290, 190), outline="black", width=3)
+    draw.line((150, 10, 150, 190), fill="black", width=3)
+    draw.line((10, 100, 290, 100), fill="black", width=3)
+    img.save(img_path)
+
+    def fake_run_tess(image, _base, _lang, _psm, timeout=120):
+        with Image.open(image) as im:
+            rw, rh = im.size
+        return (
+            f'<span class="ocr_line" title="bbox 0 0 {rw} {rh}">'
+            f'<span class="ocrx_word" title="bbox {rw - 40} {rh - 30} {rw} {rh}; x_wconf 95">End</span>'
+            f"</span>"
+        )
+
+    monkeypatch.setattr(text_ocr, "run_tesseract", fake_run_tess)
+    res = table_mod.GridTableReader("eng")(img_path, 10.0)
+    assert res["cells"]
+
+
+def test_model_pool_service_key_keepalive_evict_https_allowlist_and_vision_breaker(monkeypatch):
+    import http.client
+    from idp.backends import vision_ocr
+    from idp.backends.layout import RemoteLayoutDetector
+    from idp.serving import client as serving_client
+
+    # 1) ModelPool isolates distinct service_key values
+    pool = ModelPool()
+    d1 = pool.get_remote_layout_detector("http://127.0.0.1:8112", service_key="secret-1")
+    d2 = pool.get_remote_layout_detector("http://127.0.0.1:8112", service_key="secret-2")
+    assert d1 is not d2
+    v1 = pool.get_vision_backend("http://127.0.0.1:8111", service_key="secret-1")
+    v2 = pool.get_vision_backend("http://127.0.0.1:8111", service_key="secret-2")
+    assert v1 is not v2
+
+    # 2) https allowed when allowed_hosts is configured
+    det_https = RemoteLayoutDetector("https://gpu.internal:8443", allowed_hosts=("gpu.internal",))
+    assert det_https.base_url == "https://gpu.internal:8443"
+    vis_https = vision_ocr.PaddleVisionBackend("https://gpu.internal:8444", allowed_hosts=("gpu.internal",))
+    assert vis_https.base_url == "https://gpu.internal:8444"
+
+    # 3) post_json_keepalive evicts & closes pooled conn when len(raw) > max_bytes
+    serving_client._THREAD_LOCAL_CONNS.conns = {}
+    conns = []
+
+    class _OversizedResp:
+        status = 200
+        reason = "OK"
+        headers = {"Connection": "keep-alive"}
+
+        def read(self, n=-1):
+            return b"x" * n
+
+    class _OversizedConn:
+        def __init__(self, host, port, timeout=10.0):
+            self.sock = None
+            self.closed = False
+            conns.append(self)
+
+        def request(self, *_a, **_kw):
+            pass
+
+        def getresponse(self):
+            return _OversizedResp()
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(serving_client.http.client, "HTTPConnection", _OversizedConn)
+    with pytest.raises(LocalRegionError) as exc_bytes:
+        serving_client.post_json_keepalive("http://127.0.0.1:8111/v1/chat/completions", b"{}", {}, timeout=5.0, max_bytes=16)
+    assert exc_bytes.value.code == "RESPONSE_BYTES"
+    assert conns[0].closed is True
+    assert serving_client._THREAD_LOCAL_CONNS.conns == {}
+
+    # 4) _post_chat_completion does not record success on bad JSON or missing choices[0]
+    breaker = ServingCircuitBreaker(failure_threshold=3, cooldown_seconds=60.0)
+    breaker.record_failure("prior")
+    monkeypatch.setattr(vision_ocr, "post_json_keepalive", lambda *_a, **_kw: b"not-json")
+    with pytest.raises(ValueError):
+        vision_ocr._post_chat_completion("http://127.0.0.1:8111", {}, timeout=5.0, circuit_breaker=breaker)
+    assert breaker.state()["consecutive_failures"] == 2
+
+    monkeypatch.setattr(vision_ocr, "post_json_keepalive", lambda *_a, **_kw: b'{"choices": []}')
+    with pytest.raises(ValueError):
+        vision_ocr._post_chat_completion("http://127.0.0.1:8111", {}, timeout=5.0, circuit_breaker=breaker)
+    assert breaker.state()["status"] == "open"
+
+    # 5) read_with_logprobs checks finish_reason, <unreadable>, and None/non-finite logprobs
+    backend = vision_ocr.PaddleVisionBackend("http://127.0.0.1:8111")
+    crop = Image.new("RGB", (40, 20), "white")
+
+    monkeypatch.setattr(vision_ocr, "_post_chat_completion", lambda *_a, **_kw: {"choices": [{"finish_reason": "length", "logprobs": {"content": []}}]})
+    with pytest.raises(LocalRegionError) as exc_inc:
+        backend.read_with_logprobs(crop, "Text")
+    assert exc_inc.value.code == "INCOMPLETE"
+
+    monkeypatch.setattr(vision_ocr, "_post_chat_completion", lambda *_a, **_kw: {"choices": [{"finish_reason": "stop", "message": {"content": "<unreadable>"}, "logprobs": {"content": []}}]})
+    with pytest.raises(LocalRegionError) as exc_unr:
+        backend.read_with_logprobs(crop, "Text")
+    assert exc_unr.value.code == "UNREADABLE"
+
+    monkeypatch.setattr(vision_ocr, "_post_chat_completion", lambda *_a, **_kw: {"choices": [{"finish_reason": "stop", "logprobs": {"content": [{"token": "a", "logprob": None}]}}]})
+    with pytest.raises(LocalRegionError) as exc_nan:
+        backend.read_with_logprobs(crop, "Text")
+    assert exc_nan.value.code == "INCOMPLETE"
+
+    monkeypatch.setattr(
+        vision_ocr,
+        "_post_chat_completion",
+        lambda *_a, **_kw: {
+            "choices": [{
+                "finish_reason": "stop",
+                "logprobs": {
+                    "content": [{
+                        "token": "a",
+                        "logprob": -0.05,
+                        "top_logprobs": [{"token": "b", "logprob": None}, {"token": "c", "logprob": float("nan")}],
+                    }]
+                },
+            }]
+        },
+    )
+    toks = backend.read_with_logprobs(crop, "Text")
+    assert len(toks) == 1 and toks[0][0] == "a" and toks[0][2] == []
+
+
+def test_requirement_11_fixes(tmp_path):
+    from idp.canonical.questions import analyze_questions
+    from idp.canonical.schema import canonical_blocks
+    from idp.input.validation import InputLimits
+    from idp.pipeline.cache import DocumentRegistry
+    from idp.pipeline.orchestrator import AdaptiveHybridOrchestrator
+    from idp.pipeline.reporting import copy_cached_artifacts, finalize_and_write_outputs
+    from idp.processing.figure import attach_captions
+    from idp.processing.preprocess import cv2_imread, cv2_imwrite, preprocess_image
+    from idp.validation.content_checks import membership_conflicts
+    from idp.validation.calibration import build_confidence_meta
+
+    # 1) schema.py calibrates dict confidence_meta when is_calibrated is False
+    platt = PlattCalibrator(a=1.0, b=-0.5, calibrator_id="p-test", verified=True)
+    reg = CalibrationRegistry()
+    reg.register(platt, source="paddleocr_vl_gguf", score_kind="vlm_min_token_prob", profile="general")
+    blk_pre = {
+        "block_id": "b1",
+        "block_type": "Text",
+        "bbox": [10, 10, 100, 30],
+        "text": "abc",
+        "source": "paddleocr_vl_gguf",
+        "confidence": 0.9,
+        "confidence_meta": build_confidence_meta(0.9, source="paddleocr_vl_gguf", score_kind="vlm_min_token_prob"),
+    }
+    out_blks = canonical_blocks({"page_id": 1, "page_size": [200, 200], "blocks": [blk_pre]}, calibrator_registry=reg, profile="general")
+    assert out_blks[0]["confidence_meta"]["is_calibrated"] is True
+    assert out_blks[0]["confidence_meta"]["calibrator_id"] == "p-test"
+
+    # 2) content_checks.py handles negative integers -5 and −5
+    c_blocks = [
+        {"block_id": "d", "text": "D = {-5; 1; 2}"},
+        {"block_id": "m1", "text": "-5 ∉ D"},
+        {"block_id": "m2", "text": "−5 ∉ D"},
+        {"block_id": "ok", "text": "5-2 ∈ D"},
+    ]
+    assert membership_conflicts(c_blocks) == {"m1", "m2"}
+
+    # 3) questions.py does not split active question on 12 cm / 5 ngày, keeps bare_question_marker
+    q_blocks = [
+        {"block_id": "q1", "block_type": "Text", "bbox": [10, 10, 300, 30], "text": "1. Cho chiều dài", "review_flags": []},
+        {"block_id": "q1b", "block_type": "Text", "bbox": [10, 32, 300, 50], "text": "12 cm và làm trong", "review_flags": []},
+        {"block_id": "q1c", "block_type": "Text", "bbox": [10, 52, 300, 70], "text": "5 ngày xong.", "review_flags": []},
+        {"block_id": "a1", "block_type": "Text", "bbox": [10, 72, 300, 90], "text": "a) 60", "review_flags": []},
+        {"block_id": "b1", "block_type": "Text", "bbox": [10, 92, 300, 110], "text": "b) 30", "review_flags": []},
+        {"block_id": "q2", "block_type": "Text", "bbox": [10, 140, 300, 160], "text": "2 Chọn đáp án đúng:", "review_flags": []},
+        {"block_id": "a2", "block_type": "Text", "bbox": [10, 162, 300, 180], "text": "a) Đúng", "review_flags": []},
+        {"block_id": "b2", "block_type": "Text", "bbox": [10, 182, 300, 200], "text": "b) Sai", "review_flags": []},
+    ]
+    q_res = analyze_questions([{"page_id": 1, "page_size": [400, 400], "blocks": q_blocks, "review": []}])
+    assert len(q_res["groups"]) == 2
+    assert "12 cm" in q_res["groups"][0]["stem"] and "5 ngày" in q_res["groups"][0]["stem"]
+    assert "bare_question_marker_unverified" in q_res["groups"][1]["review_reasons"]
+
+    # 4) Unicode Windows paths with cv2_imread / cv2_imwrite / preprocess_image
+    uni_dir = tmp_path / "tài_liệu_toán"
+    uni_src = uni_dir / "ảnh_thử.png"
+    uni_dst = uni_dir / "đầu_ra.png"
+    arr = np.full((32, 32, 3), 255, dtype=np.uint8)
+    assert cv2_imwrite(uni_src, arr) is True
+    assert cv2_imread(uni_src) is not None
+    preprocess_image(uni_src, uni_dst, {"needs_deskew": False, "low_contrast": False})
+    assert uni_dst.is_file()
+
+    # 5) DocumentRegistry closes SQLite handles cleanly
+    db_path = tmp_path / "close_test.sqlite"
+    db_reg = DocumentRegistry(db_path)
+    db_reg.record("d1", "a.pdf", "a" * 64, "p", "1", "1", "s", "succeeded")
+    moved = tmp_path / "moved.sqlite"
+    db_path.replace(moved)
+    assert moved.is_file()
+
+    # 6) ingest.py dpi > 360 caps retry_dpi <= 600 without ValueError
+    txt_file = tmp_path / "hello.txt"
+    txt_file.write_text("Hello world for dpi test.", encoding="utf-8")
+    dpi_res = ingest_file(txt_file, tmp_path / "dpi_out", dpi=450)
+    assert dpi_res["ingestion_pass"] is True
+
+    # 7) orchestrator cache skips write when page_images_by_page is given, and keys limits/recovery/calibrator
+    pdf_p = tmp_path / "p.pdf"
+    doc = fitz.open()
+    pg = doc.new_page(width=300, height=400)
+    pg.insert_text((30, 50), "Tai lieu mon Lich su Viet Nam danh cho hoc sinh pho thong nam 2026.")
+    doc.save(pdf_p)
+    doc.close()
+    pre_img = tmp_path / "pre1.png"
+    Image.new("RGB", (300, 400), "white").save(pre_img)
+    cache_db = tmp_path / "orch_cache.sqlite"
+    r_pre = ingest_file(pdf_p, tmp_path / "o_pre", registry_path=cache_db, page_images_by_page={1: pre_img})
+    assert r_pre.get("cache_hit") is not True
+    r_after = ingest_file(pdf_p, tmp_path / "o_after", registry_path=cache_db)
+    assert r_after.get("cache_hit") is not True
+    r_hit = ingest_file(pdf_p, tmp_path / "o_hit", registry_path=cache_db)
+    assert r_hit.get("cache_hit") is True
+    o_a = AdaptiveHybridOrchestrator(limits=InputLimits(max_chars=1000))
+    o_b = AdaptiveHybridOrchestrator(limits=InputLimits(max_chars=2000), calibrator_registry=reg)
+    assert o_a._cache_identity() != o_b._cache_identity()
+
+    # 8) reporting.py: copy_cached_artifacts path rewrite, root markdown assets/, collect_review holds, ListGroup upgrade
+    src_out = tmp_path / "src_out"
+    dst_out = tmp_path / "dst_out"
+    fig_asset = src_out / "assets" / "fig.png"
+    fig_asset.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (20, 20), "white").save(fig_asset)
+    rep_pages = [
+        {
+            "page_id": 1,
+            "page_size": [300, 400],
+            "blocks": [
+                {
+                    "block_id": "p0001_b001",
+                    "block_type": "Picture",
+                    "bbox": [10, 10, 100, 100],
+                    "text": "",
+                    "markdown": "![](../assets/fig.png)",
+                    "asset_paths": [str(fig_asset)],
+                    "block_crop_path": str(fig_asset),
+                    "source": "pymupdf",
+                    "review_flags": [],
+                },
+                {
+                    "block_id": "p0001_b002",
+                    "block_type": "Text",
+                    "bbox": [10, 120, 200, 150],
+                    "text": "D = {1; 2}",
+                    "markdown": "D = {1; 2}",
+                    "source": "pymupdf",
+                    "review_flags": [],
+                },
+                {
+                    "block_id": "p0001_b003",
+                    "block_type": "Text",
+                    "bbox": [10, 160, 200, 190],
+                    "text": "1 ∉ D",
+                    "markdown": "1 ∉ D",
+                    "source": "pymupdf",
+                    "review_flags": [],
+                },
+            ],
+            "review": [],
+        }
+    ]
+    from idp.backends.native.pdf import markdown_for_page
+    finalize_and_write_outputs(
+        pages=rep_pages, source=pdf_p, out=src_out, source_sha256="c" * 64,
+        file_kind="pdf", source_type="pdf_text", resolved_profile=GENERAL, ocr_lang=None,
+        page_decisions=[], page_manifest=[], content_loss={}, telemetry={
+            "page_routes": {}, "region_actions": {}, "render_count": 0, "rerender_count": 0,
+            "ocr_calls": 0, "vlm_calls": 0, "vlm_skipped_early_exit": 0, "vlm_budget_skipped": 0,
+        },
+        trusted_parsers={"pymupdf"}, source_acl=None, source_metadata=None,
+        max_chars=1_000_000, elapsed=0.01, markdown_for_page_fn=markdown_for_page,
+    )
+    assert "![](assets/fig.png)" in (src_out / "markdown.md").read_text(encoding="utf-8")
+    rq_lines = [json.loads(line) for line in (src_out / "review_queue.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(item["code"] == "MATH_SET_MEMBERSHIP_CONFLICT" and item["block_id"] == "p0001_b003" for item in rq_lines)
+
+    copy_cached_artifacts(src_out / "canonical.json", dst_out)
+    copied_can = json.loads((dst_out / "canonical.json").read_text(encoding="utf-8"))
+    assert copied_can["pages"][0]["blocks"][0]["asset_paths"] == [str(dst_out.resolve() / "assets" / "fig.png")]
+
+    lg_pages = [
+        {
+            "page_id": 1,
+            "profile": "general",
+            "blocks": [
+                {
+                    "block_id": "lg1",
+                    "block_type": "ListGroup",
+                    "text": "Vi dụ chứng minh định lý phương trình đa thức tập hợp 3/4",
+                    "markdown": "- Vi dụ chứng minh định lý phương trình đa thức tập hợp 3/4",
+                }
+            ],
+        }
+    ]
+    maybe_upgrade_auto_profile(lg_pages, requested_profile="auto", current_profile=GENERAL)
+    assert lg_pages[0]["blocks"][0]["markdown"].startswith("- Ví dụ ")
+
+    # 9) PageRenderCache downscales crop BEFORE saving and closes fitz docs on close()
+    rc = PageRenderCache(pdf_p, tmp_path / "rc_crop", RenderConfig(base_dpi=150, max_crop_pixels=10_000))
+    crop_out = tmp_path / "saved_crop.png"
+    crop_img, _ = rc.crop_region(1, [0, 0, 300, 400], [300, 400], max_pixels=10_000, save_path=crop_out)
+    with Image.open(crop_out) as saved_im:
+        assert saved_im.size == crop_img.size
+        assert saved_im.width * saved_im.height <= 10_500
+    rc.close()
+    assert rc._docs_by_thread == {}
+    assert getattr(rc._local, "doc", None) is None
+
+    # 10) attach_captions preserves existing non-empty caption
+    fig_blk = {"block_id": "f1", "block_type": "Picture", "order": 0, "bbox": [10, 10, 100, 100], "caption": "Hình T.1a"}
+    attach_captions([fig_blk])
+    assert fig_blk["caption"] == "Hình T.1a"
+
+
+def test_idp_claude_review_fixes(tmp_path, monkeypatch):
+    # 1) HTML omitted end tags, EOF flush, and nested tables
+    from idp.backends.native.text_formats import _md_plain, html_pages
+
+    html_file = tmp_path / "omitted.html"
+    html_file.write_text(
+        "<ul><li>Mục 1<li>Mục 2</ul>"
+        "<table><tr><td>Ngoài<tr><td>Tiếp<table><tr><td>Trong</table></td><td>Phải</td></table>"
+        "<p>Đoạn mở<p>Đoạn cuối",
+        encoding="utf-8",
+    )
+    pages = html_pages(html_file, tmp_path / "assets", "general")
+    texts = [b["text"] for b in pages[0]["blocks"]]
+    assert any("Mục 1" in t for t in texts) and any("Mục 2" in t for t in texts)
+    assert any("Đoạn mở" in t for t in texts) and any("Đoạn cuối" in t for t in texts)
+    tables = [b for b in pages[0]["blocks"] if b["block_type"] == "Table"]
+    assert any("Trong" in b["text"] for b in tables)
+    assert any("Ngoài" in b["text"] and "Tiếp" in b["text"] and "Phải" in b["text"] for b in tables)
+
+    # 2) Markdown plain preserves in-word underscores while stripping formatting markers
+    assert _md_plain("**bold** and `my_var` + x_1 *italic*") == "bold and my_var + x_1 italic"
+
+    # 3) normalize_latex preserves \\ before punctuation while stripping \, thin space
+    from idp.processing.formula import normalize_latex
+
+    assert normalize_latex(r"a \\, b") == r"a \\, b"
+    assert normalize_latex(r"a \, b") == "a b"
+
+    # 4) UTF-16 validation survives surrogate pair split at 65,536-byte boundary
+    from idp.input.validation import _validate_text
+
+    utf16_p = tmp_path / "surrogate.txt"
+    prefix_bytes = ("A" * 32766).encode("utf-16-le")
+    surrogate_bytes = "😀".encode("utf-16-le")
+    utf16_p.write_bytes(b"\xff\xfe" + prefix_bytes + surrogate_bytes)
+    _validate_text(utf16_p)
+
+    # 5) Layout client records circuit-breaker failure on malformed JSON
+    import urllib.request
+    from PIL import Image
+    from idp.backends.layout import RemoteLayoutDetector
+    from idp.serving.client import ServingCircuitBreaker
+
+    detector = RemoteLayoutDetector(
+        "http://127.0.0.1:18080",
+        circuit_breaker=ServingCircuitBreaker(failure_threshold=1),
+    )
+    img_p = tmp_path / "p.png"
+    Image.new("RGB", (60, 60), "white").save(img_p)
+
+    class BadJsonResp:
+        def __enter__(self):
+            return self
+        def __exit__(self, *_a):
+            return False
+        def read(self, _n=-1):
+            return b"not-json"
+
+    class DummyOpener:
+        def open(self, *_a, **_kw):
+            return BadJsonResp()
+
+    orig_builder = urllib.request.build_opener
+    urllib.request.build_opener = lambda *_a: DummyOpener()
+    try:
+        detector._opener = lambda: DummyOpener()
+        with pytest.raises(ValueError):
+            detector(img_p)
+    finally:
+        urllib.request.build_opener = orig_builder
+    assert not detector._circuit_breaker.allow_request()
+    assert detector.serving_metrics()["total_failures"] == 1
+
+    # 6) PPTX slide title detection compares shape_id rather than wrapper identity
+    import sys
+    import types
+    from idp.backends.native.spreadsheets_slides import pptx_pages
+
+    class _ShapeType:
+        GROUP = 6
+        PICTURE = 13
+        TEXT_BOX = 17
+
+    def _make_title_wrapper():
+        return types.SimpleNamespace(
+            shape_id=7,
+            shape_type=_ShapeType.TEXT_BOX,
+            left=10,
+            top=10,
+            width=300,
+            height=50,
+            name="Title",
+            shapes=[],
+            has_text_frame=True,
+            text="Tiêu đề chính",
+            text_frame=types.SimpleNamespace(paragraphs=[types.SimpleNamespace(text="Tiêu đề chính")]),
+            has_table=False,
+            has_chart=False,
+        )
+
+    iter_title = _make_title_wrapper()
+    title_prop = _make_title_wrapper()
+    assert iter_title is not title_prop
+
+    class _ShapesWithTitle(list):
+        title = title_prop
+
+    slide_with_title = types.SimpleNamespace(shapes=_ShapesWithTitle([iter_title]))
+    fake_pres = types.SimpleNamespace(slide_width=400, slide_height=300, slides=[slide_with_title])
+    fake_pptx = types.ModuleType("pptx")
+    fake_pptx.Presentation = lambda _path: fake_pres
+    fake_enum = types.ModuleType("pptx.enum")
+    fake_shapes = types.ModuleType("pptx.enum.shapes")
+    fake_shapes.MSO_SHAPE_TYPE = _ShapeType
+    monkeypatch.setitem(sys.modules, "pptx", fake_pptx)
+    monkeypatch.setitem(sys.modules, "pptx.enum", fake_enum)
+    monkeypatch.setitem(sys.modules, "pptx.enum.shapes", fake_shapes)
+
+    sl_pages = pptx_pages(tmp_path / "title.pptx", tmp_path / "pptx_assets", "general")
+    assert any(b["block_type"] == "SectionHeader" and "Tiêu đề chính" in b["text"] for b in sl_pages[0]["blocks"])

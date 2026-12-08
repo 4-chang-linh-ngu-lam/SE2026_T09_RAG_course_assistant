@@ -155,13 +155,13 @@ def resolved_disagreements(block: dict, page_blocks: list[dict]) -> bool:
 
 
 _SET_DEFINITION = re.compile(r"(?<![A-Za-z])([A-Z])\s*=\s*\{([^{}|]*)\}")
-_MEMBERSHIP = re.compile(r"(?<![\d.,])(\d+)\s*([∈∉])\s*([A-Z])(?![A-Za-z])")
+_MEMBERSHIP = re.compile(r"(?<![\w.,\-−])([-−]?\d+)\s*([∈∉])\s*([A-Z])(?![A-Za-z])")
 
 
 def _enumerations(text: str) -> list[tuple[str, frozenset[str]]]:
     found = []
     for name, body in _SET_DEFINITION.findall(_symbols(text).replace("$", " ")):
-        items = [x.strip() for x in re.split(r"[;,]", body) if x.strip()]
+        items = [x.strip().replace("−", "-") for x in re.split(r"[;,]", body) if x.strip()]
         if items and all(re.fullmatch(r"-?\d+", x) for x in items):
             found.append((name, frozenset(items)))
     return found
@@ -186,6 +186,7 @@ def membership_conflicts(page_blocks: list[dict]) -> set[str]:
         if _enumerations(text):
             continue
         for number, relation, name in _MEMBERSHIP.findall(text):
-            if name in sets and (relation == "∈") != (number in sets[name]):
+            norm_number = number.replace("−", "-")
+            if name in sets and (relation == "∈") != (norm_number in sets[name]):
                 conflicts.add(block.get("block_id"))
     return conflicts

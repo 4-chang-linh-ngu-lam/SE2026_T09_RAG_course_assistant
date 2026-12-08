@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -64,12 +65,13 @@ class ModelPool:
         allowed_hosts: tuple[str, ...] = (),
         service_key: str | None = None,
     ) -> RemoteLayoutDetector:
+        key_digest = hashlib.sha256(service_key.encode("utf-8")).hexdigest() if service_key else None
         key = (
             base_url.rstrip("/"),
             layout_policy,
             revision,
             tuple(sorted(allowed_hosts)),
-            bool(service_key),
+            key_digest,
         )
         with self._lock:
             detector = self._remote_layout_detectors.get(key)
@@ -97,13 +99,14 @@ class ModelPool:
         allowed_hosts: tuple[str, ...] = (),
         service_key: str | None = None,
     ) -> PaddleVisionBackend:
+        key_digest = hashlib.sha256(service_key.encode("utf-8")).hexdigest() if service_key else None
         key = (
             base_url.rstrip("/"),
             model,
             revision,
             parallel,
             tuple(sorted(allowed_hosts)),
-            bool(service_key),
+            key_digest,
         )
         with self._lock:
             backend = self._vision_backends.get(key)

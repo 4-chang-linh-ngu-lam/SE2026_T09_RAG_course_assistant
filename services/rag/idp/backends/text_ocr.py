@@ -304,6 +304,12 @@ def lines_to_blocks(
                 "source": source,
                 "confidence": conf,
                 "recovery_region_id": line.get("recovery_region_id"),
+                # Per-word evidence for cross-engine checks; not part of the canonical block.
+                "ocr_words": [
+                    [str(w.get("text") or ""), round(float(w.get("confidence") or 0.0) / 100.0, 4)]
+                    for w in line.get("words") or []
+                    if isinstance(w, dict)
+                ],
             })
         return blocks
     finally:

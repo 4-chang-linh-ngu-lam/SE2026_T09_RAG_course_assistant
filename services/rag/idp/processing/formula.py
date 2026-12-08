@@ -197,8 +197,12 @@ def normalize_latex(
 ) -> str:
     s = html.unescape((latex or "").strip())
     s = s.replace("$$", "").replace("$", "")
-    for token in ("\\left", "\\right", "\\,", "\\;", "\\!"):
-        s = s.replace(token, "")
+    s = re.sub(
+        r"\\\\|\\(?:left|right)(?![A-Za-z])(?:\s*\.)?",
+        lambda m: m.group(0) if m.group(0) == "\\\\" else "",
+        s,
+    )
+    s = re.sub(r"\\\\|\\[,;!]", lambda m: m.group(0) if m.group(0) == "\\\\" else "", s)
 
     def fix_text_group(match: re.Match) -> str:
         fixed, _ = normalize_text(match.group(1), profile)

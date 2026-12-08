@@ -1,5 +1,6 @@
 import json
 import re
+import time
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -9,6 +10,7 @@ from rag.generation.contracts.errors import ContractError, clean_text
 from rag.generation.contracts.evidence import evidence_items
 from rag.generation.pipeline import GenerationUnavailable, SchedulerBusy, TaskSpec
 from rag.generation.runtime.budget import TRIM_NONE
+from rag.generation.runtime.deadline import deadline_scope
 from rag.generation.runtime.sampling import GROUNDED_QA
 from rag.generation.runtime.scheduler import P1_TEACHER
 from rag.generation.tasks.qa.explain import explain_mistake
@@ -190,17 +192,19 @@ def _generate(
                 )
     if not records:
         return None
-    result = explain_mistake(
-        api.runtime.pipeline(),
-        question=body.question,
-        student_choice=body.student_choice,
-        correct_answer=body.correct_answer,
-        misconception=body.misconception,
-        approved_explanation=body.approved_explanation,
-        grade=body.grade_level,
-        pinned_evidence=evidence_items(records),
-        wait_timeout=10,
-    )
+    seconds = float(getattr(api.runtime.settings, "ai_turn_deadline_seconds", 25.0))
+    with deadline_scope(time.monotonic() + seconds):
+        result = explain_mistake(
+            api.runtime.pipeline(),
+            question=body.question,
+            student_choice=body.student_choice,
+            correct_answer=body.correct_answer,
+            misconception=body.misconception,
+            approved_explanation=body.approved_explanation,
+            grade=body.grade_level,
+            pinned_evidence=evidence_items(records),
+            wait_timeout=10,
+        )
     return ExplainMistakeResponse(
         explanation=result["explanation"], evidence=result["evidence"], fallback=result["fallback"]
     )
@@ -243,7 +247,7 @@ Return JSON with keys feedback (advisory checklist & aspects to verify in the st
 STRICT RULE: Never suggest, mention, estimate, or output any numeric grade, score, point value, or fraction (e.g., 8/10, 9 điểm, score 7)."""
 
 _SCORE_PATTERN = re.compile(
-    r"(?i)(?:\b(?:điểm(?:\s+số)?|score|grade|mark|points?)\s*(?:gợi\s*ý|đề\s*xuất|cho|là|nên|[:=])*\s*\d+(?:[.,]\d+)?(?:\s*/\s*\d+(?:[.,]\d+)?)?|\b\d+(?:[.,]\d+)?\s*/\s*(?:10|100)\b|\b\d+(?:[.,]\d+)?\s*điểm\b)"
+    r"(?i)(?:\b(?:điểm(?:\s+số)?|score|grade|mark|points?)\s*(?:gợi\s*ý|đề\s*xuất|cho|là|nên|[:=])*\s*\d+(?:[.,]\d+)?(?:\s*/\s*\d+(?:[.,]\d+)?)?|\b\d+(?:[.,]\d+)?\s*/\s*(?:10|100)\b|\b\d+(?:[.,]\d+)?\s*điểm\b(?!\s+(?:cực|uốn|chung|phân\s+biệt|thuộc|nằm|đầu|cuối|mút|dừng)))"
 )
 
 
@@ -295,17 +299,19 @@ GRADE_HINT_SPEC = TaskSpec(
 
 
 def _run_grade_hint(body: GradeHintRequest, runtime, database) -> GradeHintResponse:
-    result = runtime.pipeline().run(
-        GRADE_HINT_SPEC,
-        {
-            "assignment_title": body.assignment_title,
-            "instructions": body.instructions,
-            "submission_note": body.submission_note,
-        },
-        [],
-        priority=P1_TEACHER,
-        wait_timeout=10,
-    )
+    seconds = float(getattr(runtime.settings, "ai_turn_deadline_seconds", 25.0))
+    with deadline_scope(time.monotonic() + seconds):
+        result = runtime.pipeline().run(
+            GRADE_HINT_SPEC,
+            {
+                "assignment_title": body.assignment_title,
+                "instructions": body.instructions,
+                "submission_note": body.submission_note,
+            },
+            [],
+            priority=P1_TEACHER,
+            wait_timeout=10,
+        )
     if database is not None and result.provenance and hasattr(database, "SessionLocal"):
         with database.SessionLocal.begin() as session:
             save_provenance(session, result.provenance)

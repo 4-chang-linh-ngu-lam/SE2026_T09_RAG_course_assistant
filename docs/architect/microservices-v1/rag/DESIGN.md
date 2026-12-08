@@ -1,6 +1,6 @@
 # RAG Engine — Thiết kế kiến trúc chi tiết (DESIGN)
 
-**Mã tài liệu:** `LUMI-LLD-RAG-001` · **Trạng thái:** `IMPLEMENTED — CODE GROUNDED (QAS-06 trên GGUF thật còn mở)` · **Cập nhật:** `2026-11-29`
+**Mã tài liệu:** `LUMI-LLD-RAG-001` · **Trạng thái:** `IMPLEMENTED — CODE GROUNDED (QAS-06 trên GGUF thật còn mở)` · **Cập nhật:** `2026-11-29` (sửa theo audit: deadline, re-auth, reveal policy)
 **Phạm vi code:** `services/rag/` (engine dùng chung) và điểm tích hợp trong `services/ai/app/` (Tutor, Indexing, Quiz).
 **Nguồn chuẩn:** [BUSINESS_RULES.md](../../BUSINESS_RULES.md) (`B6`, `B7`, `C1–C6`, `D1`, `D2`, `D5`, `D6`, `E5`, `F3`, `H4`, `H5`), [ADR-001](../ADR-001.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [QUALITY_ATTRIBUTES.md](../QUALITY_ATTRIBUTES.md) (`QAS-01`, `QAS-06`, `QAS-10`), [AI DESIGN](../ai/DESIGN.md).
 
@@ -165,24 +165,24 @@ Có hai đường phục vụ:
 
 - Chính sách `PUBLISH_POLICIES = {"page", "block"}`, mặc định `block`. Chỉ block có vấn đề bị giữ, không giữ cả trang.
 - Lý do giữ đến từ các nhóm mã: `MATH_REVIEW_CODES`, `FIGURE_REVIEW_CODES`, `LAYOUT_REVIEW_CODES`, `PAGE_TEXT_RISK_CODES`, `REGION_LOSS_CODES`, `RECOVERY_GAP_CODES`, `STRUCTURED_GAP_CODES`. Cross-read có thể gỡ một số mã (`CROSS_READ_RESOLVES`).
-- Vùng chưa phiên âm được giữ bằng **placeholder gap** (`canonical/schema.py: materialize_region_gaps`). Retrieval nhờ đó không coi phần thiếu là "không có nội dung".
-- Block bị giữ vẫn nằm trong Canonical để người duyệt xem (`validation/review.py`, `review_queue.jsonl`), nhưng **không vào chỉ mục**.
+- Vùng chưa phiên âm được giữ bằng **placeholder gap** (`canonical/schema.py: materialize_region_gaps`). Projection biến mỗi chuỗi gap/block bị giữ liên tiếp thành một marker `⟦Phần tài liệu chưa dùng được: bảng, đoạn văn⟧`: không trích dẫn được (`citations/source_quotes.py` coi là ranh giới câu), được báo cho model qua `unavailable_parts` (sentence-ID) và chỉ dẫn prompt QA, nên câu trả lời đưa phần đó vào `missing_parts` thay vì bịa.
+- Block bị giữ vẫn nằm trong Canonical để người duyệt xem (`validation/review.py`, `review_queue.jsonl`), nhưng **không vào chỉ mục** cho tới khi chủ tài liệu duyệt (`review_approved`, Document `POST …/approve-blocks` hoặc `accept` kèm duyệt).
 - `validation/content_checks.py` kiểm nội dung, `validation/calibration.py` hiệu chỉnh độ tin cậy.
 
 ---
 
 ## 4. Tầng 2 — Chiếu Canonical sang Markdown
 
-`indexing/canonical_text.canonical_to_markdown(artifact)` là **nguồn đầu vào duy nhất** của chunker trong sản phẩm. Hàm trả `(full_text, page_ranges)`.
+`indexing/canonical_text.canonical_to_markdown(artifact)` là **nguồn đầu vào duy nhất** của chunker trong sản phẩm. Hàm trả `(full_text, page_ranges)`. Implementation nằm ở `idp/canonical/projection.py` và được **cả AI lẫn Document** load theo đường dẫn (một file, không còn bản sao). `PROJECTION_VERSION` (`idp-canonical-projection-2`) được ghi vào manifest corpus (`projection_version`); `corpus_is_compatible(..., projection_version=)` coi corpus khác phiên bản là lỗi thời → rebuild.
 
 | Block | Cách chiếu |
 |---|---|
 | `Equation` | Dùng `markdown` nếu đó là công thức display có delimiter (`$$\n…\n$$`, `\[…\]`, `\begin{align}…\end{align}`). |
-| `Table` | Dùng `markdown` dạng GFM, hoặc đổi HTML đơn giản sang GFM (không rowspan/colspan/lồng). |
+| `Table` | Dùng `markdown` dạng GFM, hoặc đổi HTML sang GFM; `rowspan`/`colspan` được tách ra mọi ô bị gộp, nhiều hàng `<th>` đầu bảng gộp thành một header (`Nhóm / Cột`). Bảng lồng giữ `text`. |
 | `SectionHeader` / `Title` | Theo `heading_level` / `level`. `Title` là cấp 1, mặc định `##`. |
 | Khác | `text`. |
 
-`page_ranges` ánh xạ offset ký tự về trang. Khi gọi với `include_block=True`, kết quả có thêm `block_id` và `bbox`. Document service giữ **bản sao giống hệt** để định vị trích dẫn (`document/app/modules/versions/service.py`). Test parity `document/tests/test_canonical_projection_parity.py` bảo đảm hai bên khớp offset.
+`page_ranges` ánh xạ offset ký tự về trang. Khi gọi với `include_block=True`, kết quả có thêm `block_id` và `bbox`. Document service dùng **chính file đó** để định vị trích dẫn (`document/app/modules/versions/projection.py`). Test parity `document/tests/test_canonical_projection_parity.py` bảo đảm hai bên khớp offset.
 
 `source_sha256 = sha256(full_text)` là khóa nhận diện nội dung. Builder dựa vào nó để biết có cần dựng lại hay không.
 
@@ -273,6 +273,7 @@ AI_INDEX_ROOT/<generation_id>/
 3. Nếu không, dựng vào `AI_INDEX_ROOT/<uuid4>`. `publish_generation` load thử rồi đổi con trỏ trong transaction, có kiểm `expected_generation_id` để chống ghi đè đồng thời.
 4. Lỗi thì xóa thư mục mới và gọi `record_failed_build`. **Bản `READY` cũ vẫn phục vụ.**
 5. Thành công thì evict retriever cũ khỏi cache và giữ retriever mới trong `RagRuntime`.
+6. Worker xóa thư mục generation không còn được trỏ tới (`collect_unreferenced_generations`) khi nó không đổi trong `AI_INDEX_GC_GRACE_SECONDS` (mặc định 86400) **và** đã không được tham chiếu từ một lượt quét trước cách ít nhất cùng khoảng đó; chu kỳ quét `AI_INDEX_GC_INTERVAL_SECONDS` (600).
 
 Thiếu `AI_INDEX_ROOT` hoặc cấu hình embedding thì version được đánh dấu chưa cấu hình (`skipped_unconfigured`) và Tutor dùng canonical fallback. `active_corpora` bỏ qua corpus cũ và `mark_index_needs_rebuild` để worker dựng lại.
 
@@ -321,6 +322,7 @@ if _authorization(authorize, set(self.children)) != allowed:
 ```
 
 - `authorize` là callback **bắt buộc**, trả tập child ID được phép **ngay lúc gọi**. Engine không tự cấp quyền (`grants_authorization: False`).
+- Trong `services/ai`, callback lọc theo `GrantSnapshot` đầu lượt (kiểm grant là HTTP async, retrieval chạy trong thread). Bảo đảm "thu hồi có hiệu lực ngay" (B6/QAS-04) được thực thi ở service: `generate_turn` gọi `reauthorize()` (chạy lại toàn bộ gate Core/Learning/Document trên event loop) **ngay trước mỗi lần gửi evidence cho model**; grant nào biến mất → `403`, evidence không vào prompt. Gate cuối trong `stream_turn` vẫn giữ.
 - Tập eligible = được phép ∩ `retrieval_eligible` ∩ `scope_source_ids`. Child có phụ thuộc ngữ cảnh mà phần cha không được phép thì bị loại (`eligible_with_context`).
 - Kết quả trả về có `status` (`retrieved_unverified` / `no_context`), `ranked_child_ids`, `context`, `flags` (luôn có `answerability_not_verified`), `trace` (hash query, số arm, …) và `certifies_answerability: False`.
 
@@ -329,9 +331,9 @@ if _authorization(authorize, set(self.children)) != allowed:
 `tutor/generation._retrieve_records`:
 
 - **Một tài liệu có index:** gọi `retrieve` với `scope_source_ids = {source_id}` và rerank bên trong.
-- **Nhiều tài liệu:** truy hồi song song (`runtime.retrieval_pool`), mỗi tài liệu `skip_rerank=True`. Điểm giữa các retriever không so được với nhau, nên `fuse_ranked_lists` (RRF `k=60`, tối đa 6 mỗi nguồn, tối đa 16 ứng viên) gộp thứ hạng cùng một BM25 toàn lớp. Sau đó **rerank một lần ở cấp lớp** và lấy top 10.
+- **Nhiều tài liệu:** truy hồi song song (`runtime.retrieval_pool`), mỗi tài liệu `skip_rerank=True`. Điểm giữa các retriever không so được với nhau, nên `fuse_ranked_lists` (RRF `k=60`, tối đa 6 mỗi nguồn, tối đa 16 ứng viên) gộp thứ hạng cùng một BM25 toàn lớp. Sau đó **rerank một lần ở cấp lớp** và lấy top 10. Điểm của mỗi ứng viên là điểm cao nhất của các **child** của nó (mỗi child vừa ngân sách cặp 512 token); ứng viên không chấm được giữ nguyên vị trí RRF thay vì làm hỏng rerank của cả nhóm.
 - **Tài liệu chưa có index:** `rank_canonical_scope` xếp hạng trên bản ghi canonical (cửa sổ khoảng 900 ký tự, BM25 + bigram, lọc mục lục/heading/tổng quan chương, cổng phủ term `MIN_QUERY_COVERAGE = 0.25`), rồi đưa vào cùng bước fuse.
-- `fit_quotable_evidence` cắt mỗi bản ghi về cửa sổ có thể trích dẫn, quanh các term của câu hỏi.
+- `fit_quotable_evidence` cắt mỗi bản ghi về cửa sổ có thể trích dẫn, quanh các term của câu hỏi; biên cắt không bao giờ nằm trong `$$…$$`, `\[…\]`, `\begin…\end`, code fence hay bảng GFM.
 
 ### 7.6 Đường fallback trên Canonical (`retrieval/canonical_harness.py`)
 
@@ -385,7 +387,8 @@ flowchart LR
 | Thành phần | File | Chi tiết |
 |---|---|---|
 | Sampling | `runtime/sampling.py` | `GROUNDED_QA` (T=0.2, top_p 0.8, top_k 20), `ITEM_GENERATION` (T=0.7), `JUDGE` (T=0, top_k 1). Seed tất định qua `derive_seed`. |
-| Scheduler | `runtime/scheduler.py` | `SlotScheduler(slots)` cấp lease theo ưu tiên `P0_INTERACTIVE` (Tutor) > `P1_TEACHER` (giáo viên tạo lại item) > `P2_BACKGROUND` (quiz job, trích fact). Job nền nhường slot **giữa** các lần gọi, không cắt ngang một lần gọi. |
+| Scheduler | `runtime/scheduler.py` | `SlotScheduler(slots)` cấp lease theo ưu tiên `P0_INTERACTIVE` (Tutor) > `P1_TEACHER` (giáo viên tạo lại item) > `P2_BACKGROUND` (quiz job, trích fact). Job nền nhường slot **giữa** các lần gọi, không cắt ngang một lần gọi. Người chờ có `cancelled` rời hàng đợi trong ≤0.25 s khi bị hủy. Ưu tiên chỉ có hiệu lực **trong một process**: production nên đặt `AI_INLINE_QUIZ_EXECUTION=false` để P2 chỉ chạy ở worker. |
+| Deadline | `runtime/deadline.py` | `deadline_scope(at)` gắn deadline tuyệt đối cho mọi `pipeline.run` trên thread (kể cả judge qua `RunContext.run` và retry). Pipeline giới hạn chờ slot bằng thời gian còn lại, truyền `timeout` còn lại cho adapter, không bắt đầu lời gọi khi còn < 1 s và ném `DeadlineExceeded` (`GenerationUnavailable`). Adapter OpenAI-compatible không retry/backoff vượt deadline. |
 | Ngân sách | `runtime/budget.py` | `BudgetPlanner(count_messages, context_tokens, margin=64)`. |
 | Provenance | `runtime/provenance.py` | Hash schema/prompt/evidence/raw response, model SHA, sampling, seed, token, thời gian, mã lỗi. **Không lưu nguyên văn.** |
 | Adapter | `rag_generation.py` (`LlamaGenerator`: llama.cpp loopback, khớp SHA model, `output_ceiling`) và `openai_compatible.py` (DeepSeek/OpenRouter/OpenAI-compatible, retry 429/502/503/504 với backoff 1–2.5–5 s, schema rút gọn) | Chọn bằng `LLAMA_MODE`. |
@@ -394,7 +397,7 @@ flowchart LR
 
 | Module | Việc |
 |---|---|
-| `grounding/lexical.py` | `lexical_gaps`: số và tên riêng trong claim phải có trong quote/chunk được trích hoặc trong câu hỏi. `quote_contradiction`: phát hiện phủ định/đổi cực tính so với quote. |
+| `grounding/lexical.py` | `lexical_gaps`: số và tên riêng trong claim phải có trong quote/chunk được trích hoặc trong câu hỏi. `quote_contradiction`: phát hiện phủ định/đổi cực tính so với quote, và (`relation_contradiction`) cùng biến nhưng đảo quan hệ (`<`/`>`, `≤`/`≥`, `=`/`≠`) hoặc giá trị không thuộc tập đẳng thức quote nêu cho biến đó. |
 | `grounding/judge.py` | `judge-entailment-1`: model chấm `entailed` / `contradicted` / `not_mentioned` cho từng claim, **chỉ trên quote đã trích**. |
 | `grounding/safe_math.py` | Bộ tính biểu thức dựa trên AST (không `eval`) cho đáp án số của quiz và bước kiểm. |
 
@@ -405,13 +408,13 @@ flowchart LR
 | `condense` | `qa-condense-1` | Viết lại câu hỏi theo ngữ cảnh (đại từ, tỉnh lược; tối đa 6 lượt × 600 ký tự) và phân loại intent: `DOC_QUESTION`, `EXERCISE_HELP`, `GENERAL`, `META`, `OUT_OF_SCOPE`. Chỉ gọi khi `should_condense` thấy dấu hiệu chỉ trỏ/tỉnh lược. |
 | `route` | — | `OUT_OF_SCOPE → DECLINE`, `META → META`, `EXERCISE_HELP → STEP_BY_STEP` (C4: hướng dẫn, không giải hộ), còn lại theo chế độ hội thoại. |
 | `expand` | `qa-expand-1` | Khi lần truy hồi đầu rỗng: sinh 1–3 truy vấn giàu từ khóa (≤ 200 ký tự), có gợi ý tên tài liệu, giữ nguyên ký hiệu toán. |
-| `quick` | `qa-quick-1` / **`qa-quick-2`** (sentence-ID) | `status ∈ {answered, partially_answered, insufficient_evidence}`, ≤ 4 claim (≤ 600 ký tự), ≤ 2 claim `basis: "general"` (chỉ khi giáo viên bật), ≤ 3 `missing_parts`. Verifier: `lexical_verifier` rồi `judge_verifier` (khi `AI_QA_JUDGE_ENABLED`). Claim bị bỏ thì trạng thái hạ xuống (`answered → partially_answered → insufficient_evidence`). Có chế độ `guidance_only` cho bài tập cụ thể khi không cho xem lời giải. |
+| `quick` | `qa-quick-1` / **`qa-quick-2`** (sentence-ID) | `status ∈ {answered, partially_answered, insufficient_evidence}`, ≤ 4 claim (≤ 600 ký tự), ≤ 2 claim `basis: "general"` (chỉ khi giáo viên bật), ≤ 3 `missing_parts`. Verifier: `lexical_verifier` rồi `judge_verifier` (khi `AI_QA_JUDGE_ENABLED`). Claim bị bỏ thì trạng thái hạ xuống (`answered → partially_answered → insufficient_evidence`). Có chế độ `guidance_only` cho bài tập cụ thể khi không cho xem lời giải; `guidance_verifier` (tất định) bỏ claim nêu kết quả (`x = 3`, "nghiệm là 2"). |
 | `step` (v1) | `qa-step-plan-1`, `qa-step-check-1` | Kế hoạch lời giải **ẩn** ≤ 6 bước (goal, hint, hint_more, expected, evidence). Bước kiểm dùng `deterministic_check` (số học) trước, rồi mới gọi model. |
-| `step` (v2) | **`qa-step-plan-2`**, **`qa-step-turn-1`** | Kế hoạch v2 + một lượt hội thoại tự nhiên mỗi bước (`STEP_TURN`). Chống lặp (so token overlap với câu trả lời trước) và chống lộ đáp án bước (`hint_leaks_step_result`, `meta_step_rejected`). Có hint dự phòng tất định khi model lỗi. |
+| `step` (v2) | **`qa-step-plan-2`**, **`qa-step-turn-1`** | Kế hoạch v2 + một lượt hội thoại tự nhiên mỗi bước (`STEP_TURN`). Chống lặp (so token overlap với câu trả lời trước) và chống lộ đáp án bước (`hint_leaks_step_result`, `meta_step_rejected`). Có hint dự phòng tất định khi model lỗi. Verdict `correct` do `STEP_TURN` đưa ra chỉ làm tiến bước khi qua lọc câu lệnh (prompt injection) và một lần `qa-step-check-1` (JUDGE, T=0) độc lập đồng ý; nếu không → `step_unconfirmed`, không tính là sai. |
 | `explain` | — | "Vì sao mình sai?" cho Learning (`/internal/v1/explain-mistake`). |
 | `render` | — | `render_answer` ghép vị trí qua callback `locate`. `mask_revoked(rendered, allowed_source_ids)` che nguồn bị thu hồi (H4). |
 
-**`StepSession`** (`tasks/qa/step.py`) là máy trạng thái lưu phía server (`ai.messages.pedagogical_hint`): `PLANNED → HINT → … → SOLVED | REVEALED`, có `step_index`, `hint_level` (0–2), `wrong_attempts`. Sau `hint_reveal_after` lần sai, bước đó được mở (`step_revealed`). `public_view()` chỉ trả `state`, `step`, `total_steps`, `goal`. `expected` và `final_answer` **không bao giờ** gửi xuống client trước khi giải xong hoặc được phép mở.
+**`StepSession`** (`tasks/qa/step.py`) là máy trạng thái lưu phía server (`ai.messages.pedagogical_hint`): `PLANNED → HINT → … → SOLVED | REVEALED`, có `step_index`, `hint_level` (0–2), `wrong_attempts`. Sau `hint_reveal_after` lần sai, bước đó được mở (`step_revealed`) **chỉ khi `allow_solution_reveal=True`**; khi giáo viên tắt xem lời giải, sai nhiều lần không bao giờ mở kết quả bước hay `final_answer`. `public_view()` chỉ trả `state`, `step`, `total_steps`, `goal`. `expected` và `final_answer` **không bao giờ** gửi xuống client trước khi giải xong hoặc được phép mở.
 
 **`TutorConfig`** (`policy/config.py`): `allow_general_knowledge=False`, `hint_reveal_after=3`, `allow_solution_reveal=True`, `guidance_level ∈ {light, balanced, strong}`, `max_answer_words` (40–300, mặc định 220). Một số mặc định còn đánh dấu `PENDING GD-xx`. `style_instruction(grade)` chỉnh văn phong theo khối lớp 6–12.
 
@@ -430,6 +433,8 @@ flowchart LR
 ```
 
 - `job.run_job` (`quiz-job-1`) chạy ở `P2_BACKGROUND`, mỗi lần một lệnh gọi model. Báo tiến độ theo item và có thể tiếp tục sau khi khởi động lại mà không sinh lại item đã xong. `draft_id` tất định theo `(job_id, slot_id)`.
+- Trích xuất fact **theo nhu cầu của ma trận**: unit đã có trong fact cache được dùng trước (không tốn lệnh gọi). Mỗi hàng ma trận chỉ trích thêm một lô `max(count × 3, 6)` unit, xếp theo `rank_units_for_facts`: unit giàu nội dung (bỏ mục lục) trước, unit chứa `focus_topic` trước, còn lại rải đều theo tài liệu. Chỉ hàng nào `fill_blueprint` còn thiếu slot mới trích lô tiếp theo. Khi hết unit mà vẫn thiếu thì báo `shortages` như cũ. Kết quả có `fact_extraction = {cached_units, extracted_units, rounds}`.
+- `QuizSpec.focus_topic` (tuỳ chọn, ≤ 300 ký tự) là gợi ý trọng tâm của giáo viên. Nó dùng để xếp hạng unit và fact, và được gửi vào prompt sinh item dưới dạng trường dữ liệu. Nó **không** mở rộng hay thu hẹp phạm vi (`scope`, `matrix.section`). Evidence vẫn là căn cứ duy nhất.
 - Model chỉ viết `correct_answer` và `distractors`. **Server xáo phương án** theo seed, nên "đúng một đáp án đúng" luôn đúng theo cấu trúc.
 - Câu đúng/sai: ý sai phải bị evidence **phủ định** (`contradicted`), không chỉ là "không được nhắc tới".
 - Đáp án số được kiểm bằng `safe_math`.
@@ -515,7 +520,10 @@ sequenceDiagram
 
 Các quy tắc chính trong `generate_turn`:
 
-- **Deadline mỗi lượt** `AI_TURN_DEADLINE_SECONDS` (mặc định 25 s). Mỗi lần gọi model lấy `wait_timeout = min(còn lại, 10s)` (`_budget_timeout`). Hết ngân sách thì bỏ qua bước tùy chọn (condense, expand, retry).
+- **Deadline mỗi lượt** `AI_TURN_DEADLINE_SECONDS` (mặc định 25 s) là deadline tuyệt đối (`deadline_scope`): chờ slot, inference, judge và retry đều dừng khi hết. Lời gọi bắt buộc dùng `_wait_timeout` (luôn hữu hạn); bước tùy chọn (condense, expand, retry) chỉ chạy khi `_budget_timeout` còn ngân sách. Hết hạn → `DeadlineExceeded` → message `FAILED`.
+- **Kiểm quyền trước model:** `reauthorize()` trước mỗi lời gọi mang evidence (quick, step plan, step check/hint).
+- **Lỗi không lường trước** (encoder, reranker, `AccessChangedError`…) kết thúc lượt là `FAILED` với event SSE terminal, không phải `STOPPED`.
+- **Corpora:** `active_corpora` được tra một lần mỗi lượt và dùng lại cho mọi lần truy hồi (kể cả expand/rescue).
 - **Ép chế độ:** câu hỏi lý thuyết/phương pháp ("là gì", "vì sao", "cách giải…") ở chế độ STEP được chuyển sang QUICK_QA. Bài tập cụ thể (`_is_concrete_exercise`) khi `allow_solution_reveal=False` thì đặt `guidance_only=True` (C4/C6).
 - **Hỏi làm rõ trong lúc giải từng bước:** giữ `StepSession`, trả lời bằng QUICK_QA và thêm `context_hint` "Đang hướng dẫn bài … Bước k: goal" vào truy hồi.
 - **Không có evidence và tắt kiến thức chung** thì trả `refusal("no_evidence")`, **không gọi model**.
@@ -541,7 +549,9 @@ Các quy tắc chính trong `generate_turn`:
 | `AI_SENTENCE_ID_CITATIONS` | `true` | P1: trích dẫn sentence-ID (`qa-quick-2`). |
 | `AI_STEP_V2_ENABLED` | `true` | P2: `qa-step-plan-2` + `qa-step-turn-1`. |
 | `AI_SOFT_LANDING_ENABLED` | `true` | P3: soft landing 5 cổng. Đồng thời giữ trace arm cần cho G1. |
-| `AI_TURN_DEADLINE_SECONDS` | 25 (3–120) | P4: tổng ngân sách thời gian một lượt Tutor. |
+| `AI_TURN_DEADLINE_SECONDS` | 25 (3–120) | P4: deadline tuyệt đối của một lượt Tutor (slot + inference + judge + retry). |
+| `AI_INDEX_GC_GRACE_SECONDS` / `AI_INDEX_GC_INTERVAL_SECONDS` | 86400 / 600 | GC generation index ở worker. |
+| `AI_INLINE_QUIZ_EXECUTION` | `true` | Đặt `false` ở production để quiz chỉ chạy ở worker (ưu tiên P0 không vượt process). |
 
 `RetrievalConfig` (engine) dùng mặc định trong sản phẩm: `arms=(dense, lexical, structure, section)`, `recall_per_arm=20`, `fusion_limit=40`, `rerank_limit=20`, `seed_limit=8`, `context_tokens=2048`, `rrf_constant=60`, `neighbor_radius=1`, `context_expansion="neighbors"`, `accent_fallback=True`, `soft_deadline_ms=10000`. Cấu hình được **gắn với index**: nếu đổi config, encoder, reranker hoặc counter sau khi bind thì `retrieve` báo lỗi.
 

@@ -148,7 +148,8 @@ def _post_chat_completion(
     service_key: str | None = None,
     circuit_breaker: ServingCircuitBreaker | None = None,
 ) -> dict:
-    ModelOriginPolicy(allowed_hosts).validate(base_url)
+    hosts = tuple(allowed_hosts)
+    ModelOriginPolicy(hosts, allow_https_for_allowed_hosts=bool(hosts)).validate(base_url)
     if circuit_breaker is not None and not circuit_breaker.allow_request():
         raise CircuitOpenError("vision serving circuit breaker is open")
     url = base_url.rstrip("/") + "/v1/chat/completions"
@@ -174,9 +175,23 @@ def _post_chat_completion(
         raise
     if len(raw) > 4_000_000:
         raise LocalRegionError("RESPONSE_BYTES", "local region response byte limit")
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        if circuit_breaker is not None:
+            circuit_breaker.record_failure(type(exc).__name__)
+        raise
+    if (
+        not isinstance(parsed, dict)
+        or not isinstance(parsed.get("choices"), list)
+        or not parsed["choices"]
+    ):
+        if circuit_breaker is not None:
+            circuit_breaker.record_failure("invalid_response")
+        raise ValueError("vision serving response missing choices[0]")
     if circuit_breaker is not None:
         circuit_breaker.record_success()
-    return json.loads(raw)
+    return parsed
 
 
 def read_region(
@@ -192,7 +207,8 @@ def read_region(
     service_key: str | None = None,
     circuit_breaker: ServingCircuitBreaker | None = None,
 ) -> dict:
-    ModelOriginPolicy(allowed_hosts).validate(base_url)
+    hosts = tuple(allowed_hosts)
+    ModelOriginPolicy(hosts, allow_https_for_allowed_hosts=bool(hosts)).validate(base_url)
     if not math.isfinite(timeout) or timeout <= 0 or type(max_tokens) is not int or not 1 <= max_tokens <= 4096:
         raise LocalRegionError("LIMITS", "invalid local region limits")
     if kind not in {"Text", "Table", "Equation", "Picture", "Diagram", "Chart", "PictureGroup"}:
@@ -271,7 +287,9 @@ class PaddleVisionBackend:
     ):
         self.allowed_hosts = tuple(allowed_hosts)
         self.service_key = service_key
-        ModelOriginPolicy(self.allowed_hosts).validate(base_url)
+        ModelOriginPolicy(
+            self.allowed_hosts, allow_https_for_allowed_hosts=bool(self.allowed_hosts)
+        ).validate(base_url)
         if type(parallel) is not int or not 1 <= parallel <= 16:
             raise ValueError("parallel must be an integer in 1..16")
         self.parallel = parallel
@@ -324,19 +342,53 @@ class PaddleVisionBackend:
             service_key=self.service_key,
             circuit_breaker=self._circuit_breaker,
         )
-        content = ((result["choices"][0].get("logprobs") or {}).get("content")) or []
-        return [
-            (
-                t["token"],
-                math.exp(t["logprob"]),
-                [
-                    (a["token"], math.exp(a["logprob"]))
-                    for a in t.get("top_logprobs") or []
-                    if a["token"] != t["token"]
-                ],
+        choice = result["choices"][0]
+        if choice.get("finish_reason") != "stop":
+            raise LocalRegionError(
+                "INCOMPLETE",
+                f"local region output incomplete or finish reason unavailable (finish_reason={choice.get('finish_reason')!r})",
             )
-            for t in content
-        ]
+        content = ((choice.get("logprobs") or {}).get("content")) or []
+        msg_content = (choice.get("message") or {}).get("content")
+        joined_tokens = "".join(
+            str(t.get("token") or "") for t in content if isinstance(t, dict)
+        )
+        for candidate_text in (msg_content, joined_tokens):
+            if isinstance(candidate_text, str) and any(
+                marker in candidate_text.lower()
+                for marker in ("<unreadable>", "[unreadable]")
+            ):
+                raise LocalRegionError("UNREADABLE", "local region reading marked unreadable")
+
+        def _safe_prob(logprob) -> float | None:
+            if isinstance(logprob, bool) or not isinstance(logprob, (int, float)):
+                return None
+            val = float(logprob)
+            if not math.isfinite(val) or val > 1.0:
+                return None
+            return min(1.0, math.exp(val))
+
+        out: list[tuple] = []
+        for t in content:
+            if not isinstance(t, dict):
+                continue
+            tok = t.get("token")
+            if not isinstance(tok, str):
+                continue
+            prob = _safe_prob(t.get("logprob"))
+            if prob is None:
+                if not tok:
+                    continue
+                raise LocalRegionError("INCOMPLETE", "token logprob missing or non-finite")
+            alts = []
+            for a in t.get("top_logprobs") or []:
+                if not isinstance(a, dict) or a.get("token") == tok or not isinstance(a.get("token"), str):
+                    continue
+                aprob = _safe_prob(a.get("logprob"))
+                if aprob is not None:
+                    alts.append((a["token"], aprob))
+            out.append((tok, prob, alts))
+        return out
 
     def read_region_structured(
         self,
@@ -385,7 +437,9 @@ class PaddleGGUFFormulaReader:
     ):
         self.allowed_hosts = tuple(allowed_hosts)
         self.service_key = service_key
-        ModelOriginPolicy(self.allowed_hosts).validate(base_url)
+        ModelOriginPolicy(
+            self.allowed_hosts, allow_https_for_allowed_hosts=bool(self.allowed_hosts)
+        ).validate(base_url)
         self.base_url = base_url
         self.model = model
         self._custom_breaker = circuit_breaker is not None
@@ -445,7 +499,9 @@ class PaddleGGUFTextReader:
     ):
         self.allowed_hosts = tuple(allowed_hosts)
         self.service_key = service_key
-        ModelOriginPolicy(self.allowed_hosts).validate(base_url)
+        ModelOriginPolicy(
+            self.allowed_hosts, allow_https_for_allowed_hosts=bool(self.allowed_hosts)
+        ).validate(base_url)
         self.base_url = base_url
         self.model = model
         self.timeout = timeout

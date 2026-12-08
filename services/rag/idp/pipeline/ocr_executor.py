@@ -151,6 +151,11 @@ def run_scan_page_with_retry(
         or (bool(analysis.get("blurry")) and med_conf < config.router.early_exit_ocr_confidence)
     )
     if can_retry_dpi and should_retry:
+        original_entry = (
+            getattr(render_cache, "_rendered", {}).get(pid)
+            if hasattr(render_cache, "_rendered")
+            else None
+        )
         retry_max_pixels = min(
             12_000_000,
             max(
@@ -185,6 +190,24 @@ def run_scan_page_with_retry(
             active_path = retry_active
             lines = retry_lines
             write_preprocess_metadata(analysis, out_dir / "pages" / f"p{pid:04d}.preprocess.json")
+        else:
+            if hasattr(render_cache, "_rendered"):
+                lock = getattr(render_cache, "_lock", None)
+                if lock is not None:
+                    with lock:
+                        if original_entry is not None:
+                            render_cache._rendered[pid] = original_entry
+                        else:
+                            render_cache._rendered.pop(pid, None)
+                else:
+                    if original_entry is not None:
+                        render_cache._rendered[pid] = original_entry
+                    else:
+                        render_cache._rendered.pop(pid, None)
+                if hasattr(render_cache, "evict_pages"):
+                    render_cache.evict_pages([pid])
+            elif hasattr(render_cache, "register_external_image"):
+                render_cache.register_external_image(pid, active_path, dpi=rendered.dpi)
 
     page = process_ocr_page(
         pid,
@@ -477,7 +500,7 @@ def execute_ocr_region_tasks(
                     image_path,
                     vl_reader,
                     page_regions=vl_regions,
-                    replace_all_text=(config.router.vlm_mode == "full" and not any(t.budget_skipped for t in tasks)),
+                    replace_all_text=False,
                     gpu_queue=scheduler.gpu_queue,
                 )
             except Exception as exc:
@@ -764,6 +787,7 @@ def vlm_structured_ocr_tasks(
                 None, source=VL_SOURCE, score_kind="vlm_unscored"
             )
             blk["block_crop_path"] = str(crop_path)
+            replaced_block_ids.update(task.source_block_ids)
             page["blocks"].append(blk)
         elif task.action == RegionAction.VLM_TEXT and res.get("text"):
             norm, _ = normalize_text(str(res["text"]), profile_name)

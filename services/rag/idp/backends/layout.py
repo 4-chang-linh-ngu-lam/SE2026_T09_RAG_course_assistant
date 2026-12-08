@@ -22,6 +22,7 @@ from PIL import Image
 
 from idp.backends.vision_ocr import LocalRegionError, _NoRedirect, _require_loopback
 from idp.input.validation import InputError
+from idp.processing.preprocess import cv2_imread
 from idp.serving.client import (
     CircuitOpenError,
     ModelOriginPolicy,
@@ -68,6 +69,13 @@ LAYOUT_KINDS = {
 }
 
 
+def _layout_order(value) -> int | None:
+    """Reading-order index predicted by PP-DocLayoutV3 (None when absent or invalid)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return int(value) if value >= 0 else None
+
+
 def normalize_layout_kind(raw_kind: str) -> str | None:
     return LAYOUT_KINDS.get(str(raw_kind or "").strip().lower())
 
@@ -82,7 +90,7 @@ class LayoutRegion:
 
 def detect_panels(image_path: str | Path) -> list[dict]:
     """Cheap OpenCV visual hints for coloured textbook callout panels."""
-    image = cv2.imread(str(image_path))
+    image = cv2_imread(image_path)
     if image is None:
         raise ValueError("cannot read recovery image")
     height, width = image.shape[:2]
@@ -117,7 +125,7 @@ def detect_missed_ink_regions(
     max_regions: int = 12,
 ) -> list[dict]:
     """Find ink-dense image regions missed by full-page OCR when no ML layout model is active."""
-    image = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+    image = cv2_imread(image_path, cv2.IMREAD_GRAYSCALE)
     if image is None or float(np.std(image)) < 2.0:
         return []
     h, w = image.shape
@@ -248,6 +256,7 @@ class PaddleLayoutDetector:
                         "bbox": b.get("coordinate"),
                         "kind": b.get("label"),
                         "layout_score": b.get("score"),
+                        "layout_order": _layout_order(b.get("order")),
                     }
                     for b in result.get("res", result).get("boxes", [])
                 ]
@@ -285,7 +294,9 @@ class RemoteLayoutDetector:
     ) -> None:
         self.allowed_hosts = tuple(allowed_hosts)
         self.service_key = service_key
-        ModelOriginPolicy(self.allowed_hosts).validate(base_url)
+        ModelOriginPolicy(
+            self.allowed_hosts, allow_https_for_allowed_hosts=bool(self.allowed_hosts)
+        ).validate(base_url)
         if layout_policy not in {"default", "v3_vl16"}:
             raise InputError("LAYOUT_POLICY_UNSUPPORTED", "layout_policy must be 'default' or 'v3_vl16'")
         if not math.isfinite(timeout) or timeout <= 0:
@@ -316,7 +327,9 @@ class RemoteLayoutDetector:
         return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
     def health(self, timeout: float = 5.0) -> dict:
-        ModelOriginPolicy(self.allowed_hosts).validate(self.base_url)
+        ModelOriginPolicy(
+            self.allowed_hosts, allow_https_for_allowed_hosts=bool(self.allowed_hosts)
+        ).validate(self.base_url)
         req = urllib.request.Request(
             f"{self.base_url}/health",
             headers=build_serving_headers(self.service_key, content_type=None),
@@ -399,7 +412,11 @@ class RemoteLayoutDetector:
             raise
         if len(raw) > 2_000_000:
             raise LocalRegionError("RESPONSE_BYTES", "remote layout response exceeds 2 MB limit")
-        body = json.loads(raw)
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            self._circuit_breaker.record_failure("invalid_response")
+            raise
         if not isinstance(body, dict) or not isinstance(body.get("boxes"), list):
             self._circuit_breaker.record_failure("invalid_response")
             raise ValueError("remote layout response missing 'boxes' list")
@@ -430,6 +447,7 @@ class RemoteLayoutDetector:
                 "bbox": [x1 * sx, y1 * sy, x2 * sx, y2 * sy],
                 "kind": kind.strip(),
                 "layout_score": score,
+                "layout_order": _layout_order(item.get("layout_order", item.get("order"))),
             })
 
         with self._lock:

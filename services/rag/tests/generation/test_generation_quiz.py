@@ -86,6 +86,18 @@ def quiz_responder(distractor_entailed=False):
                                "computation": "120 / 2"},
                     "explanation": "v = s / t = 120 / 2 = 60 km/h.",
                     "evidence": [{"id": "S1", "quote": pick(schema, "120 km")}]}
+        if task == "quiz.item.short_essay":
+            return {
+                "stem": "Giải thích cách xác định vận tốc khi biết quãng đường và thời gian.",
+                "rubric": "Giáo viên xem xét việc nêu đúng mối quan hệ giữa quãng đường, thời gian và vận tốc.",
+                "evidence": [{"id": "S1", "quote": pick(schema, "Công thức tính vận tốc")}],
+            }
+        if task == "quiz.item.short_essay":
+            return {
+                "stem": "Giải thích cách xác định vận tốc khi biết quãng đường và thời gian.",
+                "rubric": "Giáo viên xem xét việc nêu đúng mối quan hệ giữa quãng đường, thời gian và vận tốc.",
+                "evidence": [{"id": "S1", "quote": pick(schema, "Công thức tính vận tốc")}],
+            }
         if task == "judge.entailment":
             statement = payload["statement"]
             if "v = s × t" in statement or "40 km/h" in statement:
@@ -221,6 +233,50 @@ def test_assemble_balances_key_positions():
 
 
 @pytest.mark.unit
+def test_short_essay_generation_is_grounded_and_never_contains_an_answer_key(fake_generator, record):
+    generator = fake_generator(quiz_responder())
+    pipeline = GroundedTaskPipeline(generator)
+    spec = parse_quiz_spec(
+        spec_data(
+            matrix=[{"section": "Bài 2", "type": "short_essay", "level": "hieu", "count": 1}]
+        )
+    )
+    job = run_job(pipeline, spec, units(record), job_id="essay-job", verify="full")
+
+    assert job["status_counts"] == {"PASSED": 1}
+    item = job["drafts"][0]["item"]
+    assert item["type"] == "short_essay"
+    assert item["rubric"].startswith("Giáo viên xem xét")
+    assert item["evidence"] and "answer" not in item and "answer_key" not in item
+    layout = job["layouts"][0]
+    assert layout["type"] == "short_essay"
+    assert "key" not in layout and "answer" not in layout
+    assert layout["rubric"] == item["rubric"]
+
+
+@pytest.mark.unit
+def test_short_essay_generation_is_structured_grounded_and_contains_no_answer_key(fake_generator, record):
+    generator = fake_generator(quiz_responder())
+    pipeline = GroundedTaskPipeline(generator)
+    spec = parse_quiz_spec(
+        spec_data(
+            matrix=[{"section": "Bài 2", "type": "short_essay", "level": "hieu", "count": 1}]
+        )
+    )
+    job = run_job(pipeline, spec, units(record), job_id="essay-job", verify="basic")
+
+    assert job["status_counts"] == {"PASSED": 1}
+    item = job["drafts"][0]["item"]
+    assert item["type"] == "short_essay"
+    assert item["rubric"].startswith("Giáo viên xem xét")
+    assert item["evidence"] and "answer" not in item and "answer_key" not in item
+    layout = job["layouts"][0]
+    assert layout["type"] == "short_essay"
+    assert "key" not in layout and "answer" not in layout
+    assert layout["rubric"] == item["rubric"]
+
+
+@pytest.mark.unit
 def test_dedup_and_parallel_forms():
     dups = near_duplicates([("a", "Vận tốc là gì?"), ("b", "Vận tốc là gì ?"), ("c", "Lực là gì?")])
     assert dups and dups[0][:2] == ("b", "a")
@@ -317,6 +373,7 @@ def test_registry_and_metrics():
 def test_run_job_parallel_slots_match_sequential_and_execute_concurrently(record):
     import threading
     import time
+
     from rag.generation.runtime.scheduler import SlotScheduler
     from tests.generation.conftest import FakeGenerator
 
@@ -409,6 +466,7 @@ def test_run_job_parallel_slots_match_sequential_and_execute_concurrently(record
 def test_run_job_parallel_fact_extraction_cancels_remaining_futures_on_error(record):
     import threading
     import time
+
     from rag.generation.contracts.errors import GenerationUnavailable
     from rag.generation.runtime.scheduler import SlotScheduler
     from tests.generation.conftest import FakeGenerator
@@ -517,3 +575,420 @@ def test_quiz_review_edit_export_contract_and_release_gate(record):
     gate = quiz_report([accepted], [{"draft_id": accepted["id"], "key_correct": False}])
     assert gate["wrong_key_passed_unflagged"] == 1
     assert gate["release_gate_ok"] is False
+
+
+@pytest.mark.unit
+def test_sentence_id_v2_quiz_job_all_item_types_and_batched_verify(fake_generator, record):
+    from rag.generation.tasks.quiz.items import ITEM_VERSION_V2
+
+    text = (
+        "Vận tốc cho biết mức độ nhanh hay chậm của chuyển động. "
+        "Công thức tính vận tốc là v = s / t, trong đó s là quãng đường và t là thời gian. "
+        "Đơn vị vận tốc thường dùng là m/s và km/h."
+    )
+    kus = build_knowledge_units(
+        [record(text, section_path=("Chương 1", "Bài 2"), record_id="v2")],
+        count_tokens=tokens,
+        max_tokens=400,
+    )
+
+    def v2_responder(task, payload, schema, call):
+        if task == "quiz.fact_extract":
+            assert "cite" in schema["properties"]["facts"]["items"]["properties"]
+            return {
+                "facts": [
+                    {
+                        "statement": "Vận tốc cho biết mức độ nhanh hay chậm của chuyển động.",
+                        "kind": "definition",
+                        "level_hint": "biet",
+                        "cite": ["S1.1"],
+                    },
+                    {
+                        "statement": "Công thức tính vận tốc là v = s / t.",
+                        "kind": "procedure",
+                        "level_hint": "hieu",
+                        "cite": ["S1.2"],
+                    },
+                    {
+                        "statement": "Đơn vị vận tốc thường dùng là m/s và km/h.",
+                        "kind": "property",
+                        "level_hint": "biet",
+                        "cite": ["S1.3"],
+                    },
+                ]
+            }
+        if task == "quiz.item.single_choice":
+            return {
+                "stem": "Đơn vị thường dùng của đại lượng đo mức độ nhanh chậm là gì?",
+                "correct_answer": "m/s và km/h",
+                "distractors": [
+                    {"text": "kg và g", "misconception": "nhầm khối lượng"},
+                    {"text": "N và J", "misconception": "nhầm lực và công"},
+                    {"text": "m và km", "misconception": "nhầm quãng đường"},
+                ],
+                "explanation": "Sách giáo khoa nêu đơn vị thường dùng là m/s và km/h.",
+                "cite": ["S1.3"],
+            }
+        if task == "quiz.item.multiple_choice":
+            assert "oneOf" not in schema
+            return {
+                "stem": "Chọn các phát biểu đúng về vận tốc (nhiều đáp án).",
+                "correct_answers": [
+                    "Công thức tính vận tốc là v = s / t",
+                    "Đơn vị thường dùng là m/s và km/h",
+                ],
+                "distractors": [
+                    {"text": "Công thức tính vận tốc là v = s × t", "misconception": "nhân thay vì chia"},
+                    {"text": "Đơn vị chuẩn của vận tốc là kg", "misconception": "nhầm đơn vị"},
+                ],
+                "explanation": "Dựa vào mục công thức và đơn vị vận tốc.",
+                "cite": ["S1.2", "S1.3"],
+            }
+        if task == "quiz.item.true_false_4":
+            return {
+                "context": "Xét các phát biểu về chuyển động.",
+                "statements": [
+                    {"text": "Vận tốc cho biết mức độ nhanh hay chậm của chuyển động.", "truth": True, "cite": ["S1.1"]},
+                    {"text": "Đơn vị vận tốc thường dùng là m/s và km/h.", "truth": True, "cite": ["S1.3"]},
+                    {"text": "Công thức tính vận tốc là v = s × t.", "truth": False, "perturbation": "relation_reverse", "cite": ["S1.2"]},
+                    {"text": "Vận tốc không liên quan đến thời gian chuyển động.", "truth": False, "perturbation": "negation", "cite": ["S1.2"]},
+                ],
+                "explanation": "Kiểm tra khái niệm, đơn vị và công thức.",
+            }
+        if task == "quiz.item.short_answer":
+            return {
+                "stem": "Viết công thức tính vận tốc theo quãng đường s và thời gian t.",
+                "answer": {"kind": "text", "value": "v = s / t", "accepted": ["v=s/t"]},
+                "explanation": "Công thức nêu trong bài là v = s / t.",
+                "cite": ["S1.2"],
+            }
+        if task == "quiz.item.short_essay":
+            return {
+                "stem": "Giải thích ý nghĩa đại lượng vận tốc trong chuyển động.",
+                "rubric": "Giáo viên xem xét học sinh nêu đúng khái niệm nhanh chậm và mối liên hệ quãng đường, thời gian.",
+                "cite": ["S1.1"],
+            }
+        if task == "quiz.verify_item":
+            q = payload["question"]
+            if q["type"] in ("single_choice", "multiple_choice"):
+                return {
+                    "key_verdicts": ["entailed" for _ in q["key_options"]],
+                    "distractor_verdicts": ["contradicted" for _ in q["distractors"]],
+                }
+            if q["type"] == "true_false_4":
+                return {"statement_verdicts": ["entailed", "entailed", "contradicted", "contradicted"]}
+            return {"key_verdict": "entailed"}
+        if task == "quiz.solver":
+            q = payload["question"]
+            if q["type"] == "single_choice":
+                return {"choice": next(o["label"] for o in q["options"] if o["text"] == "m/s và km/h")}
+            if q["type"] == "multiple_choice":
+                return {"choices": [o["label"] for o in q["options"] if "v = s / t" in o["text"] or "km/h" in o["text"]]}
+            if q["type"] == "true_false_4":
+                return {"answers": [True, True, False, False]}
+            return {"answer": "v = s / t"}
+        raise AssertionError(task)
+
+    spec = parse_quiz_spec(
+        spec_data(
+            matrix=[
+                {"section": "Bài 2", "type": "single_choice", "level": "biet", "count": 1},
+                {"section": "Bài 2", "type": "multiple_choice", "level": "hieu", "count": 1},
+                {"section": "Bài 2", "type": "true_false_4", "level": "hieu", "count": 1},
+                {"section": "Bài 2", "type": "short_answer", "level": "biet", "count": 1},
+                {"section": "Bài 2", "type": "short_essay", "level": "hieu", "count": 1},
+            ]
+        )
+    )
+    gen = fake_generator(v2_responder)
+    job = run_job(
+        GroundedTaskPipeline(gen),
+        spec,
+        kus,
+        job_id="job-v2",
+        verify="batched",
+        use_sentence_ids=True,
+        allow_fact_reuse=True,
+    )
+    assert job["status_counts"] == {"PASSED": 5}
+    assert job["shortages"] == []
+    assert all(d["provenance"]["task_version"] == ITEM_VERSION_V2 for d in job["drafts"])
+    assert not any(c["task"] == "judge.entailment" for c in gen.calls)
+    verify_calls = [c for c in gen.calls if c["task"] == "quiz.verify_item"]
+    assert len(verify_calls) == 4  # 4 non-essay items verified in 1 call each
+    tf_draft = next(d for d in job["drafts"] if d["type"] == "true_false_4")
+    assert all(s["evidence"][0]["source_spans"] for s in tf_draft["item"]["statements"])
+    assert registry.get("quiz.verify_item").version == "quiz-verify-1"
+    assert registry.get("quiz.fact_extract", "quiz-fact-extract-2").version == "quiz-fact-extract-2"
+    assert registry.get("quiz.item.single_choice", ITEM_VERSION_V2).version == ITEM_VERSION_V2
+
+
+@pytest.mark.unit
+def test_batched_verifier_and_solver_unknown_behave_correctly(fake_generator, record):
+    kus = units(record)
+
+    def reject_responder(task, payload, schema, call):
+        if task == "quiz.verify_item":
+            return {"key_verdicts": ["entailed"], "distractor_verdicts": ["entailed", "contradicted", "contradicted"]}
+        return quiz_responder()(task, payload, schema, call)
+
+    spec_sc = parse_quiz_spec(spec_data(matrix=[{"section": "Bài 2", "type": "single_choice", "level": "biet", "count": 1}]))
+    rejected = run_job(GroundedTaskPipeline(fake_generator(reject_responder)), spec_sc, kus, job_id="j-batch-rej", verify="batched")
+    assert rejected["drafts"][0]["status"] == "REJECTED_AUTO"
+    assert rejected["drafts"][0]["error_code"] == "distractor_entailed"
+
+    def unknown_tf_responder(task, payload, schema, call):
+        if task == "quiz.solver" and payload["question"]["type"] == "true_false_4":
+            return {"answers": [True, "unknown", False, False]}
+        if task == "quiz.verify_item":
+            return {"statement_verdicts": ["entailed", "entailed", "contradicted", "contradicted"]}
+        return quiz_responder()(task, payload, schema, call)
+
+    spec_tf = parse_quiz_spec(spec_data(matrix=[{"section": "Bài 2", "type": "true_false_4", "level": "hieu", "count": 1}]))
+    flagged = run_job(GroundedTaskPipeline(fake_generator(unknown_tf_responder)), spec_tf, kus, job_id="j-tf-unk", verify="batched")
+    assert flagged["drafts"][0]["status"] == "FLAGGED"
+    assert "solver_undetermined" in flagged["drafts"][0]["flags"]
+
+
+@pytest.mark.unit
+def test_mcq_van_dung_computation_and_lexical_title_names(fake_generator, record):
+    text = (
+        "Định luật này nêu rằng mọi vật giữ nguyên trạng thái đứng yên hoặc chuyển động thẳng đều nếu không chịu lực tác dụng. "
+        "Một ô tô đi quãng đường 120 km trong 2 giờ."
+    )
+    kus = build_knowledge_units(
+        [record(text, section_path=("Chương 1", "Định luật Newton"), record_id="newton")],
+        count_tokens=tokens,
+        max_tokens=400,
+    )
+
+    def newton_responder(task, payload, schema, call):
+        if task == "quiz.fact_extract":
+            return {
+                "facts": [
+                    {
+                        "statement": "Định luật Newton nêu rằng vật giữ nguyên trạng thái chuyển động nếu không có lực.",
+                        "kind": "property",
+                        "level_hint": "van_dung",
+                        "quotes": [{"id": "S1", "quote": pick(schema, "Định luật này")}],
+                    }
+                ]
+            }
+        if task == "quiz.item.single_choice":
+            return {
+                "stem": "Một ô tô đi 120 km trong 2 giờ. Vận tốc của ô tô là bao nhiêu?",
+                "correct_answer": "60 km/h",
+                "computation": "120 / 2",
+                "distractors": [
+                    {"text": "30 km/h", "misconception": "chia nhầm"},
+                    {"text": "240 km/h", "misconception": "nhân nhầm"},
+                    {"text": "40 km/h", "misconception": "tính sai"},
+                ],
+                "explanation": "Ta tính 120 / 2 = 60 km/h.",
+                "evidence": [{"id": "S1", "quote": pick(schema, "120 km")}],
+            }
+        if task == "quiz.verify_item":
+            return {"key_verdicts": ["entailed"], "distractor_verdicts": ["contradicted", "contradicted", "contradicted"]}
+        if task == "quiz.solver":
+            return {"choice": next(o["label"] for o in payload["question"]["options"] if o["text"] == "60 km/h")}
+        raise AssertionError(task)
+
+    spec = parse_quiz_spec(
+        spec_data(matrix=[{"section": "Định luật Newton", "type": "single_choice", "level": "van_dung", "count": 1}])
+    )
+    job = run_job(GroundedTaskPipeline(fake_generator(newton_responder)), spec, kus, job_id="j-comp", verify="batched")
+    draft = job["drafts"][0]
+    assert draft["status"] == "PASSED"
+    assert draft["item"]["computation_verified"] is True
+    assert "key_number_not_in_source" not in draft["flags"]
+
+
+@pytest.mark.unit
+def test_resolve_topic_units_tiers_checks_and_blueprint_reuse(record):
+    from rag.generation.tasks.quiz import checks
+    from rag.generation.tasks.quiz.blueprint import fill_blueprint
+    from rag.generation.tasks.quiz.knowledge_units import is_exercise_record, resolve_topic_units
+
+    recs = [
+        record("Mục lục chương 1 .... 1 .... 2 .... 3 .... 4", section_path=("Mục lục",), record_id="toc"),
+        record(
+            "Vận tốc đo mức độ nhanh chậm của chuyển động theo công thức v = s / t.",
+            section_path=("Chương 1", "Bài 2. Vận tốc"),
+            record_id="phys",
+        ),
+        record(
+            "Trong tam giác vuông, bình phương cạnh huyền bằng tổng bình phương hai cạnh góc vuông.",
+            section_path=("Chương 2", "Bài 1. Định lý Pythagore"),
+            record_id="math",
+            offset=200,
+        ),
+        record(
+            "Bài 1. Một người đi 10 km trong 2 giờ, tính vận tốc.",
+            section_path=("Chương 1", "IV. Bài tập"),
+            record_id="ex",
+            offset=400,
+        ),
+    ]
+    kus = build_knowledge_units(recs, count_tokens=tokens, max_tokens=400, is_exercise=is_exercise_record)
+    assert [u.exercise for u in kus] == [False, False, False, True]
+
+    # Tier 1 exact, Tier 2 accent-folded heading, Tier 3 BM25, Tier 4 broad fallback
+    assert [u.id for u in resolve_topic_units(kus, "Bài 2. Vận tốc")] == [kus[1].id]
+    assert [u.id for u in resolve_topic_units(kus, "dinh ly pythagore")] == [kus[2].id]
+    assert resolve_topic_units(kus, "quãng đường thời gian mức độ nhanh chậm")[0].id == kus[1].id
+    assert [u.id for u in resolve_topic_units(kus, "Ôn tập tổng hợp cuối kỳ")] == [kus[1].id, kus[2].id]
+
+    # Blueprint reuse fills requested count when facts < count
+    spec = parse_quiz_spec(
+        spec_data(
+            matrix=[{"section": "Ôn tập tổng hợp", "type": "single_choice", "level": "biet", "count": 4}]
+        )
+    )
+    facts_by_ku = {
+        kus[1].id: [{"id": "f1", "statement": "Công thức vận tốc là v = s / t.", "kind": "definition", "level_hint": "biet"}],
+        kus[2].id: [{"id": "f2", "statement": "Định lý Pythagore áp dụng cho tam giác vuông.", "kind": "property", "level_hint": "hieu"}],
+    }
+    plan = fill_blueprint(
+        spec,
+        kus,
+        facts_by_ku,
+        seed=9,
+        matched_units_by_row={0: [kus[1], kus[2]]},
+        allow_fact_reuse=True,
+        focus_topic="vận tốc",
+    )
+    assert len(plan["slots"]) == 4 and plan["shortages"] == []
+
+    # Checks: negative stem casing + quote contradiction flags
+    fixed, neg_flags = checks.fix_negative_stem({"type": "single_choice", "stem": "Phát biểu nào không đúng?"})
+    assert "KHÔNG" in fixed["stem"] and neg_flags == ["negative_stem_auto_uppercased"]
+    fixed_ex, ex_flags = checks.fix_negative_stem({"type": "single_choice", "stem": "Chọn phương án đúng, ngoại trừ:"})
+    assert "NGOẠI TRỪ" in fixed_ex["stem"] and ex_flags == ["negative_stem_auto_uppercased"]
+
+    contradicted_item = {
+        "type": "single_choice",
+        "stem": "Chất rắn thay đổi ra sao khi nung nóng?",
+        "correct_answer": "Chất rắn co lại khi nóng lên.",
+        "distractors": [{"text": "Không đổi", "misconception": "sai"}],
+        "evidence": [{"quote": "Chất rắn nở ra khi nóng lên."}],
+    }
+    assert "key_contradicts_evidence" in checks.deterministic_flags(contradicted_item, "Chất rắn nở ra khi nóng lên.")
+
+
+def _many_units(record, count, *, focus_every=None):
+    recs = []
+    for i in range(count):
+        topic = "quang hợp ở lá cây xanh" if focus_every and i % focus_every == 0 else f"đại lượng số {i}"
+        text = (f"Mục {i}. Nội dung bài học nói về {topic}. Khái niệm này được trình bày bằng lời văn "
+                f"đầy đủ, có ví dụ minh hoạ và giải thích rõ ràng để học sinh dễ ghi nhớ khi ôn tập cuối kỳ.")
+        recs.append(record(text, section_path=("Chương 1", f"Bài {i + 1}"), record_id=f"u-{i}", offset=i * 400))
+    kus = build_knowledge_units(recs, count_tokens=tokens, max_tokens=400)
+    assert len(kus) == count
+    return kus
+
+
+def _unit_index(payload):
+    import json
+    import re
+
+    return int(re.search(r"Mục (\d+)\.", json.dumps(payload, ensure_ascii=False)).group(1))
+
+
+def _lazy_responder(empty_first=0, fact_units=None):
+    """One grounded fact per unit; the first ``empty_first`` extractions return nothing."""
+    import threading
+
+    lock, seen = threading.Lock(), []
+
+    def respond(task, payload, schema, call):
+        if task == "quiz.fact_extract":
+            with lock:
+                seen.append(_unit_index(payload))
+                index = len(seen)
+            if fact_units is not None:
+                fact_units.append(_unit_index(payload))
+            if index <= empty_first:
+                return {"facts": []}
+            quote = pick(schema, "Nội dung bài học")
+            return {"facts": [{"statement": quote, "kind": "definition", "level_hint": "biet",
+                               "quotes": [{"id": "S1", "quote": quote}]}]}
+        return {}  # item generation is not under test here; drafts are rejected
+    return respond
+
+
+def _extract_calls(generator):
+    return [c for c in generator.calls if c["task"] == "quiz.fact_extract"]
+
+
+@pytest.mark.unit
+def test_run_job_extracts_facts_only_for_the_rows_needs(fake_generator, record):
+    kus = _many_units(record, 84)
+    spec = parse_quiz_spec(spec_data(
+        matrix=[{"section": "Chương 1", "type": "single_choice", "level": "biet", "count": 2}]))
+    generator = fake_generator(_lazy_responder())
+    cache = {}
+    job = run_job(GroundedTaskPipeline(generator), spec, kus, job_id="lazy-1", seed=3,
+                  fact_cache=cache, max_workers=1, verify="basic")
+    # max(2 * 3, 6) = 6 units, not all 84
+    assert len(_extract_calls(generator)) == 6
+    assert job["fact_extraction"] == {"cached_units": 0, "extracted_units": 6, "rounds": 1}
+    assert job["shortages"] == [] and len(job["drafts"]) == 2
+    positions = sorted(_unit_index(c["payload"]) for c in _extract_calls(generator))
+    assert positions[0] < 20 and positions[-1] > 60, positions   # spread over the document
+
+    # A second job prefers cached units and makes no new extraction call.
+    again = fake_generator(_lazy_responder())
+    job2 = run_job(GroundedTaskPipeline(again), spec, kus, job_id="lazy-2", seed=3,
+                   fact_cache=cache, max_workers=1, verify="basic")
+    assert _extract_calls(again) == [] and job2["fact_extraction"]["cached_units"] == 6
+    assert job2["shortages"] == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("workers", [1, 4])
+def test_run_job_extracts_another_batch_when_the_first_has_too_few_facts(fake_generator, record, workers):
+    from rag.generation.runtime.scheduler import SlotScheduler
+
+    kus = _many_units(record, 84)
+    spec = parse_quiz_spec(spec_data(
+        matrix=[{"section": "Chương 1", "type": "single_choice", "level": "biet", "count": 3}]))
+    # first batch: max(3 * 3, 6) = 9 units, of which only 1 yields a fact
+    generator = fake_generator(_lazy_responder(empty_first=8))
+    job = run_job(GroundedTaskPipeline(generator, scheduler=SlotScheduler(workers)), spec, kus,
+                  job_id="lazy-3", seed=5, max_workers=workers, verify="basic")
+    calls = _extract_calls(generator)
+    assert len(calls) == 18 and len({_unit_index(c["payload"]) for c in calls}) == 18
+    assert job["fact_extraction"]["rounds"] == 2 and job["shortages"] == []
+
+    # A section with too few units still reports the shortage after exhausting them.
+    small = kus[:4]
+    short = fake_generator(_lazy_responder(empty_first=100))
+    job_short = run_job(GroundedTaskPipeline(short), spec, small, job_id="lazy-4", seed=5,
+                        max_workers=1, verify="basic")
+    assert len(_extract_calls(short)) == 4
+    assert job_short["shortages"][0]["filled"] == 0
+
+
+@pytest.mark.unit
+def test_run_job_focus_topic_ranks_units_and_reaches_item_prompt(fake_generator, record):
+    kus = _many_units(record, 40, focus_every=7)
+    focus_ids = {i for i, u in enumerate(kus) if "quang hợp" in u.text}
+    spec = parse_quiz_spec(spec_data(
+        focus_topic="  Quang hợp\n ở lá  ",
+        matrix=[{"section": "Chương 1", "type": "single_choice", "level": "biet", "count": 2}]))
+    assert spec.focus_topic == "Quang hợp ở lá"
+    order = []
+    generator = fake_generator(_lazy_responder(fact_units=order))
+    run_job(GroundedTaskPipeline(generator), spec, kus, job_id="lazy-5", seed=1, max_workers=1, verify="basic")
+    assert set(order[:len(focus_ids)]) == focus_ids
+    item_calls = [c for c in generator.calls if c["task"].startswith("quiz.item")]
+    assert item_calls and all(c["payload"].get("focus_topic") == "Quang hợp ở lá" for c in item_calls)
+
+
+@pytest.mark.unit
+def test_quiz_spec_focus_topic_validation():
+    assert parse_quiz_spec(spec_data()).focus_topic is None
+    assert parse_quiz_spec(spec_data(focus_topic="   ")).focus_topic is None
+    for bad in (5, ["x"], "a" * 301):
+        with pytest.raises(ValueError):
+            parse_quiz_spec(spec_data(focus_topic=bad))

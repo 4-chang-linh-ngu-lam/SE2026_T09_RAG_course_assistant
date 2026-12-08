@@ -14,6 +14,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from idp.processing.preprocess import cv2_imread, cv2_imwrite
+
 TABLE_ENGINES = ("auto", "pymupdf", "pdfplumber")
 TABLE_ALIGNMENT_VERSION = "idp-table-word-alignment-1"
 OTSL_TOKENS = re.compile(r"(<fcel>|<ecel>|<lcel>|<ucel>|<xcel>|<nl>)")
@@ -314,12 +316,19 @@ def parse_table_html(value: str, max_cells: int = 2048) -> dict:
 
 
 def table_html(cells: list[dict]) -> str:
+    if not cells:
+        return "<table></table>"
+    max_row = max(int(c["row"]) + max(1, int(c.get("rowspan", 1))) - 1 for c in cells)
     output = ["<table>"]
-    for row in sorted({c["row"] for c in cells}):
+    for row in range(0, max_row + 1):
         output.append("<tr>")
         for cell in sorted((c for c in cells if c["row"] == row), key=lambda c: c["column"]):
             tag = "th" if cell.get("is_header") else "td"
-            attrs = "".join(f' {key}="{int(cell.get(key, 1))}"' for key in ("rowspan", "colspan") if cell.get(key, 1) > 1)
+            attrs = "".join(
+                f' {key}="{int(cell.get(key, 1))}"'
+                for key in ("rowspan", "colspan")
+                if int(cell.get(key, 1)) > 1
+            )
             output.append(f"<{tag}{attrs}>{html.escape(cell.get('text') or '')}</{tag}>")
         output.append("</tr>")
     return "".join(output) + "</table>"
@@ -604,11 +613,11 @@ class GridTableReader:
 
         crop = Path(crop)
         started = time.monotonic()
-        image = cv2.imread(str(crop), cv2.IMREAD_GRAYSCALE)
+        image = cv2_imread(crop, cv2.IMREAD_GRAYSCALE)
         if image is None:
             raise ValueError("cannot read table crop")
         height, width = image.shape
-        original_rgb = cv2.imread(str(crop), cv2.IMREAD_COLOR)
+        original_rgb = cv2_imread(crop, cv2.IMREAD_COLOR)
         if original_rgb is None:
             raise ValueError("cannot read original RGB table crop")
         binary = cv2.adaptiveThreshold(
@@ -670,8 +679,11 @@ class GridTableReader:
         scale = min(2.0 if width < 800 else 1.0, (2_000_000 / (width * height)) ** 0.5)
         if scale != 1:
             clean = cv2.resize(clean, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        resized_h, resized_w = clean.shape[:2]
+        sx = resized_w / max(1, width)
+        sy = resized_h / max(1, height)
         ocr_image = crop.with_name(crop.stem + "_text.png")
-        if not cv2.imwrite(str(ocr_image), clean):
+        if not cv2_imwrite(ocr_image, clean):
             raise ValueError("cannot save table OCR image")
         lines = parse_hocr_lines(
             run_tesseract(
@@ -680,7 +692,16 @@ class GridTableReader:
             )
         )
         words = [word for line in lines for word in line["words"]]
-        words = [{**word, "bbox": [x / scale for x in word["bbox"]]} for word in words]
+        scaled_words = []
+        for word in words:
+            bx1, by1, bx2, by2 = word["bbox"]
+            nx1 = max(0.0, min(float(width), float(bx1) / sx))
+            ny1 = max(0.0, min(float(height), float(by1) / sy))
+            nx2 = max(0.0, min(float(width), float(bx2) / sx))
+            ny2 = max(0.0, min(float(height), float(by2) / sy))
+            if nx2 > nx1 and ny2 > ny1:
+                scaled_words.append({**word, "bbox": [nx1, ny1, nx2, ny2]})
+        words = scaled_words
         alignment = match_table_words(words, cells, [width, height])
         assigned = {i: [] for i in range(len(cells))}
         for item in alignment["assignments"]:
@@ -712,7 +733,7 @@ class GridTableReader:
                     local = cv2.resize(local, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
                 local = cv2.copyMakeBorder(local, 8, 8, 8, 8, cv2.BORDER_CONSTANT, value=(255, 255, 255))
                 cell_image = crop.with_name(crop.stem + f"_cell{index:03d}.png")
-                if not cv2.imwrite(str(cell_image), local):
+                if not cv2_imwrite(cell_image, local):
                     raise ValueError("cannot save cell OCR image")
                 try:
                     reading = parse_hocr_lines(run_tesseract(cell_image, cell_image.with_suffix(""), self.language, 6, timeout=remaining))

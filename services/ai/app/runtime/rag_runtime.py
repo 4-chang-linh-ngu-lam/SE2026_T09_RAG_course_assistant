@@ -91,6 +91,9 @@ class RagRuntime:
         self._quiz_facts_lock = Lock()
         self._rebuild_needed: OrderedDict[UUID, tuple[UUID | None, str]] = OrderedDict()
         self._rebuild_lock = Lock()
+        # Worker-only index GC state: generation -> first time seen unreferenced.
+        self.index_gc_seen: dict[UUID, float] = {}
+        self.index_gc_last_run: float | None = None
 
     @property
     def retrieval_pool(self) -> ThreadPoolExecutor:

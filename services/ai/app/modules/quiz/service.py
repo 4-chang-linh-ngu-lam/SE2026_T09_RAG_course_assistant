@@ -21,13 +21,15 @@ from rag.generation.tasks.quiz.blueprint import (
 )
 from rag.generation.tasks.quiz.facts import cache_key as fact_cache_key
 from rag.generation.tasks.quiz.facts import extract_facts
-from rag.generation.tasks.quiz.job import run_job
+from rag.generation.tasks.quiz.job import is_content_rich, rank_units_for_facts, run_job
 from rag.generation.tasks.quiz.knowledge_units import (
     KnowledgeUnit,
     build_knowledge_units,
+    is_exercise_record,
+    resolve_topic_units,
     section_matches,
 )
-from sqlalchemy import delete, select, update
+from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -44,7 +46,6 @@ from app.runtime.executor import operation_heartbeat
 from app.runtime.provenance import save_provenance
 from app.runtime.rag_runtime import RagRuntime
 
-_TOC_DOTS_RE = re.compile(r"(?:\.\s*){5,}|(?:\.\s*){4,}\s*\d{1,4}\b")
 _CANONICAL_UNIT_MAX_TOKENS = 450
 _MAX_PROPOSAL_UNITS = 8
 _REVIEWED_OR_EXPORTED = frozenset(
@@ -67,7 +68,10 @@ class _QuizJobFailure(Exception):
 
 
 def _token_counter(runtime: RagRuntime):
-    pipeline = runtime.pipeline()
+    try:
+        pipeline = runtime.pipeline()
+    except AppError:
+        pipeline = None
     generator = getattr(pipeline, "generator", None)
     counter = getattr(generator, "counter", None)
     if counter is not None and callable(getattr(counter, "count", None)):
@@ -117,6 +121,88 @@ def _quotable_record(record: dict) -> dict | None:
     return None
 
 
+def _fact_key(unit: KnowledgeUnit, *, use_sentence_ids: bool) -> str:
+    if use_sentence_ids:
+        try:
+            return fact_cache_key(unit, use_sentence_ids=True)
+        except TypeError:
+            pass
+    return fact_cache_key(unit)
+
+
+def _is_quotable_unit(unit: KnowledgeUnit) -> bool:
+    try:
+        enums = source_quote_enums([unit.evidence()])
+    except (SourceBoundSchemaError, ValueError):
+        return False
+    return bool(enums.get("S1"))
+
+
+def _ensure_quotable_units(
+    grant: ActiveGrant, raw_units: list[KnowledgeUnit], count_tokens
+) -> list[KnowledgeUnit]:
+    verified: list[KnowledgeUnit] = []
+    for unit in raw_units:
+        if _is_quotable_unit(unit):
+            verified.append(unit)
+            continue
+        split_ok = False
+        for cap in (225, 128, 64):
+            try:
+                smaller = build_knowledge_units(
+                    [unit.record],
+                    count_tokens=count_tokens,
+                    max_tokens=cap,
+                    document_version_of=lambda _record, version=str(grant.document_version_id): version,
+                    is_exercise=lambda _record, ex=unit.exercise: ex,
+                )
+            except ValueError:
+                continue
+            quotable_parts = [sub for sub in smaller if _is_quotable_unit(sub)]
+            if quotable_parts:
+                verified.extend(quotable_parts)
+                split_ok = True
+                break
+        if not split_ok and (fitted := _quotable_record(unit.record)) is not None:
+            for sub in build_knowledge_units(
+                [fitted],
+                count_tokens=count_tokens,
+                max_tokens=_CANONICAL_UNIT_MAX_TOKENS,
+                document_version_of=lambda _record, version=str(grant.document_version_id): version,
+                is_exercise=lambda _record, ex=unit.exercise: ex,
+            ):
+                if _is_quotable_unit(sub):
+                    verified.append(sub)
+    return verified
+
+
+def _build_source_units(
+    grant: ActiveGrant, records: list[dict], count_tokens
+) -> list[KnowledgeUnit]:
+    if not records:
+        return []
+    raw_units = build_knowledge_units(
+        records,
+        count_tokens=count_tokens,
+        max_tokens=_CANONICAL_UNIT_MAX_TOKENS,
+        document_version_of=lambda _record, version=str(grant.document_version_id): version,
+        is_exercise=is_exercise_record,
+    )
+    if (
+        raw_units
+        and all(u.exercise for u in raw_units)
+        and any(r.get("unit_kind") not in {"exercise", "activity"} for r in records)
+    ):
+        raw_units = build_knowledge_units(
+            records,
+            count_tokens=count_tokens,
+            max_tokens=_CANONICAL_UNIT_MAX_TOKENS,
+            document_version_of=lambda _record, version=str(grant.document_version_id): version,
+            is_exercise=lambda record: record.get("unit_kind") in {"exercise", "activity"},
+        )
+    return _ensure_quotable_units(grant, raw_units, count_tokens)
+
+
 def _canonical_quiz_units(
     grant: ActiveGrant, records: list[dict], count_tokens
 ) -> list[KnowledgeUnit]:
@@ -129,41 +215,26 @@ def _canonical_quiz_units(
         for record in records
         if (fitted := _quotable_record(record)) is not None
     ]
-    if not quotable:
-        return []
-    raw_units = build_knowledge_units(
-        quotable,
-        count_tokens=count_tokens,
-        max_tokens=_CANONICAL_UNIT_MAX_TOKENS,
-        document_version_of=lambda _record, version=str(grant.document_version_id): version,
-        is_exercise=lambda record: record.get("unit_kind") in {"exercise", "activity"},
-    )
-    verified: list[KnowledgeUnit] = []
-    for unit in raw_units:
-        try:
-            enums = source_quote_enums([unit.evidence()])
-        except (SourceBoundSchemaError, ValueError):
-            continue
-        if enums.get("S1"):
-            verified.append(unit)
-    return verified
+    return _build_source_units(grant, quotable, count_tokens)
 
 
-def _select_proposal_units(scoped: list[KnowledgeUnit], total: int) -> list[KnowledgeUnit]:
-    """Select content-rich, evenly distributed units to bound proposal latency."""
+def _select_proposal_units(
+    scoped: list[KnowledgeUnit], total: int, focus_topic: str | None = None
+) -> list[KnowledgeUnit]:
+    """Select content-rich, evenly distributed units to bound proposal latency.
+
+    With a focus topic, units that mention it are taken first.
+    """
     cap = max(4, min(len(scoped), max(total * 2, 4), _MAX_PROPOSAL_UNITS))
     if len(scoped) <= cap:
         return list(scoped)
-    rich = [
-        unit
-        for unit in scoped
-        if len(unit.text) >= 180
-        and len(_TOC_DOTS_RE.findall(unit.text)) < 2
-        and "mục lục" not in unit.text.casefold()
-    ]
+    rich = [unit for unit in scoped if is_content_rich(unit)]
     pool = rich if len(rich) >= min(cap, 2) else scoped
     if len(pool) <= cap:
         return list(pool)
+    if focus_topic:
+        keep = {unit.id for unit in rank_units_for_facts(pool, focus_topic=focus_topic)[:cap]}
+        return [unit for unit in pool if unit.id in keep]
     step = (len(pool) - 1) / (cap - 1)
     indices = sorted({round(i * step) for i in range(cap)})
     return [pool[i] for i in indices]
@@ -191,14 +262,7 @@ def load_quiz_units(
             for child in retriever.children.values()
             if child["retrieval_eligible"]
         ]
-        units.extend(
-            build_knowledge_units(
-                records,
-                count_tokens=count_tokens,
-                document_version_of=lambda _record, version=str(grant.document_version_id): version,
-                is_exercise=lambda record: record.get("unit_kind") in {"exercise", "activity"},
-            )
-        )
+        units.extend(_build_source_units(grant, records, count_tokens))
     for grant in scoped.grants:
         if grant.source_id in indexed_sources:
             continue
@@ -255,21 +319,33 @@ async def propose_quiz(
 
     def generate_proposal():
         scoped = load_quiz_units(database, runtime, scope, spec, canonical_records)
-        selected = _select_proposal_units(scoped, total)
+        selected = _select_proposal_units(scoped, total, spec.focus_topic)
         pipeline = runtime.pipeline()
-        fact_cache = runtime.snapshot_quiz_facts({fact_cache_key(u) for u in selected})
+        use_sentence_ids = (
+            runtime.settings.ai_sentence_id_citations and _is_external_inference(pipeline)
+        )
+        fact_cache = runtime.snapshot_quiz_facts(
+            {_fact_key(u, use_sentence_ids=use_sentence_ids) for u in selected}
+        )
         results: dict[str, dict] = {}
         total_facts = 0
         units_with_facts = 0
         target_facts = max(total * 3, 6)
         min_units = min(len(selected), max(4, min(total, len(selected))))
-        version_by_key = {fact_cache_key(unit): UUID(unit.document_version_id) for unit in selected}
+        version_by_key = {
+            _fact_key(unit, use_sentence_ids=use_sentence_ids): UUID(unit.document_version_id)
+            for unit in selected
+        }
         slots = getattr(getattr(pipeline, "scheduler", None), "_slots", 1)
         workers = min(slots, 8) if type(slots) is int and slots >= 1 else 1
         idx = 0
         if workers > 1 and min_units > 1:
             initial_batch = selected[:min_units]
-            uncached = [unit for unit in initial_batch if fact_cache_key(unit) not in fact_cache]
+            uncached = [
+                unit
+                for unit in initial_batch
+                if _fact_key(unit, use_sentence_ids=use_sentence_ids) not in fact_cache
+            ]
             extracted_by_id: dict[str, dict] = {}
             if len(uncached) > 1:
                 with ThreadPoolExecutor(
@@ -285,13 +361,14 @@ async def propose_quiz(
                             subject=spec.subject,
                             cache=None,
                             priority=P1_TEACHER,
+                            use_sentence_ids=use_sentence_ids,
                         )
                         for unit in uncached
                     }
                     for unit_id, fut in futures.items():
                         extracted_by_id[unit_id] = fut.result()
             for unit in initial_batch:
-                key = fact_cache_key(unit)
+                key = _fact_key(unit, use_sentence_ids=use_sentence_ids)
                 if unit.id in extracted_by_id:
                     extracted = extracted_by_id[unit.id]
                     if extracted.get("error_code") is None:
@@ -304,6 +381,7 @@ async def propose_quiz(
                         subject=spec.subject,
                         cache=fact_cache,
                         priority=P1_TEACHER,
+                        use_sentence_ids=use_sentence_ids,
                     )
                 results[unit.id] = extracted
                 if extracted["facts"]:
@@ -320,6 +398,7 @@ async def propose_quiz(
                 subject=spec.subject,
                 cache=fact_cache,
                 priority=P1_TEACHER,
+                use_sentence_ids=use_sentence_ids,
             )
             results[unit.id] = extracted
             if extracted["facts"]:
@@ -465,13 +544,19 @@ async def run_queued_job(
                     QuizJob.school_id == user.school_id,
                     QuizJob.class_id == class_id,
                     QuizJob.id != job_id,
-                    QuizItemDraft.status.in_(
-                        (
-                            DraftStatus.ACCEPTED,
-                            DraftStatus.EDITED_ACCEPTED,
-                            DraftStatus.EXPORT_PENDING,
-                            DraftStatus.EXPORTED,
-                        )
+                    or_(
+                        QuizItemDraft.status.in_(
+                            (
+                                DraftStatus.ACCEPTED,
+                                DraftStatus.EDITED_ACCEPTED,
+                                DraftStatus.EXPORT_PENDING,
+                                DraftStatus.EXPORTED,
+                            )
+                        ),
+                        and_(
+                            QuizJob.status == JobStatus.COMPLETED,
+                            QuizItemDraft.status.in_((DraftStatus.PASSED, DraftStatus.FLAGGED)),
+                        ),
                     ),
                 )
                 .order_by(QuizItemDraft.updated_at.desc())
@@ -528,19 +613,58 @@ async def run_queued_job(
                         _insert_draft_row(session, job_id, draft)
 
     def generate(scope: GrantSnapshot, spec: QuizSpec) -> tuple[list[KnowledgeUnit], dict]:
-        scoped = load_quiz_units(database, runtime, scope, spec, canonical_records)
-        matrix_units = [
-            unit
-            for unit in scoped
-            if any(section_matches(unit, row.section) for row in spec.matrix)
-        ]
+        try:
+            scoped = load_quiz_units(database, runtime, scope, spec, canonical_records)
+        except AppError as exc:
+            if exc.status_code == 409:
+                raise _QuizJobFailure("NO_USABLE_UNITS") from None
+            raise
+        matched_units_by_row: dict[int, list[KnowledgeUnit]] = {}
+        seen_unit_ids: set[str] = set()
+        matrix_units: list[KnowledgeUnit] = []
+        for row_index, row in enumerate(spec.matrix):
+            exact = [unit for unit in scoped if section_matches(unit, row.section)]
+            resolved = (
+                exact
+                if exact
+                else resolve_topic_units(scoped, row.section, allow_broad_fallback=False)
+            )
+            matched_units_by_row[row_index] = resolved
+            for unit in resolved:
+                if unit.id not in seen_unit_ids:
+                    seen_unit_ids.add(unit.id)
+                    matrix_units.append(unit)
         if scoped and not matrix_units:
             raise _QuizJobFailure("NO_USABLE_UNITS")
-        cached_facts = runtime.snapshot_quiz_facts({fact_cache_key(u) for u in matrix_units})
+        pipeline = runtime.pipeline()
+        use_sentence_ids = (
+            runtime.settings.ai_sentence_id_citations and _is_external_inference(pipeline)
+        )
+        cached_facts = runtime.snapshot_quiz_facts(
+            {_fact_key(u, use_sentence_ids=use_sentence_ids) for u in matrix_units}
+        )
         for cache_k, cached_list in cached_facts.items():
             job.fact_cache.setdefault(cache_k, cached_list)
-        pipeline = runtime.pipeline()
-        run_kwargs: dict = {"bank_texts": bank_texts}
+        local_embed = None
+        encoder = runtime.try_encoder() if callable(getattr(runtime, "try_encoder", None)) else None
+        if encoder is not None and callable(getattr(encoder, "encode", None)):
+            def _embed(texts: list[str], _encoder=encoder):
+                if not texts:
+                    return []
+                encoded = _encoder.encode(
+                    [t if isinstance(t, str) and t.strip() else "." for t in texts],
+                    role="passage",
+                )
+                vectors = encoded[0] if isinstance(encoded, tuple) else encoded
+                return [v.tolist() if hasattr(v, "tolist") else list(v) for v in vectors]
+
+            local_embed = _embed
+        run_kwargs: dict = {
+            "bank_texts": bank_texts,
+            "matched_units_by_row": matched_units_by_row,
+            "use_sentence_ids": use_sentence_ids,
+            "embed": local_embed,
+        }
         if _is_external_inference(pipeline):
             run_kwargs["verify"] = runtime.settings.ai_quiz_external_verify
         result = run_job(
@@ -555,7 +679,10 @@ async def run_queued_job(
         )
         runtime.update_quiz_facts(
             job.fact_cache,
-            version_by_key={fact_cache_key(u): UUID(u.document_version_id) for u in matrix_units},
+            version_by_key={
+                _fact_key(u, use_sentence_ids=use_sentence_ids): UUID(u.document_version_id)
+                for u in matrix_units
+            },
         )
         return scoped, result
 
@@ -1023,7 +1150,12 @@ async def regenerate_draft(
         if unit is None:
             raise AppError(409)
         pipeline = runtime.pipeline()
-        fact_cache = runtime.snapshot_quiz_facts({fact_cache_key(unit)})
+        use_sentence_ids = (
+            runtime.settings.ai_sentence_id_citations and _is_external_inference(pipeline)
+        )
+        fact_cache = runtime.snapshot_quiz_facts(
+            {_fact_key(unit, use_sentence_ids=use_sentence_ids)}
+        )
         fact_cache.update(target["fact_cache"])
         extracted = extract_facts(
             pipeline,
@@ -1032,10 +1164,13 @@ async def regenerate_draft(
             subject=spec.subject,
             cache=fact_cache,
             priority=P1_TEACHER,
+            use_sentence_ids=use_sentence_ids,
         )
         runtime.update_quiz_facts(
             fact_cache,
-            version_by_key={fact_cache_key(unit): UUID(unit.document_version_id)},
+            version_by_key={
+                _fact_key(unit, use_sentence_ids=use_sentence_ids): UUID(unit.document_version_id)
+            },
         )
         all_facts = extracted["facts"]
         wanted_ids = set(meta.get("fact_ids") or [])
@@ -1060,6 +1195,7 @@ async def regenerate_draft(
                 unit,
                 facts,
                 verify=runtime.settings.ai_quiz_external_verify,
+                use_sentence_ids=use_sentence_ids,
             )
         else:
             fresh = rag_job.regenerate(pipeline, spec, draft_dict, unit, facts)

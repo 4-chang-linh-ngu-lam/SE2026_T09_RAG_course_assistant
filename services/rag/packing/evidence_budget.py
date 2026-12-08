@@ -44,6 +44,9 @@ def fit_evidence(
         item = fitted.pop()
         if isinstance(item.get("id"), str):
             dropped.append(item["id"])
+    if not fitted:
+        messages = None
+        prompt_tokens = 0
 
     return {
         "version": PACKING_VERSION,

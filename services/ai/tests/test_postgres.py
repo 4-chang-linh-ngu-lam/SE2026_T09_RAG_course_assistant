@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from rag.citations.span_mapping import quote_spans
 from rag.generation.pipeline import TaskResult
 from rag.generation.policy.config import TutorConfig
+from rag.indexing.canonical_text import PROJECTION_VERSION
 from rag.indexing.rag_corpus import TextDocument, build_corpus
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
@@ -262,7 +263,10 @@ def test_failed_and_stale_index_builds_never_replace_ready_generation(
     digest = sha256(source.text.encode()).hexdigest()
     version, first, next_generation, failed = (uuid4() for _ in range(4))
     for generation in (first, next_generation):
-        build_corpus([source], tmp_path / str(generation), encoder=fixture_encoder)
+        build_corpus(
+            [source], tmp_path / str(generation), encoder=fixture_encoder,
+            source_projection=PROJECTION_VERSION,
+        )
     (tmp_path / str(failed)).mkdir()
 
     def publish(generation, previous):
@@ -508,7 +512,10 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch):
         uuid4() for _ in range(8)
     )
     source = TextDocument("textbook", "# Chapter\n\nPlants convert light into chemical energy.")
-    build_corpus([source], tmp_path / str(generation), encoder=fixture_encoder)
+    build_corpus(
+        [source], tmp_path / str(generation), encoder=fixture_encoder,
+        source_projection=PROJECTION_VERSION,
+    )
     flags = {"assessment": False, "document_down": False, "revoked": False, "learning_down": False}
     relevant = {
         "document_id": str(uuid4()),

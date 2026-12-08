@@ -32,10 +32,21 @@ def block_payload(block: dict, page: dict | None = None, *, calibrator=None) -> 
         except ValueError:
             pass
     confidence_meta = block.get("confidence_meta")
-    if not isinstance(confidence_meta, dict):
+    if not isinstance(confidence_meta, dict) or (
+        calibrator is not None
+        and getattr(calibrator, "verified", False)
+        and block.get("confidence") is not None
+        and not confidence_meta.get("is_calibrated")
+    ):
+        score_kind = (
+            confidence_meta.get("score_kind")
+            if isinstance(confidence_meta, dict)
+            else None
+        )
         confidence_meta = build_confidence_meta(
             block.get("confidence"),
             source=block.get("source"),
+            score_kind=score_kind,
             calibrator=calibrator,
         )
     payload = {
@@ -353,8 +364,17 @@ def _flag_low_confidence(block: dict) -> None:
 def canonical_blocks(page: dict, *, calibrator_registry=None, profile: str | None = None) -> list[dict]:
     blocks = []
     for block in page.get("blocks") or []:
+        score_kind = (
+            block["confidence_meta"].get("score_kind")
+            if isinstance(block.get("confidence_meta"), dict)
+            else None
+        )
         calibrator = (
-            calibrator_registry.get(source=block.get("source"), profile=profile)
+            calibrator_registry.get(
+                source=block.get("source"),
+                score_kind=score_kind,
+                profile=profile,
+            )
             if calibrator_registry is not None
             else None
         )

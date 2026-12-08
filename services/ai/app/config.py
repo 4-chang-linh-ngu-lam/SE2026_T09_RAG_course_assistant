@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     ai_reranker_variant: str | None = None
     ai_reranker_threads: int = Field(default=2, ge=1, le=16)
     ai_reranker_max_tokens: int = Field(default=512, ge=8, le=8192)
-    ai_quiz_external_verify: Literal["basic", "solver", "full"] = "solver"
+    ai_quiz_external_verify: Literal["basic", "solver", "batched", "full"] = "batched"
 
     document_mode: Literal["disabled", "http", "local_dev"] = "disabled"
     document_api_url: AnyHttpUrl | None = None
@@ -83,6 +83,8 @@ class Settings(BaseSettings):
     ai_turn_deadline_seconds: float = Field(default=25.0, gt=3, le=120)
     ai_worker_poll_seconds: float = Field(default=2.0, gt=0, le=60)
     ai_stale_operation_seconds: int = Field(default=300, ge=30, le=3600)
+    ai_index_gc_grace_seconds: int = Field(default=86400, ge=600, le=2_592_000)
+    ai_index_gc_interval_seconds: int = Field(default=600, ge=60, le=86400)
 
     @field_validator("ai_database_url")
     @classmethod

@@ -19,7 +19,7 @@ _DEPENDENT = re.compile(
     r"therefore|thus|hence|he|she|it|they)\b", re.I)
 _ABBREVIATION = re.compile(r"(?:\b(?:mr|mrs|ms|dr|prof|sr|jr|ts|ths|pgs)|\bv\.v|\be\.g|\bi\.e)\.$", re.I)
 _SENTENCE_END = re.compile(r"[.!?。！？](?:[\"'’”»\)\]]*)\s+")
-_PARAGRAPH_END = re.compile(r"\n[ \t>]*\n+")
+_PARAGRAPH_END = re.compile(r"\r?\n(?:[ \t>]*\r?\n)+")
 # A line-initial enumerator or task label ("1.", "1.2.", "A.", "iv.", "Câu 2.")
 # ends with a period but is not a sentence. Cutting there emits a chunk that
 # holds only the marker and detaches it from its content.
@@ -123,7 +123,7 @@ def _boundary_cost(text, atoms, index, policy, open_scope=False):
         return 0.
     pos = atoms[index][0]
     left, right = text[max(0, pos - 256):pos], text[pos:pos + 256]
-    paragraph = bool(re.search(r"\n[ \t>]*\n[ \t\r\n>]*$", left))
+    paragraph = bool(re.search(r"\r?\n[ \t>]*\r?\n[ \t\r\n>]*$", left))
     cost = (policy["cut_weight"] - policy["paragraph_reward"] * paragraph
             + policy["dependent_weight"] * _starts_dependent(right)
             + policy["unfinished_weight"] * (left.rstrip().endswith((":", "：")) or open_scope))
@@ -160,7 +160,7 @@ def split_cost(text, path, counter, limit, policy, *, protected, fallback):
 
     def greedy(reason):
         diagnostic.update(used_strategy="greedy", fallback_reason=reason)
-        return fallback(text, path, counter, limit, protected_ranges=protected), diagnostic
+        return fallback(text, path, counter, limit, protected_ranges=protected, inline_protection=False), diagnostic
 
     if counter.count(contextualize(path, text)) <= limit:
         return [(0, len(text), None)], diagnostic
@@ -174,7 +174,8 @@ def split_cost(text, path, counter, limit, policy, *, protected, fallback):
         else:
             local_protected = [(max(a, x) - a, min(b, y) - a) for x, y in protected
                                if max(a, x) < min(b, y)]
-            pieces = fallback(text[a:b], path, counter, limit, protected_ranges=local_protected)
+            pieces = fallback(text[a:b], path, counter, limit, protected_ranges=local_protected,
+                              inline_protection=False)
             atoms.extend((a + x, a + y, reason) for x, y, reason in pieces)
     diagnostic["candidate_units"] = len(atoms)
     costs, previous = [0.] + [math.inf] * len(atoms), [None] * (len(atoms) + 1)
@@ -182,9 +183,9 @@ def split_cost(text, path, counter, limit, policy, *, protected, fallback):
     for i in range(len(atoms) + 1):
         if i:
             fragment = text[atoms[i - 1][0]:atoms[i - 1][1]]
-            curly += fragment.count("“") - fragment.count("”")
+            curly = max(0, curly + fragment.count("“") - fragment.count("”"))
             straight += fragment.count('"')
-            parentheses += fragment.count("(") - fragment.count(")")
+            parentheses = max(0, parentheses + fragment.count("(") - fragment.count(")"))
         cuts.append(_boundary_cost(text, atoms, i, policy, curly > 0 or straight % 2 == 1 or parentheses > 0))
     for end in range(1, len(atoms) + 1):
         if atoms[end - 1][2]:

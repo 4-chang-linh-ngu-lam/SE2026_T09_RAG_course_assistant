@@ -94,7 +94,14 @@ def validate_edit(original: dict, edited: dict | None) -> dict:
         answer = edited.get("answer")
         if not isinstance(answer, dict) or answer.get("kind") not in ("number", "text"):
             raise ContractError("edit_invalid_answer")
-    for text in texts + [edited.get("stem") or edited.get("context") or "", edited.get("explanation", "")]:
+    elif item_type == "short_essay":
+        if any(key in edited for key in ("answer", "answer_key", "correct_answer", "correct_answers")):
+            raise ContractError("essay_answer_key_forbidden")
+        texts = [edited.get("stem", ""), edited.get("rubric", "")]
+    required_texts = texts + [edited.get("stem") or edited.get("context") or ""]
+    if item_type != "short_essay":
+        required_texts.append(edited.get("explanation", ""))
+    for text in required_texts:
         if not isinstance(text, str) or not text.strip() or not item_contracts.latex_balanced(text):
             raise ContractError("edit_invalid_text")
     if item_type == "true_false_4":

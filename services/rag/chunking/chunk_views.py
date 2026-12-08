@@ -335,14 +335,17 @@ def materialize(record, children, parents, eligible):
 
 
 def eligible_with_context(children, parents, eligible):
-    """Filter raw eligible IDs to those whose referenced owners are eligible."""
-    allowed = set(eligible)
-    result = set()
-    for cid in allowed:
-        child = children.get(cid)
-        if child is None:
-            continue
-        dependencies = dependency_ids(child, children, parents)
-        if dependencies is not None and dependencies <= allowed:
-            result.add(cid)
-    return result
+    """Filter raw eligible IDs to a fixed point of eligible referenced owners."""
+    allowed = {cid for cid in eligible if cid in children}
+    deps_by_cid = {}
+    for cid in list(allowed):
+        dependencies = dependency_ids(children[cid], children, parents)
+        if dependencies is None:
+            allowed.discard(cid)
+        else:
+            deps_by_cid[cid] = dependencies
+    while True:
+        next_allowed = {cid for cid in allowed if deps_by_cid[cid] <= allowed}
+        if len(next_allowed) == len(allowed):
+            return allowed
+        allowed = next_allowed

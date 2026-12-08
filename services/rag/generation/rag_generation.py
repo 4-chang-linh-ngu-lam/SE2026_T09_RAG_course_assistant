@@ -1,11 +1,13 @@
 """Bounded llama.cpp loopback text generation. No downloads or external APIs."""
 from __future__ import annotations
 
+import inspect
 import json
 import math
 from pathlib import Path
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -15,6 +17,34 @@ except ImportError:
     httpx = None  # type: ignore[assignment]
 
 from ..embedding.bge_embedding import file_sha256
+from .runtime.deadline import current_deadline, remaining
+
+
+def _accepts_timeout(fn) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return "timeout" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def _resolve_deadline_timeout(timeout: float | None, max_cap: float | None = None) -> float | None:
+    left = remaining(current_deadline())
+    if left is not None and left <= 0:
+        raise TimeoutError("generation deadline exhausted")
+    if timeout is None:
+        eff = left
+    else:
+        eff = float(timeout)
+        if eff <= 0:
+            raise TimeoutError("generation deadline exhausted")
+        if left is not None:
+            eff = min(eff, left)
+    if eff is not None and max_cap is not None:
+        eff = min(eff, float(max_cap))
+    return eff
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -29,9 +59,18 @@ class LlamaTokenCounter:
             "model_sha256": generator.identity["model_sha256"], "add_special": False,
             "parse_special": True, "build_info": generator.identity["build_info"]}
 
-    def count(self, text):
-        response = self.generator._request("/tokenize", {"content": text,
-            "add_special": False, "parse_special": True})
+    def count(self, text, timeout=None):
+        eff = _resolve_deadline_timeout(timeout, getattr(self.generator, "timeout", None))
+        req_kwargs = (
+            {"timeout": eff}
+            if eff is not None and _accepts_timeout(self.generator._request)
+            else {}
+        )
+        response = self.generator._request(
+            "/tokenize",
+            {"content": text, "add_special": False, "parse_special": True},
+            **req_kwargs,
+        )
         ids = response.get("tokens")
         if not isinstance(ids, list) or any(type(x) is not int for x in ids):
             raise ValueError("invalid local tokenizer response")
@@ -123,7 +162,20 @@ class LlamaGenerator:
         if client is not None:
             client.close()
 
-    def _request(self, route, payload=None):
+    def _request(self, route, payload=None, *, timeout=None):
+        left = remaining(current_deadline())
+        if left is not None and left <= 0:
+            raise TimeoutError("generation deadline exhausted")
+        if timeout is None:
+            request_timeout = self.timeout if left is None else max(0.001, min(left, self.timeout))
+        else:
+            bounded = float(timeout)
+            if bounded <= 0:
+                raise TimeoutError("generation deadline exhausted")
+            if left is not None:
+                bounded = min(bounded, left)
+            request_timeout = max(0.001, min(bounded, self.timeout))
+        call_deadline = time.monotonic() + request_timeout
         if route not in {"/props", "/tokenize", "/apply-template", "/v1/chat/completions"}:
             raise ValueError("unsupported local inference route")
         data = None if payload is None else json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
@@ -150,13 +202,15 @@ class LlamaGenerator:
                 else {"content": data, "headers": {"Content-Type": "application/json"}}
             )
             try:
-                with client.stream(method, self.origin + route, **req_kwargs) as resp:
+                with client.stream(method, self.origin + route, timeout=request_timeout, **req_kwargs) as resp:
                     if 300 <= resp.status_code < 400:
                         raise ValueError("local generation does not follow redirects")
                     if resp.status_code >= 400:
                         raise OSError(f"HTTP {resp.status_code}")
                     chunks = bytearray()
                     for chunk in resp.iter_bytes():
+                        if time.monotonic() >= call_deadline:
+                            raise TimeoutError("generation deadline exhausted")
                         chunks.extend(chunk)
                         if len(chunks) > 1_000_000:
                             raise ValueError("generation response byte limit")
@@ -168,8 +222,13 @@ class LlamaGenerator:
         else:
             request = urllib.request.Request(self.origin + route, data=data,
                 headers={"Content-Type": "application/json"})
-            with self.opener.open(request, timeout=self.timeout) as response:
-                raw = response.read(1_000_001)
+            try:
+                with self.opener.open(request, timeout=request_timeout) as response:
+                    raw = response.read(1_000_001)
+            except urllib.error.URLError as exc:
+                if isinstance(exc.reason, TimeoutError):
+                    raise TimeoutError(str(exc.reason)) from exc
+                raise
         if len(raw) > 1_000_000:
             raise ValueError("generation response byte limit")
         value = json.loads(raw)
@@ -177,8 +236,10 @@ class LlamaGenerator:
             raise ValueError("expected local server JSON object")
         return value
 
-    def _props(self):
-        props = self._request("/props")
+    def _props(self, timeout=None):
+        eff = _resolve_deadline_timeout(timeout, getattr(self, "timeout", None))
+        req_kwargs = {"timeout": eff} if eff is not None and _accepts_timeout(self._request) else {}
+        props = self._request("/props", **req_kwargs)
         actual = Path(props.get("model_path", "")).resolve()
         settings = props.get("default_generation_settings", {})
         if (actual != self.model_path or settings.get("n_ctx") != self.context_tokens
@@ -197,10 +258,12 @@ class LlamaGenerator:
             self._cached_props = None
             self._props_checked_at = None
 
-    def _current_props(self):
+    def _current_props(self, timeout=None):
+        eff = _resolve_deadline_timeout(timeout, getattr(self, "timeout", None))
+        props_kwargs = {"timeout": eff} if eff is not None and _accepts_timeout(self._props) else {}
         ttl = getattr(self, "_props_ttl_seconds", 0.0)
         if ttl <= 0:
-            return self._props()
+            return self._props(**props_kwargs)
         lock = getattr(self, "_props_lock", None)
         if lock is not None:
             with lock:
@@ -209,7 +272,7 @@ class LlamaGenerator:
                 cached = getattr(self, "_cached_props", None)
                 if cached is not None and checked_at is not None and (now - checked_at) < ttl:
                     return cached
-                props = self._props()
+                props = self._props(**props_kwargs)
                 self._cached_props = props
                 self._props_checked_at = time.monotonic()
                 return props
@@ -218,26 +281,48 @@ class LlamaGenerator:
         cached = getattr(self, "_cached_props", None)
         if cached is not None and checked_at is not None and (now - checked_at) < ttl:
             return cached
-        props = self._props()
+        props = self._props(**props_kwargs)
         self._cached_props = props
         self._props_checked_at = time.monotonic()
         return props
 
-    def count_messages(self, messages):
+    def count_messages(self, messages, timeout=None):
+        started_at = time.monotonic()
+        eff = _resolve_deadline_timeout(timeout, getattr(self, "timeout", None))
+        req_kwargs = {"timeout": eff} if eff is not None and _accepts_timeout(self._request) else {}
         prompt = self._request("/apply-template", {"messages": messages,
-            "chat_template_kwargs": {"enable_thinking": False}}).get("prompt")
+            "chat_template_kwargs": {"enable_thinking": False}}, **req_kwargs).get("prompt")
         if not isinstance(prompt, str):
             raise ValueError("chat template did not return a prompt")
+        if eff is None:
+            return self.counter.count(prompt)
+        rem = eff - (time.monotonic() - started_at)
+        if rem <= 0:
+            raise TimeoutError("generation deadline exhausted")
+        if _accepts_timeout(self.counter.count):
+            return self.counter.count(prompt, timeout=rem)
         return self.counter.count(prompt)
 
-    def generate(self, messages, schema, *, profile=None, max_new_tokens=None, seed=None):
+    def generate(self, messages, schema, *, profile=None, max_new_tokens=None, seed=None, timeout=None):
         """Generate one grammar-constrained completion.
 
         Without keyword arguments the request is byte-identical to the original
         adapter (legacy sampling, seed 42, ``self.max_new_tokens``). ``profile``
         is a ``runtime.sampling.SamplingProfile``; ``max_new_tokens`` may not
-        exceed ``self.output_ceiling``.
+        exceed ``self.output_ceiling``. ``timeout`` (seconds) caps this call below
+        the adapter timeout so a caller's absolute deadline also bounds inference.
         """
+        started_at = time.monotonic()
+        eff_timeout = _resolve_deadline_timeout(timeout, getattr(self, "timeout", None))
+
+        def _time_left() -> float | None:
+            if eff_timeout is None:
+                return None
+            rem = eff_timeout - (time.monotonic() - started_at)
+            if rem <= 0:
+                raise TimeoutError("generation deadline exhausted before inference")
+            return rem
+
         max_new = self.max_new_tokens if max_new_tokens is None else max_new_tokens
         if type(max_new) is not int or not 16 <= max_new <= self.output_ceiling:
             raise ValueError("per-call max_new_tokens outside adapter ceiling")
@@ -251,22 +336,28 @@ class LlamaGenerator:
             fields = profile.request_fields(42 if seed is None else seed)
             cache_prompt = fields.pop("cache_prompt")
             sampling = fields
-        props = self._current_props()
+        rem = _time_left()
+        props_kwargs = {"timeout": rem} if rem is not None and _accepts_timeout(self._current_props) else {}
+        props = self._current_props(**props_kwargs)
         if props["model_alias"] != self.model or props["build_info"] != self.identity["build_info"]:
             raise ValueError("generator runtime changed after binding")
+        rem = _time_left()
+        count_kwargs = {"timeout": rem} if rem is not None and _accepts_timeout(self.count_messages) else {}
         try:
-            tokens = self.count_messages(messages)
+            tokens = self.count_messages(messages, **count_kwargs)
         except (OSError, TimeoutError, ValueError):
             self._invalidate_props_cache()
             raise
         if tokens + max_new + 64 > self.context_tokens:
             raise ValueError("complete chat prompt exceeds budget; truncation forbidden")
         started = time.perf_counter()
+        call_timeout = _time_left()
         try:
             response = self._request("/v1/chat/completions", {"model": self.model, "messages": messages,
                 "max_tokens": max_new, **sampling, "stream": False,
                 "cache_prompt": cache_prompt, "chat_template_kwargs": {"enable_thinking": False},
-                "response_format": {"type": "json_object", "schema": schema}})
+                "response_format": {"type": "json_object", "schema": schema}},
+                **({} if call_timeout is None else {"timeout": call_timeout}))
         except (OSError, TimeoutError, ValueError):
             self._invalidate_props_cache()
             raise

@@ -2,6 +2,7 @@ import asyncio
 import concurrent.futures
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import ClassVar
 from uuid import uuid4
 
 import httpx
@@ -684,32 +685,30 @@ def test_canonical_fallback_quiz_proposal_and_job_share_fact_cache(sqlite_db, mo
         task = payload["task"]
         calls.append(task)
         if task == "quiz.fact_extract":
-            text = payload["evidence"][0]["text"]
+            ev0 = payload["evidence"][0]
+            text = ev0.get("sentences") or ev0.get("text") or ""
             q = quote_p1 if "hiệu số" in text else quote_p2
             stmt = (
                 "Khoảng biến thiên R là hiệu số giữa giá trị lớn nhất và giá trị nhỏ nhất."
                 if "hiệu số" in text
                 else "Khoảng biến thiên đo độ phân tán và dễ bị ảnh hưởng bởi giá trị bất thường."
             )
+            use_cite = "cite" in schema["properties"]["facts"]["items"].get("required", [])
+            fact = {
+                "statement": stmt,
+                "kind": "definition",
+                "level_hint": "biet",
+                **({"cite": ["S1.1"]} if use_cite else {"quotes": [{"id": "S1", "quote": q}]}),
+            }
             return {
                 "finish_reason": "stop",
-                "text": _json.dumps(
-                    {
-                        "facts": [
-                            {
-                                "statement": stmt,
-                                "kind": "definition",
-                                "level_hint": "biet",
-                                "quotes": [{"id": "S1", "quote": q}],
-                            }
-                        ]
-                    },
-                    ensure_ascii=False,
-                ),
+                "text": _json.dumps({"facts": [fact]}, ensure_ascii=False),
             }
         if task == "quiz.item.single_choice":
-            text = payload["evidence"][0]["text"]
+            ev0 = payload["evidence"][0]
+            text = ev0.get("sentences") or ev0.get("text") or ""
             q = quote_p1 if "hiệu số" in text else quote_p2
+            use_cite = "cite" in schema.get("required", [])
             return {
                 "finish_reason": "stop",
                 "text": _json.dumps(
@@ -731,9 +730,20 @@ def test_canonical_fallback_quiz_proposal_and_job_share_fact_cache(sqlite_db, mo
                             },
                         ],
                         "explanation": "Theo SGK, khoảng biến thiên là hiệu giữa giá trị lớn nhất và nhỏ nhất.",
-                        "evidence": [{"id": "S1", "quote": q}],
+                        **({"cite": ["S1.1"]} if use_cite else {"evidence": [{"id": "S1", "quote": q}]}),
                     },
                     ensure_ascii=False,
+                ),
+            }
+        if task == "quiz.verify_item":
+            n_dist = len(payload["question"].get("distractors", []))
+            return {
+                "finish_reason": "stop",
+                "text": _json.dumps(
+                    {
+                        "key_verdicts": ["entailed"],
+                        "distractor_verdicts": ["contradicted"] * n_dist,
+                    }
                 ),
             }
         if task == "quiz.solver":
@@ -792,10 +802,10 @@ def test_canonical_fallback_quiz_proposal_and_job_share_fact_cache(sqlite_db, mo
         assert status_resp.json()["status"] == "COMPLETED"
         # Fact cache from proposal was reused -> zero redundant fact extraction calls!
         assert calls.count("quiz.fact_extract") == 0
-        # External inference uses verify="solver" (no judge.entailment calls)!
+        # External inference uses verify="batched" (1-call quiz.verify_item, no judge.entailment calls)!
         assert "judge.entailment" not in calls
         assert calls.count("quiz.item.single_choice") == 2
-        assert calls.count("quiz.solver") == 2
+        assert calls.count("quiz.verify_item") == 2
 
         items_resp = client.get(
             f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{job_id}/items",
@@ -1498,3 +1508,230 @@ def test_operation_heartbeat_runs_until_owner_is_gone():
         assert len(pulses) == 2
 
     asyncio.run(exercise())
+
+
+def test_load_quiz_units_splits_oversized_indexed_corpus_units_over_256_snippets(
+    sqlite_db, monkeypatch
+):
+    from rag.citations.source_quotes import source_quote_enums
+    from rag.generation.tasks.quiz.blueprint import parse_quiz_spec
+
+    from app.integrations.document_client import ActiveGrant, GrantSnapshot
+    from app.modules.quiz import service as quiz_service
+    from app.runtime.rag_runtime import RagRuntime
+
+    doc_id, version_id, class_id, school_id = uuid4(), uuid4(), uuid4(), uuid4()
+    long_text = ", ".join(
+        f"Mệnh đề kiến thức số {i} mô tả đại lượng vật lý chuẩn" for i in range(1, 280)
+    ) + "."
+
+    class FakeRetriever:
+        children = {
+            "child-1": {
+                "id": "child-1",
+                "source_id": str(version_id),
+                "section_path": ["Chương 1", "Bài 1"],
+                "text": long_text,
+                "retrieval_eligible": True,
+                "source_spans": [
+                    {
+                        "start": 0,
+                        "end": len(long_text),
+                        "source_start": 0,
+                        "source_end": len(long_text),
+                    }
+                ],
+            }
+        }
+
+    grant = ActiveGrant(
+        document_id=doc_id,
+        document_version_id=version_id,
+        source_id=str(version_id),
+        index_ref="index-1",
+    )
+    scope = GrantSnapshot(class_id=class_id, school_id=school_id, grants=(grant,))
+    spec = parse_quiz_spec(
+        {
+            "class_id": str(class_id),
+            "purpose": "PRACTICE",
+            "grade": 8,
+            "subject": "Vật lí",
+            "language": "vi",
+            "scope": [{"document_version_id": str(version_id), "section_paths": []}],
+            "matrix": [{"section": "Bài 1", "type": "single_choice", "level": "biet", "count": 1}],
+        }
+    )
+    monkeypatch.setattr(quiz_service, "active_corpora", lambda *_args: [(grant, FakeRetriever())])
+
+    runtime = RagRuntime(Settings(core_jwt_secret=JWT_SECRET))
+    units = quiz_service.load_quiz_units(sqlite_db, runtime, scope, spec)
+    assert len(units) >= 2
+    assert all(source_quote_enums([u.evidence()]).get("S1") for u in units)
+
+
+class _QuotingGenerator:
+    """LLM stand-in: one grounded fact per unit (the first ``empty_first`` return none)."""
+
+    context_tokens = 4096
+    identity: ClassVar[dict] = {"model_sha256": "f" * 64, "build_info": "fake-build"}
+
+    def __init__(self, empty_first=0):
+        import threading
+
+        self.empty_first = empty_first
+        self.calls: list[dict] = []
+        self._lock = threading.Lock()
+        self._facts = 0
+
+    def count_messages(self, messages):
+        return sum(len(m["content"]) for m in messages) // 4 + 16
+
+    def generate(self, messages, schema, *, profile, max_new_tokens, seed):
+        import json as _json
+
+        payload = _json.loads(messages[-1]["content"])
+        with self._lock:
+            self.calls.append(payload)
+            if payload["task"] == "quiz.fact_extract":
+                self._facts += 1
+                index = self._facts
+        out: dict = {}
+        if payload["task"] == "quiz.fact_extract":
+            out = {"facts": []}
+            if index > self.empty_first:
+                quotes: list[str] = []
+
+                def walk(node):
+                    if isinstance(node, dict):
+                        if "enum" in node and node.get("maxLength") == 160:
+                            quotes.extend(node["enum"])
+                        for value in node.values():
+                            walk(value)
+                    elif isinstance(node, list):
+                        for value in node:
+                            walk(value)
+
+                walk(schema)
+                quote = next(q for q in quotes if "Nội dung bài" in q)
+                out = {"facts": [{"statement": quote, "kind": "definition", "level_hint": "biet",
+                                  "quotes": [{"id": "S1", "quote": quote}]}]}
+        return {"text": _json.dumps(out, ensure_ascii=False), "finish_reason": "stop",
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20}, "seconds": 0.01}
+
+    def tasks(self, name):
+        return [c for c in self.calls if c["task"] == name]
+
+
+@pytest.mark.parametrize(("empty_first", "expected_extractions"), [(0, 6), (6, 12)])
+def test_quiz_job_extracts_facts_for_matrix_needs_not_whole_section(
+    sqlite_db, monkeypatch, empty_first, expected_extractions
+):
+    from rag.generation.pipeline import GroundedTaskPipeline
+    from rag.generation.runtime.scheduler import SlotScheduler
+    from rag.generation.tasks.quiz.knowledge_units import build_knowledge_units
+
+    ctx = _setup_app(sqlite_db)
+    records = []
+    for i in range(84):
+        text = (
+            f"Nội dung bài {i} nói về {'quang hợp ở lá cây' if i % 9 == 0 else f'chủ đề số {i}'}. "
+            "Khái niệm được trình bày bằng lời văn đầy đủ, có ví dụ minh hoạ và giải thích rõ "
+            "ràng để học sinh dễ ghi nhớ khi ôn tập cuối học kì."
+        )
+        records.append(
+            {
+                "id": f"r-{i}",
+                "source_id": "textbook",
+                "section_path": ["Chương 1", f"Bài {i + 1}"],
+                "text": text,
+                "source_spans": [
+                    {
+                        "start": 0,
+                        "end": len(text),
+                        "source_start": i * 400,
+                        "source_end": i * 400 + len(text),
+                        "block_id": f"b-{i}",
+                        "section_id": f"s{i}",
+                    }
+                ],
+            }
+        )
+    units = build_knowledge_units(
+        records,
+        count_tokens=lambda text: len(text) // 4 + 1,
+        max_tokens=400,
+        document_version_of=lambda _record: str(ctx.version_id),
+    )
+    assert len(units) == 84
+    monkeypatch.setattr(quiz_service, "load_quiz_units", lambda *_a, **_kw: units)
+    generator = _QuotingGenerator(empty_first=empty_first)
+    pipeline = GroundedTaskPipeline(generator, scheduler=SlotScheduler(4))
+
+    with TestClient(ctx.app) as client:
+        ctx.app.state.database = sqlite_db
+        ctx.app.state.core = CoreClient(ctx.http, ctx.settings)
+        ctx.app.state.document = HttpDocumentClient(ctx.http, ctx.settings)
+        ctx.app.state.learning = HttpLearningClient(ctx.http, ctx.settings)
+        monkeypatch.setattr(ctx.app.state.runtime, "pipeline", lambda: pipeline)
+        resp = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs",
+            headers=ctx.teacher_headers,
+            json={
+                "purpose": "PRACTICE",
+                "scope": [{"document_version_id": str(ctx.version_id)}],
+                "focus_topic": "  Quang hợp ở lá  ",
+                "matrix": [
+                    {"section": "Chương 1", "type": "short_answer", "level": "biet", "count": 2}
+                ],
+            },
+        )
+        assert resp.status_code == 202, resp.text
+        job_id = resp.json()["id"]
+        status = client.get(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{job_id}", headers=ctx.teacher_headers
+        ).json()
+        assert status["status"] == "COMPLETED", status
+        # 84 matching units, but only max(2 * 3, 6) per round are sent to the model;
+        # a round whose units yield no facts triggers exactly one more round.
+        assert len(generator.tasks("quiz.fact_extract")) == expected_extractions
+        item_calls = generator.tasks("quiz.item.short_answer")
+        assert item_calls and all(c.get("focus_topic") == "Quang hợp ở lá" for c in item_calls)
+        with sqlite_db.SessionLocal() as session:
+            job = session.get(QuizJob, __import__("uuid").UUID(job_id))
+            assert job.spec_json["focus_topic"] == "Quang hợp ở lá"
+            assert len(job.fact_cache) == expected_extractions
+        too_long = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/proposals",
+            headers=ctx.teacher_headers,
+            json={
+                "scope": [{"document_version_id": str(ctx.version_id)}],
+                "total": 2,
+                "focus_topic": "x" * 301,
+            },
+        )
+        assert too_long.status_code == 422
+        client.portal.call(ctx.http.aclose)
+
+
+def test_proposal_unit_selection_prefers_focus_topic():
+    units = [
+        KnowledgeUnit(
+            id=f"ku-{i}",
+            document_version_id="v",
+            source_id="textbook",
+            section_path=("Chương 1", f"Bài {i}"),
+            text=(
+                f"Bài {i}: {'quang hợp ở lá cây xanh' if i in (3, 17) else 'chủ đề khác'}. "
+                + "Nội dung được trình bày đầy đủ và rõ ràng cho học sinh ôn tập. " * 3
+            ),
+            record={"source_id": "textbook"},
+            token_count=60,
+        )
+        for i in range(30)
+    ]
+    plain = quiz_service._select_proposal_units(units, 2)
+    focused = quiz_service._select_proposal_units(units, 2, "quang hợp")
+    assert len(plain) == len(focused) == 4
+    assert {"ku-3", "ku-17"} <= {u.id for u in focused}
+    assert [u.id for u in focused] == sorted((u.id for u in focused), key=lambda x: int(x[3:]))

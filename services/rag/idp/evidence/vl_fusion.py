@@ -10,7 +10,14 @@ import re
 from PIL import Image
 
 from idp.backends.vision_ocr import SOURCE, VL_PRIMARY_VERSION, _unwrap_latex
-from idp.evidence.cross_read import LOW, line_confidence, repair_line, split_lines, word_probs
+from idp.evidence.cross_read import (
+    LOW,
+    line_confidence,
+    numeric_disagreements,
+    repair_line,
+    split_lines,
+    word_probs,
+)
 from idp.processing.figure import is_structural_section_header, section_level
 from idp.processing.formula import normalize_latex, validate_latex
 from idp.validation.calibration import build_confidence_meta
@@ -35,9 +42,9 @@ def _vertical_iou(a, b) -> float:
     return inter / union
 
 
-def _region_tess(page: dict, box) -> str:
-    return "\n".join(
-        b.get("text") or ""
+def _region_blocks(page: dict, box) -> list[dict]:
+    return [
+        b
         for b in page.get("blocks") or []
         if b.get("block_type") in {"Text", "Equation", "SectionHeader", "ListGroup"}
         and b.get("bbox")
@@ -45,7 +52,21 @@ def _region_tess(page: dict, box) -> str:
             _intersect(b["bbox"], box) / _area(b["bbox"]) > 0.5
             or _intersect(b["bbox"], box) / _area(box) > 0.5
         )
-    )
+    ]
+
+
+def _region_tess(page: dict, box) -> str:
+    return "\n".join(b.get("text") or "" for b in _region_blocks(page, box))
+
+
+def _region_words(page: dict, box) -> list | None:
+    """Tesseract words with confidences for the region, or None if any line lacks them."""
+    words: list = []
+    for block in _region_blocks(page, box):
+        if not isinstance(block.get("ocr_words"), list) or not block["ocr_words"]:
+            return None
+        words.extend(block["ocr_words"])
+    return words or None
 
 
 def regions(page: dict) -> list[tuple[str, tuple, list]]:
@@ -91,7 +112,8 @@ DUPLICATE_MIN_CHARS = 8
 
 
 def _read_key(text: str | None) -> str:
-    return re.sub(r"\s+|\$|\\[()\[\]]", "", text or "").casefold()
+    key = re.sub(r"\s+|\$|\\[()\[\]]", "", text or "").casefold()
+    return re.sub(r"(?<=\d)\.(?=\d)", ",", key)  # "19.5" and "19,5" are the same read
 
 
 def _exclude_duplicate_reads(blocks: list[dict]) -> int:
@@ -126,10 +148,39 @@ def _exclude_duplicate_reads(blocks: list[dict]) -> int:
     return excluded
 
 
+def _normalize_vl_read(raw, kind: str) -> tuple[list[list[tuple]] | None, bool]:
+    """Normalize token tuples, dict ({tokens|text|latex}), or str into lines and scored flag."""
+    if raw is None:
+        return None, True
+    if isinstance(raw, dict):
+        if isinstance(raw.get("tokens"), list):
+            raw = raw["tokens"]
+        else:
+            text = (
+                raw.get("latex" if kind == "Equation" else "text")
+                or raw.get("text")
+                or raw.get("latex")
+            )
+            if not isinstance(text, str) or not text.strip():
+                return None, False
+            lines = [[(line.strip(), None, [])] for line in text.splitlines() if line.strip()]
+            return (lines or None), False
+    if isinstance(raw, str):
+        if not raw.strip():
+            return None, False
+        lines = [[(line.strip(), None, [])] for line in raw.splitlines() if line.strip()]
+        return (lines or None), False
+    if isinstance(raw, (list, tuple)):
+        if not raw:
+            return None, True
+        return split_lines(raw), True
+    return None, True
+
+
 def fuse_vl_regions(
     page: dict,
     page_regions: list[tuple[str, tuple, list]],
-    reads: list[tuple[list | dict | None, Exception | None]],
+    reads: list[tuple[list | dict | str | None, Exception | None]],
     *,
     replace_all_text: bool = False,
     reader_identity: dict | None = None,
@@ -154,7 +205,8 @@ def fuse_vl_regions(
 
     for index, ((kind, box, lines), (tokens, error)) in enumerate(zip(page_regions, reads)):
         summary["regions"] += 1
-        if error is not None or not tokens:
+        out_lines, scored = _normalize_vl_read(tokens, kind) if error is None else (None, True)
+        if error is not None or not out_lines:
             summary["failed"] += 1
             failed_regions.append({
                 "bbox": list(box),
@@ -164,18 +216,35 @@ def fuse_vl_regions(
             continue
         tess_text = _region_tess(page, box)
         tess_words = {w for w, _ in word_probs([(tess_text, 1.0)])}
-        out_lines = split_lines(tokens)
         boxes = lines if len(lines) == len(out_lines) else [box] * len(out_lines)
+        # Whole-region check against the Tesseract text this read replaces: a number the
+        # two readers put in the same slot but read differently cannot be published from
+        # either reader alone.
+        disagree: dict[int, list[dict]] = {}
+        if tess_text.strip():
+            line_texts = ["".join(t[0] for t in lt) for lt in out_lines]
+            for item in numeric_disagreements(line_texts, tess_text, _region_words(page, box)):
+                disagree.setdefault(item["line"], []).append(
+                    {"read": item["read"], "ocr": item["ocr"], "ocr_confidence": item["ocr_confidence"]}
+                )
         region_blocks: list[dict] = []
         for j, (line_tokens, line_box) in enumerate(zip(out_lines, boxes)):
             conf_kind = "Text" if kind == "SectionHeader" else kind
-            line_tokens, repairs = repair_line(line_tokens, tess_words)
-            confidence = line_confidence(line_tokens, conf_kind, tess_text, tess_words)
-            if confidence is None:
-                continue
+            if scored:
+                line_tokens, repairs = repair_line(line_tokens, tess_words)
+                confidence = line_confidence(line_tokens, conf_kind, tess_text, tess_words)
+                if confidence is None:
+                    continue
+                score_kind = "vlm_min_token_prob"
+            else:
+                repairs = []
+                confidence = None
+                score_kind = "vlm_unscored"
             text = "".join(t[0] for t in line_tokens).strip()
+            if not text:
+                continue
             block_id = f"p{page['page_id']:04d}_vl{index:03d}_{j:02d}"
-            flags = [{
+            flags: list[dict] = [{
                 "block_id": block_id,
                 "code": "OCR_VL_PRIMARY",
                 "severity": "info",
@@ -189,9 +258,21 @@ def fuse_vl_regions(
                     "repairs": repairs,
                 })
                 summary["repairs"] += len(repairs)
-            if confidence < LOW:
+            if j in disagree:
+                flags.append({
+                    "block_id": block_id,
+                    "code": "OCR_DUAL_READ_DISAGREE",
+                    "severity": "warning",
+                    "version": VL_PRIMARY_VERSION,
+                    "alternative": tess_text[:1000],
+                    "numbers": disagree[j],
+                })
+                summary["numeric_disagreements"] = summary.get("numeric_disagreements", 0) + 1
+            if confidence is not None and confidence < LOW:
                 flags.append({"block_id": block_id, "code": "LOW_CONFIDENCE", "severity": "warning"})
                 summary["low_confidence"] += 1
+            elif confidence is None:
+                flags.append({"block_id": block_id, "code": "VLM_UNSCORED_REVIEW", "severity": "warning"})
             bx0, by0, bx1, by1 = line_box
             latex_list: list[str] = []
             latex_vals: list[dict] = []
@@ -217,7 +298,7 @@ def fuse_vl_regions(
             conf_meta = build_confidence_meta(
                 confidence,
                 source=SOURCE,
-                score_kind="vlm_min_token_prob",
+                score_kind=score_kind,
             )
             block_entry = {
                 "block_id": block_id,
@@ -386,7 +467,11 @@ def vl_reread_page(
 
     def read(item):
         try:
-            return reader(*item), None
+            if callable(reader):
+                return reader(*item), None
+            if hasattr(reader, "read_region_structured"):
+                return reader.read_region_structured(*item), None
+            raise TypeError("vl_reader is neither callable nor structured reader")
         except Exception as exc:
             return None, exc
 
@@ -404,6 +489,6 @@ def vl_reread_page(
         page,
         selected_regions,
         reads,
-        replace_all_text=replace_all_text,
+        replace_all_text=(replace_all_text and page_regions is None),
         reader_identity=getattr(reader, "identity", None),
     )

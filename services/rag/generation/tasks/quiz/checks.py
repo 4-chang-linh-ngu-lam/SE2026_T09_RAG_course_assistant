@@ -9,12 +9,16 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from ...contracts.citations import quotes_text
 from ...contracts.errors import norm_key
-from ...grounding.lexical import unsupported_numbers
+from ...grounding.lexical import quote_contradiction, unsupported_numbers
 
 _BANNED = ("tất cả các đáp án", "tất cả đáp án", "cả a và b", "cả a, b", "không có đáp án nào",
            "các đáp án trên", "all of the above", "none of the above", "both a and b")
-_NEGATIVE = re.compile(r"\b(không|chẳng)(?=\s+(phải|đúng|là|thuộc|có|được|nằm|chính xác))")
+_NEGATIVE = re.compile(
+    r"\b(?:(không|chẳng)(?=\s+(?:phải|đúng|là|thuộc|có|được|nằm|chính\s+xác|bao\s+gồm|xuất\s+hiện))|(ngoại\s+trừ))\b",
+    re.IGNORECASE,
+)
 _WORDS = re.compile(r"\w+", re.UNICODE)
 
 
@@ -34,9 +38,9 @@ def _ngrams(text, n=3):
 def fix_negative_stem(item) -> tuple[dict, list[str]]:
     key = "stem" if "stem" in item else "context"
     text = item[key]
-    if "KHÔNG" in text or not _NEGATIVE.search(text):
+    if any(word in text for word in ("KHÔNG", "CHẲNG", "NGOẠI TRỪ")) or not _NEGATIVE.search(text):
         return item, []
-    fixed = _NEGATIVE.sub(lambda m: m.group(1).upper(), text)
+    fixed = _NEGATIVE.sub(lambda m: m.group(0).upper(), text)
     return {**item, key: fixed}, ["negative_stem_auto_uppercased"]
 
 
@@ -63,8 +67,11 @@ def deterministic_flags(item: dict, unit_text: str) -> list[str]:
             flags.append("correct_echoes_stem")
     # Numbers in the key must exist in the unit unless a verified computation produced them.
     if item["type"] in ("single_choice", "multiple_choice"):
-        if any(unsupported_numbers(c, unit_text) for c in correct):
+        if not item.get("computation_verified") and any(unsupported_numbers(c, unit_text) for c in correct):
             flags.append("key_number_not_in_source")
+        ev_quotes = quotes_text(item.get("evidence") or [])
+        if ev_quotes and any(quote_contradiction(c, ev_quotes) is not None for c in correct):
+            flags.append("key_contradicts_evidence")
     elif item["type"] == "short_answer" and item["answer"]["kind"] == "number":
         if not item["answer"]["computation_verified"] and unsupported_numbers(item["answer"]["value"], unit_text):
             flags.append("key_number_not_in_source")
@@ -73,4 +80,10 @@ def deterministic_flags(item: dict, unit_text: str) -> list[str]:
             if statement["truth"] and unsupported_numbers(statement["text"], unit_text):
                 flags.append("true_statement_number_not_in_source")
                 break
+        for statement in item["statements"]:
+            if statement["truth"]:
+                stmt_quotes = quotes_text(statement.get("evidence") or [])
+                if stmt_quotes and quote_contradiction(statement["text"], stmt_quotes) is not None:
+                    flags.append("true_statement_contradicts_evidence")
+                    break
     return flags

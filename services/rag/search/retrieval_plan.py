@@ -31,7 +31,8 @@ def normalized(text):
 
 
 _LATEX_SCRIPT = re.compile(r"[_^]\{([^{}]*)\}")
-_LATEX_BARE_SUBSCRIPT = re.compile(r"(?<=[^\W_])_([^\W_])")
+_LATEX_BARE_SUBSCRIPT = re.compile(r"(?<=[^\W_])_(\d|[A-Za-z])(?![^\W_])")
+_LATEX_BARE_SUPERSCRIPT = re.compile(r"(?<=[^\W_])\^(\d+)(?![^\W_])")
 _LATEX_FRACTION = re.compile(r"\\[dt]?frac\{([^{}]*)\}\{([^{}]*)\}")
 _LATEX_BLACKBOARD = re.compile(r"\\mathbb\{([A-Z])\}")
 _LATEX_COMMAND = re.compile(r"\\([A-Za-z]+)")
@@ -41,6 +42,7 @@ _GREEK = {
     "theta": "θ", "lambda": "λ", "mu": "μ", "pi": "π", "rho": "ρ", "sigma": "σ", "tau": "τ",
     "phi": "φ", "varphi": "φ", "omega": "ω", "Delta": "Δ", "Omega": "Ω", "Sigma": "Σ",
 }
+_LATEX_GREEK = re.compile(r"\\(" + "|".join(sorted(_GREEK, key=len, reverse=True)) + r")(?![A-Za-z])")
 _FUNCTIONS = {"sin", "cos", "tan", "cot", "ln", "log", "exp", "lim", "max", "min"}
 # AB² and AB^{2} must give the same term; scripts are already flattened (y_{1} -> y1).
 # ℝ and \mathbb{R} give "r", as NFKC does in the Tutor fallback.
@@ -71,16 +73,18 @@ def _flatten_latex(text):
     stored text is unchanged.
     """
     text = text.translate(_SCRIPT_DIGITS)
-    if "{" not in text and "\\" not in text and "_" not in text:
+    if "{" not in text and "\\" not in text and "_" not in text and "^" not in text:
         return text
     previous = None
     while previous != text:
         previous, text = text, _LATEX_SCRIPT.sub(r"\1", text)
     text = _LATEX_BARE_SUBSCRIPT.sub(r"\1", text)
+    text = _LATEX_BARE_SUPERSCRIPT.sub(r"\1", text)
+    text = _LATEX_BLACKBOARD.sub(r" \1 ", text)
+    text = _LATEX_GREEK.sub(lambda match: f" {_GREEK[match.group(1)]} ", text)
     previous = None
     while previous != text:
         previous, text = text, _LATEX_FRACTION.sub(_fraction, text)
-    text = _LATEX_BLACKBOARD.sub(r" \1 ", text)
     return _LATEX_COMMAND.sub(_command, text).replace("{", " ").replace("}", " ")
 
 
@@ -163,7 +167,23 @@ def make_plan(request, *, decompose_comparisons=True, accent_fallback=False):
         "claims_semantic_understanding": False}
 
 
-def facet_supported(facet, records):
+def _normalized_facet_tokens(tokens, *, fold_accents=False):
+    from .retrieval_lexical import _FOLDED_IY_MAP, accent_fold, normalize_vi_orthography
+
+    normalized_tokens = [normalize_vi_orthography(t) for t in tokens]
+    if not fold_accents:
+        return set(normalized_tokens)
+    return {
+        _FOLDED_IY_MAP.get(folded, folded)
+        for t in normalized_tokens
+        if (folded := accent_fold(t))
+    }
+
+
+def facet_supported(facet, records, *, fold_accents=False):
     """Lexical topic mention only, NOT sufficient evidence or answerability."""
-    wanted = topic_terms(facet)
-    return bool(wanted) and any(wanted <= set(terms(r["text"])) for r in records)
+    wanted = _normalized_facet_tokens(topic_terms(facet), fold_accents=fold_accents)
+    return bool(wanted) and any(
+        wanted <= _normalized_facet_tokens(terms(r["text"]), fold_accents=fold_accents)
+        for r in records
+    )

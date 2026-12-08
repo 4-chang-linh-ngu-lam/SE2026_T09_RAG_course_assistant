@@ -13,6 +13,7 @@ from ...citations.source_quotes import (
     SourceBoundSchemaError,
     non_overlapping_sentence_units,
     source_quote_enums,
+    unavailable_parts,
 )
 from ...citations.span_mapping import quote_spans
 from .errors import ContractError
@@ -76,6 +77,10 @@ def sentence_id_index(
         }
         if item.get("source_warnings"):
             entry["source_warnings"] = list(item["source_warnings"])
+        if markers := unavailable_parts(item["text"]):
+            # Sentence-ID prompts drop raw text; keep the model aware of parts
+            # of this passage that exist but could not be read or verified.
+            entry["unavailable_parts"] = markers
         prompt_items.append(entry)
     return prompt_items, id_map
 

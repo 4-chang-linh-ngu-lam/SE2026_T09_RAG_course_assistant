@@ -9,10 +9,13 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import threading
 import time
 
 from ..chunking.atomic_io import atomic_write_bytes
 from ..chunking.token_budget import LocalTokenizer
+
+_CACHE_LOCK = threading.Lock()
 
 
 def file_sha256(path):
@@ -87,7 +90,9 @@ class OnnxBgeM3:
         if cache:
             cache.mkdir(parents=True, exist_ok=True)
         profile = json.dumps(self.identity, sort_keys=True, allow_nan=False)
-        vectors, pending, counts = [None] * len(texts), [], []
+        vectors, pending_by_key, counts = [None] * len(texts), {}, []
+        cached_in_call = {}
+        cache_hits = 0
         started = time.perf_counter()
         for index, text in enumerate(texts):
             ids = self.tokenizer.encode(text, add_special_tokens=True).ids
@@ -95,21 +100,38 @@ class OnnxBgeM3:
             if len(ids) > self.max_tokens:
                 raise ValueError(f"BGE input {index} exceeds {self.max_tokens} tokens; truncation is forbidden")
             key = hashlib.sha256((profile + role + "\0" + text).encode()).hexdigest()
+            if key in cached_in_call:
+                vectors[index] = cached_in_call[key]
+                cache_hits += 1
+                continue
             path = cache / (key + ".npy") if cache else None
             metadata_path = path.with_suffix(".json") if path else None
-            if path and path.exists() and metadata_path.exists():
-                payload = path.read_bytes()
-                metadata = json.loads(metadata_path.read_text("utf-8"))
-                if metadata != {"key": key, "vector_sha256": hashlib.sha256(payload).hexdigest()}:
-                    raise ValueError("invalid cached BGE checksum/identity")
-                value = np.load(io.BytesIO(payload), allow_pickle=False)
-                if not self._validate(value):
-                    raise ValueError("invalid cached BGE vector")
-                vectors[index] = value
+            if path and metadata_path:
+                value = None
+                with _CACHE_LOCK:
+                    if path.exists() and metadata_path.exists():
+                        try:
+                            payload = path.read_bytes()
+                            metadata = json.loads(metadata_path.read_text("utf-8"))
+                            if (metadata == {"key": key, "vector_sha256": hashlib.sha256(payload).hexdigest()}
+                                    and payload.startswith(b"\x93NUMPY")):
+                                candidate = np.load(io.BytesIO(payload), allow_pickle=False)
+                                if self._validate(candidate):
+                                    value = candidate
+                        except (OSError, ValueError, EOFError):
+                            value = None
+                if value is not None:
+                    vectors[index] = value
+                    cached_in_call[key] = value
+                    cache_hits += 1
+                    continue
+            if key in pending_by_key:
+                pending_by_key[key][0].append(index)
             else:
-                pending.append((index, ids, path))
+                pending_by_key[key] = ([index], ids, path)
+        pending = list(pending_by_key.values())
         # Sorting affects padding only. Write vectors back by their original ID.
-        pending.sort(key=lambda item: (len(item[1]), item[0]))
+        pending.sort(key=lambda item: (len(item[1]), item[0][0]))
         for begin in range(0, len(pending), batch_size):
             batch = pending[begin:begin + batch_size]
             width = max(len(ids) for _, ids, _ in batch)
@@ -127,21 +149,26 @@ class OnnxBgeM3:
             if not np.isfinite(pooled).all() or np.any(norms <= 1e-12):
                 raise ValueError("invalid BGE CLS output")
             pooled = pooled / norms
-            for row, (index, _, path) in enumerate(batch):
+            for row, (indices, _, path) in enumerate(batch):
                 value = pooled[row]
                 if not self._validate(value):
                     raise ValueError("invalid BGE vector")
-                vectors[index] = value
+                for index in indices:
+                    vectors[index] = value
                 if path:
                     stream = io.BytesIO()
                     np.save(stream, value, allow_pickle=False)
                     payload = stream.getvalue()
-                    atomic_write_bytes(path, payload)
-                    atomic_write_bytes(path.with_suffix(".json"), json.dumps({"key": path.stem,
-                        "vector_sha256": hashlib.sha256(payload).hexdigest()}, sort_keys=True).encode())
+                    metadata_bytes = json.dumps(
+                        {"key": path.stem, "vector_sha256": hashlib.sha256(payload).hexdigest()},
+                        sort_keys=True,
+                    ).encode()
+                    with _CACHE_LOCK:
+                        atomic_write_bytes(path, payload)
+                        atomic_write_bytes(path.with_suffix(".json"), metadata_bytes)
             if progress:
                 progress(min(begin + batch_size, len(pending)), len(pending))
         return np.stack(vectors) if vectors else np.empty((0, 1024), dtype=np.float32), {
-            "seconds": time.perf_counter() - started, "items": len(texts), "cache_hits": len(texts) - len(pending),
+            "seconds": time.perf_counter() - started, "items": len(texts), "cache_hits": cache_hits,
             "input_tokens": sum(counts), "max_input_tokens_observed": max(counts, default=0),
             "batch_size": batch_size}

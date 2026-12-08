@@ -6,7 +6,8 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from rag.indexing.canonical_text import canonical_to_markdown
+from rag.citations.source_quotes import unavailable_parts
+from rag.indexing.canonical_text import PROJECTION_VERSION, canonical_to_markdown
 from rag.indexing.rag_corpus import TextDocument, build_corpus
 from rag.retrieval.corpus import corpus_is_compatible
 from starlette.concurrency import run_in_threadpool
@@ -91,7 +92,11 @@ async def build_and_publish_version(
 
     def build_and_commit() -> str:
         full_text, _ = canonical_to_markdown(artifact)
-        if not full_text.strip():
+        usable = full_text
+        for marker in unavailable_parts(full_text):
+            usable = usable.replace(marker, "")
+        if not usable.strip():
+            # Only held/unreadable markers: nothing a student question could be answered from.
             return "skipped_empty"
         source_id = str(document_version_id)
         source_sha256 = sha256(full_text.encode("utf-8")).hexdigest()
@@ -110,7 +115,9 @@ async def build_and_publish_version(
                     )
                 )
                 is not None
-                and corpus_is_compatible(directory, encoder=encoder)
+                and corpus_is_compatible(
+                    directory, encoder=encoder, projection_version=PROJECTION_VERSION
+                )
             ):
                 runtime.clear_index_needs_rebuild(document_version_id)
                 return "already_ready"
@@ -132,6 +139,7 @@ async def build_and_publish_version(
                 target_dir,
                 encoder=encoder,
                 batch_size=8,
+                source_projection=PROJECTION_VERSION,
             )
             with database.SessionLocal.begin() as session:
                 loaded_retriever = publish_generation(
@@ -148,12 +156,16 @@ async def build_and_publish_version(
         except AppError:
             shutil.rmtree(target_dir, ignore_errors=True)
             with database.SessionLocal.begin() as session:
-                record_failed_build(session, document_version_id, source_sha256)
+                record_failed_build(
+                    session, document_version_id, source_sha256, document_id=document_id
+                )
             raise
         except (OSError, ValueError, RuntimeError):
             shutil.rmtree(target_dir, ignore_errors=True)
             with database.SessionLocal.begin() as session:
-                record_failed_build(session, document_version_id, source_sha256)
+                record_failed_build(
+                    session, document_version_id, source_sha256, document_id=document_id
+                )
             raise AppError(503) from None
 
         if expected_gen_id is not None and expected_gen_id != generation_id:

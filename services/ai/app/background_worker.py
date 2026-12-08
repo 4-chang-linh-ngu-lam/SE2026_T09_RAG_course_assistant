@@ -1,8 +1,13 @@
 import argparse
 import asyncio
+import json
 import logging.config
+import math
+import os
+import time
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import httpx
 from sqlalchemy import func, select, update
@@ -21,6 +26,7 @@ from app.integrations.document_client import (
 )
 from app.integrations.learning_client import HttpLearningClient, LearningPort
 from app.modules.indexing.builder import retry_next_index
+from app.modules.indexing.service import collect_unreferenced_generations
 from app.modules.quiz.models import JobStatus, QuizJob
 from app.modules.quiz.service import retry_pending_exports, run_queued_job
 from app.modules.tutor.models import Message, MessageRole, MessageStatus
@@ -126,12 +132,102 @@ async def run_worker_cycle(
         logger.info("quiz_export_retried")
 
     await retry_next_index(database, runtime, document, correlation_id)
+    if await run_index_gc(database, runtime):
+        logger.info("index_generations_collected")
     return {
         **recovered,
         "jobs_completed": jobs_completed,
         "jobs_failed": jobs_failed,
         **export_counts,
     }
+
+
+_GC_STATE_FILENAME = ".gc_seen.json"
+
+
+def _load_gc_seen(root: Path, seen: dict[UUID, float]) -> None:
+    try:
+        resolved = Path(root).resolve(strict=True)
+        state_path = resolved / _GC_STATE_FILENAME
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(raw, dict):
+        return
+    for key, val in raw.items():
+        try:
+            gen_id = UUID(str(key))
+        except ValueError:
+            continue
+        if (
+            isinstance(val, (int, float))
+            and not isinstance(val, bool)
+            and math.isfinite(val)
+        ):
+            seen.setdefault(gen_id, float(val))
+
+
+def _save_gc_seen(root: Path, seen: dict[UUID, float]) -> None:
+    try:
+        resolved = Path(root).resolve(strict=True)
+        if not resolved.is_dir():
+            return
+        state_path = resolved / _GC_STATE_FILENAME
+        if not seen:
+            if state_path.exists():
+                state_path.unlink()
+            return
+        payload = json.dumps(
+            {str(gen_id): ts for gen_id, ts in seen.items()},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        tmp_path = resolved / f".gc_seen.{uuid4().hex}.tmp"
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, state_path)
+    except OSError:
+        return
+
+
+def _run_gc_pass(
+    database: Database,
+    root: Path,
+    seen: dict[UUID, float],
+    *,
+    grace_seconds: float,
+    now: float,
+) -> int:
+    _load_gc_seen(root, seen)
+    removed = collect_unreferenced_generations(
+        database,
+        root,
+        seen,
+        grace_seconds=grace_seconds,
+        now=now,
+    )
+    _save_gc_seen(root, seen)
+    return removed
+
+
+async def run_index_gc(database: Database, runtime: RagRuntime, *, now: float | None = None) -> int:
+    """Remove unreferenced corpus generations at most once per GC interval."""
+    settings = runtime.settings
+    root = getattr(settings, "ai_index_root", None)
+    if root is None or not hasattr(database, "SessionLocal"):
+        return 0
+    now = time.time() if now is None else now
+    last = getattr(runtime, "index_gc_last_run", None)
+    if last is not None and now - last < settings.ai_index_gc_interval_seconds:
+        return 0
+    runtime.index_gc_last_run = now
+    return await run_in_threadpool(
+        _run_gc_pass,
+        database,
+        root,
+        runtime.index_gc_seen,
+        grace_seconds=settings.ai_index_gc_grace_seconds,
+        now=now,
+    )
 
 
 async def run_worker(settings: Settings | None = None, *, once: bool = False) -> None:

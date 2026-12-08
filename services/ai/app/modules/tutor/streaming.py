@@ -1,4 +1,5 @@
 import asyncio
+import concurrent.futures
 import inspect
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -9,6 +10,7 @@ from uuid import UUID
 
 from rag.generation.contracts.errors import GenerationUnavailable
 from rag.generation.pipeline import GenerationCancelled
+from rag.generation.runtime.deadline import current_deadline, remaining
 from rag.generation.runtime.scheduler import SchedulerBusy
 from rag.generation.tasks.qa.step import StepSession
 from sqlalchemy import select, update
@@ -38,6 +40,46 @@ from app.runtime.provenance import save_provenance
 from app.runtime.rag_runtime import RagRuntime
 
 logger = logging.getLogger(__name__)
+
+
+def _accepts(function: Callable, name: str) -> bool:
+    params = inspect.signature(function).parameters
+    return name in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def make_reauthorizer(
+    loop: asyncio.AbstractEventLoop,
+    authorize: Callable[[], Awaitable[GrantSnapshot]],
+    initial: GrantSnapshot,
+    *,
+    timeout: float,
+) -> Callable[[], GrantSnapshot]:
+    """A thread-safe, blocking re-check of the turn's access, for use before a model call.
+
+    It re-runs the full turn gate (Core access + ACTIVE, Learning D6, Document
+    active grants) on the event loop and raises ``AppError(403)`` when any grant
+    the turn started with is gone, so evidence of a revoked source is never sent
+    to the model. A gate that cannot be verified fails closed (``503``).
+    """
+
+    def reauthorize() -> GrantSnapshot:
+        eff_timeout = timeout
+        left = remaining(current_deadline())
+        if left is not None:
+            if left <= 0:
+                raise AppError(503)
+            eff_timeout = min(timeout, left)
+        future = asyncio.run_coroutine_threadsafe(authorize(), loop)
+        try:
+            current = future.result(eff_timeout)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            raise AppError(503) from None
+        if not set(initial.grants) <= set(current.grants):
+            raise AppError(403)
+        return current
+
+    return reauthorize
 
 
 @dataclass
@@ -207,18 +249,36 @@ async def stream_turn(
                 yield sse_message(project_history_message(message, frozenset()))
                 return
             async with operation_heartbeat(runtime.settings.ai_stale_operation_seconds, refresh):
+                prefetched_corpora: dict[str, list] = {}
+                cache_kwargs = (
+                    {"corpora_out": prefetched_corpora}
+                    if _accepts(ensure_canonical_cache, "corpora_out")
+                    else {}
+                )
                 turn_canonical = await ensure_canonical_cache(
-                    database, runtime, document, initial, correlation_id
+                    database, runtime, document, initial, correlation_id, **cache_kwargs
                 )
                 args = (effective_question, mode, step, initial, cancelled)
                 if use_history:
                     args = (*args, history)
-                gen_fn = generate
-                gen_params = inspect.signature(generate).parameters
-                if "canonical_records" in gen_params or any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_params.values()
-                ):
-                    gen_fn = partial(generate, canonical_records=turn_canonical)
+                gen_kwargs: dict = {}
+                if _accepts(generate, "canonical_records"):
+                    gen_kwargs["canonical_records"] = turn_canonical
+                if "items" in prefetched_corpora and _accepts(generate, "corpora_list"):
+                    gen_kwargs["corpora_list"] = prefetched_corpora["items"]
+                if _accepts(generate, "reauthorize"):
+                    gen_kwargs["reauthorize"] = make_reauthorizer(
+                        asyncio.get_running_loop(),
+                        lambda: authorize_new_turn(
+                            core, document, learning, user, conversation.class_id, correlation_id
+                        ),
+                        initial,
+                        timeout=max(
+                            1.0,
+                            3 * float(getattr(runtime.settings, "ai_dependency_timeout_seconds", 3)),
+                        ),
+                    )
+                gen_fn = partial(generate, **gen_kwargs) if gen_kwargs else generate
                 result = await runtime.executor.run(gen_fn, *args)
                 if not cancelled.is_set() and enrich is not None:
                     enrich_params = inspect.signature(enrich).parameters
@@ -249,6 +309,23 @@ async def stream_turn(
                 terminal_status.value,
                 type(exc).__name__,
                 exc.status_code if isinstance(exc, AppError) else type(exc.__cause__).__name__,
+            )
+            message = await run_in_threadpool(finish, terminal_status)
+            terminal = True
+            yield sse_message(project_history_message(message, frozenset()))
+        except Exception as exc:  # noqa: BLE001 - every producer failure must end the turn as FAILED.
+            # An unexpected engine error (bad index, encoder/reranker fault, changed
+            # access inside retrieval) must not look like a user Stop nor cut the SSE
+            # stream without a terminal event. Only exception types are logged.
+            terminal_status = MessageStatus.STOPPED if cancelled.is_set() else MessageStatus.FAILED
+            logger.warning(
+                "tutor_turn_failed conversation_id=%s message_id=%s mode=%s status=%s error=%s detail=%s",
+                conversation_id,
+                message_id,
+                mode.value,
+                terminal_status.value,
+                type(exc).__name__,
+                type(exc.__cause__).__name__,
             )
             message = await run_in_threadpool(finish, terminal_status)
             terminal = True

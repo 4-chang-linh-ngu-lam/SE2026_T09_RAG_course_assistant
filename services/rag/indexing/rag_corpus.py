@@ -70,8 +70,14 @@ def source_coverage(bundles, sources):
         "certifies_source_accuracy": False, "certifies_answerability": False}
 
 
-def build_corpus(documents, directory, *, encoder, max_tokens=384, batch_size=4, progress=None):
-    """One fresh generation. Failed writes have no corpus completion manifest."""
+def build_corpus(documents, directory, *, encoder, max_tokens=384, batch_size=4, progress=None,
+                 source_projection=None):
+    """One fresh generation. Failed writes have no corpus completion manifest.
+
+    ``source_projection`` records which Canonical projection produced the source
+    text, so a projection change marks the corpus stale (citation spans would no
+    longer match the Document locator).
+    """
     started = time.perf_counter()
     directory = Path(directory)
     if not isinstance(documents, list) or not documents or any(not isinstance(d, TextDocument) for d in documents):
@@ -120,6 +126,7 @@ def build_corpus(documents, directory, *, encoder, max_tokens=384, batch_size=4,
         "chunking_seconds": chunk_seconds, "embedding_stats": stats,
         # Lets services probe staleness without reading the bundles payload.
         "chunking_version": CHUNKING_VERSION,
+        **({"projection_version": source_projection} if source_projection is not None else {}),
         "total_seconds": time.perf_counter() - started, "grants_authorization": False}
     atomic_write_bytes(directory / "manifest.json", _bytes(manifest))
     return manifest

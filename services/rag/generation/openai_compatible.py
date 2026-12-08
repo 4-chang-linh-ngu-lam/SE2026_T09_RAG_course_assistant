@@ -16,6 +16,8 @@ try:
 except ImportError:
     httpx = None  # type: ignore[assignment]
 
+from .runtime.deadline import current_deadline, remaining
+
 
 _TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
 _RETRY_BACKOFF_SECONDS = (1.0, 2.5, 5.0)
@@ -523,7 +525,20 @@ class OpenAICompatibleGenerator:
         profile: dict[str, Any] | Any = None,
         max_new_tokens: int | None = None,
         seed: int | None = None,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
+        """One completion. ``timeout`` caps the whole call, retries and backoff included."""
+        call_deadline = None
+        if timeout is not None:
+            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0:
+                raise ValueError("invalid timeout")
+            call_deadline = time.monotonic() + float(timeout)
+        scope_left = remaining(current_deadline())
+        if scope_left is not None:
+            if scope_left <= 0:
+                raise TimeoutError("generation deadline exhausted")
+            scope_deadline = time.monotonic() + scope_left
+            call_deadline = scope_deadline if call_deadline is None else min(call_deadline, scope_deadline)
         budget = self.max_new_tokens if max_new_tokens is None else max_new_tokens
         if type(budget) is not int or not 1 <= budget <= self.output_ceiling:
             raise ValueError("invalid max_new_tokens")
@@ -593,26 +608,37 @@ class OpenAICompatibleGenerator:
             raise OSError("generator client is closed")
         if using_default_opener and client is not None and httpx is not None:
             raw: bytes | None = None
+            last_status: int | None = None
             for attempt in range(len(_RETRY_BACKOFF_SECONDS) + 1):
                 delay: float | None = None
+                request_timeout = self.timeout
+                if call_deadline is not None:
+                    request_timeout = min(self.timeout, call_deadline - time.monotonic())
+                    if request_timeout <= 0:
+                        raise TimeoutError("generation deadline exhausted")
+                attempt_deadline = call_deadline if call_deadline is not None else (time.monotonic() + request_timeout)
                 try:
                     with client.stream(
                         "POST",
                         f"{self.base_url}/chat/completions",
                         content=data,
                         headers=headers,
+                        timeout=request_timeout,
                     ) as resp:
                         if 300 <= resp.status_code < 400:
                             raise OSError(f"redirect blocked ({resp.status_code})")
                         if resp.status_code in _TRANSIENT_HTTP_STATUSES and attempt < len(
                             _RETRY_BACKOFF_SECONDS
                         ):
+                            last_status = resp.status_code
                             delay = _retry_delay_seconds(resp, attempt)
                         elif resp.status_code >= 400:
                             raise OSError(f"HTTP {resp.status_code}")
                         else:
                             chunks = bytearray()
                             for chunk in resp.iter_bytes():
+                                if time.monotonic() >= attempt_deadline:
+                                    raise TimeoutError("generation deadline exhausted")
                                 chunks.extend(chunk)
                                 if len(chunks) > 2_000_000:
                                     raise ValueError("generation response byte limit")
@@ -623,9 +649,11 @@ class OpenAICompatibleGenerator:
                 except (httpx.HTTPError, RuntimeError) as exc:
                     raise OSError(str(exc)) from exc
                 if delay is not None:
+                    if call_deadline is not None and time.monotonic() + delay >= call_deadline:
+                        raise TimeoutError("generation deadline exhausted")
                     time.sleep(delay)
             if raw is None:
-                raise OSError("HTTP 429")
+                raise OSError(f"HTTP {last_status or 429}")
         else:
             request = urllib.request.Request(
                 f"{self.base_url}/chat/completions",
@@ -633,8 +661,18 @@ class OpenAICompatibleGenerator:
                 headers=headers,
                 method="POST",
             )
-            with self.opener.open(request, timeout=self.timeout) as response:
-                raw = response.read(2_000_001)
+            request_timeout = self.timeout
+            if call_deadline is not None:
+                request_timeout = min(self.timeout, call_deadline - time.monotonic())
+                if request_timeout <= 0:
+                    raise TimeoutError("generation deadline exhausted")
+            try:
+                with self.opener.open(request, timeout=request_timeout) as response:
+                    raw = response.read(2_000_001)
+            except urllib.error.URLError as exc:
+                if isinstance(exc.reason, TimeoutError):
+                    raise TimeoutError(str(exc.reason)) from exc
+                raise
         seconds = time.perf_counter() - started
         if len(raw) > 2_000_000:
             raise ValueError("generation response byte limit")

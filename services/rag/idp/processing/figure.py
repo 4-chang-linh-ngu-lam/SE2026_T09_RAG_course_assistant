@@ -279,6 +279,8 @@ def attach_captions(blocks: list[dict], max_distance: float = 180) -> None:
     figures = [b for b in blocks if b.get("block_type") in {"Diagram", "Picture", "PictureGroup", "Table"}]
     captions = [b for b in blocks if looks_like_caption(b.get("text", ""))]
     for fig in figures:
+        if (fig.get("caption") or "").strip():
+            continue
         fb = fig.get("bbox")
         if not fb:
             continue
@@ -304,9 +306,14 @@ def attach_captions(blocks: list[dict], max_distance: float = 180) -> None:
             score = dy + 0.25 * dx
             if score < best_score:
                 best, best_score, best_dist = cap, score, dy
-        fig["caption"] = (best.get("text") if best else "") or ""
-        fig["caption_block_order"] = best.get("order") if best else None
-        fig["caption_distance"] = round(best_dist, 1) if best_dist is not None else None
+        if best is not None:
+            fig["caption"] = best.get("text") or ""
+            fig["caption_block_order"] = best.get("order")
+            fig["caption_distance"] = round(best_dist, 1) if best_dist is not None else None
+        else:
+            fig.setdefault("caption", "")
+            fig.setdefault("caption_block_order", None)
+            fig.setdefault("caption_distance", None)
 
 
 def prepare_page_figures(page: dict, out_dir: Path) -> None:

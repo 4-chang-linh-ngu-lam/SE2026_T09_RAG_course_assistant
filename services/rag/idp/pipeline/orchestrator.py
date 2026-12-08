@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from collections import Counter
+from dataclasses import asdict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +53,19 @@ from idp.processing.figure import classify_page
 from idp.processing.preprocess import analyze_page, preprocess_image, write_preprocess_metadata
 from idp.processing.render import PageRenderCache, sha256_file
 from idp.serving.client import ServingConfig
+
+
+@lru_cache(maxsize=1)
+def idp_code_fingerprint() -> str:
+    """SHA-256 over every ``idp/**/*.py`` (relative path + bytes), stable across checkouts."""
+    package = Path(__file__).resolve().parents[1]
+    digest = hashlib.sha256()
+    for path in sorted(package.rglob("*.py"), key=lambda p: p.relative_to(package).as_posix()):
+        if "__pycache__" in path.parts:
+            continue
+        digest.update(path.relative_to(package).as_posix().encode("utf-8") + b"\0")
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return digest.hexdigest()
 
 
 class AdaptiveHybridOrchestrator:
@@ -152,8 +168,20 @@ class AdaptiveHybridOrchestrator:
         return True
 
     def _cache_identity(self) -> dict:
+        cal_id = None
+        if self.calibrator_registry is not None:
+            if hasattr(self.calibrator_registry, "to_dict"):
+                cal_id = self.calibrator_registry.to_dict()
+            else:
+                cal_id = getattr(self.calibrator_registry, "identity", type(self.calibrator_registry).__name__)
         return {
             **self.config.to_cache_dict(),
+            # PIPELINE_VERSION is not bumped on every IDP change; key cached
+            # canonicals to the exact engine code that produced them.
+            "idp_code_sha256": idp_code_fingerprint(),
+            "limits": asdict(self.limits),
+            "recovery_options": asdict(self.recovery_options),
+            "calibrator_registry": cal_id,
             "detector": getattr(self.detector, "identity", None),
             "vl_reader": getattr(self.vl_reader, "identity", None),
             "dual_reader": getattr(self.dual_reader, "identity", None),
@@ -287,7 +315,7 @@ class AdaptiveHybridOrchestrator:
             calibrator_registry=self.calibrator_registry,
         )
 
-        if registry is not None:
+        if registry is not None and page_images_by_page is None:
             registry.record(
                 doc_id=source_sha256,
                 source_path=str(source),
