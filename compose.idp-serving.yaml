@@ -1,0 +1,103 @@
+# Dedicated internal model-serving overlay separating GPU OCR & layout serving
+# from the default `document-worker` CPU process without host-network sharing.
+#
+# Usage:
+#   docker compose -f compose.yaml -f compose.idp-serving.yaml up -d
+# Optional layout serving profile:
+#   docker compose -f compose.yaml -f compose.idp-serving.yaml --profile layout up -d
+networks:
+  idp_serving:
+    internal: true
+
+services:
+  vl-ocr:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda12-b12602
+    command:
+      - -m
+      - /models/PaddleOCR-VL-1.6-GGUF.gguf
+      - --mmproj
+      - /models/PaddleOCR-VL-1.6-GGUF-mmproj.gguf
+      - --alias
+      - paddleocr-vl-1.6
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8111"
+      - -np
+      - "${IDP_VL_OCR_PARALLEL:-4}"
+      - -c
+      - "16384"
+      - -ngl
+      - "99"
+    networks:
+      - idp_serving
+    volumes:
+      - ${VL_OCR_MODEL_DIR:?set VL_OCR_MODEL_DIR to the PaddleOCR-VL GGUF folder}:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8111/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  layout-server:
+    profiles: ["layout"]
+    image: ${IDP_LAYOUT_IMAGE:-lumi-layout-server:local}
+    command:
+      - python
+      - -m
+      - tools.gpu_layout_server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8112"
+      - --allow-non-loopback
+      - --layout-policy
+      - ${IDP_LAYOUT_POLICY:-v3_vl16}
+      - --revision
+      - ${IDP_LAYOUT_REVISION:-pp-doclayoutv3-1}
+    environment:
+      IDP_MODEL_SERVICE_KEY: ${IDP_MODEL_SERVICE_KEY:-}
+    networks:
+      - idp_serving
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8112/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  document-worker:
+    networks:
+      - default
+      - idp_serving
+    environment:
+      IDP_MODEL_SERVING_MODE: remote
+      IDP_VL_OCR_URL: ${IDP_VL_OCR_URL:-http://vl-ocr:8111}
+      IDP_VL_OCR_REVISION: ${IDP_VL_OCR_REVISION:?set IDP_VL_OCR_REVISION to the served weights identity}
+      IDP_VL_OCR_PARALLEL: ${IDP_VL_OCR_PARALLEL:-4}
+      IDP_LAYOUT_URL: ${IDP_LAYOUT_URL:-}
+      IDP_LAYOUT_REVISION: ${IDP_LAYOUT_REVISION:-pp-doclayoutv3-1}
+      IDP_LAYOUT_POLICY: ${IDP_LAYOUT_POLICY:-v3_vl16}
+      IDP_ALLOWED_MODEL_HOSTS: '["vl-ocr","layout-server"]'
+      IDP_MODEL_SERVICE_KEY: ${IDP_MODEL_SERVICE_KEY:-}
+      DOCUMENT_WORKER_LEASE_SECONDS: ${DOCUMENT_WORKER_LEASE_SECONDS_VL:-7200}
+    depends_on:
+      vl-ocr:
+        condition: service_healthy

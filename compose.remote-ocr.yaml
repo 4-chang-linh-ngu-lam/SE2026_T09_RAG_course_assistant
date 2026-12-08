@@ -1,0 +1,60 @@
+# Remote GPU OCR + Layout tunnel override (replaces compose.vl.yaml when GPU is remote).
+#
+# Usage:
+#   docker compose -f compose.yaml -f compose.full.yaml -f compose.remote-ocr.yaml up -d --build
+#
+# `document-worker` shares `ocr-tunnel`'s network namespace so `http://127.0.0.1:8111`
+# (PaddleOCR-VL 1.6 GGUF via llama-server) and `http://127.0.0.1:8112` (PP-DocLayoutV3)
+# remain strictly loopback inside the container while still reaching `db:5432` on the
+# Compose network. Nothing else on the host or Compose network can reach ports 8111/8112.
+services:
+  ocr-tunnel:
+    build:
+      context: .
+      dockerfile: services/document/docker/ocr-tunnel.Dockerfile
+    environment:
+      OCR_SSH_HOST: ${OCR_SSH_HOST:?set OCR_SSH_HOST to GPU server host or tunnel endpoint}
+      OCR_SSH_PORT: ${OCR_SSH_PORT:-22}
+      OCR_SSH_USER: ${OCR_SSH_USER:?set OCR_SSH_USER to dedicated SSH user on GPU server}
+      OCR_REMOTE_VL_PORT: ${OCR_REMOTE_VL_PORT:-8111}
+      OCR_REMOTE_LAYOUT_PORT: ${OCR_REMOTE_LAYOUT_PORT:-8112}
+      OCR_TUNNEL_FORWARD_LAYOUT: ${OCR_TUNNEL_FORWARD_LAYOUT:-1}
+      OCR_SSH_PROXY_COMMAND: ${OCR_SSH_PROXY_COMMAND:-}
+    volumes:
+      - ${OCR_SSH_KEY_PATH:?set OCR_SSH_KEY_PATH to dedicated SSH private key}:/etc/ocr-tunnel/id_key:ro
+      - ${OCR_SSH_KNOWN_HOSTS_PATH:?set OCR_SSH_KNOWN_HOSTS_PATH to verified known_hosts}:/etc/ocr-tunnel/known_hosts:ro
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl -fsS http://127.0.0.1:8111/health >/dev/null && ( [ \"${OCR_TUNNEL_FORWARD_LAYOUT:-1}\" != \"1\" ] || curl -fsS http://127.0.0.1:8112/health >/dev/null )",
+        ]
+      interval: 15s
+      timeout: 6s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  document-worker:
+    network_mode: "service:ocr-tunnel"
+    environment:
+      IDP_VL_OCR_URL: http://127.0.0.1:8111
+      IDP_VL_OCR_REVISION: ${IDP_VL_OCR_REVISION:?set IDP_VL_OCR_REVISION to served GGUF weights identity}
+      IDP_VL_OCR_PARALLEL: ${IDP_VL_OCR_PARALLEL:-10}
+      IDP_CPU_WORKERS: ${IDP_CPU_WORKERS:-8}
+      IDP_PAGE_BATCH_SIZE: ${IDP_PAGE_BATCH_SIZE:-16}
+      DOCUMENT_WORKER_CONCURRENCY: ${DOCUMENT_WORKER_CONCURRENCY:-2}
+      IDP_LAYOUT_URL: ${IDP_LAYOUT_URL-http://127.0.0.1:8112}
+      IDP_LAYOUT_REVISION: ${IDP_LAYOUT_REVISION:-pp-doclayoutv3-1}
+      IDP_LAYOUT_POLICY: ${IDP_LAYOUT_POLICY:-v3_vl16}
+      DOCUMENT_WORKER_LEASE_SECONDS: ${DOCUMENT_WORKER_LEASE_SECONDS_VL:-7200}
+    depends_on:
+      ocr-tunnel:
+        condition: service_healthy
