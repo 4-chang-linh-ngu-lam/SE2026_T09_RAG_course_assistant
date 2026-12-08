@@ -1117,4 +1117,26 @@ At the latest read-only runtime check, Gateway is `internal`; all five queues an
 - Learning D6 implementation/unit coverage không cho thấy source defect, nhưng restricted assessment attempt live chưa chạy. Cross-class runtime vẫn NOT RUN. FRS-LI còn thiếu quyết định row-level visibility/current roster cho teacher, weak-topic threshold/time window/evidence cho recommendations, và Admin school aggregate route/DTO. Không thêm endpoint hoặc tự đặt policy.
 - Document ingestion/index/Tutor/citation/revocation và 503 source stage vẫn chưa được xác minh trên image mới; chỉ có local regression evidence. Notification 503 lịch sử chưa root-caused. Backup/restore, runtime fencing/restart, 2–3 CCU, full service PG16 suite, production IAM/secrets/migration/monitoring/rollback và owner release approval tiếp tục **BLOCKED/PARTIAL/NOT RUN**.
 
+### Acceptance matrix delta
+
+| Gate | Status | Evidence / blocker |
+|---|---|---|
+| MVP OFF / isolation | **PASS (current state only)** | Gateway `internal`; 5 queues + 5 schedules `PAUSED`; AI provider/OCR disabled; latest worker executions complete. |
+| Core PostgreSQL 16 | **PARTIAL** | Neon PG16 segmented suites: 17 + 23 + 101 passed, one maintenance CLI timeout; separate hold-filter integration test 1 passed. No full Core suite PASS. |
+| Notification durable hold | **PARTIAL** | Reconciler now excludes held rows; 13 unit tests + 1 PG16 regression pass. Historic 503 cause, recipient delivery/dedup/recovery E2E remain unverified. |
+| AI ingestion/index/Tutor/citations/revocation | **BLOCKED** | New safe stage diagnostics are source-tested but not deployed; Cloud Run still has prior retry/rejection evidence. No active corpus or live Tutor acceptance. |
+| Learning D6 | **PARTIAL** | Policy source/unit evidence exists; no live restricted-attempt E2E. |
+| Learning analytics/privacy | **BLOCKED** | FRS-LI row visibility/current roster, recommendation thresholds/time window, and Admin aggregate route/DTO need owner decisions. |
+| Cross-class / multiple roles | **NOT RUN** | No current 2-class/2-student live isolation evidence. |
+| Backup/restore, worker restart/fencing | **NOT RUN** | Prior database-only smoke is not full service/GCS recovery or runtime fencing acceptance. |
+| 2–3 CCU and official load/SLO | **NOT RUN** | No current load evidence. |
+| GCP billing / release configuration | **BLOCKED** | MVP project billing enabled; project-scoped Budgets API returned 403; actual current spend unavailable. Production IAM/secrets/migrations/monitoring/rollback review not accepted. |
+| Production cutover | **BLOCKED** | Not performed; merge/cutover remains pending final acceptance and explicit release approval. |
+
+### Required owner actions before production decision
+
+1. Provide read-only access to the MVP project-scoped billing/budget view (or grant only the required budget read permission) so current spend and cap can be evidenced; do not broaden runtime IAM.
+2. Decide Teacher per-student analytics row visibility/current-roster semantics, recommendation weak-topic threshold/time window/evidence, and whether Admin school aggregation belongs in this API contract.
+3. After those gates and runtime E2E pass, review the final release checklist and explicitly approve merge/cutover. No such approval is implied by the implementation authorization.
+
 **Verdict: NOT READY FOR PRODUCTION.** Release/cutover chưa được thực hiện; merge `main` và Production deployment chờ final acceptance cùng phê duyệt release theo ràng buộc hiện hành.
