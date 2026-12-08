@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -20,7 +20,7 @@ from learning_service.core_clients import CorePrincipal
 from learning_service.db import Base
 from learning_service.document_source_client import DocumentSourceReference
 from learning_service.models import AIJob, Question, QuestionVersion
-from learning_service.workers import AiJobWorker
+from learning_service.workers import AiJobWorker, recover_expired_leases
 
 
 class CoreAuthorization:
@@ -460,3 +460,102 @@ def test_worker_unknown_submit_outcome_retries_same_local_job_id(session):
     assert remote.local_ids == [local_job_id, local_job_id]
     assert job.ai_job_id == "remote-qgen-recovered"
     assert job.status == "PENDING"
+
+
+def test_recover_expired_leases_requeues_only_expired_processing_jobs(session):
+    now = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
+
+    expired = AIJob(
+        type="QUESTION_GENERATION",
+        status="PROCESSING",
+        idempotency_key="expired-processing",
+        request_payload={},
+        next_action_at=now - timedelta(minutes=2),
+        lease_token=uuid4(),
+        lease_until=now - timedelta(seconds=1),
+    )
+    active = AIJob(
+        type="QUESTION_GENERATION",
+        status="PROCESSING",
+        idempotency_key="active-processing",
+        request_payload={},
+        next_action_at=now - timedelta(minutes=2),
+        lease_token=uuid4(),
+        lease_until=now + timedelta(seconds=1),
+    )
+    pending = AIJob(
+        type="QUESTION_GENERATION",
+        status="PENDING",
+        idempotency_key="pending-job",
+        request_payload={},
+        next_action_at=now - timedelta(minutes=2),
+        lease_token=None,
+        lease_until=None,
+    )
+    failed = AIJob(
+        type="QUESTION_GENERATION",
+        status="FAILED",
+        idempotency_key="failed-job",
+        request_payload={},
+        next_action_at=now - timedelta(minutes=2),
+        lease_token=uuid4(),
+        lease_until=now - timedelta(seconds=1),
+    )
+    session.add_all([expired, active, pending, failed])
+    session.commit()
+
+    assert recover_expired_leases(session, now=now) == 1
+
+    for job in (expired, active, pending, failed):
+        session.refresh(job)
+    assert expired.status == "PENDING"
+    assert expired.lease_token is None
+    assert expired.lease_until is None
+    assert expired.next_action_at.replace(tzinfo=UTC) == now
+    assert active.status == "PROCESSING"
+    assert active.lease_token is not None
+    assert active.lease_until.replace(tzinfo=UTC) == now + timedelta(seconds=1)
+    assert pending.status == "PENDING"
+    assert failed.status == "FAILED"
+
+
+def test_stale_worker_result_cannot_overwrite_job_with_new_lease(session, monkeypatch):
+    now = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
+    job = AIJob(
+        type="QUESTION_GENERATION",
+        status="PENDING",
+        idempotency_key="stale-worker-result",
+        request_payload={"question_types": ["SINGLE_CHOICE"], "document_sources": []},
+        next_action_at=now,
+    )
+    session.add(job)
+    session.commit()
+
+    worker = AiJobWorker(Settings(environment="testing", ai_mode="mock"))
+    new_lease = uuid4()
+    new_result = {"owner": "new-worker"}
+
+    def stale_result(*_args, **_kwargs):
+        # Simulate a restarted worker taking ownership after the first lease expires.
+        with Session(session.get_bind()) as replacement:
+            assert recover_expired_leases(
+                replacement, now=now + timedelta(seconds=31)
+            ) == 1
+            current = replacement.get(AIJob, job.id)
+            assert current is not None and current.status == "PENDING"
+            current.status = "PROCESSING"
+            current.lease_token = new_lease
+            current.lease_until = now + timedelta(seconds=61)
+            current.result_payload = new_result
+            replacement.commit()
+        return {"questions": [{"type": "SINGLE_CHOICE"}], "review_required": True}
+
+    monkeypatch.setattr(worker, "_run", stale_result)
+
+    assert worker.execute_once(session, now=now)
+
+    session.refresh(job)
+    assert job.status == "PROCESSING"
+    assert job.lease_token == new_lease
+    assert job.lease_until.replace(tzinfo=UTC) == now + timedelta(seconds=61)
+    assert job.result_payload == new_result
