@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from rag.retrieval.retrieval import TextRetriever
 from rag.search.retrieval_plan import SearchRequest
 
+from app.common.errors import AppError
 from app.config import Settings
 from app.integrations.document_client import ActiveGrant, GrantSnapshot, HttpDocumentClient
 from app.main import create_app
@@ -376,6 +377,54 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(
         rebuilt_generation, rebuilt_path = build_again()
         assert rebuilt_generation != first_generation and rebuilt_path != first_path
         assert len(list(active_corpora(sqlite_db, app.state.runtime, snapshot))) == 1
+
+
+def test_index_build_emits_safe_artifact_publish_failure_stage(
+    sqlite_db, tmp_path, monkeypatch, caplog
+):
+    document_id, version_id = uuid4(), uuid4()
+    settings = _base_settings(
+        ai_database_url=None,
+        ai_index_root=tmp_path,
+        ai_embedding_model_path=tmp_path / "model.onnx",
+        ai_embedding_tokenizer_path=tmp_path / "tokenizer.json",
+        ai_embedding_repo="BAAI/bge-m3",
+        ai_embedding_revision="rev1",
+        ai_embedding_variant="fp16",
+    )
+    runtime = RagRuntime(settings)
+    monkeypatch.setattr(RagRuntime, "encoder", lambda _self: _StubEncoder())
+
+    def unavailable_storage(_self, _generation_id, _local_path):
+        raise AppError(503)
+
+    monkeypatch.setattr(RagRuntime, "publish_index_generation", unavailable_storage)
+
+    class CanonicalDocument:
+        async def canonical_artifact(self, _grant, _correlation_id):
+            return {
+                "schema_version": "idp-canonical-1",
+                "pages": [
+                    {"page_number": 1, "blocks": [{"type": "Text", "text": "Allowed source text."}]}
+                ],
+            }
+
+    caplog.set_level("WARNING", logger="app.ai")
+    try:
+        with pytest.raises(AppError):
+            asyncio.run(
+                build_and_publish_version(
+                    sqlite_db,
+                    runtime,
+                    CanonicalDocument(),
+                    document_id=document_id,
+                    document_version_id=version_id,
+                    correlation_id=str(uuid4()),
+                )
+            )
+        assert "ingestion_index_artifact_publish_unavailable" in caplog.messages
+    finally:
+        asyncio.run(runtime.close())
 
 
 def test_locate_citations_preserves_explicit_fallback_page(service_auth):

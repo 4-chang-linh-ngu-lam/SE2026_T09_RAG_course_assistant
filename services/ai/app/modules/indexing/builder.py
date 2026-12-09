@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.common.db import Database
 from app.common.errors import AppError
+from app.common.logging import logger
 from app.integrations.document_client import ActiveGrant, DocumentPort
 from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
 from app.modules.indexing.service import (
@@ -96,7 +97,12 @@ async def build_and_publish_version(
             return "skipped_empty"
         source_id = str(document_version_id)
         source_sha256 = sha256(full_text.encode("utf-8")).hexdigest()
-        encoder = runtime.encoder()
+        try:
+            encoder = runtime.encoder()
+        except AppError as exc:
+            if exc.status_code == 503:
+                logger.warning("ingestion_index_embedding_unavailable")
+            raise
         with database.SessionLocal() as session:
             existing = session.get(IndexedDocumentVersion, document_version_id)
             # A corpus from an older chunker or different encoder no longer loads;
@@ -139,9 +145,11 @@ async def build_and_publish_version(
         try:
             resolved_root = Path(root).resolve(strict=True)
         except OSError:
+            logger.warning("ingestion_index_local_root_unavailable")
             raise AppError(503) from None
         generation_id = uuid4()
         target_dir = resolved_root / str(generation_id)
+        stage = "corpus_build"
         try:
             build_corpus(
                 [TextDocument(source_id=source_id, text=full_text, format="markdown")],
@@ -149,9 +157,11 @@ async def build_and_publish_version(
                 encoder=encoder,
                 batch_size=8,
             )
+            stage = "artifact_publish"
             published_artifact_path = runtime.publish_index_generation(
                 generation_id, target_dir
             )
+            stage = "generation_publish"
             with database.SessionLocal.begin() as session:
                 loaded_retriever = publish_generation(
                     session,
@@ -167,11 +177,21 @@ async def build_and_publish_version(
                     ingestion_fence=ingestion_fence,
                 )
         except AppError:
+            stage_event = {
+                "artifact_publish": "ingestion_index_artifact_publish_unavailable",
+                "generation_publish": "ingestion_index_generation_publish_unavailable",
+            }.get(stage, "ingestion_index_dependency_retry")
+            logger.warning(stage_event)
             shutil.rmtree(target_dir, ignore_errors=True)
             with database.SessionLocal.begin() as session:
                 record_failed_build(session, document_version_id, source_sha256)
             raise
         except (OSError, ValueError, RuntimeError):
+            stage_event = {
+                "artifact_publish": "ingestion_index_artifact_publish_failed",
+                "generation_publish": "ingestion_index_generation_publish_failed",
+            }.get(stage, "ingestion_index_corpus_build_failed")
+            logger.warning(stage_event)
             shutil.rmtree(target_dir, ignore_errors=True)
             with database.SessionLocal.begin() as session:
                 record_failed_build(session, document_version_id, source_sha256)
