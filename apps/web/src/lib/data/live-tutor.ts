@@ -312,7 +312,7 @@ export function createLiveTutorPort(
         isOfficialAssessmentActive: !!activeAttempt,
         ...(activeAttempt ? {
           assessmentTitle: string(activeAttempt.assessment_title),
-          assessmentHref: assessmentAttemptHref({ classId, assessmentId: string(activeAttempt.assessment_id), attemptId: string(activeAttempt.attempt_id) }),
+          assessmentHref: assessmentAttemptHref({ classId, assessmentId: string(activeAttempt.assignment_id), attemptId: string(activeAttempt.attempt_id) }),
         } : {}),
         classHasSources: docs.length > 0,
         citations: lastAssistant?.citations ?? [],

@@ -7,6 +7,7 @@ import type { WorkspaceData } from '../src/lib/domain';
 const userId = '00000000-0000-4000-8000-000000000101';
 const classId = '00000000-0000-4000-8000-000000000102';
 const conversationId = '00000000-0000-4000-8000-000000000103';
+const assignmentId = '00000000-0000-4000-8000-000000000109';
 const messageId = '00000000-0000-4000-8000-000000000104';
 const documentId = '00000000-0000-4000-8000-000000000105';
 const versionId = '00000000-0000-4000-8000-000000000107';
@@ -54,7 +55,7 @@ function harness(options: { outage?: boolean; activeAssessment?: boolean; citati
       };
       return new Response(`event: start\ndata: {"message_id":"${messageId}"}\n\nevent: message\ndata: ${JSON.stringify(event)}\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
     }
-    if (url.pathname === `/api/v1/classrooms/${classId}/active-assessment-attempts/mine`) return Response.json({ classroom_id: classId, user_id: userId, items: options.activeAssessment ? [{ attempt_id: attemptId, assessment_id: conversationId, assessment_title: 'Bài kiểm tra', expires_at: '2026-11-30T11:00:00Z' }] : [], server_now: timestamp });
+    if (url.pathname === `/api/v1/classrooms/${classId}/active-assessment-attempts/mine`) return Response.json({ classroom_id: classId, user_id: userId, items: options.activeAssessment ? [{ attempt_id: attemptId, assignment_id: assignmentId, assessment_id: conversationId, assessment_title: 'Bài kiểm tra', expires_at: '2026-11-30T11:00:00Z' }] : [], server_now: timestamp });
     return Response.json({ error: { code: 'NOT_FOUND', message: 'not found' } }, { status: 404 });
   }) as typeof fetch;
   const session = createLiveIdentitySession({ fetcher, onLost() {} });
@@ -126,6 +127,6 @@ test('live Tutor view follows current Learning D6 evidence for an active officia
   assert.equal(workspace.kind, 'ready');
   if (workspace.kind === 'ready') {
     assert.equal(workspace.tutorWorkspace?.isOfficialAssessmentActive, true);
-    assert.ok(workspace.tutorWorkspace?.assessmentHref?.includes(`/attempts/${attemptId}`));
+    assert.equal(workspace.tutorWorkspace?.assessmentHref, `/student/classes/${classId}/assessments/${assignmentId}/attempts/${attemptId}`);
   }
 });
