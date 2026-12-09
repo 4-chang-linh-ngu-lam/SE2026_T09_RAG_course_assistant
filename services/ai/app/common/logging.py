@@ -24,6 +24,8 @@ SAFE_EVENTS = frozenset(
         "ingestion_index_generation_publish_unavailable",
         "ingestion_index_generation_publish_failed",
         "ingestion_index_corpus_build_failed",
+        "ingestion_index_corpus_pre_embedding_failed",
+        "ingestion_index_corpus_post_embedding_failed",
         "ingestion_pipeline_retry",
         "ingestion_canonical_input_rejected",
         "ingestion_canonical_quality_rejected",

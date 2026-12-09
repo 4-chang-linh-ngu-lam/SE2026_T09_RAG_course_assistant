@@ -150,12 +150,20 @@ async def build_and_publish_version(
         generation_id = uuid4()
         target_dir = resolved_root / str(generation_id)
         stage = "corpus_build"
+        embedding_completed = False
+
+        def record_embedding_progress(completed: int, total: int) -> None:
+            nonlocal embedding_completed
+            if type(completed) is int and type(total) is int and completed >= total:
+                embedding_completed = True
+
         try:
             build_corpus(
                 [TextDocument(source_id=source_id, text=full_text, format="markdown")],
                 target_dir,
                 encoder=encoder,
                 batch_size=8,
+                progress=record_embedding_progress,
             )
             stage = "artifact_publish"
             published_artifact_path = runtime.publish_index_generation(
@@ -190,6 +198,11 @@ async def build_and_publish_version(
             stage_event = {
                 "artifact_publish": "ingestion_index_artifact_publish_failed",
                 "generation_publish": "ingestion_index_generation_publish_failed",
+                "corpus_build": (
+                    "ingestion_index_corpus_post_embedding_failed"
+                    if embedding_completed
+                    else "ingestion_index_corpus_pre_embedding_failed"
+                ),
             }.get(stage, "ingestion_index_corpus_build_failed")
             logger.warning(stage_event)
             shutil.rmtree(target_dir, ignore_errors=True)
