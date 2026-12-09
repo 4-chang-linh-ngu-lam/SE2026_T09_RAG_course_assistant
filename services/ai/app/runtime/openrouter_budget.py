@@ -971,8 +971,10 @@ PostgresExternalAIBudget = PostgresOpenRouterBudget
 create_external_ai_budget = create_openrouter_budget
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     import argparse
+
+    from sqlalchemy.exc import SQLAlchemyError
 
     from app.config import Settings
 
@@ -991,7 +993,7 @@ def main() -> int:
     parser.add_argument("--completion-tokens", type=int)
     parser.add_argument("--reasoning-tokens", type=int)
     parser.add_argument("--operator-reference", help="ticket or provider activity reference")
-    arguments = parser.parse_args()
+    arguments = parser.parse_args(argv)
     if arguments.reconcile_limits and (
         os.getenv("TESTING_AI_PROFILE") != "bounded-real"
         or os.getenv("TESTING_AI_PROVIDER_QUOTA_VERIFIED") != "true"
@@ -999,38 +1001,57 @@ def main() -> int:
     ):
         print('{"status":"blocked","reason":"bounded-real provider quota and billing-safety confirmation required"}')
         return 2
+    database = None
     try:
-        budget = create_openrouter_budget(Settings(), reconcile_limits=arguments.reconcile_limits)
-    except (OSError, ValueError):
+        settings = Settings()
+        if settings.ai_budget_ledger_backend == "postgres":
+            from app.common.db import Database
+
+            database = Database(settings)
+            database.ping()
+        budget = create_openrouter_budget(
+            settings,
+            database=database,
+            reconcile_limits=arguments.reconcile_limits,
+        )
+    except (OSError, ValueError, SQLAlchemyError):
+        if database is not None:
+            database.close()
         print('{"status":"unavailable"}')
         return 1
     if budget is None:
+        if database is not None:
+            database.close()
         print('{"status":"disabled"}')
         return 1
-    if arguments.reconcile_reservation:
-        if arguments.operator_reference is None or (
-            arguments.actual_cost is None and not arguments.confirm_no_charge
-        ):
-            print('{"status":"blocked","reason":"operator reference and verified usage or no-charge confirmation required"}')
-            return 2
-        try:
-            budget.reconcile_unknown(
-                arguments.reconcile_reservation,
-                operator_reference=arguments.operator_reference,
-                actual_cost=arguments.actual_cost,
-                provider=arguments.provider,
-                prompt_tokens=arguments.prompt_tokens,
-                completion_tokens=arguments.completion_tokens,
-                reasoning_tokens=arguments.reasoning_tokens,
-                confirmed_no_charge=arguments.confirm_no_charge,
-            )
-        except ValueError:
-            print('{"status":"blocked","reason":"reservation reconciliation failed"}')
-            return 2
-        print(json.dumps({"status": "reconciled", **budget.snapshot()}, sort_keys=True))
+    try:
+        if arguments.reconcile_reservation:
+            if arguments.operator_reference is None or (
+                arguments.actual_cost is None and not arguments.confirm_no_charge
+            ):
+                print('{"status":"blocked","reason":"operator reference and verified usage or no-charge confirmation required"}')
+                return 2
+            try:
+                budget.reconcile_unknown(
+                    arguments.reconcile_reservation,
+                    operator_reference=arguments.operator_reference,
+                    actual_cost=arguments.actual_cost,
+                    provider=arguments.provider,
+                    prompt_tokens=arguments.prompt_tokens,
+                    completion_tokens=arguments.completion_tokens,
+                    reasoning_tokens=arguments.reasoning_tokens,
+                    confirmed_no_charge=arguments.confirm_no_charge,
+                )
+            except ValueError:
+                print('{"status":"blocked","reason":"reservation reconciliation failed"}')
+                return 2
+            print(json.dumps({"status": "reconciled", **budget.snapshot()}, sort_keys=True))
+            return 0
+        print(json.dumps({"status": "ready", **budget.snapshot()}, sort_keys=True))
         return 0
-    print(json.dumps({"status": "ready", **budget.snapshot()}, sort_keys=True))
-    return 0
+    finally:
+        if database is not None:
+            database.close()
 
 
 if __name__ == "__main__":
