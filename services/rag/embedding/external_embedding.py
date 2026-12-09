@@ -124,17 +124,30 @@ class ExternalEmbedding:
             not isinstance(v, str) or not v.strip() for v in texts
         ):
             raise ValueError("Embedding inputs must be nonempty text")
-        vectors = []
-        for start in range(0, len(texts), batch_size):
-            batch = list(texts[start : start + batch_size])
-            counts = [self.counter.count(v) for v in batch]
-            if (
-                any(type(n) is not int or n < 1 for n in counts)
-                or sum(counts) > self.max_request_tokens
-            ):
+        counts = [self.counter.count(value) for value in texts]
+        if any(type(count) is not int or count < 1 for count in counts):
+            raise ValueError("Embedding input token counts are invalid")
+        batches = []
+        batch, batch_tokens = [], 0
+        for value, count in zip(texts, counts, strict=True):
+            if count > self.max_request_tokens:
                 raise ValueError(
                     "Embedding input exceeds the configured request token limit"
                 )
+            if batch and (
+                len(batch) >= batch_size
+                or batch_tokens + count > self.max_request_tokens
+            ):
+                batches.append(batch)
+                batch, batch_tokens = [], 0
+            batch.append(value)
+            batch_tokens += count
+        if batch:
+            batches.append(batch)
+
+        vectors = []
+        completed = 0
+        for batch in batches:
             reservation = self.budget.reserve(
                 max_prompt_tokens=self.max_request_tokens,
                 max_completion_tokens=0,
@@ -206,7 +219,16 @@ class ExternalEmbedding:
                 {"cost": str(cost), "prompt_tokens": tokens, "completion_tokens": 0},
                 provider=self.provider,
             )
-            if body.get("model") != self.model:
+            response_model = body.get("model")
+            openai_native_alias = (
+                self.endpoint.startswith("https://openrouter.ai/")
+                and self.openrouter_provider == "openai"
+                and self.model == "openai/text-embedding-3-small"
+                and response_model == "text-embedding-3-small"
+            )
+            if response_model != self.model and not openai_native_alias:
+                if body.get("model") == self.model.rsplit("/", 1)[-1]:
+                    raise ValueError("Embedding response model omitted its provider namespace")
                 raise ValueError(
                     "Embedding response model differs from the configured corpus identity"
                 )
@@ -237,15 +259,16 @@ class ExternalEmbedding:
             if not np.isfinite(norms).all() or np.any(norms <= 1e-12):
                 raise ValueError("Embedding vector has invalid norm")
             vectors.extend(values / norms)
+            completed += len(batch)
             if progress:
-                progress(min(start + len(batch), len(texts)), len(texts))
+                progress(completed, len(texts))
         return (
             np.stack(vectors)
             if vectors
             else np.empty((0, self.dimensions), dtype=np.float32),
             {
                 "items": len(texts),
-                "input_tokens": sum(self.counter.count(v) for v in texts),
+                "input_tokens": sum(counts),
                 "cache_hits": 0,
             },
         )

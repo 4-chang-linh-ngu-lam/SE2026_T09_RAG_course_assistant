@@ -175,7 +175,12 @@ export function createLiveDocument(session: LiveIdentitySession, loadCore: (rout
     const selectedMetadata = selectedSummary == null ? undefined : versionsAndJobRows.versions.find(version => version.id === row(selectedSummary).id);
     if (!selectedMetadata) return invalid();
     const latestJob = versionsAndJobRows.jobs.get(text(selectedMetadata.id))?.[0];
-    const current = documentItem(source, actorValue.id, actorValue.display_name ?? 'Bạn', mapped, selectedMetadata);
+    const selectedVersion = versions.find(version => version.versionNumber === positiveInt(row(selectedSummary).version_number));
+    if (!selectedVersion) return invalid();
+    const current = {
+      ...documentItem(source, actorValue.id, actorValue.display_name ?? 'Bạn', mapped, selectedMetadata),
+      processingStatus: selectedVersion.status,
+    };
     return { current, versions, grants: mapped, latestJob, shareableClasses: assigned.filter(klass => klass.status === 'ACTIVE' && (klass.teachingRole === 'PRIMARY' || klass.teachingRole === 'ASSISTING')) };
   }
   const api: DataAdapter['document'] = {

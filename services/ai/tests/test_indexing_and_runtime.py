@@ -15,10 +15,15 @@ from rag.retrieval.retrieval import TextRetriever
 from rag.search.retrieval_plan import SearchRequest
 
 from app.common.errors import AppError
+from app.common.logging import SAFE_EVENTS
 from app.config import Settings
 from app.integrations.document_client import ActiveGrant, GrantSnapshot, HttpDocumentClient
 from app.main import create_app
-from app.modules.indexing.builder import build_and_publish_version
+from app.modules.indexing.builder import (
+    _SAFE_BUILD_FAILURE_EVENTS,
+    _safe_build_failure_code,
+    build_and_publish_version,
+)
 from app.modules.indexing.corpora import active_corpora
 from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
 from app.modules.tutor.canonical_fallback import ensure_canonical_cache
@@ -47,6 +52,28 @@ class _StubEncoder:
         vectors = np.ones((len(texts), 16), dtype=np.float32)
         vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
         return vectors, {"items": len(texts)}
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (ValueError("Embedding response dimensions or values are invalid"), "embedding_dimensions_invalid"),
+        (ValueError("Embedding response model differs from the configured corpus identity"), "embedding_model_mismatch"),
+        (ValueError("Embedding response model omitted its provider namespace"), "embedding_model_alias_unqualified"),
+        (ValueError("Embedding response count mismatch"), "embedding_item_count_mismatch"),
+        (ValueError("Embedding response indexes are invalid"), "embedding_indexes_invalid"),
+        (ValueError("Embedding vector has invalid norm"), "embedding_vector_norm_invalid"),
+        (ValueError("Embedding usage unavailable; reservation held"), "embedding_usage_unavailable"),
+        (ValueError("Embedding provider unavailable; reservation held"), "embedding_transport_failed"),
+        (ValueError("OpenRouter requests-per-minute limit is active"), "external_budget_rate_limit"),
+        (ValueError("untrusted document text must not be logged"), "corpus_validation_or_embedding_failed"),
+        (OSError("private path must not be logged"), "corpus_io_or_embedding_failed"),
+    ],
+)
+def test_safe_build_failure_code_never_exposes_exception_message(error, expected):
+    failure_code = _safe_build_failure_code(error)
+    assert failure_code == expected
+    assert _SAFE_BUILD_FAILURE_EVENTS[failure_code] in SAFE_EVENTS
 
 
 def _base_settings(service_auth=None, **overrides) -> Settings:

@@ -87,6 +87,53 @@ def _canonical_rejection_event(report: object) -> str:
     return "ingestion_canonical_publish_policy_rejected"
 
 
+def _canonical_quality_detail_event(audit: object) -> str:
+    quality = audit.get("quality") if isinstance(audit, dict) else None
+    if not isinstance(quality, dict):
+        return "ingestion_canonical_quality_rejected"
+    formula_count = quality.get("formula_count")
+    formulas_valid = quality.get("formulas_valid")
+    if (
+        type(formula_count) is int
+        and type(formulas_valid) is int
+        and formula_count > 0
+        and formulas_valid < formula_count
+    ):
+        return "ingestion_canonical_quality_formula_rejected"
+    if quality.get("layout_review_pages"):
+        return "ingestion_canonical_quality_layout_rejected"
+    review_codes = quality.get("review_codes")
+    if isinstance(review_codes, dict):
+        low_confidence_codes = {
+            "LOW_CONFIDENCE",
+            "OCR_LOW_CONFIDENCE",
+            "TEXT_OCR_RECOVERY_LOW_CONFIDENCE",
+        }
+        if any(
+            type(review_codes.get(code)) is int and review_codes[code] > 0
+            for code in low_confidence_codes
+        ):
+            return "ingestion_canonical_quality_text_confidence_rejected"
+        if type(review_codes.get("TEXT_OCR_RECOVERY_LOW_QUALITY")) is int and review_codes[
+            "TEXT_OCR_RECOVERY_LOW_QUALITY"
+        ] > 0:
+            return "ingestion_canonical_quality_text_recovery_rejected"
+        if type(review_codes.get("VLM_UNSCORED_REVIEW")) is int and review_codes[
+            "VLM_UNSCORED_REVIEW"
+        ] > 0:
+            return "ingestion_canonical_quality_text_unscored_rejected"
+    text_review_blocks = quality.get("text_review_blocks")
+    if type(text_review_blocks) is int and text_review_blocks > 0:
+        return "ingestion_canonical_quality_text_rejected"
+    pages = quality.get("page_quality")
+    if isinstance(pages, list) and any(
+        isinstance(page, dict) and page.get("status") not in {"ok", "blank"}
+        for page in pages
+    ):
+        return "ingestion_canonical_quality_page_rejected"
+    return "ingestion_canonical_quality_rejected"
+
+
 def recover_stale_ingestion_jobs(database: Database, stale_after_seconds: int) -> int:
     now = datetime.now(UTC)
     cutoff = now - timedelta(seconds=stale_after_seconds)
@@ -290,7 +337,19 @@ async def _download_and_parse(
         except InputError as exc:
             raise _RejectedSourceError("ingestion_canonical_input_rejected") from exc
         if not isinstance(report, dict) or report.get("ingestion_auto_publish_pass") is not True:
-            raise _RejectedSourceError(_canonical_rejection_event(report))
+            rejection_event = _canonical_rejection_event(report)
+            if rejection_event == "ingestion_canonical_quality_rejected":
+                audit_path = report.get("ingestion_report_path") if isinstance(report, dict) else None
+                if isinstance(audit_path, str) and audit_path:
+                    try:
+                        resolved_output = output_dir.resolve(strict=True)
+                        resolved_audit = Path(audit_path).resolve(strict=True)
+                        if resolved_audit.parent == resolved_output and resolved_audit.is_file():
+                            audit = json.loads(resolved_audit.read_text(encoding="utf-8"))
+                            rejection_event = _canonical_quality_detail_event(audit)
+                    except (OSError, ValueError, TypeError):
+                        pass
+            raise _RejectedSourceError(rejection_event)
         canonical_path = Path(report.get("canonical_path", ""))
         try:
             resolved_output = output_dir.resolve(strict=True)

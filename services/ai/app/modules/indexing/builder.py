@@ -27,6 +27,42 @@ from app.modules.indexing.service import (
 from app.runtime.rag_runtime import RagRuntime
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_SAFE_BUILD_FAILURES = {
+    "Embedding response dimensions or values are invalid": "embedding_dimensions_invalid",
+    "Embedding response model differs from the configured corpus identity": "embedding_model_mismatch",
+    "Embedding response model omitted its provider namespace": "embedding_model_alias_unqualified",
+    "Embedding response count mismatch": "embedding_item_count_mismatch",
+    "Embedding response indexes are invalid": "embedding_indexes_invalid",
+    "Embedding vector has invalid norm": "embedding_vector_norm_invalid",
+    "Embedding input exceeds the configured request token limit": "embedding_request_token_limit",
+    "OpenRouter requests-per-minute limit is active": "external_budget_rate_limit",
+    "OpenRouter concurrent request limit is active": "external_budget_concurrency_limit",
+    "Embedding usage unavailable; reservation held": "embedding_usage_unavailable",
+    "Embedding provider unavailable; reservation held": "embedding_transport_failed",
+}
+
+
+def _safe_build_failure_code(error: Exception) -> str:
+    if isinstance(error, ValueError):
+        return _SAFE_BUILD_FAILURES.get(str(error), "corpus_validation_or_embedding_failed")
+    return "corpus_io_or_embedding_failed"
+
+
+_SAFE_BUILD_FAILURE_EVENTS = {
+    "embedding_dimensions_invalid": "ingestion_index_corpus_failure_embedding_dimensions",
+    "embedding_model_mismatch": "ingestion_index_corpus_failure_embedding_model",
+    "embedding_model_alias_unqualified": "ingestion_index_corpus_failure_embedding_model_alias",
+    "embedding_item_count_mismatch": "ingestion_index_corpus_failure_embedding_item_count",
+    "embedding_indexes_invalid": "ingestion_index_corpus_failure_embedding_indexes",
+    "embedding_vector_norm_invalid": "ingestion_index_corpus_failure_embedding_norm",
+    "embedding_usage_unavailable": "ingestion_index_corpus_failure_embedding_usage",
+    "embedding_transport_failed": "ingestion_index_corpus_failure_embedding_transport",
+    "embedding_request_token_limit": "ingestion_index_corpus_failure_validation",
+    "external_budget_rate_limit": "ingestion_index_corpus_failure_budget_rate_limit",
+    "external_budget_concurrency_limit": "ingestion_index_corpus_failure_budget_rate_limit",
+    "corpus_validation_or_embedding_failed": "ingestion_index_corpus_failure_validation",
+    "corpus_io_or_embedding_failed": "ingestion_index_corpus_failure_io",
+}
 
 
 def _mark_unconfigured(
@@ -163,7 +199,7 @@ async def build_and_publish_version(
                 [TextDocument(source_id=source_id, text=full_text, format="markdown")],
                 target_dir,
                 encoder=encoder,
-                batch_size=8,
+                batch_size=128,
                 progress=record_embedding_progress,
             )
             logger.info("ingestion_index_corpus_build_completed")
@@ -198,7 +234,8 @@ async def build_and_publish_version(
             with database.SessionLocal.begin() as session:
                 record_failed_build(session, document_version_id, source_sha256)
             raise
-        except (OSError, ValueError, RuntimeError):
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.warning(_SAFE_BUILD_FAILURE_EVENTS[_safe_build_failure_code(exc)])
             stage_event = {
                 "artifact_publish": "ingestion_index_artifact_publish_failed",
                 "generation_publish": "ingestion_index_generation_publish_failed",

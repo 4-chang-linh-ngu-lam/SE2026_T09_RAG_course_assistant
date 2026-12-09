@@ -1175,3 +1175,36 @@ At the latest read-only runtime check, Gateway is `internal`; all five queues an
 Completion denominator vẫn **unavailable** vì schema Assignment roster snapshot chưa tồn tại; không suy đoán snapshot lịch sử hoặc tỷ lệ hoàn thành. Cloud Run cap MVP đã được duyệt ở $0,50/tháng và còn khoảng 56,3% theo snapshot trước khi build; một billing snapshot mới sau build chưa có. Có thể tiếp tục runtime E2E giới hạn trong cap này với theo dõi spend, nhưng project budget $2 chỉ là alert, không phải hard cap.
 
 **Verdict: NOT READY FOR PRODUCTION / no release candidate yet.** Remaining blockers are authenticated Document/RAG and Learning/Notification E2E, PostgreSQL 16 integration/recovery evidence, backup/restore, load/SLO and Production hardening. Production merge/cutover still requires the separately requested final approval.
+
+## 34. Phase 6 final runtime continuation (2026-12-09)
+
+### Changes and verification
+
+- `ExternalEmbedding.encode` now batches by both item count and token ceiling, and the AI index builder sends up to 128 chunks per request. This prevents an accepted corpus from repeatedly spending one request and then failing the shared one-request-per-minute gate on the next batch. For the pinned OpenRouter route `openai/text-embedding-3-small` → `openai`, the adapter accepts the exact upstream native response alias `text-embedding-3-small` while retaining the canonical model/provider in corpus identity and disabling fallback. Other model aliases remain rejected.
+- AI ingestion now emits only allowlisted, non-content diagnostics for embedding contract failures and canonical quality rejection categories. It does not log prompts, document text, provider bodies, or credentials. Canonical quality thresholds and publication rules remain unchanged.
+- Web document detail now derives the displayed status from the selected version’s latest job. This fixes the observed list/detail inconsistency where the library list showed `FAILED` while the source detail page still showed `PENDING`. Regression test reproduces a stale `PROCESSING` document summary with a confirmed `FAILED` version job.
+- Runtime revisions: AI diagnostic image v10 served as `lumi-mvp-ai-00037-pxf` before the OFF revision; the document-status web fix is deployed in Gateway revision `lumi-mvp-gateway-00009-j7k`. OFF subsequently created AI revision `lumi-mvp-ai-00038-mxk` with external providers disabled.
+- Targeted Python 3.12 AI/RAG regressions: **53 passed**; Ruff and `git diff --check`: **PASS**. Web `npm run check`: **310 passed**; targeted Document adapter: **7 passed**. PostgreSQL 16.16 local isolated tests: AI **11 passed**, Document **14 passed**, Core segmented DB/security/identity modules **255 passed**. Local synthetic PostgreSQL 16 `pg_dump`/`pg_restore` smoke restored the marker row. These are isolated local evidence, not Cloud backup/restore or a single-process Core suite claim.
+
+### Runtime evidence and acceptance
+
+| Gate | Status | Evidence |
+|---|---|---|
+| Native Document → AI index | **PARTIAL** | `Phase 6 native RAG fixture` is READY; AI worker logged artifact and generation publication. It is not shared with the demo class. |
+| Mistral OCR → canonical/index | **PARTIAL / BLOCKED** | OpenRouter Mistral Small 3.2 inference completed and settled, but the accepted canonical quality gate rejected the scanned fixture (`ingestion_canonical_quality_text_rejected`). No quality threshold was lowered and no OCR version was published. |
+| Tutor, citation, revocation | **BLOCKED** | No test document was granted to the class; a share action requires explicit action-time confirmation. Therefore no student Tutor/citation/revocation claim is made. |
+| Authenticated analytics | **PARTIAL** | Earlier live Teacher class and Student self analytics remain evidenced for the demo class. Admin aggregate and multi-role privacy E2E were not run in this continuation. |
+| D6 / cross-class | **PARTIAL** | D6, practice feedback, analytics and outbox targeted tests: **63 passed**; additional Learning authorization/Core client tests: **5 passed**. Live D6 and multi-class Student isolation were not run. |
+| Notification / worker recovery | **PARTIAL** | Live Notification worker completed and `resolve-event` returned HTTP 200; Notification worker/fencing unit tests: **7 passed**. No live duplicate-delivery, 503 recovery or injected restart/fencing test was performed. |
+| PostgreSQL 16 | **PARTIAL** | Isolated local PostgreSQL 16.16 evidence above. No full Cloud Testing migration campaign or cross-service atomicity test was run. |
+| Backup/restore | **PARTIAL** | Isolated local PostgreSQL marker backup/restore passed. Full service databases, GCS document objects and persistent-volume recovery were not tested. |
+| 2–3 CCU / SLO / security | **NOT RUN** | No concurrency, official SLO, full Gateway threat, or Production cutover acceptance evidence. |
+| Current GCP billing | **BLOCKED** | Cloud Console required account re-authentication. Project budget remains a $2 alert; actual current spend and the previously approved $0.50/month MVP Cloud Run cap were not refreshed after builds. No billing setting or Production resource was changed. |
+
+### Ledger and OFF state
+
+- AI-owned PostgreSQL ledger: cap **$2.50**, spent **$0.004182995**, reserved **$0**, `halted=false`, provider quota flag remains **false**, local caps remain **1 concurrent / 1 RPM**. Mistral settled spend is **$0.003375825**; embeddings **$0.00000722**; DeepSeek prior spend **$0.00079995**. Two rejected/no-charge reservations were reconciled only after matching provider evidence; no UNKNOWN reservation remains. OpenRouter key limit/auto-recharge settings were last dashboard-verified earlier in this session, not refreshed after the latest request.
+- A Mistral HTTP 429 reservation was held UNKNOWN, then reconciled through the supported CLI as `no charge` only after OpenRouter Logs showed no Mistral transaction for that time window. No ledger reset or fail-closed bypass occurred.
+- MVP was switched **OFF**: Gateway ingress `internal`; five Cloud Tasks queues and five reconcile schedules `PAUSED`; AI external approval false, LLM disabled, OCR disabled; no active worker executions remained. Production and `main` were not changed.
+
+**Verdict: NOT READY FOR PRODUCTION / NOT READY FOR MAIN MERGE.** Remaining external actions are (1) action-time approval to share the READY native fixture with `Toán 6A-P6-DEMO` before Tutor/citation/revocation E2E, and (2) Google Cloud account re-authentication so current billing and cap usage can be verified. OCR canonical quality, full runtime reliability, full backup/restore, multi-role cross-class acceptance, 2–3 CCU/SLO, and Production gates remain open.

@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from app.common.errors import AppError
 from app.main import create_app
 from app.modules.indexing.ingestion import (
+    _canonical_quality_detail_event,
     _canonical_rejection_event,
     process_next_ingestion_job,
     recover_stale_ingestion_jobs,
@@ -45,6 +46,23 @@ def test_canonical_rejection_event_uses_only_fixed_gate_categories():
             "output_validation_errors": [],
         }
     ) == "ingestion_canonical_publish_policy_rejected"
+
+
+@pytest.mark.parametrize(
+    ("quality", "expected"),
+    [
+        ({"formula_count": 2, "formulas_valid": 1}, "ingestion_canonical_quality_formula_rejected"),
+        ({"layout_review_pages": [1]}, "ingestion_canonical_quality_layout_rejected"),
+        ({"review_codes": {"LOW_CONFIDENCE": 1}}, "ingestion_canonical_quality_text_confidence_rejected"),
+        ({"review_codes": {"TEXT_OCR_RECOVERY_LOW_QUALITY": 1}}, "ingestion_canonical_quality_text_recovery_rejected"),
+        ({"review_codes": {"VLM_UNSCORED_REVIEW": 1}}, "ingestion_canonical_quality_text_unscored_rejected"),
+        ({"text_review_blocks": 1}, "ingestion_canonical_quality_text_rejected"),
+        ({"page_quality": [{"status": "failed"}]}, "ingestion_canonical_quality_page_rejected"),
+        ({"text_review_blocks": 0}, "ingestion_canonical_quality_rejected"),
+    ],
+)
+def test_canonical_quality_detail_uses_only_fixed_safe_events(quality, expected):
+    assert _canonical_quality_detail_event({"quality": quality}) == expected
 
 
 def test_document_submit_is_durable_idempotent_and_poll_is_identity_scoped(

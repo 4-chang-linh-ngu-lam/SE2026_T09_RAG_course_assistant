@@ -62,7 +62,7 @@ test('live Document detail maps versions and grants without exposing internal fi
   const fetcher = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'https://web.example');
     const auth = authRoutes(url); if (auth) return auth;
-    if (url.pathname === `/api/v1/documents/${documentId}`) return Response.json(document('FAILED'));
+    if (url.pathname === `/api/v1/documents/${documentId}`) return Response.json(document('PROCESSING'));
     if (url.pathname === `/api/v1/documents/${documentId}/versions`) return Response.json({ items: [versionRead()], next_cursor: null });
     if (url.pathname === `/api/v1/documents/${documentId}/versions/${versionId}/jobs`) return Response.json({ items: [{ id: classroomId, version_id: versionId, status: 'FAILED', error_code: 'INGESTION_FAILED', created_at: timestamps.created_at, updated_at: timestamps.updated_at, completed_at: timestamps.updated_at }], next_cursor: null });
     if (url.pathname === `/api/v1/documents/${documentId}/grants`) return Response.json({ items: [{ id: '00000000-0000-4000-8000-000000000105', document_id: documentId, classroom_id: classroomId, granted_by: userId, granted_at: timestamps.created_at, revoked_at: null }], next_cursor: null });

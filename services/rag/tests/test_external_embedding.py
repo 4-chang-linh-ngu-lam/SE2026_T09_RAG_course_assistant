@@ -81,6 +81,46 @@ def test_embedding_reserves_global_budget_and_normalizes_and_maps_indices():
     assert adapter.identity["normalization"] == "l2"
 
 
+def test_embedding_batches_respect_item_and_token_limits():
+    request_sizes = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        request_sizes.append((len(payload["input"]), sum(len(v.split()) for v in payload["input"])))
+        return httpx.Response(
+            200,
+            json={
+                "model": "fixture-v1",
+                "data": [
+                    {"index": index, "embedding": [1, 0]}
+                    for index, _ in enumerate(payload["input"])
+                ],
+                "usage": {"total_tokens": sum(len(v.split()) for v in payload["input"])},
+            },
+        )
+
+    adapter, _ = make_adapter(handler)
+    texts = [" ".join([f"word{index}"] * 6) for index in range(5)]
+    vectors, stats = adapter.encode(
+        texts,
+        role="passage",
+        batch_size=4,
+    )
+
+    assert request_sizes == [(3, 18), (2, 12)]
+    assert vectors.shape == (5, 2)
+    assert stats["input_tokens"] == 30
+
+
+def test_embedding_rejects_single_input_over_token_limit_before_reserving():
+    adapter, budget = make_adapter(lambda _request: httpx.Response(500))
+
+    with pytest.raises(ValueError, match="configured request token limit"):
+        adapter.encode([" ".join(["word"] * 21)], role="passage")
+
+    assert budget.events == []
+
+
 def test_openrouter_embedding_pins_one_provider_without_fallback():
     def handler(request):
         payload = json.loads(request.content)
@@ -111,6 +151,41 @@ def test_openrouter_embedding_pins_one_provider_without_fallback():
 
     vectors, _ = adapter.encode(["hello"], role="passage")
     np.testing.assert_allclose(vectors, [[1, 0]])
+    assert adapter.identity["routing"] == {"only": ["openai"], "allow_fallbacks": False}
+
+
+def test_openrouter_accepts_only_the_pinned_openai_native_embedding_alias():
+    def handler(request):
+        payload = json.loads(request.content)
+        assert payload["model"] == "openai/text-embedding-3-small"
+        assert payload["provider"] == {"only": ["openai"], "allow_fallbacks": False}
+        return httpx.Response(
+            200,
+            json={
+                "model": "text-embedding-3-small",
+                "data": [{"index": 0, "embedding": [1, 0]}],
+                "usage": {"total_tokens": 1},
+            },
+        )
+
+    adapter = ExternalEmbedding(
+        endpoint="https://openrouter.ai/api/v1/embeddings",
+        api_key="testing-key",
+        model="openai/text-embedding-3-small",
+        provider="openrouter",
+        openrouter_provider="openai",
+        dimensions=2,
+        counter=Counter(),
+        max_request_tokens=20,
+        price_per_million="0.02",
+        budget=Budget(),
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    vectors, _ = adapter.encode(["hello"], role="passage")
+
+    np.testing.assert_allclose(vectors, [[1, 0]])
+    assert adapter.identity["model"] == "openai/text-embedding-3-small"
     assert adapter.identity["routing"] == {"only": ["openai"], "allow_fallbacks": False}
 
 
@@ -145,6 +220,23 @@ def test_wrong_dimension_is_rejected_after_settling_usage():
     with pytest.raises(ValueError, match="dimensions"):
         adapter.encode(["x"], role="query")
     assert budget.events[-1][0] == "settle"
+
+
+def test_unqualified_embedding_model_response_is_rejected():
+    adapter, _ = make_adapter(
+        lambda _request: httpx.Response(
+            200,
+            json={
+                "model": "fixture-v1",
+                "data": [{"index": 0, "embedding": [1, 0]}],
+                "usage": {"total_tokens": 1},
+            },
+        )
+    )
+    adapter.model = "provider/fixture-v1"
+
+    with pytest.raises(ValueError, match="omitted its provider namespace"):
+        adapter.encode(["x"], role="query")
 
 
 def test_endpoint_query_is_rejected_to_keep_identity_free_of_credentials():
