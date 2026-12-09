@@ -23,7 +23,7 @@ from app.modules.classroom.schemas import (
     NotificationAudienceDTO,
     RosterImportSnapshot,
 )
-from app.modules.identity.public import get_user_roles, get_user_summary
+from app.modules.identity.public import admin_actor, get_user_roles, get_user_summary
 
 __all__ = [
     "AuthorizationAction",
@@ -36,6 +36,7 @@ __all__ = [
 __all__ += ["NotificationAudienceDTO", "get_notification_audience"]
 __all__ += ["get_notification_recipient_ids"]
 __all__ += ["RosterImportSnapshot", "admin_append_roster", "admin_preview_roster"]
+__all__ += ["admin_school_class_ids"]
 __all__ += ["maintenance_provision_schools", "maintenance_schools", "seed_dev_classroom"]
 __all__ += ["maintenance_user_schools"]
 
@@ -300,6 +301,14 @@ def check_class_authorization_action(
         if context is None:
             return False
         return _core04_class_action_allowed(context, action)
+
+
+def admin_school_class_ids(admin_user_id: UUID, school_id: UUID, *, session: Session) -> list[UUID]:
+    """Return only class identifiers after revalidating the current Admin school scope."""
+    actor = admin_actor(admin_user_id, session=session)
+    if actor.school_id is None or actor.school_id != school_id:
+        raise AppError(403, "Admin school scope could not be verified")
+    return ClassroomRepository(session).school_class_ids(actor.school_id)
 
 
 def get_class_lecturer_ids(class_id: UUID, *, session: Session | None = None) -> list[UUID]:

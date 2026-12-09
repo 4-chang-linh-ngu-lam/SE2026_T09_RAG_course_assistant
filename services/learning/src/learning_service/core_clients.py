@@ -44,6 +44,12 @@ class _ClassGradeResponse(BaseModel):
     grade_level: StrictInt
 
 
+class _SchoolClassIdsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    class_ids: list[UUID]
+
+
 class CoreIdentityClient:
     def __init__(self, configuration: Settings = settings, client: httpx.AsyncClient | None = None):
         self.configuration, self.client = configuration, client
@@ -211,3 +217,23 @@ class CoreAuthorizationClient(CoreIdentityClient):
             return payload["allowed"]
         except (ValueError, TypeError):
             raise CoreClientUnavailable("Core authorization response is invalid") from None
+
+    async def school_class_ids(
+        self,
+        admin_user_id: UUID,
+        school_id: UUID,
+        correlation_id: UUID | None = None,
+    ) -> list[UUID]:
+        response = await self._post(
+            "/internal/v1/analytics/school-class-ids",
+            {"admin_user_id": str(admin_user_id), "school_id": str(school_id)},
+            "core:analytics:school-class-ids:read",
+            correlation_id,
+        )
+        try:
+            result = _SchoolClassIdsResponse.model_validate_json(response.content)
+            if len(result.class_ids) != len(set(result.class_ids)):
+                raise ValueError
+            return result.class_ids
+        except (ValueError, TypeError, ValidationError):
+            raise CoreClientUnavailable("Core school class scope response is invalid") from None

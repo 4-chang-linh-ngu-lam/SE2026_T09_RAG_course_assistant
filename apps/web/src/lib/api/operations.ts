@@ -34,6 +34,9 @@ export const operations = {
   documentGrants: ['GET', '/documents/:documentId/grants'], documentGrantCreate: ['POST', '/documents/:documentId/grants'], documentGrantRevoke: ['DELETE', '/documents/:documentId/grants/:grantId'], classroomDocuments: ['GET', '/classrooms/:classId/documents'], documentJobs: ['GET', '/documents/:documentId/versions/:versionId/jobs'], documentJobRetry: ['POST', '/documents/:documentId/versions/:versionId/jobs'], documentJobRead: ['GET', '/documents/:documentId/versions/:versionId/jobs/:jobId'],
   learningPracticeQuestions: ['GET', '/classrooms/:classId/practice-questions'], learningPracticeHistory: ['GET', '/classrooms/:classId/practice-sessions/history'], learningPracticeStart: ['POST', '/classrooms/:classId/practice-sessions'], learningAttemptRead: ['GET', '/attempts/:attemptId'], learningPracticeFeedback: ['GET', '/attempts/:attemptId/practice-feedback'], learningAnswerSave: ['PUT', '/attempts/:attemptId/answers/:itemId'], learningAttemptSubmit: ['POST', '/attempts/:attemptId/submit'],
   learningClassAnalytics: ['GET', '/classrooms/:classId/analytics'], learningStudentAnalytics: ['GET', '/classrooms/:classId/analytics/me'],
+  learningClassStudentAnalytics: ['GET', '/classrooms/:classId/analytics/students/:studentId'],
+  learningStudentRecommendations: ['GET', '/classrooms/:classId/recommendations/me'],
+  learningSchoolAnalytics: ['GET', '/analytics/school'],
   learningAssignments: ['GET', '/classrooms/:classId/assignments'], learningAssignmentRead: ['GET', '/assignments/:assignmentId'], learningMineAttempts: ['GET', '/assignments/:assignmentId/attempts/mine'], learningAssessmentList: ['GET', '/classrooms/:classId/assessments'], learningAssessmentRead: ['GET', '/assessments/:assessmentId'], learningAssignmentSubmissions: ['GET', '/assignments/:assignmentId/submissions'], learningAttemptGrading: ['GET', '/attempts/:attemptId/grading'], learningAttemptGradeHistory: ['GET', '/attempts/:attemptId/grade-history'],
   learningOwnActiveAssessmentAttempts: ['GET', '/classrooms/:classId/active-assessment-attempts/mine'],
   learningQuestionList: ['GET', '/classrooms/:classId/questions'], learningQuestionCreate: ['POST', '/classrooms/:classId/questions'], learningQuestionRead: ['GET', '/questions/:questionId'], learningQuestionVersions: ['GET', '/questions/:questionId/versions'], learningQuestionVersionCreate: ['POST', '/questions/:questionId/versions'],
@@ -74,7 +77,8 @@ export const successStatus: Record<OperationId, number> = {
   documentVersions: 200, documentVersionCreate: 201, documentVersionRead: 200, documentVersionDownload: 200, documentClassVersionPreview: 200,
   documentGrants: 200, documentGrantCreate: 201, documentGrantRevoke: 204, classroomDocuments: 200, documentJobs: 200, documentJobRetry: 202, documentJobRead: 200,
   learningPracticeQuestions: 200, learningPracticeHistory: 200, learningPracticeStart: 201, learningAttemptRead: 200, learningPracticeFeedback: 200, learningAnswerSave: 200, learningAttemptSubmit: 200,
-  learningClassAnalytics: 200, learningStudentAnalytics: 200,
+  learningClassAnalytics: 200, learningStudentAnalytics: 200, learningClassStudentAnalytics: 200,
+  learningStudentRecommendations: 200, learningSchoolAnalytics: 200,
   learningAssignments: 200, learningAssignmentRead: 200, learningMineAttempts: 200, learningAssessmentList: 200, learningAssessmentRead: 200, learningAssignmentSubmissions: 200, learningAttemptGrading: 200, learningAttemptGradeHistory: 200,
   learningOwnActiveAssessmentAttempts: 200,
   learningQuestionList: 200, learningQuestionCreate: 201, learningQuestionRead: 200, learningQuestionVersions: 200, learningQuestionVersionCreate: 201, learningAssignmentCreate: 201, learningAssignmentPublish: 200,
@@ -98,7 +102,7 @@ export const operationQueryParameters: Partial<Record<OperationId, readonly stri
   adminAuditEvents: ['cursor', 'limit', 'actor_id', 'action', 'since', 'until'],
   adminDataRequests: ['cursor', 'limit'], adminUsers: ['cursor', 'limit', 'user_id', 'account_type', 'role', 'status', 'search', 'username_missing'],
   documentList: ['cursor', 'limit'], documentVersions: ['cursor', 'limit'], documentGrants: ['cursor', 'limit'], classroomDocuments: ['cursor', 'limit'], documentJobs: ['cursor', 'limit'],
-  learningStudentAnalytics: ['from_at', 'as_of'],
+  learningStudentAnalytics: ['from_at', 'as_of'], learningClassStudentAnalytics: ['from_at', 'as_of'],
   aiTutorConversationList: ['limit'], aiTutorMessages: ['limit'],
 };
 

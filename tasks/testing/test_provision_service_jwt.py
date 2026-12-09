@@ -84,6 +84,22 @@ def _local_trust_json(summary, env: dict[str, str], receiver: str) -> str:
     return json.dumps(trust)
 
 
+def test_school_analytics_scope_is_issued_only_to_learning_for_core():
+    scope = "core:analytics:school-class-ids:read"
+    assert scope in CALLS["learning"]["core"]
+    assert all(
+        scope not in scopes
+        for caller, receivers in CALLS.items()
+        for receiver, scopes in receivers.items()
+        if caller != "learning"
+    )
+    assert all(
+        scope not in scopes
+        for receiver, scopes in CALLS["learning"].items()
+        if receiver != "core"
+    )
+
+
 def test_provisioning_creates_distinct_rsa_keys_and_separate_user_secret(provisioned):
     summary, env = provisioned
     public_dir = Path(summary["public_key_directory"])

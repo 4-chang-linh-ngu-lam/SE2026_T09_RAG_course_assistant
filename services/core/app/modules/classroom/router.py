@@ -21,7 +21,11 @@ from app.common.pagination import Page, Pagination, get_pagination
 from app.common.service_jwt import ServicePrincipal
 from app.modules.classroom.authorization import service_may_authorize
 from app.modules.classroom.permissions import require_admin
-from app.modules.classroom.public import check_class_action, check_class_authorization_action
+from app.modules.classroom.public import (
+    admin_school_class_ids,
+    check_class_action,
+    check_class_authorization_action,
+)
 from app.modules.classroom.schemas import (
     AdminCatalogResponse,
     AuthorizationCheckRequest,
@@ -45,6 +49,8 @@ from app.modules.classroom.schemas import (
     MembershipRosterRequest,
     RosterRequest,
     RosterResponse,
+    SchoolAnalyticsClassIdsRequest,
+    SchoolAnalyticsClassIdsResponse,
     TeachingAssignmentResponse,
     TeachingAssignmentsRequest,
     TransferRequest,
@@ -58,6 +64,10 @@ ServiceScopes = Annotated[frozenset[str], Depends(verify_internal_service_key)]
 AuthorizationService = Annotated[
     ServicePrincipal,
     Depends(require_service_scopes("core:check_access", audience="core")),
+]
+SchoolAnalyticsService = Annotated[
+    ServicePrincipal,
+    Depends(require_service_scopes("core:analytics:school-class-ids:read", audience="core")),
 ]
 REASON_CODES = frozenset({"ADMIN_INTERVENTION", "POLICY_VIOLATION", "USER_REQUEST"})
 ERROR_RESPONSE = {"model": ErrorEnvelope, "description": "Core error envelope"}
@@ -523,3 +533,24 @@ def check_class_access(
         raise AppError(403)
     decision = check_class_action(class_id, user_id, action, session=service.session)
     return InternalAccessResponse(**decision.model_dump(), user_id=user_id, action=action)
+
+
+@internal_router.post(
+    "/analytics/school-class-ids",
+    response_model=SchoolAnalyticsClassIdsResponse,
+    responses={500: ERROR_RESPONSE},
+)
+def get_school_analytics_class_ids(
+    body: SchoolAnalyticsClassIdsRequest,
+    principal: SchoolAnalyticsService,
+    service: Service,
+) -> SchoolAnalyticsClassIdsResponse:
+    if principal.service_id != "learning":
+        raise AppError(403)
+    try:
+        class_ids = admin_school_class_ids(
+            body.admin_user_id, body.school_id, session=service.session
+        )
+    except SQLAlchemyError as exc:
+        raise AppError(503) from exc
+    return SchoolAnalyticsClassIdsResponse(class_ids=class_ids)

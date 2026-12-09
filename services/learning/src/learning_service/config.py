@@ -29,6 +29,7 @@ class Settings(BaseSettings):
         default_factory=lambda: [
             "core:auth:introspect",
             "core:check_access",
+            "core:analytics:school-class-ids:read",
             "notification:events:write",
             "document:rag_scope:read",
             "document:rag_scope:validate",

@@ -26,7 +26,11 @@ CALLS: dict[str, dict[str, tuple[str, ...]]] = {
         "ai": ("ai:ingestion:submit", "ai:ingestion:status"),
     },
     "learning": {
-        "core": ("core:auth:introspect", "core:check_access"),
+        "core": (
+            "core:auth:introspect",
+            "core:check_access",
+            "core:analytics:school-class-ids:read",
+        ),
         "notification": ("notification:events:write",),
         "document": ("document:rag_scope:read", "document:rag_scope:validate"),
         "ai": (

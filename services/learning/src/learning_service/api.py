@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field, ValidationError, model_validator
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from learning_service.auth import authorize, require_user
@@ -45,6 +45,32 @@ DB = Depends(get_db)
 AI_SERVICE = Depends(
     require_service_jwt(scopes={"learning:assessment-policy:check"}, callers={"ai"})
 )
+
+
+class RecommendationItem(BaseModel):
+    topic: str
+    source_type: Literal["PRACTICE", "OFFICIAL"]
+    distinct_question_count: int = Field(ge=0)
+    evidence_status: Literal["AVAILABLE", "INSUFFICIENT_DATA"]
+    score_percent: str | None = None
+    action: Literal["REVIEW", "REINFORCE", "ADVANCED"] | None = None
+
+
+class RecommendationsResponse(BaseModel):
+    as_of: datetime
+    window_start: datetime
+    window_days: int
+    evidence_status: Literal["AVAILABLE", "INSUFFICIENT_DATA"]
+    items: list[RecommendationItem]
+
+
+class SchoolAnalyticsResponse(BaseModel):
+    as_of: datetime
+    class_count: int = Field(ge=0)
+    attempts: int = Field(ge=0)
+    published_attempts: int = Field(ge=0)
+    average_score_10: str | None = None
+    evidence_status: Literal["AVAILABLE", "INSUFFICIENT_DATA"]
 
 
 def _utc_datetime(value: datetime | None) -> datetime | None:
@@ -2560,12 +2586,29 @@ async def classroom_analytics(
     classroom_id: UUID, request: Request, user: CorePrincipal = User, session: Session = DB
 ):
     await authorize(request, user, session, classroom_id, "ANALYTICS_VIEW")
+    metrics = _assignment_analytics_metrics(session, [classroom_id])
+    return {
+        **metrics,
+        "completion": None,
+        "completion_evidence": "ASSIGNED_STUDENT_SNAPSHOT_UNAVAILABLE",
+        "evidence": metrics["evidence_status"],
+    }
+
+
+def _assignment_analytics_metrics(session: Session, classroom_ids: list[UUID]) -> dict[str, Any]:
+    if not classroom_ids:
+        return {
+            "attempts": 0,
+            "published_attempts": 0,
+            "average_score_10": None,
+            "evidence_status": "INSUFFICIENT_DATA",
+        }
     rows = session.execute(
         select(Attempt.id, Attempt.status, Grade.score, AssessmentItem.max_score)
         .join(Assignment, Attempt.assignment_id == Assignment.id)
         .outerjoin(Grade, Grade.attempt_id == Attempt.id)
         .outerjoin(AssessmentItem, Grade.assessment_item_id == AssessmentItem.id)
-        .where(Assignment.classroom_id == classroom_id)
+        .where(Assignment.classroom_id.in_(classroom_ids))
     ).all()
     per_attempt: dict[UUID, tuple[str, Decimal, Decimal]] = {}
     for attempt_id, status, score, max_score in rows:
@@ -2589,10 +2632,35 @@ async def classroom_analytics(
             if published_scores
             else None
         ),
-        "completion": None,
-        "completion_evidence": "ASSIGNED_STUDENT_SNAPSHOT_UNAVAILABLE",
-        "evidence": "AVAILABLE" if published_scores else "INSUFFICIENT_DATA",
+        "evidence_status": "AVAILABLE" if published_scores else "INSUFFICIENT_DATA",
     }
+
+
+@router.get("/analytics/school", response_model=SchoolAnalyticsResponse)
+async def school_analytics(
+    request: Request,
+    user: CorePrincipal = User,
+    session: Session = DB,
+):
+    if "ADMIN" not in user.roles or user.school_id is None:
+        fail(403, "FORBIDDEN")
+    client = getattr(request.app.state, "core_authorization_client", None)
+    if client is None:
+        fail(503, "AUTHORIZATION_UNAVAILABLE")
+    try:
+        classroom_ids = await client.school_class_ids(
+            user.sub,
+            user.school_id,
+            correlation_id=getattr(request.state, "correlation_id", None),
+        )
+    except CoreClientError:
+        fail(503, "AUTHORIZATION_UNAVAILABLE")
+    metrics = _assignment_analytics_metrics(session, classroom_ids)
+    return SchoolAnalyticsResponse(
+        as_of=datetime.now(UTC),
+        class_count=len(classroom_ids),
+        **metrics,
+    )
 
 
 @router.get("/classrooms/{classroom_id}/analytics/me")
@@ -2612,12 +2680,58 @@ async def student_analytics(
     end = as_of or now
     if (start is not None and start.utcoffset() is None) or end.utcoffset() is None or start and end < start:
         fail(422, "ANALYTICS_TIME_RANGE_INVALID")
+    return _student_analytics_read_model(classroom_id, user.sub, session, now, start, end)
+
+
+@router.get("/classrooms/{classroom_id}/analytics/students/{student_id}")
+async def classroom_student_analytics(
+    classroom_id: UUID,
+    student_id: UUID,
+    request: Request,
+    from_at: datetime | None = None,
+    as_of: datetime | None = None,
+    user: CorePrincipal = User,
+    session: Session = DB,
+):
+    if "ADMIN" in user.roles:
+        fail(403, "FORBIDDEN")
+    if "STUDENT" in user.roles:
+        if student_id != user.sub:
+            fail(403, "FORBIDDEN")
+        await authorize(request, user, session, classroom_id, "ANALYTICS_VIEW")
+    elif "LECTURER" in user.roles:
+        await authorize(request, user, session, classroom_id, "ANALYTICS_VIEW")
+        await authorize(
+            request,
+            CorePrincipal(sub=student_id, roles=["STUDENT"], school_id=user.school_id),
+            session,
+            classroom_id,
+            "ASSIGNMENT_SUBMIT",
+        )
+    else:
+        fail(403, "FORBIDDEN")
+
+    now = datetime.now(UTC)
+    end = as_of or now
+    if (from_at is not None and from_at.utcoffset() is None) or end.utcoffset() is None or from_at and end < from_at:
+        fail(422, "ANALYTICS_TIME_RANGE_INVALID")
+    return _student_analytics_read_model(classroom_id, student_id, session, now, from_at, end)
+
+
+def _student_analytics_read_model(
+    classroom_id: UUID,
+    student_id: UUID,
+    session: Session,
+    now: datetime,
+    start: datetime | None,
+    end: datetime,
+) -> dict[str, Any]:
     rows = session.execute(
         select(Attempt, AssessmentVersion, Assessment, Assignment)
         .join(AssessmentVersion, AssessmentVersion.id == Attempt.assessment_version_id)
         .join(Assessment, Assessment.id == AssessmentVersion.assessment_id)
         .outerjoin(Assignment, Assignment.id == Attempt.assignment_id)
-        .where(Attempt.user_id == user.sub, Assessment.classroom_id == classroom_id)
+        .where(Attempt.user_id == student_id, Assessment.classroom_id == classroom_id)
         .order_by(Attempt.submitted_at.desc(), Attempt.started_at.desc())
         .limit(500)
     ).all()
@@ -2630,7 +2744,7 @@ async def student_analytics(
                 continue
         elif attempt.status != "PUBLISHED":
             continue
-        occurred = attempt.submitted_at
+        occurred = _utc_datetime(attempt.submitted_at)
         if occurred is None or start and occurred < start or end and occurred > end:
             continue
         score_value = _score_ten(session, attempt)
@@ -2663,10 +2777,200 @@ async def student_analytics(
     topic_evidence = [{"topic": item["topic"], "count": item["count"], "independent_resource_count": len(item["independent_resource_ids"]), "conclusion": "INSUFFICIENT_DATA"} for item in topic_totals.values()]
     earliest = min((item["occurred_at"] for item in evidence), default=None)
     return {
-        "classroom_id": str(classroom_id), "user_id": str(user.sub), "server_now": now,
+        "classroom_id": str(classroom_id), "user_id": str(student_id), "server_now": now,
         "from_at": start or earliest, "as_of": end,
         "evidence": evidence[:100], "evidence_status": "AVAILABLE" if evidence else "INSUFFICIENT_DATA",
         "topics": topic_evidence, "recommendations": [], "truncated": len(evidence) >= 500 or len(evidence) > 100,
+    }
+
+
+@router.get(
+    "/classrooms/{classroom_id}/recommendations/me",
+    response_model=RecommendationsResponse,
+)
+async def student_recommendations(
+    classroom_id: UUID,
+    request: Request,
+    user: CorePrincipal = User,
+    session: Session = DB,
+):
+    if "STUDENT" not in user.roles:
+        fail(403, "FORBIDDEN")
+    await authorize(request, user, session, classroom_id, "ANALYTICS_VIEW")
+    return _recommendation_read_model(classroom_id, user.sub, session, datetime.now(UTC))
+
+
+def _recommendation_read_model(
+    classroom_id: UUID, student_id: UUID, session: Session, as_of: datetime
+) -> dict[str, Any]:
+    window_days = 30
+    window_start = as_of - timedelta(days=window_days)
+    rows = session.execute(
+        select(
+            Attempt.id,
+            Attempt.submitted_at,
+            Attempt.status,
+            Assessment.type,
+            AssessmentItem.position,
+            AssessmentItem.max_score,
+            QuestionVersion.question_id,
+            QuestionVersion.content,
+            Grade.score,
+        )
+        .join(AssessmentVersion, AssessmentVersion.id == Attempt.assessment_version_id)
+        .join(Assessment, Assessment.id == AssessmentVersion.assessment_id)
+        .join(AssessmentItem, AssessmentItem.assessment_version_id == AssessmentVersion.id)
+        .join(QuestionVersion, QuestionVersion.id == AssessmentItem.question_version_id)
+        .join(
+            Grade,
+            and_(
+                Grade.attempt_id == Attempt.id,
+                Grade.assessment_item_id == AssessmentItem.id,
+            ),
+        )
+        .where(
+            Attempt.user_id == student_id,
+            Assessment.classroom_id == classroom_id,
+            Attempt.submitted_at >= window_start,
+            Attempt.submitted_at <= as_of,
+            Attempt.status.in_(["SUBMITTED", "GRADING", "GRADED", "PUBLISHED"]),
+            Assessment.type.in_(["PRACTICE", "ASSESSMENT", "ASSIGNMENT"]),
+        )
+        .order_by(Attempt.submitted_at.desc(), Attempt.id.desc(), AssessmentItem.position)
+    ).all()
+
+    question_ids = {question_id for *_, question_id, _content, _score in rows}
+    taxonomy_rows = (
+        session.execute(
+            select(QuestionTopic.question_id, Topic.name)
+            .join(Topic, Topic.id == QuestionTopic.topic_id)
+            .where(QuestionTopic.question_id.in_(question_ids))
+        ).all()
+        if question_ids
+        else []
+    )
+    topics_by_question: dict[UUID, set[str]] = {}
+    for question_id, topic_name in taxonomy_rows:
+        if isinstance(topic_name, str) and topic_name.strip():
+            topics_by_question.setdefault(question_id, set()).add(topic_name.strip())
+
+    # Retakes and question versions share a canonical Question ID; the latest
+    # completed attempt per source/topic/question is the current observation.
+    per_attempt_question: dict[
+        tuple[str, str, UUID, UUID], tuple[datetime, Decimal, Decimal]
+    ] = {}
+    for (
+        attempt_id,
+        submitted_at,
+        status,
+        assessment_type,
+        _position,
+        max_score,
+        question_id,
+        content,
+        score,
+    ) in rows:
+        if assessment_type == "PRACTICE":
+            if status not in {"GRADED", "PUBLISHED"}:
+                continue
+            source_type = "PRACTICE"
+        else:
+            if status != "PUBLISHED":
+                continue
+            source_type = "OFFICIAL"
+        if submitted_at is None or max_score <= 0 or score < 0 or score > max_score:
+            continue
+        occurred_at = _utc_datetime(submitted_at)
+        if occurred_at is None or occurred_at < window_start or occurred_at > as_of:
+            continue
+        topic_names = set(topics_by_question.get(question_id, set()))
+        authored_topic = content.get("topic") if isinstance(content, dict) else None
+        if isinstance(authored_topic, str) and authored_topic.strip():
+            topic_names.add(authored_topic.strip())
+        for topic_name in topic_names:
+            key = (source_type, topic_name, question_id, attempt_id)
+            prior = per_attempt_question.get(key)
+            per_attempt_question[key] = (
+                occurred_at,
+                (prior[1] if prior else Decimal(0)) + score,
+                (prior[2] if prior else Decimal(0)) + max_score,
+            )
+
+    latest_question_scores: dict[
+        tuple[str, str, UUID], tuple[datetime, UUID, Decimal, Decimal]
+    ] = {}
+    for (source_type, topic_name, question_id, attempt_id), (
+        occurred_at,
+        points,
+        possible,
+    ) in per_attempt_question.items():
+        key = (source_type, topic_name, question_id)
+        prior = latest_question_scores.get(key)
+        if prior is None or (occurred_at, attempt_id) > (prior[0], prior[1]):
+            latest_question_scores[key] = (occurred_at, attempt_id, points, possible)
+
+    grouped: dict[str, dict[str, list[tuple[Decimal, Decimal]]]] = {}
+    for (source_type, topic_name, _question_id), (
+        _occurred,
+        _attempt_id,
+        points,
+        possible,
+    ) in latest_question_scores.items():
+        grouped.setdefault(topic_name, {}).setdefault(source_type, []).append((points, possible))
+
+    items: list[RecommendationItem] = []
+    for topic_name, sources in sorted(grouped.items()):
+        for source_type, question_scores in sorted(sources.items()):
+            distinct_count = len(question_scores)
+            if distinct_count < 3:
+                items.append(
+                    RecommendationItem(
+                        topic=topic_name,
+                        source_type=source_type,
+                        distinct_question_count=distinct_count,
+                        evidence_status="INSUFFICIENT_DATA",
+                    )
+                )
+                continue
+            total_points = sum((points for points, _ in question_scores), Decimal(0))
+            total_possible = sum((possible for _, possible in question_scores), Decimal(0))
+            if total_possible <= 0:
+                items.append(
+                    RecommendationItem(
+                        topic=topic_name,
+                        source_type=source_type,
+                        distinct_question_count=distinct_count,
+                        evidence_status="INSUFFICIENT_DATA",
+                    )
+                )
+                continue
+            score_percent = total_points * Decimal(100) / total_possible
+            action = (
+                "REVIEW" if score_percent < 60
+                else "REINFORCE" if score_percent <= 80
+                else "ADVANCED"
+            )
+            items.append(
+                RecommendationItem(
+                    topic=topic_name,
+                    source_type=source_type,
+                    distinct_question_count=distinct_count,
+                    evidence_status="AVAILABLE",
+                    score_percent=str(score_percent),
+                    action=action,
+                )
+            )
+    evidence_status = (
+        "AVAILABLE"
+        if any(item.evidence_status == "AVAILABLE" for item in items)
+        else "INSUFFICIENT_DATA"
+    )
+    return {
+        "as_of": as_of,
+        "window_start": window_start,
+        "window_days": window_days,
+        "evidence_status": evidence_status,
+        "items": items,
     }
 
 

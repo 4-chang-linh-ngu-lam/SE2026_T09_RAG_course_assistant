@@ -15,7 +15,7 @@ from pydantic import SecretStr
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.common.config import settings
-from app.common.errors import register_error_handlers
+from app.common.errors import AppError, register_error_handlers
 from app.common.security import create_access_token
 from app.common.service_jwt import issue_service_jwt
 from app.modules.classroom import public
@@ -37,6 +37,7 @@ KEY_ID = "document-key-1"
 INTERNAL_SECRET = "test-internal-service-secret-" + "x" * 32
 REQUIRED_SCOPE = "core:check_access"
 ISSUED_SCOPES = [REQUIRED_SCOPE, "core:read"]
+SCHOOL_ANALYTICS_SCOPE = "core:analytics:school-class-ids:read"
 
 
 def _key_pair(tmp_path):
@@ -106,6 +107,34 @@ def auth_setup(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "service_jwt_ttl_seconds", 300)
     monkeypatch.setattr(settings, "service_jwt_clock_skew_seconds", 30)
     monkeypatch.setattr(settings, "internal_service_secret", SecretStr(INTERNAL_SECRET))
+    return private_key
+
+
+@pytest.fixture
+def learning_school_analytics_auth_setup(tmp_path, monkeypatch):
+    private_key, private_path, public_path = _key_pair(tmp_path)
+    issuer = "urn:lumi:service:learning"
+    key_id = "learning-key-1"
+    scopes = [SCHOOL_ANALYTICS_SCOPE, REQUIRED_SCOPE]
+    trust = {
+        key_id: {
+            "issuer": issuer,
+            "subject": "learning",
+            "public_key_file": str(public_path),
+            "audiences": [AUDIENCE],
+            "scopes": scopes,
+        }
+    }
+    monkeypatch.setattr(settings, "service_jwt_identity", "learning")
+    monkeypatch.setattr(settings, "service_jwt_issuer", issuer)
+    monkeypatch.setattr(settings, "service_jwt_key_id", key_id)
+    monkeypatch.setattr(settings, "service_jwt_private_key_file", str(private_path))
+    monkeypatch.setattr(settings, "service_jwt_trusted_keys_json", json.dumps(trust))
+    monkeypatch.setattr(settings, "service_jwt_expected_audience", AUDIENCE)
+    monkeypatch.setattr(settings, "service_jwt_issued_audiences", [AUDIENCE])
+    monkeypatch.setattr(settings, "service_jwt_issued_scopes", scopes)
+    monkeypatch.setattr(settings, "service_jwt_ttl_seconds", 300)
+    monkeypatch.setattr(settings, "service_jwt_clock_skew_seconds", 30)
     return private_key
 
 
@@ -475,6 +504,10 @@ def test_core04_openapi_exposes_strict_class_authorization_contract():
     assert "GRADE_CORRECTION_APPROVE" in active_actions
     assert spec["components"]["schemas"]["AuthorizationResourceType"]["enum"] == ["class"]
     assert "get" not in spec["paths"][path]
+    school_ids_path = "/internal/v1/analytics/school-class-ids"
+    assert "post" in spec["paths"][school_ids_path]
+    school_request = spec["components"]["schemas"]["SchoolAnalyticsClassIdsRequest"]
+    assert set(school_request["properties"]) == {"admin_user_id", "school_id"}
 
 
 def test_business_denial_returns_allowed_false(auth_setup, monkeypatch):
@@ -615,3 +648,159 @@ def test_legacy_get_still_uses_x_service_key(auth_setup, monkeypatch):
     assert response.json()["class_id"] == str(class_id)
     assert response.json()["user_id"] == str(user_id)
     assert response.json()["action"] == ClassAccessAction.READ_DOCUMENT_SOURCE.value
+
+
+def test_learning_school_class_ids_service_contract_returns_only_class_ids(
+    learning_school_analytics_auth_setup, monkeypatch
+):
+    admin_id, school_id = uuid4(), uuid4()
+    class_ids = [uuid4(), uuid4()]
+    observed = []
+
+    def school_scope(requested_admin_id, requested_school_id, *, session):
+        observed.append((requested_admin_id, requested_school_id, session))
+        return class_ids
+
+    monkeypatch.setattr(classroom_router, "admin_school_class_ids", school_scope)
+    app = _app()
+    session = object()
+    app.dependency_overrides[classroom_router.get_classroom_service] = lambda: SimpleNamespace(
+        session=session
+    )
+    token = issue_service_jwt(
+        audience=AUDIENCE, scopes={SCHOOL_ANALYTICS_SCOPE}
+    )
+
+    response = TestClient(app).post(
+        "/internal/v1/analytics/school-class-ids",
+        json={"admin_user_id": str(admin_id), "school_id": str(school_id)},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"class_ids": [str(value) for value in class_ids]}
+    assert set(response.json()) == {"class_ids"}
+    assert observed == [(admin_id, school_id, session)]
+
+
+@pytest.mark.parametrize(
+    ("scope", "audience", "expected_status"),
+    [
+        (REQUIRED_SCOPE, AUDIENCE, 403),
+        (SCHOOL_ANALYTICS_SCOPE, "learning", 401),
+    ],
+)
+def test_learning_school_class_ids_requires_narrow_scope_and_core_audience(
+    learning_school_analytics_auth_setup, monkeypatch, scope, audience, expected_status
+):
+    monkeypatch.setattr(
+        classroom_router,
+        "admin_school_class_ids",
+        lambda *_args, **_kwargs: pytest.fail("Core must not query the school scope"),
+    )
+    app = _app()
+    app.dependency_overrides[classroom_router.get_classroom_service] = lambda: SimpleNamespace(
+        session=object()
+    )
+    if audience == AUDIENCE:
+        token = issue_service_jwt(audience=audience, scopes={scope})
+    else:
+        token = _sign(
+            _claims(
+                iss="urn:lumi:service:learning",
+                sub="learning",
+                aud=audience,
+                scope=[scope],
+            ),
+            learning_school_analytics_auth_setup,
+            kid="learning-key-1",
+        )
+
+    response = TestClient(app).post(
+        "/internal/v1/analytics/school-class-ids",
+        json={"admin_user_id": str(uuid4()), "school_id": str(uuid4())},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == expected_status
+
+
+def test_school_class_ids_rejects_non_learning_service_even_with_scope(auth_setup, monkeypatch):
+    trust = json.loads(settings.service_jwt_trusted_keys_json)
+    trust[KEY_ID]["scopes"].append(SCHOOL_ANALYTICS_SCOPE)
+    monkeypatch.setattr(settings, "service_jwt_trusted_keys_json", json.dumps(trust))
+    monkeypatch.setattr(
+        settings, "service_jwt_issued_scopes", [*ISSUED_SCOPES, SCHOOL_ANALYTICS_SCOPE]
+    )
+    monkeypatch.setattr(
+        classroom_router,
+        "admin_school_class_ids",
+        lambda *_args, **_kwargs: pytest.fail("Core must reject non-Learning caller"),
+    )
+    app = _app()
+    app.dependency_overrides[classroom_router.get_classroom_service] = lambda: SimpleNamespace(
+        session=object()
+    )
+    token = issue_service_jwt(audience=AUDIENCE, scopes={SCHOOL_ANALYTICS_SCOPE})
+
+    response = TestClient(app).post(
+        "/internal/v1/analytics/school-class-ids",
+        json={"admin_user_id": str(uuid4()), "school_id": str(uuid4())},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 403
+
+
+def test_admin_school_class_ids_rechecks_active_admin_school_and_returns_only_ids(monkeypatch):
+    admin_id, school_id = uuid4(), uuid4()
+    class_ids = [uuid4(), uuid4()]
+    sessions = []
+
+    monkeypatch.setattr(
+        public,
+        "admin_actor",
+        lambda actor_id, *, session: (
+            sessions.append((actor_id, session))
+            or SimpleNamespace(id=admin_id, school_id=school_id, roles=["ADMIN"], status="ACTIVE")
+        ),
+    )
+
+    class Repository:
+        def __init__(self, session):
+            self.session = session
+
+        def school_class_ids(self, requested_school_id):
+            assert requested_school_id == school_id
+            return class_ids
+
+    monkeypatch.setattr(public, "ClassroomRepository", Repository)
+    session = object()
+
+    assert public.admin_school_class_ids(admin_id, school_id, session=session) == class_ids
+    assert sessions == [(admin_id, session)]
+
+    with pytest.raises(AppError) as mismatch:
+        public.admin_school_class_ids(admin_id, uuid4(), session=session)
+    assert mismatch.value.status_code == 403
+
+
+def test_admin_school_class_ids_does_not_query_classes_when_actor_is_not_active_admin(monkeypatch):
+    class_ids_called = False
+
+    def denied_admin_actor(*_args, **_kwargs):
+        raise AppError(403)
+
+    def unexpected_repository(_session):
+        nonlocal class_ids_called
+        class_ids_called = True
+        raise AssertionError("School classes cannot be queried for a denied Admin")
+
+    monkeypatch.setattr(public, "admin_actor", denied_admin_actor)
+    monkeypatch.setattr(public, "ClassroomRepository", unexpected_repository)
+
+    with pytest.raises(AppError) as denied:
+        public.admin_school_class_ids(uuid4(), uuid4(), session=object())
+
+    assert denied.value.status_code == 403
+    assert class_ids_called is False

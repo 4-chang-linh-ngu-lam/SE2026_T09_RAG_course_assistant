@@ -276,6 +276,15 @@ class AuthorizationCheckResponse(BaseModel):
     allowed: bool
 
 
+class SchoolAnalyticsClassIdsRequest(RequestModel):
+    admin_user_id: UUID
+    school_id: UUID
+
+
+class SchoolAnalyticsClassIdsResponse(BaseModel):
+    class_ids: list[UUID]
+
+
 class NotificationAudienceDTO(BaseModel):
     """Identifiers only; this snapshot never grants access to class content."""
 

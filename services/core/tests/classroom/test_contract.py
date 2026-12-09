@@ -26,6 +26,7 @@ def test_openapi_exposes_admin_classroom_without_legacy_join_flows():
     assert "/api/v1/admin/classes/{class_id}/management" in paths
     assert "/api/v1/admin/classes/{class_id}/members" in paths
     assert "/internal/v1/classes/{class_id}/access" in paths
+    assert "/internal/v1/analytics/school-class-ids" in paths
     assert not any(
         "join-request" in path
         or "ownership-transfer" in path

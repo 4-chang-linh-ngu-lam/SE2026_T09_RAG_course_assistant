@@ -12,6 +12,7 @@ from learning_service.api import (
     assignment_submissions,
     attempt_grade_history,
     attempt_grading_detail,
+    classroom_student_analytics,
     create_and_publish_assignment,
     get_assessment,
     get_result,
@@ -68,6 +69,23 @@ def request(core):
 
 def user(role="STUDENT", user_id=None):
     return CorePrincipal(sub=user_id or uuid4(), roles=[role], school_id=uuid4())
+
+
+def published_scored_assignment(session):
+    data = fixture(session, assessment_type="ASSIGNMENT", with_assignment=True)
+    data["attempt"].status = "PUBLISHED"
+    data["attempt"].submitted_at = datetime.now(UTC)
+    session.add(
+        Grade(
+            attempt_id=data["attempt"].id,
+            assessment_item_id=data["item"].id,
+            score=data["item"].max_score,
+            feedback=None,
+            graded_by=data["teacher_id"],
+        )
+    )
+    session.commit()
+    return data
 
 
 def fixture(session, *, assessment_type="PRACTICE", with_assignment=False):
@@ -314,3 +332,135 @@ def test_practice_history_contains_only_actor_attempts_and_preserves_insufficien
     peer = user("STUDENT")
     peer_result = asyncio.run(practice_history(data["classroom_id"], request(CoreAuthorization()), peer, session))
     assert peer_result["items"] == []
+
+
+def test_teacher_student_analytics_requires_active_roster_and_is_class_scoped(session):
+    data = published_scored_assignment(session)
+    teacher = user("LECTURER", data["teacher_id"])
+    core = CoreAuthorization()
+    result = asyncio.run(
+        classroom_student_analytics(
+            data["classroom_id"],
+            data["student_id"],
+            request(core),
+            user=teacher,
+            session=session,
+        )
+    )
+
+    assert result["user_id"] == str(data["student_id"])
+    assert [row["attempt_id"] for row in result["evidence"]] == [str(data["attempt"].id)]
+    assert [call["action"] for call in core.calls] == [
+        "ANALYTICS_VIEW",
+        "ASSIGNMENT_SUBMIT",
+    ]
+    assert core.calls[1]["user_id"] == data["student_id"]
+
+    other_class = uuid4()
+    isolated = asyncio.run(
+        classroom_student_analytics(
+            other_class,
+            data["student_id"],
+            request(CoreAuthorization()),
+            user=teacher,
+            session=session,
+        )
+    )
+    assert isolated["classroom_id"] == str(other_class)
+    assert isolated["evidence"] == []
+    assert isolated["evidence_status"] == "INSUFFICIENT_DATA"
+
+
+def test_teacher_cannot_read_student_analytics_without_active_core_roster(session):
+    data = published_scored_assignment(session)
+    teacher = user("LECTURER", data["teacher_id"])
+    core = CoreAuthorization(denied_actions={"ASSIGNMENT_SUBMIT"})
+
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(
+            classroom_student_analytics(
+                data["classroom_id"],
+                data["student_id"],
+                request(core),
+                user=teacher,
+                session=session,
+            )
+        )
+
+    assert denied.value.status_code == 403
+    assert [call["action"] for call in core.calls] == [
+        "ANALYTICS_VIEW",
+        "ASSIGNMENT_SUBMIT",
+    ]
+
+
+def test_teacher_student_analytics_stops_when_class_scope_is_not_current(
+    session, monkeypatch
+):
+    data = published_scored_assignment(session)
+    teacher = user("LECTURER", data["teacher_id"])
+    core = CoreAuthorization(denied_actions={"ANALYTICS_VIEW"})
+    monkeypatch.setattr(
+        "learning_service.api._student_analytics_read_model",
+        lambda *_args, **_kwargs: pytest.fail("Class denial must precede Learning evidence reads"),
+    )
+
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(
+            classroom_student_analytics(
+                data["classroom_id"],
+                data["student_id"],
+                request(core),
+                user=teacher,
+                session=session,
+            )
+        )
+
+    assert denied.value.status_code == 403
+    assert [call["action"] for call in core.calls] == ["ANALYTICS_VIEW"]
+
+
+def test_student_analytics_route_is_self_only_and_admin_is_aggregate_only(session):
+    data = published_scored_assignment(session)
+    student = user("STUDENT", data["student_id"])
+    core = CoreAuthorization()
+
+    with pytest.raises(HTTPException) as denied_peer:
+        asyncio.run(
+            classroom_student_analytics(
+                data["classroom_id"],
+                uuid4(),
+                request(core),
+                user=student,
+                session=session,
+            )
+        )
+    assert denied_peer.value.status_code == 403
+    assert core.calls == []
+
+    own = asyncio.run(
+        classroom_student_analytics(
+            data["classroom_id"],
+            student.sub,
+            request(core),
+            user=student,
+            session=session,
+        )
+    )
+    assert own["user_id"] == str(student.sub)
+    assert [row["attempt_id"] for row in own["evidence"]] == [str(data["attempt"].id)]
+    assert [call["action"] for call in core.calls] == ["ANALYTICS_VIEW"]
+
+    admin = user("ADMIN")
+    with pytest.raises(HTTPException) as denied_admin:
+        asyncio.run(
+            classroom_student_analytics(
+                data["classroom_id"],
+                data["student_id"],
+                request(core),
+                user=admin,
+                session=session,
+            )
+        )
+    assert denied_admin.value.status_code == 403
+    assert [call["action"] for call in core.calls] == ["ANALYTICS_VIEW"]
