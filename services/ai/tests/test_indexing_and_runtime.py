@@ -272,7 +272,7 @@ def test_active_corpus_requires_exact_document_index_ref(
 
 
 def test_index_build_publishes_corpus_and_loads_active_retriever(
-    sqlite_db, tmp_path, monkeypatch
+    sqlite_db, tmp_path, monkeypatch, caplog
 ):
     doc_id, ver_id = uuid4(), uuid4()
     class_id, school_id = uuid4(), uuid4()
@@ -305,6 +305,7 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(
     )
     stub_encoder = _StubEncoder()
     monkeypatch.setattr(RagRuntime, "encoder", lambda self: stub_encoder)
+    caplog.set_level("INFO", logger="app.ai")
 
     app = create_app(settings)
     with TestClient(app) as client:
@@ -320,6 +321,9 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(
             client, sqlite_db, app.state.runtime, app.state.document, doc_id, ver_id
         )
         assert result == "published"
+        assert "ingestion_index_corpus_build_started" in caplog.messages
+        assert "ingestion_index_corpus_build_completed" in caplog.messages
+        assert "ingestion_index_artifact_published" in caplog.messages
 
         with sqlite_db.SessionLocal() as session:
             row = session.get(IndexedDocumentVersion, ver_id)

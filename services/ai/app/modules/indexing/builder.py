@@ -157,6 +157,7 @@ async def build_and_publish_version(
             if type(completed) is int and type(total) is int and completed >= total:
                 embedding_completed = True
 
+        logger.info("ingestion_index_corpus_build_started")
         try:
             build_corpus(
                 [TextDocument(source_id=source_id, text=full_text, format="markdown")],
@@ -165,10 +166,12 @@ async def build_and_publish_version(
                 batch_size=8,
                 progress=record_embedding_progress,
             )
+            logger.info("ingestion_index_corpus_build_completed")
             stage = "artifact_publish"
             published_artifact_path = runtime.publish_index_generation(
                 generation_id, target_dir
             )
+            logger.info("ingestion_index_artifact_published")
             stage = "generation_publish"
             with database.SessionLocal.begin() as session:
                 loaded_retriever = publish_generation(
@@ -184,6 +187,7 @@ async def build_and_publish_version(
                     reranker=runtime.reranker(),
                     ingestion_fence=ingestion_fence,
                 )
+            logger.info("ingestion_index_generation_published")
         except AppError:
             stage_event = {
                 "artifact_publish": "ingestion_index_artifact_publish_unavailable",
