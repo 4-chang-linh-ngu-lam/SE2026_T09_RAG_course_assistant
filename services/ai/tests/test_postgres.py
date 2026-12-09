@@ -424,6 +424,69 @@ def test_stopping_stream_never_runs_the_producer(postgres, service_auth):
     assert not calls
 
 
+def test_unexpected_stream_failure_is_terminal_and_logs_safe_stage(postgres, service_auth, caplog):
+    database, _, _ = postgres
+    user = CurrentUser(id=uuid4(), school_id=uuid4(), status="ACTIVE", roles=("STUDENT",))
+    settings = service_auth.settings(
+        core_api_url="http://core.test",
+        learning_mode="http",
+        learning_api_url="http://learning.test",
+    )
+    with database.SessionLocal.begin() as session:
+        conversation = Conversation(
+            user_id=user.id,
+            school_id=user.school_id,
+            class_id=uuid4(),
+            title="Test",
+            default_mode=TutorMode.QUICK_QA,
+        )
+        session.add(conversation)
+        session.flush()
+
+    snapshot = GrantSnapshot(class_id=conversation.class_id, school_id=user.school_id, grants=())
+    document = LocalDevDocumentClient({(user.school_id, conversation.class_id): snapshot}, {})
+
+    def upstream(request):
+        if request.url.host == "learning.test":
+            return httpx.Response(200, json={"policy": "ALLOW", "reason": "NO_ACTIVE_ASSESSMENT"})
+        return httpx.Response(200, json={"allowed": True})
+
+    def generate(*args):
+        raise RuntimeError("sensitive provider detail must not be logged")
+
+    async def run():
+        runtime = RagRuntime(settings)
+        try:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+                core, learning = CoreClient(http, settings), HttpLearningClient(http, settings)
+                chunks = stream_turn(
+                    database,
+                    runtime,
+                    core,
+                    document,
+                    learning,
+                    user,
+                    conversation.id,
+                    "Test turn",
+                    TutorMode.QUICK_QA,
+                    str(uuid4()),
+                    generate,
+                )
+                announcement = (await anext(chunks)).decode()
+                message_id = json.loads(announcement.split("data: ", 1)[1])["message_id"]
+                terminal = [chunk async for chunk in chunks]
+                assert len(terminal) == 1 and b'"status":"FAILED"' in terminal[0]
+                with database.SessionLocal() as session:
+                    message = session.get(Message, UUID(message_id))
+                    assert message is not None and message.status == MessageStatus.FAILED
+        finally:
+            await runtime.close()
+
+    asyncio.run(run())
+    assert "tutor_turn_unexpected_generation_error" in caplog.text
+    assert "sensitive provider detail" not in caplog.text
+
+
 def test_teacher_quiz_export_fails_closed_without_core_ai_query_policy(postgres, service_auth):
     database, _, _ = postgres
     user = CurrentUser(id=uuid4(), school_id=uuid4(), status="ACTIVE", roles=("LECTURER",))

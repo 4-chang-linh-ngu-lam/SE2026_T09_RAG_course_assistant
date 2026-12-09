@@ -1248,3 +1248,36 @@ Completion denominator vẫn **unavailable** vì schema Assignment roster snapsh
 **Commits:** `f17da11` Document UUID request fix; `d151239` D6 assignment link fix; `9b30617` bounded local-rate reconciliation CLI. Tất cả đã push lên `integration/team-consolidation`. Báo cáo tổng hợp được cập nhật tiếp trong commit kế tiếp.
 
 **Verdict: NOT READY FOR PRODUCTION / NOT READY FOR MAIN MERGE.** Còn thiếu Tutor grounded response/citation, revoke verification, OCR quality path hoặc supported-format announcement, Notification runtime reliability, analytics/privacy runtime, cross-class, PostgreSQL 16/cloud recovery, backup/restore, 2–3 CCU/SLO, billing refresh và Production checklist. Production cutover chưa được phê duyệt hoặc thực hiện.
+
+## 36. Phase 6 tiếp tục nghiệm thu Tutor và giới hạn OCR V1 (2026-12-10)
+
+Cập nhật này thay thế trạng thái runtime hiện hành tương ứng tại §35; acceptance còn thiếu không được nâng thành PASS.
+
+### Sửa lỗi, triển khai và kiểm thử
+
+- Root cause làm mất telemetry Tutor là `RedactionFilter` chỉ cho phép event cố định trong `SAFE_EVENTS`; logger chẩn đoán mới trước đó bị loại bỏ. AI streaming nay kết thúc exception ngoài dự kiến thành message `FAILED` có kiểm soát và ghi một event cố định theo stage (`generation`, `enrichment`, `reauthorization`, `persistence`, `projection` hoặc `canonical_cache`). Không ghi exception text, prompt, citation hay credential. Regression xác minh status cuối, stage event được allowlist và không lộ exception text.
+- Regression AI/RAG trên Python 3.12: **59 passed** (canonical/OpenAI-compatible, Document client, indexing/runtime, Tutor advanced và Postgres streaming-failure test); riêng regression filter + streaming failure chạy lại **2 passed**. PostgreSQL test dùng disposable PostgreSQL **16.16** loopback cluster; cluster/log tạm đã được dừng và dọn. Ruff trên AI source/tests và `git diff --check`: **PASS**.
+- AI diagnostic image triển khai ở revision `lumi-mvp-ai-00048-4g8`, Ready. Sau đó MVP OFF tạo AI revision `lumi-mvp-ai-00049-5kl`, Ready; `LLAMA_MODE=disabled`, external provider approval `false`, OCR `disabled`.
+- OCR quality gate trước đó vẫn không đạt. Không giảm gate/model; Web hiển thị giới hạn PDF scan-only V1 ở upload và upload phiên bản mới. Web image SHA `sha256:328dd05823eba2570448ad7876d04a20ff52f3c9c1609892c5b77cfbc682ce0b` build thành công và được deploy ở Gateway revision `lumi-mvp-gateway-00011-t2n`. `npm run check`: **310 passed**, typecheck và boundary checks PASS.
+
+### Tutor, grant và chi phí
+
+- Một lượt Tutor đã gọi external LLM nhưng kết thúc `FAILED`, không có answer/citation trong UI. Lượt đó xảy ra trên revision trước bản sửa allowlist; sau khi triển khai revision 48 chưa có lượt retest, do grant được thu hồi sau lần test được duyệt. Vì vậy stage chẩn đoán mới **chưa được xác minh bằng runtime inference**; Tutor grounded response/citation vẫn **BLOCKED**.
+- Document detail ban đầu cho thấy fixture v1 đã có grant cho `Toán 6A-P6-DEMO`, dù trang thư viện tổng hợp hiển thị “Chưa chia sẻ”. Sau lượt test, Teacher UI xác nhận thu hồi thành công và hiển thị “Tài liệu này chưa được chia sẻ cho lớp nào”. Không sửa DB trực tiếp.
+- AI PostgreSQL ledger read-only: cap **$2.50**, settled spend **$0.018780075**, reserved **$0**, halted `false`, **47 SETTLED / 2 REJECTED / 0 UNKNOWN**. `provider_quota_verified=false`; ledger safety không bị bypass. OpenRouter dashboard và GCP billing không được refresh sau các build/deploy cuối; chi phí GCP hiện thời **UNVERIFIED**, billing có thể trễ.
+- Notification HTTP 503 lịch sử có 7 request tới `/internal/v1/events` trong batch lúc `2026-12-09 13:17Z`; Cloud Run chỉ ghi request 503 và bắt đầu instance mới, readiness xuất hiện khoảng 7 giây sau. Không có application correlation/error event để kết luận root cause hoặc chứng minh delivery/retry đã hoàn tất; không ghi nhận đây là PASS hay data loss. Gate dedup/recovery tiếp tục **PARTIAL**.
+
+### OFF state và acceptance delta
+
+| Gate | Trạng thái | Bằng chứng / việc còn lại |
+|---|---|---|
+| Tutor answer, grounding, citation | **BLOCKED** | Inference thật chưa hoàn tất; revision có stage diagnostics mới chưa được retest. |
+| Document grant/revocation | **PARTIAL** | Grant v1 của lớp demo đã được thu hồi qua Teacher UI; chưa có Tutor citation/revocation round-trip đạt. |
+| OCR scan-only | **PARTIAL (disabled for V1)** | Backend OCR disabled, UI nêu PDF scan-only chưa hỗ trợ; native text extraction vẫn dùng. Canonical quality của Mistral chưa đạt. |
+| Notification 503/delivery/dedup | **PARTIAL** | Log cho thấy startup/cold-start trùng batch 503 nhưng chưa đủ bằng chứng xác định delivery outcome. |
+| AI budget ledger | **PARTIAL** | Cap/spend/reservation snapshot trong DB đạt giới hạn; provider quota chưa xác minh, dashboard/billing không refresh sau build. |
+| D6, analytics privacy, cross-class, PG16/runtime recovery, backup/restore, 2–3 CCU/SLO | **PARTIAL / NOT RUN** | Không có test mới cho các gate này; giữ nguyên evidence/trạng thái trước đó. |
+| MVP OFF | **PASS (trạng thái hiện tại)** | Gateway ingress `internal`; 5 queues và 5 reconciliation schedules `PAUSED`; AI revision 49 Ready, LLM/external approval/OCR disabled; không có worker execution cần hủy. |
+| Production IAM/secrets/migrations/rollback/cutover | **BLOCKED** | Production không bị thay đổi; chưa có approval cutover. |
+
+**Verdict: NOT READY FOR PRODUCTION / NOT READY FOR MAIN MERGE.** Còn blocker thực tế ở Tutor/citation, Notification delivery evidence, analytics/cross-class, runtime database/recovery, backup/restore, 2–3 CCU, billing refresh và Production release gates. Revision 48 cần một retest Tutor được cấp quyền có thời hạn; hiện fixture đã thu hồi và MVP OFF.

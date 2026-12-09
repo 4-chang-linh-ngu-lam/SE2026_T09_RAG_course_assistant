@@ -427,6 +427,10 @@ export function TeacherLibraryDocumentView({ data, reload }: Props) {
             phục vụ bản mới nhất cho các lớp được chia sẻ.
           </p>
 
+          <p className="lumi-source-dialog-desc">
+            PDF scan chỉ có hình ảnh chưa được hỗ trợ ở phiên bản này; hãy dùng PDF có thể chọn văn bản hoặc tài liệu văn bản khác.
+          </p>
+
           <div className="lumi-source-dialog-actions">
             <button
               type="button"

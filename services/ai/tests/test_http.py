@@ -107,6 +107,10 @@ def test_log_filter_discards_chat_and_erases_exception_data():
         "app.ai", 30, "", 0, "ingestion_source_checksum_rejected", (), None
     )
     assert redact.filter(ingestion_rejection)
+    tutor_failure = logging.LogRecord(
+        "app.ai", 40, "", 0, "tutor_turn_unexpected_generation_error", (), None
+    )
+    assert redact.filter(tutor_failure)
 
 
 def test_internal_summary_checks_service_jwt_and_suppresses_small_topics(service_auth):

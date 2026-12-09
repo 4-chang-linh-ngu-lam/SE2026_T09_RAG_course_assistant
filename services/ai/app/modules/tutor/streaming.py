@@ -198,6 +198,7 @@ async def stream_turn(
 
     with runtime.cancellations.track(message_id) as cancelled:
         terminal = False
+        stage = "start"
         try:
             # Announce only identifiers/status. Grounded claims are emitted after permissions are checked again.
             yield f'event: start\ndata: {{"message_id":"{message_id}"}}\n\n'.encode()
@@ -207,6 +208,7 @@ async def stream_turn(
                 yield sse_message(project_history_message(message, frozenset()))
                 return
             async with operation_heartbeat(runtime.settings.ai_stale_operation_seconds, refresh):
+                stage = "canonical_cache"
                 turn_canonical = await ensure_canonical_cache(
                     database, runtime, document, initial, correlation_id
                 )
@@ -219,8 +221,10 @@ async def stream_turn(
                     p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_params.values()
                 ):
                     gen_fn = partial(generate, canonical_records=turn_canonical)
+                stage = "generation"
                 result = await runtime.executor.run(gen_fn, *args)
                 if not cancelled.is_set() and enrich is not None:
+                    stage = "enrichment"
                     enrich_params = inspect.signature(enrich).parameters
                     if "canonical_records" in enrich_params or any(
                         p.kind == inspect.Parameter.VAR_KEYWORD for p in enrich_params.values()
@@ -228,16 +232,20 @@ async def stream_turn(
                         await enrich(result, initial, canonical_records=turn_canonical)
                     else:
                         await enrich(result, initial)
+                stage = "reauthorization"
                 current = await authorize_new_turn(
                     core, document, learning, user, conversation.class_id, correlation_id
                 )
             if not set(initial.grants) <= set(current.grants):
                 raise AppError(403)
             if cancelled.is_set():
+                stage = "persistence"
                 message = await run_in_threadpool(finish, MessageStatus.STOPPED)
             else:
+                stage = "persistence"
                 message = await run_in_threadpool(finish, MessageStatus.COMPLETED, result)
             terminal = True
+            stage = "projection"
             yield sse_message(project_history_message(message, current.source_ids))
         except (AppError, GenerationUnavailable, SchedulerBusy, GenerationCancelled) as exc:
             terminal_status = MessageStatus.STOPPED if cancelled.is_set() else MessageStatus.FAILED
@@ -251,6 +259,11 @@ async def stream_turn(
                 exc.status_code if isinstance(exc, AppError) else type(exc.__cause__).__name__,
             )
             message = await run_in_threadpool(finish, terminal_status)
+            terminal = True
+            yield sse_message(project_history_message(message, frozenset()))
+        except Exception:  # noqa: BLE001 - isolate unexpected failures inside the SSE body
+            logger.error(f"tutor_turn_unexpected_{stage}_error")
+            message = await run_in_threadpool(finish, MessageStatus.FAILED)
             terminal = True
             yield sse_message(project_history_message(message, frozenset()))
         finally:

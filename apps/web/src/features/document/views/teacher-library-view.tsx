@@ -343,6 +343,7 @@ export function TeacherLibraryView({ data, reload }: Props) {
             <p id="ux-doc-file-help" className="lumi-library-file-hint">
               Hỗ trợ {capability?.allowedExtensions.join(', ') ?? 'chưa xác định'}.
               {capability && ` Tối đa ${(capability.maxSizeBytes / 1024 / 1024).toFixed(0)} MB.`} Chọn tệp khác để thay thế.
+              {' '}PDF scan chỉ có hình ảnh chưa được hỗ trợ; hãy tải PDF có văn bản hoặc tệp tài liệu khác.
             </p>
             {selectedFile && (
               <div className="lumi-library-selected-file">

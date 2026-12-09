@@ -71,6 +71,13 @@ SAFE_EVENTS = frozenset(
         "stale_state_recovered",
         "quiz_export_retried",
         "quiz_job_recovered",
+        "tutor_turn_unexpected_canonical_cache_error",
+        "tutor_turn_unexpected_enrichment_error",
+        "tutor_turn_unexpected_generation_error",
+        "tutor_turn_unexpected_persistence_error",
+        "tutor_turn_unexpected_projection_error",
+        "tutor_turn_unexpected_reauthorization_error",
+        "tutor_turn_unexpected_start_error",
     }
 )
 
