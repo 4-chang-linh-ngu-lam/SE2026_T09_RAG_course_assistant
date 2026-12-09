@@ -994,16 +994,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reasoning-tokens", type=int)
     parser.add_argument("--operator-reference", help="ticket or provider activity reference")
     arguments = parser.parse_args(argv)
+    provider_quota_verified = os.getenv("TESTING_AI_PROVIDER_QUOTA_VERIFIED") == "true"
+    local_limits_approved = os.getenv("TESTING_AI_LOCAL_RATE_LIMITS_APPROVED") == "true"
     if arguments.reconcile_limits and (
         os.getenv("TESTING_AI_PROFILE") != "bounded-real"
-        or os.getenv("TESTING_AI_PROVIDER_QUOTA_VERIFIED") != "true"
+        or not (provider_quota_verified or local_limits_approved)
         or os.getenv("TESTING_AI_BILLING_SAFETY_CONFIRMED") != "true"
     ):
-        print('{"status":"blocked","reason":"bounded-real provider quota and billing-safety confirmation required"}')
+        print('{"status":"blocked","reason":"bounded-real quota and billing-safety confirmation required"}')
         return 2
     database = None
     try:
         settings = Settings()
+        if (
+            arguments.reconcile_limits
+            and local_limits_approved
+            and not provider_quota_verified
+            and not settings.ai_openrouter_local_rate_limits_enforced
+        ):
+            print('{"status":"blocked","reason":"explicit local AI rate limits are not enforced"}')
+            return 2
         if settings.ai_budget_ledger_backend == "postgres":
             from app.common.db import Database
 

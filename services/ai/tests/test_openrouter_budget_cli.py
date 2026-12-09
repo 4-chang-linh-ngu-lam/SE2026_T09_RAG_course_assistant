@@ -57,6 +57,56 @@ def test_postgres_budget_cli_uses_database_for_limit_reconciliation(monkeypatch,
     assert '"status": "ready"' in capsys.readouterr().out
 
 
+def test_postgres_budget_cli_allows_explicitly_approved_local_rate_limits(
+    monkeypatch, capsys
+):
+    settings = SimpleNamespace(
+        ai_budget_ledger_backend="postgres",
+        ai_openrouter_local_rate_limits_enforced=True,
+    )
+    budget = _Budget()
+    monkeypatch.setattr(config, "Settings", lambda: settings)
+    monkeypatch.setattr(db, "Database", _Database)
+    monkeypatch.setattr(
+        openrouter_budget,
+        "create_openrouter_budget",
+        lambda received_settings, *, database, reconcile_limits: (
+            setattr(budget, "reconcile_limits", reconcile_limits) or budget
+        ),
+    )
+    monkeypatch.setenv("TESTING_AI_PROFILE", "bounded-real")
+    monkeypatch.setenv("TESTING_AI_PROVIDER_QUOTA_VERIFIED", "false")
+    monkeypatch.setenv("TESTING_AI_LOCAL_RATE_LIMITS_APPROVED", "true")
+    monkeypatch.setenv("TESTING_AI_BILLING_SAFETY_CONFIRMED", "true")
+
+    result = openrouter_budget.main(["--reconcile-limits"])
+
+    assert result == 0
+    assert budget.reconcile_limits is True
+    assert '"status": "ready"' in capsys.readouterr().out
+
+
+def test_postgres_budget_cli_rejects_local_reconciliation_without_local_guards(
+    monkeypatch, capsys
+):
+    settings = SimpleNamespace(
+        ai_budget_ledger_backend="postgres",
+        ai_openrouter_local_rate_limits_enforced=False,
+    )
+    monkeypatch.setattr(config, "Settings", lambda: settings)
+    monkeypatch.setenv("TESTING_AI_PROFILE", "bounded-real")
+    monkeypatch.setenv("TESTING_AI_PROVIDER_QUOTA_VERIFIED", "false")
+    monkeypatch.setenv("TESTING_AI_LOCAL_RATE_LIMITS_APPROVED", "true")
+    monkeypatch.setenv("TESTING_AI_BILLING_SAFETY_CONFIRMED", "true")
+
+    result = openrouter_budget.main(["--reconcile-limits"])
+
+    assert result == 2
+    assert capsys.readouterr().out.strip() == (
+        '{"status":"blocked","reason":"explicit local AI rate limits are not enforced"}'
+    )
+
+
 def test_postgres_budget_cli_fails_closed_when_database_is_unavailable(monkeypatch, capsys):
     settings = SimpleNamespace(ai_budget_ledger_backend="postgres")
     monkeypatch.setattr(config, "Settings", lambda: settings)

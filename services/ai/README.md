@@ -77,6 +77,8 @@ Nếu provider xác nhận không tính phí, dùng `--confirm-no-charge` cùng 
 
 Bootstrap đọc API key từ `.testing/openrouter.key` (ignored by Git) và ledger từ `.testing/openrouter-budget/budget.sqlite3` qua mount directory có owner UID `10002`. Không đặt key trong `.env`, arguments hoặc logs. `python tasks/testing/openrouter_provider_smoke.py --confirm-auto-topup-disabled` phát đúng một bounded request, nhưng còn yêu cầu profile có quota verified; chỉ chạy sau khi operator xác minh account auto-recharge tắt và có prepaid credits. Script không tự xác minh account setting; mặc định safe-smoke sẽ block inference. Không dùng script này làm bằng chứng nếu provider chưa nhận request thật.
 
+`--reconcile-limits` chỉ chạy trong profile `bounded-real` sau khi đã xác nhận billing safety và một trong hai điều kiện: provider quota được xác minh, hoặc operator duyệt local rate limits với `TESTING_AI_LOCAL_RATE_LIMITS_APPROVED=true` và `AI_OPENROUTER_LOCAL_RATE_LIMITS_ENFORCED=true`. Reconciliation giữ nguyên spend, cap và lịch sử; vẫn fail closed khi ledger có reservation `RESERVED`/`UNKNOWN` hoặc đang halted.
+
 `AI_LEARNING_SHORT_ESSAY_ENABLED` mặc định `false`. Khi bật generation sau owner acceptance, Learning `LEARNING_AI_SHORT_ESSAY_GENERATION_ENABLED` và Web build flag `NEXT_PUBLIC_LEARNING_AI_SHORT_ESSAY_ENABLED` cũng phải được set `true`; Testing provisioner giữ cả ba flags `false` mặc định.
 
 ## Kiểm thử và CI
