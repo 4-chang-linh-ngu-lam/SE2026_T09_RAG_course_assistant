@@ -1140,3 +1140,38 @@ At the latest read-only runtime check, Gateway is `internal`; all five queues an
 3. After those gates and runtime E2E pass, review the final release checklist and explicitly approve merge/cutover. No such approval is implied by the implementation authorization.
 
 **Verdict: NOT READY FOR PRODUCTION.** Release/cutover chưa được thực hiện; merge `main` và Production deployment chờ final acceptance cùng phê duyệt release theo ràng buộc hiện hành.
+
+## 33. Phase 6 — cập nhật thực hiện phát hành cuối (2026-12-09)
+
+### Quyết định Analytics và triển khai
+
+- TL decisions FIN-D01, ANA-D01–06, REL-D01 were implemented in Learning/Core/Web contracts. Teacher per-student analytics requires current class `ANALYTICS_VIEW` plus Core `ASSIGNMENT_SUBMIT` for the target Student's ACTIVE roster membership; Student reads self only; Admin cannot access a personal row. Assignment roster history is not mutated or reconstructed; completion remains unavailable without an accepted snapshot schema.
+- Recommendations use a rolling 30-day window, separate `PRACTICE` and `OFFICIAL`, count canonical Question IDs once, and require 3 distinct questions per topic/source. For repeated questions, the latest completed attempt is used; the current persisted Grade row carries corrections. Thresholds: `<60` REVIEW, `60–80` REINFORCE, `>80` ADVANCED; under the evidence minimum returns `INSUFFICIENT_DATA` with no score/action.
+- Admin school aggregate route is `/api/v1/analytics/school`. Learning asks Core through `POST /internal/v1/analytics/school-class-ids` with dedicated scope `core:analytics:school-class-ids:read`; Core revalidates an ACTIVE Admin and the current school and returns class IDs only. Learning returns counts/average/evidence only, no class IDs or personal data. No schema migration was added: Core head `0014`, Learning head `0003`.
+- Targeted Python 3.12 tests: Learning **33 passed**, Core authorization/contract **91 passed**, Service JWT provisioning **34 passed**. Frontend targeted analytics **9 passed**, `npm run check` **310 passed**, production build **PASS**. Ruff and `git diff --check` **PASS**. New analytics tests use SQLite/TestClient and mocked Core; they are not PostgreSQL persistence or live Cloud Run evidence.
+
+### Ngân sách và trạng thái Runtime đã xác minh
+
+- GCP Console được lọc theo project `Lumi MVP SE2026`. Giai đoạn **01–08/12/2026**, tổng chi phí project hiển thị **₫2.591,07 / ₫53.870** (gồm **₫5.880 savings**). Budget project $2 là cảnh báo, không phải hard cap. Theo phê duyệt TL trong phiên này, Cloud Run spend cap riêng cho MVP đã tăng từ **$0,25** lên **$0,50/tháng** (₫13.500); readback hiển thị **₫5.903,10 / ₫13.500** (~**43,7%**). Cap chỉ áp dụng Cloud Run trong project MVP; không thay đổi Production hay project budget. Google lưu ý số liệu có thể trễ tới 24 giờ.
+- OpenRouter key limit is **$2.50**, usage **$0.003** rounded, credits **$2.69**, and Auto Top-Up inactive. A read-only query through the AI-owned Testing database confirmed ledger cap **$2.50**, settled spend **$0.002916915**, reserved **$0**, **11 SETTLED**, **0 UNKNOWN**, `halted=false`. No reservation was reset or fabricated and no paid inference was initiated in this continuation.
+- Cloud Run remains OFF: Gateway `internal`; all 5 queues and 5 schedules `PAUSED`; AI LLM/OCR disabled and embedding local. After cap approval, isolated temporary source contexts built Core (Cloud Build `6cdf996d-fb0a-4b1e-9e23-7fbbede5dadb`, digest `sha256:f57fb0f601e691d1c02dfcf433f9153bb315e111ef7bc21963f691931b9d4ae0`) and Learning (`1aa582cd-c59f-4000-9514-9d42e179a0c9`, digest `sha256:8560de9a9b2fba6b53ce0c4c21fa64b0e1f2c1aec8dcfd71a633665192328f70`). Deployed revisions are Core `lumi-mvp-core-00009-l72` and Learning `lumi-mvp-learning-00009-c9t`; both `/health/ready` returned `ready` through authenticated Cloud Run proxy. Learning's three analytics routes returned 401 without an application User JWT, confirming auth remains required; authenticated role/data E2E was not run. The run-proxied application paths were not exposed publicly. No post-build billing export was available; Console spend can lag up to 24 hours.
+
+### Ma trận nghiệm thu và blockers phát hành
+
+| Gate | Status | Evidence / blocker |
+|---|---|---|
+| Student analytics / ACTIVE roster authorization | **PARTIAL** | Source, frontend adapter and targeted tests pass; Core/Learning revisions deployed and Ready. Authenticated Teacher/Student role and roster E2E not run. |
+| Recommendations | **PARTIAL** | Rule/privacy contracts implemented and tested locally; no authenticated live student data/result evidence. |
+| Admin school aggregate | **PARTIAL** | Narrow Learning-to-Core Service JWT analytics scope configured in MVP Core/Learning revisions; route rejected requests without User JWT (401). Authorized Admin aggregate runtime/privacy E2E not run. |
+| AI budget UNKNOWN reconciliation | **PASS (ledger state)** | AI-owned PostgreSQL snapshot has 0 UNKNOWN and all 11 reservations settled; provider/dashboard total is rounded. |
+| GCP cost budget | **PARTIAL** | MVP project spend and $0.50 Cloud Run cap read back in Console; project budget remains alert-only and spend data may lag. User-approved cap increase applies only to MVP Cloud Run. |
+| Document → OCR → index → Tutor/citation/revocation | **BLOCKED** | AI stage diagnostics are locally tested but not deployed; previous Cloud Run ingestion retry/rejection remains unexplained. |
+| D6 live attempt / cross-class multi-role E2E | **NOT RUN** | Policy/authorization unit tests do not replace live multi-user runtime tests. |
+| Notification delivery/503 recovery | **PARTIAL** | Durable hold reconciler fix is tested; historical 503 root cause and live recipient dedup/recovery are unverified. |
+| PostgreSQL 16 full suite / timeout | **PARTIAL** | Prior segmented evidence remains; Neon segmented run had one 40-second maintenance CLI timeout; no full Core suite PASS. |
+| Backup/restore, worker restart/fencing, 2–3 CCU and SLO | **NOT RUN** | No runtime tests were run in this continuation; approved cap headroom does not itself constitute runtime evidence. |
+| Production IAM/secrets/migrations/monitoring/rollback and cutover | **BLOCKED** | No Production changes permitted before final release approval. |
+
+Completion denominator vẫn **unavailable** vì schema Assignment roster snapshot chưa tồn tại; không suy đoán snapshot lịch sử hoặc tỷ lệ hoàn thành. Cloud Run cap MVP đã được duyệt ở $0,50/tháng và còn khoảng 56,3% theo snapshot trước khi build; một billing snapshot mới sau build chưa có. Có thể tiếp tục runtime E2E giới hạn trong cap này với theo dõi spend, nhưng project budget $2 chỉ là alert, không phải hard cap.
+
+**Verdict: NOT READY FOR PRODUCTION / no release candidate yet.** Remaining blockers are authenticated Document/RAG and Learning/Notification E2E, PostgreSQL 16 integration/recovery evidence, backup/restore, load/SLO and Production hardening. Production merge/cutover still requires the separately requested final approval.
