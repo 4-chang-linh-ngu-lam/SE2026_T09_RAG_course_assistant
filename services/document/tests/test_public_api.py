@@ -126,6 +126,63 @@ def test_public_routes_require_user_authentication_before_reaching_dependencies(
     assert response.headers["WWW-Authenticate"] == "Bearer"
 
 
+def test_create_document_grant_accepts_http_uuid_string_and_authorizes_classroom(
+    tmp_path, monkeypatch
+):
+    from datetime import UTC, datetime
+
+    from document_service import public_api
+    from document_service.contracts.dto import GrantRead
+
+    document_id, classroom_id = uuid4(), uuid4()
+    actor = CoreUserPrincipal(sub=uuid4(), roles=["LECTURER"], school_id=uuid4())
+    expected = GrantRead(
+        id=uuid4(),
+        document_id=document_id,
+        classroom_id=classroom_id,
+        granted_by=actor.sub,
+        granted_at=datetime.now(UTC),
+        revoked_at=None,
+    )
+
+    class Repository:
+        def create_grant(self, **kwargs):
+            assert kwargs == {
+                "document_id": document_id,
+                "owner_id": actor.sub,
+                "classroom_id": classroom_id,
+                "actor_id": actor.sub,
+            }
+            return object(), True
+
+        def grant_read(self, _grant):
+            return expected
+
+    class Core:
+        async def check_class_action(self, **kwargs):
+            assert kwargs == {
+                "user_id": actor.sub,
+                "classroom_id": classroom_id,
+                "action": public_api.DocumentAuthorizationAction.DOCUMENT_SHARE,
+            }
+            return True
+
+    monkeypatch.setattr(public_api, "_document_repository", lambda _session: Repository())
+    app = create_app(Database(Settings(_env_file=None)))
+    app.dependency_overrides[get_db] = lambda: object()
+    app.dependency_overrides[require_document_user] = lambda: actor
+    app.dependency_overrides[get_core_authorization_client] = Core
+
+    with TestClient(app) as client:
+        response = client.post(
+            f"/api/v1/documents/{document_id}/grants",
+            json={"classroom_id": str(classroom_id)},
+        )
+
+    assert response.status_code == 201
+    assert response.json() == expected.model_dump(mode="json")
+
+
 def test_document_read_fails_closed_for_core_denial_and_dependency_failure(tmp_path, monkeypatch, caplog):
     from document_service import public_api
 

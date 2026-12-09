@@ -3329,7 +3329,7 @@
       },
       "GrantCreateRequest": {
         "additionalProperties": false,
-        "description": "Proposed one-class request; Web currently supplies a list of class IDs.",
+        "description": "Grant access to one classroom using its UUID string from the HTTP DTO.",
         "properties": {
           "classroom_id": {
             "format": "uuid",

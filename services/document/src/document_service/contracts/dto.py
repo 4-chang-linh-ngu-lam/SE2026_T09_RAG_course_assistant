@@ -98,9 +98,9 @@ class DocumentPatchRequest(ContractModel):
 
 
 class GrantCreateRequest(ContractModel):
-    """Proposed one-class request; Web currently supplies a list of class IDs."""
+    """Grant access to one classroom using its UUID string from the HTTP DTO."""
 
-    classroom_id: UUID
+    classroom_id: Annotated[UUID, Field(strict=False)]
 
 
 class DocumentPage(ContractModel):
