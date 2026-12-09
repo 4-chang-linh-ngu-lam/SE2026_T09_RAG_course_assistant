@@ -1208,3 +1208,43 @@ Completion denominator vẫn **unavailable** vì schema Assignment roster snapsh
 - MVP was switched **OFF**: Gateway ingress `internal`; five Cloud Tasks queues and five reconcile schedules `PAUSED`; AI external approval false, LLM disabled, OCR disabled; no active worker executions remained. Production and `main` were not changed.
 
 **Verdict: NOT READY FOR PRODUCTION / NOT READY FOR MAIN MERGE.** TL đã duyệt chia sẻ native fixture, nhưng MVP vẫn OFF vì Cloud Run cap đã dùng khoảng **97.35%** và số liệu có thể trễ; không có dư địa an toàn để bật runtime. OCR canonical quality, Tutor/citation/revocation, authenticated multi-role/cross-class/D6, Notification recovery/dedup, full service/GCS backup-restore, 2–3 CCU/SLO và Production gates remain open. Chỉ tiếp tục runtime khi có headroom sau kỳ reset hoặc quyết định budget mới từ TL.
+
+## 35. Phase 6 runtime closeout delta (2026-12-10)
+
+### Fixes và kiểm thử
+
+- Document grant POST trả 422 vì `GrantCreateRequest.classroom_id` dùng strict UUID validation trong khi HTTP JSON truyền UUID string. DTO chỉ nới parse UUID string hợp lệ; extra fields vẫn bị cấm. Bổ sung route regression và cập nhật OpenAPI snapshot. Python 3.12 Document public API + contract tests: **32 passed**; Ruff và `git diff --check`: **PASS**.
+- MVP Document revision `lumi-mvp-document-00011-9kz` ban đầu fail closed với `CoreIdentityConfigurationError` vì live env thiếu `DOCUMENT_CORE_AUTHORIZATION_TIMEOUT_SECONDS`; bổ sung giá trị 3 giây đã có trong runbook vào ignored Testing config và redeploy. Không thay đổi Business Rules hoặc Production.
+- Learning D6 Tutor lock lấy nhầm `assessment_id` làm path `/assignments/{id}`. Web hiện dùng `assignment_id` cho đường dẫn attempt; regression test xác nhận hai ID khác nhau. `npm run check`: **310 passed**, boundary/typecheck **PASS**. Gateway revision `lumi-mvp-gateway-00010-wvd` đã phục vụ bản sửa.
+- AI budget CLI giờ chỉ cho phép reconcile request limits khi đang ở `bounded-real`, billing safety được xác nhận và có provider quota verification hoặc explicit local-rate approval; local path còn yêu cầu `AI_OPENROUTER_LOCAL_RATE_LIMITS_ENFORCED=true`. Không sửa spend, reservation history hoặc cap. AI CLI tests: **4 passed**; Ruff và diff check **PASS**.
+
+### Runtime evidence và giới hạn
+
+- Teacher đăng nhập qua Gateway; lớp `Toán 6A-P6-DEMO` có 1 Student ACTIVE. Document fixture tổng hợp v1 được cấp quyền qua UI; grant hiển thị v1. Student thấy đúng tài liệu lớp; Document download API trả **200**. OpenRouter key hard cap đọc được **$2.50**, usage hiển thị **$0.004** (làm tròn), prepaid balance **$2.69**; Credits page chỉ yêu cầu “Add a payment method” để bật Auto Top-Up nên Auto Top-Up hiện không hoạt động.
+- D6 active attempt link đã trỏ đúng assignment. Student mở `D6-P6-SMOKE`, lưu 1/1 câu qua UI và nhận receipt sau khi submit; Tutor lock được gỡ khi Learning xác nhận attempt đã kết thúc. Đây là một demo attempt E2E, không phải D6 multi-user/cross-class acceptance.
+- Tutor request đầu tạo conversation nhưng không gửi message. Request tiếp theo tới AI trả HTTP **200**; Document source revalidation trả **200** và embedding được tính **$0.00000076**. Message kết thúc `FAILED`, không có LLM result hoặc citation; ledger không ghi `UNKNOWN` reservation và không có LLM charge. Điều tra xác nhận cấu hình cũ dùng shared limit **1 request/phút** trong khi một lượt Tutor cần embedding, reranking và generation. Theo cơ chế reconciler hiện có, cùng AI cap **$2.50** và concurrency **1**, local limits được nâng lên **3 RPM / 30k TPM**, các modality RPM được đồng bộ; provider rate limits vẫn **chưa xác minh** và `provider_quota_verified=false`. AI API revision `lumi-mvp-ai-00041-224` và worker job đã nhận cấu hình; chưa retest inference sau deploy vì Computer Use debugger của Brave bị unattached. Không gửi retry thêm, không bật model fallback.
+- AI ledger read-only sau request: cap **$2.50**, spent **$0.004183755**, reserved **$0**, halted **false**, **32 SETTLED / 2 REJECTED / 0 UNKNOWN**. Không reset ledger. One embed charge được giữ nguyên.
+- Revoke fixture grant chưa được thực hiện: action-time confirmation đã được yêu cầu cho thay đổi quyền nhưng chưa nhận câu trả lời; Browser helper cũng không còn gắn debugger. Grant còn hiệu lực đến khi thao tác thu hồi qua UI/API được xác nhận và xác minh.
+- Cloud Billing Console snapshot gần nhất trước các build/deploy cuối là **₫13,141.98 / ₫40,500** (~32.45%) cho Cloud Run cap $1.50; budget project **₫3,768.12 / ₫53,870** là alert-only. Số liệu billing có thể trễ 24 giờ; không có readback mới sau các build/deploy nên chi phí GCP hiện tại **PARTIAL/UNVERIFIED**.
+- MVP đã được chuyển **OFF** sau runtime: Gateway ingress `internal`, 5 Cloud Tasks queues và 5 reconciliation schedulers đều `PAUSED`, AI `LLAMA_MODE=disabled`, external approval `false`, OCR `disabled`; không có worker execution nào cần hủy. Production và `main` không bị thay đổi.
+
+### Acceptance delta
+
+| Gate | Trạng thái | Bằng chứng / việc còn lại |
+|---|---|---|
+| Document grant và Student class source access | **PARTIAL** | Grant v1 qua UI và tải tài liệu HTTP 200; chưa kiểm thử cross-class hoặc thu hồi quyền. |
+| D6 attempt route/save/submission | **PARTIAL** | Đã sửa assignment identity; một test attempt 1/1 lưu và submit có receipt. Không đại diện policy matrix/cross-class acceptance. |
+| Tutor, grounded LLM, citation | **BLOCKED** | AI message failed ở shared request-limit cũ; sau đổi local cap chưa retest do Browser debugger không gắn. Không có grounded answer/citation evidence. |
+| Mistral OCR | **PARTIAL/BLOCKED** | Canonical quality rejection trước đó vẫn còn; không hạ threshold, không gọi thêm inference trong lượt này. |
+| AI spend/ledger safety | **PARTIAL** | Ledger cap/spend/reservations xác minh read-only; provider RPM/TPM chưa xác minh; Auto Top-Up không hoạt động; key cap $2.50. |
+| Teacher/Student/Admin analytics và privacy | **PARTIAL** | Trước đây có local/source evidence; live role matrix và Admin aggregate chưa chạy lại trong lượt này. |
+| Cross-class isolation | **NOT RUN** | Chưa có live second-class/second-student attempt trong lượt này. |
+| Notification delivery/dedup/recovery | **PARTIAL** | Không có runtime retest; worker/recovery/root cause trước đó còn mở. |
+| PostgreSQL 16, fencing/restart, backup/restore | **PARTIAL/NOT RUN** | Chỉ giữ bằng chứng local/segmented đã có; không chạy lại cloud acceptance. |
+| 2–3 CCU / SLO | **NOT RUN** | Chưa chạy load test. |
+| GCP spend sau build và Production config/rollback | **PARTIAL/BLOCKED** | Billing readback cũ; không có Production hardening/cutover evidence. |
+| MVP OFF | **PASS (current state only)** | Internal ingress, 5 queues/5 schedules PAUSED, AI external disabled, 0 active worker executions. |
+
+**Commits:** `f17da11` Document UUID request fix; `d151239` D6 assignment link fix; `9b30617` bounded local-rate reconciliation CLI. Tất cả đã push lên `integration/team-consolidation`. Báo cáo tổng hợp được cập nhật tiếp trong commit kế tiếp.
+
+**Verdict: NOT READY FOR PRODUCTION / NOT READY FOR MAIN MERGE.** Còn thiếu Tutor grounded response/citation, revoke verification, OCR quality path hoặc supported-format announcement, Notification runtime reliability, analytics/privacy runtime, cross-class, PostgreSQL 16/cloud recovery, backup/restore, 2–3 CCU/SLO, billing refresh và Production checklist. Production cutover chưa được phê duyệt hoặc thực hiện.
