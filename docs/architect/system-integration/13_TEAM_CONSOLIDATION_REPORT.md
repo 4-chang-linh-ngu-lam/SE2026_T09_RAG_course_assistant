@@ -1192,14 +1192,14 @@ Completion denominator vẫn **unavailable** vì schema Assignment roster snapsh
 |---|---|---|
 | Native Document → AI index | **PARTIAL** | `Phase 6 native RAG fixture` is READY; AI worker logged artifact and generation publication. It is not shared with the demo class. |
 | Mistral OCR → canonical/index | **PARTIAL / BLOCKED** | OpenRouter Mistral Small 3.2 inference completed and settled, but the accepted canonical quality gate rejected the scanned fixture (`ingestion_canonical_quality_text_rejected`). No quality threshold was lowered and no OCR version was published. |
-| Tutor, citation, revocation | **BLOCKED** | No test document was granted to the class; a share action requires explicit action-time confirmation. Therefore no student Tutor/citation/revocation claim is made. |
+| Tutor, citation, revocation | **BLOCKED** | TL approved sharing the READY native fixture with `Toán 6A-P6-DEMO`, but the share was not applied: current Cloud Run cap headroom is too small for further runtime operations. No student Tutor/citation/revocation claim is made. |
 | Authenticated analytics | **PARTIAL** | Earlier live Teacher class and Student self analytics remain evidenced for the demo class. Admin aggregate and multi-role privacy E2E were not run in this continuation. |
 | D6 / cross-class | **PARTIAL** | D6, practice feedback, analytics and outbox targeted tests: **63 passed**; additional Learning authorization/Core client tests: **5 passed**. Live D6 and multi-class Student isolation were not run. |
 | Notification / worker recovery | **PARTIAL** | Live Notification worker completed and `resolve-event` returned HTTP 200; Notification worker/fencing unit tests: **7 passed**. No live duplicate-delivery, 503 recovery or injected restart/fencing test was performed. |
 | PostgreSQL 16 | **PARTIAL** | Isolated local PostgreSQL 16.16 evidence above. No full Cloud Testing migration campaign or cross-service atomicity test was run. |
 | Backup/restore | **PARTIAL** | Isolated local PostgreSQL marker backup/restore passed. Full service databases, GCS document objects and persistent-volume recovery were not tested. |
 | 2–3 CCU / SLO / security | **NOT RUN** | No concurrency, official SLO, full Gateway threat, or Production cutover acceptance evidence. |
-| Current GCP billing | **BLOCKED** | Cloud Console required account re-authentication. Project budget remains a $2 alert; actual current spend and the previously approved $0.50/month MVP Cloud Run cap were not refreshed after builds. No billing setting or Production resource was changed. |
+| Current GCP billing | **PARTIAL / runtime held** | Cloud Console was read using the already authenticated `authuser=1` account. Project total budget view: **₫3,768.12 / ₫53,870** (includes **₫9,813 savings**; budget is alert-only). MVP Cloud Run cap: **₫13,141.98 / ₫13,500** (~**97.35%**, configured; console warns cost data may lag up to 24 hours). No budget or Production setting was changed. |
 
 ### Ledger and OFF state
 
@@ -1207,4 +1207,4 @@ Completion denominator vẫn **unavailable** vì schema Assignment roster snapsh
 - A Mistral HTTP 429 reservation was held UNKNOWN, then reconciled through the supported CLI as `no charge` only after OpenRouter Logs showed no Mistral transaction for that time window. No ledger reset or fail-closed bypass occurred.
 - MVP was switched **OFF**: Gateway ingress `internal`; five Cloud Tasks queues and five reconcile schedules `PAUSED`; AI external approval false, LLM disabled, OCR disabled; no active worker executions remained. Production and `main` were not changed.
 
-**Verdict: NOT READY FOR PRODUCTION / NOT READY FOR MAIN MERGE.** Remaining external actions are (1) action-time approval to share the READY native fixture with `Toán 6A-P6-DEMO` before Tutor/citation/revocation E2E, and (2) Google Cloud account re-authentication so current billing and cap usage can be verified. OCR canonical quality, full runtime reliability, full backup/restore, multi-role cross-class acceptance, 2–3 CCU/SLO, and Production gates remain open.
+**Verdict: NOT READY FOR PRODUCTION / NOT READY FOR MAIN MERGE.** TL đã duyệt chia sẻ native fixture, nhưng MVP vẫn OFF vì Cloud Run cap đã dùng khoảng **97.35%** và số liệu có thể trễ; không có dư địa an toàn để bật runtime. OCR canonical quality, Tutor/citation/revocation, authenticated multi-role/cross-class/D6, Notification recovery/dedup, full service/GCS backup-restore, 2–3 CCU/SLO và Production gates remain open. Chỉ tiếp tục runtime khi có headroom sau kỳ reset hoặc quyết định budget mới từ TL.
