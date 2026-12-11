@@ -99,16 +99,20 @@ def repair_page(
     page = json.loads(page_json_path.read_text(encoding="utf-8"))
     repaired = []
     deadline = time.monotonic() + max_seconds
-    for block in page["blocks"]:
+    for block in page.get("blocks") or []:
         if time.monotonic() >= deadline:
             break
-        codes = {f["code"] for f in block.get("review_flags") or []}
+        codes = {f.get("code") for f in block.get("review_flags") or []}
         if not (codes & REPAIR_FLAGS) or "MATH_REPAIR_SKIPPED" in codes:
+            continue
+        bbox = block.get("bbox")
+        block_id = block.get("block_id")
+        if not isinstance(bbox, (list, tuple)) or len(bbox) != 4 or not block_id:
             continue
         try:
             repaired_result = _run_marker_on_crop(
-                Path(page_image_path), block["bbox"], marker_bin, llama_bin,
-                Path(work_dir) / block["block_id"],
+                Path(page_image_path), bbox, marker_bin, llama_bin,
+                Path(work_dir) / Path(str(block_id)).name,
                 timeout_seconds=timeout_seconds,
             )
         except Exception:
@@ -139,7 +143,7 @@ def repair_page(
             block["markdown"] = "\n\n".join(new_markdown)
         block["review_flags"] = [
             f for f in block.get("review_flags") or []
-            if f["code"] not in REPAIR_FLAGS
+            if f.get("code") not in REPAIR_FLAGS
         ]
         block["review_flags"].append({
             "code": "MATH_REPAIRED",
@@ -147,7 +151,7 @@ def repair_page(
             "old_latex": old_latex,
             "new_latex": new_latex,
         })
-        if any("?" in x or "\\boxed{?}" in x for x in new_latex):
+        if any(x.strip() == "?" or "\\boxed{?}" in x for x in new_latex):
             block["review_flags"].append({
                 "code": "FORMULA_PLACEHOLDER",
                 "severity": "info",
@@ -161,14 +165,14 @@ def repair_page(
                 "fragments": fragments,
             })
         repaired.append({
-            "block_id": block["block_id"],
+            "block_id": block_id,
             "old_latex": old_latex,
             "new_latex": new_latex,
         })
     page_json_path.write_text(
         json.dumps(page, ensure_ascii=False, indent=1), encoding="utf-8"
     )
-    return {"page": page["page_id"], "repaired": repaired}
+    return {"page": page.get("page_id"), "repaired": repaired}
 
 
 def main() -> int:

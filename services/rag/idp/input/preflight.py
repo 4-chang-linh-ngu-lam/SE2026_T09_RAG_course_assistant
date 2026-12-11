@@ -17,6 +17,13 @@ def _pdf_pages(path: Path, pages: list[int] | None) -> list[dict]:
         import fitz
 
     doc = fitz.open(path)
+    try:
+        return _pdf_pages_from_open_doc(doc, pages)
+    finally:
+        doc.close()
+
+
+def _pdf_pages_from_open_doc(doc, pages: list[int] | None) -> list[dict]:
     wanted = pages or list(range(1, doc.page_count + 1))
     out = []
     for page_no in wanted:

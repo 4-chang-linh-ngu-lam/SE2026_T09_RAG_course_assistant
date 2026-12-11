@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from idp.documents import digital
-from idp.ocr.fallback import tesseract_marker
+from idp.ocr.fallback import NoTextFoundError, tesseract_marker
 from idp.input.filetypes import (
     InputError,
     InputLimits,
@@ -23,7 +23,7 @@ from idp.input.filetypes import (
     detect_file_type,
     validate_input,
 )
-from idp.orchestration.pipeline import PIPELINE_VERSION, run_ingestion, sha256_file
+from idp.orchestration.pipeline import PIPELINE_VERSION, cached_sha256_file, run_ingestion
 from idp.input.profiles import resolve_profile
 from idp.orchestration.registry import DocumentRegistry
 
@@ -94,7 +94,7 @@ def _ingest_image(
                 recovery_options=recovery_options,
             )
         except Exception as exc:
-            if region_enricher and str(exc) == "tesseract fallback found no text":
+            if region_enricher and isinstance(exc, NoTextFoundError):
                 from idp.ocr.fallback import lines_to_marker
                 marker = markers_dir / f"p{index:04d}.json"
                 marker.write_text(json.dumps(lines_to_marker([], frame.width, frame.height, index, "tesseract_fallback")), "utf-8")
@@ -179,7 +179,7 @@ def ingest_file(
     kind = detect_file_type(source)
     info = validate_input(source, kind, limits)
     resolved = resolve_profile(profile)
-    source_sha256 = sha256_file(source)
+    source_sha256 = cached_sha256_file(source)
     if kind == "pdf" and (marker_json_by_page is not None or page_images_by_page is not None):
         expected = set(range(1, info["pages"] + 1))
         if (
@@ -216,8 +216,8 @@ def ingest_file(
         "layout_detector": getattr(layout_detector, "identity", None),
         "recovery_options": vars(recovery_options) if recovery_options is not None else None,
         "structured_enrichment": region_enricher.identity if region_enricher else None,
-        "markers": {str(p): sha256_file(path) for p, path in (marker_json_by_page or {}).items()} if registry_path else {},
-        "images": {str(p): sha256_file(path) for p, path in (page_images_by_page or {}).items()} if registry_path else {},
+        "markers": {str(p): cached_sha256_file(path) for p, path in (marker_json_by_page or {}).items()} if registry_path else {},
+        "images": {str(p): cached_sha256_file(path) for p, path in (page_images_by_page or {}).items()} if registry_path else {},
     }
     config_sha = hashlib.sha256(json.dumps(config, sort_keys=True).encode("utf-8")).hexdigest()
     registry_scope = f"{scope or kind}:{config_sha}"

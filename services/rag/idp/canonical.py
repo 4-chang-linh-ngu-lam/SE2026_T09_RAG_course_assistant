@@ -242,8 +242,13 @@ def audit_canonical(
     trusted_parsers = set(trusted_parsers or ())
     resolved_profile = resolve_profile(profile or document.get("profile") or "general")
     pages = document.get("pages") or []
-    expected = set(int(x) for x in document.get("expected_pages") or [])
-    actual = {int(page.get("page_id")) for page in pages}
+    def _int_or_none(value):
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+    expected = {x for x in (_int_or_none(v) for v in document.get("expected_pages") or []) if x is not None}
+    actual = {x for x in (_int_or_none(p.get("page_id")) for p in pages) if x is not None}
     missing_pages = sorted(expected - actual)
     failed_pages = document.get("failed_pages") or []
     layout_failed = [
@@ -271,9 +276,13 @@ def audit_canonical(
                 if not bbox or len(bbox) != 4:
                     invalid_blocks.append(block_id)
                 else:
-                    x1, y1, x2, y2 = [float(v) for v in bbox]
-                    if not (0 <= x1 < x2 <= page_size[0] + 1 and 0 <= y1 < y2 <= page_size[1] + 1):
+                    try:
+                        x1, y1, x2, y2 = [float(v) for v in bbox]
+                    except (TypeError, ValueError):
                         invalid_blocks.append(block_id)
+                    else:
+                        if not (0 <= x1 < x2 <= page_size[0] + 1 and 0 <= y1 < y2 <= page_size[1] + 1):
+                            invalid_blocks.append(block_id)
             if not block.get("source"):
                 source_missing.append(block_id)
             crop = block.get("block_crop_path")

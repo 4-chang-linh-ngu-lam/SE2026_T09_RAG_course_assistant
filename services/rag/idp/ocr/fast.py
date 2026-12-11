@@ -17,7 +17,7 @@ from PIL import Image
 
 from idp.canonical import build_canonical, audit_canonical
 from idp.documents.normalize import normalize_text
-from idp.orchestration.pipeline import collect_review, ensure_page_image, sha256_file
+from idp.orchestration.pipeline import cached_sha256_file, collect_review, ensure_page_image, sha256_file
 from idp.documents.preprocess import analyze_page
 from idp.validation.validate_output import validate_outputs
 from idp.structured.enrichment import enrichment_summary
@@ -89,7 +89,8 @@ def _page(
     page_id: int, image: Path, lines: list[dict], out: Path, make_crops: bool,
     analysis: dict | None = None,
 ) -> dict:
-    image_obj = Image.open(image).convert("RGB")
+    with Image.open(image) as opened:
+        image_obj = opened.convert("RGB")
     width, height = image_obj.size
     analysis = analysis or {}
     blocks = []
@@ -207,13 +208,13 @@ def run_fast(
     pages = []
     timings = []
     prepared_evidence = []
-    source_sha256 = sha256_file(pdf_path)
+    source_sha256 = cached_sha256_file(pdf_path)
     if prepared_pages is not None and (set(prepared_pages) != set(page_ids) or any(type(k) is not int for k in prepared_pages)):
         raise ValueError("prepared page manifest must cover exactly the requested pages")
     for page_id in page_ids:
         image = out / "work" / "pages" / f"p{page_id:04d}.png"
         if prepared_pages is None:
-            ensure_page_image(pdf_path, page_id, image, dpi=dpi)
+            ensure_page_image(pdf_path, page_id, image, dpi=dpi, source_sha256=source_sha256)
         else:
             item = prepared_pages[page_id]
             original = Path(item["image"]).resolve()
@@ -272,7 +273,7 @@ def run_fast(
             "\n".join(block["markdown"] for block in page["blocks"]) + "\n",
             encoding="utf-8",
         )
-    if sha256_file(pdf_path) != source_sha256:
+    if cached_sha256_file(pdf_path) != source_sha256:
         raise ValueError("source PDF changed during fast ingestion")
     canonical = build_canonical(
         pages=pages,
@@ -395,12 +396,13 @@ def main() -> int:
             region_enricher=enricher,
             prepared_pages=prepared_pages,
         )
+    page_seconds = sorted(t["seconds"] for t in report["page_seconds"])
     print(json.dumps({
         "pages": report["pages"],
         "lines": report["lines"],
         "elapsed_seconds": report["elapsed_seconds"],
-        "page_seconds_p50": sorted(t["seconds"] for t in report["page_seconds"])[len(report["page_seconds"]) // 2],
-        "page_seconds_p95": sorted(t["seconds"] for t in report["page_seconds"])[int(len(report["page_seconds"]) * 0.95) - 1],
+        "page_seconds_p50": page_seconds[len(page_seconds) // 2] if page_seconds else None,
+        "page_seconds_p95": page_seconds[max(0, int(len(page_seconds) * 0.95) - 1)] if page_seconds else None,
     }, ensure_ascii=False, indent=1))
     return 0 if not report["output_validation_errors"] else 1
 

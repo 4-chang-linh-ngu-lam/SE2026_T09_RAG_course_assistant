@@ -121,10 +121,17 @@ def detect_file_type(path: str | Path) -> str:
 def _validate_text(path: Path) -> None:
     with path.open("rb") as handle:
         sample = handle.read(65536)
-    if not sample.strip():
-        raise InputError("EMPTY_FILE", "file is empty")
+        if not sample.strip():
+            # A large leading whitespace run is not an empty file; keep reading.
+            while True:
+                chunk = handle.read(65536)
+                if not chunk:
+                    raise InputError("EMPTY_FILE", "file is empty")
+                if chunk.strip():
+                    sample += chunk
+                    break
     if sample.startswith((b"\xff\xfe", b"\xfe\xff")):
-        text = sample.decode("utf-16")
+        text = sample.decode("utf-16", errors="replace")
     else:
         for encoding in ("utf-8-sig", "utf-8", "cp1258", "cp1252", "latin-1"):
             try:

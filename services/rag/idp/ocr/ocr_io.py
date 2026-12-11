@@ -39,5 +39,5 @@ def read_tesseract(image, base, language, psm, *, output_format, timeout=120):
             raise RuntimeError(f"tesseract produced no bounded fresh {output_format} output")
         raw = generated.read_bytes()
         base.parent.mkdir(parents=True, exist_ok=True)
-        base.with_suffix("." + output_format).write_bytes(raw)
+        Path(str(base) + "." + output_format).write_bytes(raw)
         return raw

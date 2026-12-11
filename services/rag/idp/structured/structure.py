@@ -240,7 +240,19 @@ class GridTableReader:
             raise ValueError("cannot save table OCR image")
         lines = parse_hocr_lines(_run_tesseract(ocr_image, crop.with_name(crop.stem + "_table"), self.language, 6, timeout=max(.001, timeout - (time.monotonic() - started))))
         words = [word for line in lines for word in line["words"]]
-        words = [{**word, "bbox": [x / scale for x in word["bbox"]]} for word in words]
+        clamped = []
+        for word in words:
+            bbox = word.get("bbox")
+            try:
+                if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+                    continue
+                clamped.append({**word, "bbox": [
+                    min(width if i % 2 == 0 else height, max(0.0, float(x) / scale))
+                    for i, x in enumerate(bbox)
+                ]})
+            except (TypeError, ValueError):
+                continue
+        words = clamped
         from idp.structured.table_alignment import match_table_words
         alignment = match_table_words(words, cells, [width, height])
         assigned = {i: [] for i in range(len(cells))}

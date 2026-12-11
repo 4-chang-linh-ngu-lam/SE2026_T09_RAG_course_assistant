@@ -434,8 +434,15 @@ def _recover_bad_blocks(
     width, height = image.size
     work.mkdir(parents=True, exist_ok=True)
     recovered_count = 0
+    # Block bboxes are in PDF points; the recovery render is in pixels.
+    page_size = page.get("page_size") or [width, height]
+    scale_x = width / max(1.0, float(page_size[0]))
+    scale_y = height / max(1.0, float(page_size[1]))
     for block in bad:
-        x1, y1, x2, y2 = [int(round(float(v))) for v in block["bbox"]]
+        x1, y1, x2, y2 = [
+            int(round(float(v) * s))
+            for v, s in zip(block["bbox"], (scale_x, scale_y, scale_x, scale_y))
+        ]
         pad = 6
         x1, y1 = max(0, x1 - pad), max(0, y1 - pad)
         x2, y2 = min(width, x2 + pad), min(height, y2 + pad)
@@ -933,8 +940,10 @@ def _pdf_blocks_open(path: Path, assets: Path, tables: str, table_engine: str, p
             btype = "Text"
             flags = []
             level = None
-            if y0 < item["height"] * 0.04 or y1 > item["height"] * 0.96:
-                btype = "PageHeader" if y0 < item["height"] * 0.5 else "PageFooter"
+            if y0 < item["height"] * 0.04 and y1 <= item["height"] * 0.5:
+                btype = "PageHeader"
+            elif y1 > item["height"] * 0.96 and y0 >= item["height"] * 0.5:
+                btype = "PageFooter"
             elif size >= median_size * 1.12 and len(text) <= 180 and "\n" not in text:
                 btype = "SectionHeader"
                 level = 1 if size >= median_size * 1.35 else 2
@@ -1030,8 +1039,15 @@ def _asset_path(assets: Path, target: str) -> Path | None:
     if not target:
         return None
     candidate = Path(target)
-    if candidate.is_absolute() and candidate.exists():
-        return candidate
+    if candidate.is_absolute():
+        # Only accept absolute paths inside the extracted-asset dir; never
+        # embed arbitrary local paths into canonical asset_paths.
+        resolved = candidate.resolve()
+        try:
+            resolved.relative_to(assets.resolve())
+        except ValueError:
+            return None
+        return resolved if resolved.exists() else None
     candidates = [
         assets / target,
         assets / candidate.name,
@@ -1115,6 +1131,14 @@ def _inlines_md(inlines, assets: Path, latex: list, images: list) -> str:
     return "".join(out)
 
 
+def _figure_caption_blocks(caption) -> list:
+    # Pandoc Figure content is [attr, Caption, blocks]; Caption itself is
+    # [short_caption_or_null, blocks], so the caption blocks are caption[1].
+    if isinstance(caption, list) and len(caption) > 1 and isinstance(caption[1], list):
+        return caption[1]
+    return []
+
+
 def _blocks_text(blocks) -> str:
     out = []
     for b in blocks or []:
@@ -1134,7 +1158,9 @@ def _blocks_text(blocks) -> str:
             items = c[1] if t == "OrderedList" else c
             out.append("\n".join(_blocks_text(x) for x in items))
         elif t == "Figure":
-            out.append(_blocks_text(c[1]) + "\n" + _blocks_text(c[2]))
+            cap = _blocks_text(_figure_caption_blocks(c[1]))
+            body = _blocks_text(c[2])
+            out.append("\n".join(part for part in (cap, body) if part.strip()))
     return "\n".join(x for x in out if x.strip())
 
 
@@ -1159,7 +1185,7 @@ def _blocks_md(blocks, assets: Path, latex: list, images: list) -> str:
                 prefix = f"{idx}. " if t == "OrderedList" else "- "
                 out.append(prefix + _blocks_md(item, assets, latex, images).replace("\n", "\n  "))
         elif t == "Figure":
-            cap = _blocks_md(c[1], assets, latex, images)
+            cap = _blocks_md(_figure_caption_blocks(c[1]), assets, latex, images)
             body = _blocks_md(c[2], assets, latex, images)
             out.append((cap + "\n" + body).strip())
     return "\n\n".join(x for x in out if x.strip())
@@ -1171,6 +1197,8 @@ def _table_text(tbl) -> str:
     if head and head[1]:
         rows.extend(head[1])
     for body in bodies or []:
+        if body[2]:
+            rows.extend(body[2])
         rows.extend(body[3])
     if foot and foot[1]:
         rows.extend(foot[1])
@@ -1303,7 +1331,7 @@ def _ast_blocks(ast_blocks, assets: Path):
                 section_stack.append((level, text))
                 section_path[:] = [x[1] for x in section_stack]
                 add("SectionHeader", text, "#" * min(6, level) + " " + md,
-                    latex=tex, images=imgs)
+                    latex=tex, images=[x[0] for x in imgs])
             elif t in {"Para", "Plain"}:
                 tex, imgs = [], []
                 md = _inlines_md(c, assets, tex, imgs)
@@ -1350,7 +1378,7 @@ def _ast_blocks(ast_blocks, assets: Path):
                 if text.strip():
                     add("Text", text, md, latex=tex, images=[x[0] for x in imgs])
             elif t == "Figure":
-                cap = _blocks_text(c[1])
+                cap = _blocks_text(_figure_caption_blocks(c[1]))
                 tex, imgs = [], []
                 body = _blocks_md(c[2], assets, tex, imgs)
                 if imgs:
@@ -1382,18 +1410,96 @@ def _ast_blocks(ast_blocks, assets: Path):
     return blocks
 
 
+def _docx_ooxml_blocks(path: Path, assets: Path) -> list[dict]:
+    """Pure-Python OOXML fallback for .docx when pandoc/pypandoc is unavailable."""
+    import xml.etree.ElementTree as ET
+
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    blocks: list[dict] = []
+    with zipfile.ZipFile(path, "r") as zf:
+        if "word/document.xml" not in zf.namelist():
+            raise RuntimeError("DOCX missing word/document.xml")
+        root = ET.fromstring(zf.read("word/document.xml"))
+        body = root.find("w:body", ns)
+        if body is None:
+            return blocks
+
+        def _para_text(el) -> str:
+            return "".join(t.text or "" for t in el.findall(".//w:t", ns)).strip()
+
+        def _heading_level(el) -> int | None:
+            pstyle = el.find("./w:pPr/w:pStyle", ns)
+            if pstyle is None:
+                return None
+            val = pstyle.attrib.get(f"{{{ns['w']}}}val", "")
+            m = re.match(r"Heading(\d)", val, re.IGNORECASE)
+            return int(m.group(1)) if m else None
+
+        idx = 0
+        for child in list(body):
+            tag = child.tag.rsplit("}", 1)[-1]
+            if tag == "p":
+                text = _para_text(child)
+                if not text:
+                    continue
+                lvl = _heading_level(child)
+                bid = f"p0001_b{idx:03d}"
+                idx += 1
+                if lvl:
+                    blocks.append(_block(bid, "SectionHeader", None, text, f"{'#' * lvl} {text}"))
+                else:
+                    blocks.append(_block(bid, "Text", None, text, text))
+            elif tag == "tbl":
+                rows = []
+                for tr in child.findall("./w:tr", ns):
+                    row = [
+                        " ".join(_para_text(p) for p in tc.findall(".//w:p", ns) if _para_text(p))
+                        for tc in tr.findall("./w:tc", ns)
+                    ]
+                    if any(row):
+                        rows.append(row)
+                md = _md_table(rows)
+                if md:
+                    bid = f"p0001_b{idx:03d}"
+                    idx += 1
+                    tbl_block = _block(bid, "Table", None, md, md)
+                    tbl_block["table_html"] = _rows_to_html(rows)
+                    blocks.append(tbl_block)
+        # Extract embedded images from word/media/* into assets/
+        media_names = sorted(
+            n for n in zf.namelist()
+            if n.startswith("word/media/") and not n.endswith("/")
+            and Path(n).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+        )
+        for m_idx, name in enumerate(media_names):
+            data = zf.read(name)
+            if not data or len(data) > 10_000_000:
+                continue
+            target = assets / f"docx_img_{m_idx:03d}{Path(name).suffix.lower()}"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            bid = f"p0001_b{idx:03d}"
+            idx += 1
+            rel = target.relative_to(assets.parent).as_posix()
+            blocks.append(_block(bid, "Picture", None, "", f"![]({rel})", asset_paths=[rel]))
+    return blocks
+
+
 def _docx_pages(path: Path, assets: Path):
-    ast = _pandoc_json_file(path, assets)
-    blocks = _ast_blocks(ast.get("blocks", []), assets)
+    try:
+        ast = _pandoc_json_file(path, assets)
+        blocks = _ast_blocks(ast.get("blocks", []), assets)
+    except RuntimeError:
+        blocks = _docx_ooxml_blocks(path, assets)
     return [_page(1, blocks, None, page_number=1)]
 
 
 def _txt_pages(path: Path, assets: Path):
     raw = path.read_bytes()
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        text = raw.decode("utf-16")
+        text = raw.decode("utf-16", errors="replace")
     else:
-        for enc in ("utf-8-sig", "utf-8", "cp1258", "latin-1"):
+        for enc in ("utf-8-sig", "utf-8", "cp1258", "cp1252", "latin-1"):
             try:
                 text = raw.decode(enc)
                 break
@@ -1492,17 +1598,19 @@ def _md_pages(path: Path, assets: Path, profile: str):
             ))
             idx += 1
             continue
-        if stripped.startswith("|") and idx + 1 < len(lines):
+        if stripped.startswith("|"):
             rows = []
-            while idx < len(lines) and lines[idx].strip().startswith("|"):
+            j = idx
+            while j < len(lines) and lines[j].strip().startswith("|"):
                 cells = [
                     _md_plain(c)
-                    for c in lines[idx].strip().strip("|").split("|")
+                    for c in lines[j].strip().strip("|").split("|")
                 ]
                 if not all(re.fullmatch(r":?-{3,}:?", c) for c in cells):
                     rows.append(cells)
-                idx += 1
+                j += 1
             if rows:
+                idx = j
                 table_html = _rows_to_html(rows)
                 table_text = " ".join(" ".join(row) for row in rows)
                 block = _block(
@@ -1515,7 +1623,7 @@ def _md_pages(path: Path, assets: Path, profile: str):
                 )
                 block["table_html"] = table_html
                 blocks.append(block)
-            continue
+                continue
         image = re.match(r"!\[([^\]]*)\]\(([^)]+)\)", stripped)
         if image:
             alt, src = image.group(1), image.group(2).strip()
@@ -1558,6 +1666,7 @@ class _HtmlCollector(HTMLParser):
         self.section_path: list[str] = []
         self.current: dict | None = None
         self.skip = 0
+        self.in_table = False
         self.table_rows: list[list[str]] = []
         self.table_row: list[str] | None = None
         self.table_cell: list[str] | None = None
@@ -1602,11 +1711,12 @@ class _HtmlCollector(HTMLParser):
         if self.skip:
             return
         if tag == "table":
+            self.in_table = True
             self.table_rows = []
             self.table_row = None
             self.table_cell = None
             return
-        if self.table_rows is not None and tag == "tr":
+        if self.in_table and tag == "tr":
             self.table_row = []
             return
         if self.table_row is not None and tag in {"td", "th"}:
@@ -1668,6 +1778,7 @@ class _HtmlCollector(HTMLParser):
                 block["table_html"] = table_html
                 self.blocks.append(block)
             self.table_rows = []
+            self.in_table = False
             return
         if tag == "tr" and self.table_row is not None:
             if self.table_row:
@@ -1682,18 +1793,24 @@ class _HtmlCollector(HTMLParser):
         if self.current is None:
             return
         if tag in self.HEADINGS or tag in {"p", "li", "pre", "blockquote", "figcaption"}:
-            body = " ".join(" ".join(self.current["parts"]).split())
-            if self.current["type"] == "SectionHeader":
-                level = self.current["level"]
-                self.section_path[:] = self.section_path[: level - 1]
-                self.section_path.append(body)
-                self._add(
-                    "SectionHeader", body, "#" * level + " " + body,
-                    section_path=list(self.section_path),
-                )
-            else:
-                self._add("Text", body, section_path=list(self.section_path))
-            self.current = None
+            self._flush_current()
+
+    def _flush_current(self):
+        # Also called at EOF: an unclosed block must not lose its text.
+        if self.current is None:
+            return
+        body = " ".join(" ".join(self.current["parts"]).split())
+        if self.current["type"] == "SectionHeader":
+            level = self.current["level"]
+            self.section_path[:] = self.section_path[: level - 1]
+            self.section_path.append(body)
+            self._add(
+                "SectionHeader", body, "#" * level + " " + body,
+                section_path=list(self.section_path),
+            )
+        else:
+            self._add("Text", body, section_path=list(self.section_path))
+        self.current = None
 
 
 def _html_pages(path: Path, assets: Path, profile: str):
@@ -1701,6 +1818,7 @@ def _html_pages(path: Path, assets: Path, profile: str):
     parser = _HtmlCollector(assets, path.parent, profile)
     parser.feed(raw)
     parser.close()
+    parser._flush_current()
     parser._flush_loose()
     return [_page(1, parser.blocks, None, page_number=1)]
 
@@ -1711,13 +1829,13 @@ def _csv_pages(path: Path, assets: Path, profile: str):
     rows = []
     flags = []
     for row in csv.reader(io.StringIO(raw), delimiter=delimiter):
-        rows.append([str(cell) for cell in row])
-        if len(rows) >= 2001:
+        if len(rows) >= 2000:
             flags.append({
                 "code": "TABLE_TRUNCATED", "severity": "warning",
                 "reason": "row limit 2000",
             })
             break
+        rows.append([str(cell) for cell in row])
     if not rows:
         raise InputError("EMPTY_DOCUMENT", "CSV has no rows")
     width = max(len(row) for row in rows)
@@ -1749,14 +1867,14 @@ def _xlsx_pages(path: Path, assets: Path, profile: str):
     try:
         for sheet_index, sheet in enumerate(workbook.worksheets, 1):
             rows = []
-            truncated = False
+            truncation_reasons = []
             for values in sheet.iter_rows(values_only=True):
                 if len(rows) >= 2000:
-                    truncated = True
+                    truncation_reasons.append("row limit 2000")
                     break
                 row = ["" if value is None else str(value) for value in values[:100]]
                 if len(values) > 100:
-                    truncated = True
+                    truncation_reasons.append("column limit 100")
                 rows.append(row)
             blocks = [_block(
                 f"p{sheet_index:04d}_b000", "SectionHeader", None,
@@ -1769,8 +1887,8 @@ def _xlsx_pages(path: Path, assets: Path, profile: str):
                     " ".join(" ".join(row) for row in rows), table_html,
                     review_flags=[{
                         "code": "TABLE_TRUNCATED", "severity": "warning",
-                        "reason": "row limit 2000",
-                    }] if truncated else [],
+                        "reason": "; ".join(dict.fromkeys(truncation_reasons)),
+                    }] if truncation_reasons else [],
                     section_path=[sheet.title],
                 )
                 block["table_html"] = table_html
@@ -1998,7 +2116,7 @@ def _docx_source_audit(path: Path) -> dict:
 def _decode_txt(path: Path) -> tuple[str, str | None]:
     raw = path.read_bytes()
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return raw.decode("utf-16"), "utf-16"
+        return raw.decode("utf-16", errors="replace"), "utf-16"
     for enc in ("utf-8-sig", "utf-8", "cp1258", "cp1252", "latin-1"):
         try:
             return raw.decode(enc), enc
@@ -2287,7 +2405,7 @@ def process(
     }[source_type]
     for page in pages:
         page["profile"] = resolved_profile.name
-        page["ocr_language"] = language
+        page.setdefault("ocr_language", language)
         for idx, block in enumerate(page["blocks"]):
             block["order"] = idx
             block["page"] = page["page_id"]
@@ -2527,7 +2645,8 @@ def main() -> int:
         help="pdfplumber is faster; auto escalates to pymupdf on poor tables",
     )
     parser.add_argument("--strict", action="store_true")
-    parser.add_argument("--ingestion-only", action="store_true")
+    parser.add_argument("--ingestion-only", action="store_true", default=True,
+                        help="always on: chunking moved to the downstream indexing service")
     parser.add_argument("--no-region-recovery", action="store_true")
     parser.add_argument("--layout-model-dir", type=Path)
     parser.add_argument("--layout-policy", choices=("default", "v3_vl16"), default="default")

@@ -43,7 +43,7 @@ def _hit(a,b):return min(a[2],b[2])>max(a[0],b[0]) and min(a[3],b[3])>max(a[1],b
 def plan_region_windows(page,image):
     originals=[b for b in page['blocks'] if not is_reading_alternative(b) and not b.get('excluded_from_content')]
     if len(originals)>4096:raise ValueError('source window block limit')
-    by_id={b['block_id']:b for b in originals};parents=[];used=set()
+    by_id={b['block_id']:b for b in originals if b.get('block_id')};parents=[];used=set()
     for entry in (page.get('question_context') or {}).get('candidates',[]):
         if entry.get('status')=='pixel_limit':
             parent={k:v for k,v in entry.items() if k not in {'status','error_type'}}
@@ -62,7 +62,9 @@ def plan_region_windows(page,image):
     for parent in parents:
         anchors=[]
         for bid in parent.get('source_anchor_block_ids',[]):
-            block=by_id[bid];marks=list(START.finditer(question_markers(block.get('text') or '')))
+            block=by_id.get(bid)
+            if block is None:continue
+            marks=list(START.finditer(question_markers(block.get('text') or '')))
             if len(marks)==1 and marks[0][1] in parent['source_numbers']:
                 anchors.append({'number':marks[0][1],'block_id':bid,'bbox':block['bbox']})
         tops=sorted({math.floor(a['bbox'][1])-4 for a in anchors})
@@ -74,7 +76,7 @@ def plan_region_windows(page,image):
                 and core[0]<=(a['bbox'][0]+a['bbox'][2])/2<core[2]]
             result[-1]['windows'].append({**window,'status':'not_attempted','observed_numbers':[a['number'] for a in visible],
                 'anchor_block_ids':[a['block_id'] for a in visible],
-                'source_block_ids':[bid for bid in parent['source_block_ids'] if by_id[bid].get('bbox') and _hit(window['bbox'],by_id[bid]['bbox'])]})
+                'source_block_ids':[bid for bid in parent['source_block_ids'] if by_id.get(bid,{}).get('bbox') and _hit(window['bbox'],by_id[bid]['bbox'])]})
     return result
 
 
@@ -127,11 +129,13 @@ class RegionWindowEnricher:
                     'parent_index':parent['index'],'parent_kind':parent['parent']['kind'],
                     'recognition_accuracy_verified':False,'topology_verified':False,**evidence['window']}
                 if parent['parent']['kind']=='question_region':
-                    first=(entry['observed_numbers'] or parent['parent']['source_numbers'])[0]
-                    planned={**parent['parent'],'source_numbers':entry['observed_numbers'],
-                        'source_number':first,'source_group_id':parent['parent']['source_group_ids'].get(first),
-                        'cpu_observed_labels':parent['parent']['cpu_observed_labels_by_number'].get(first,[]),
-                        'source_anchor_block_id':(entry['anchor_block_ids'] or parent['parent']['source_anchor_block_ids'])[0]}
+                    base=parent['parent']
+                    source_numbers=entry['observed_numbers'] or base.get('source_numbers') or [base.get('source_number')]
+                    first=source_numbers[0]
+                    planned={**base,'source_numbers':entry['observed_numbers'],
+                        'source_number':first,'source_group_id':(base.get('source_group_ids') or {}).get(first,base.get('source_group_id')),
+                        'cpu_observed_labels':(base.get('cpu_observed_labels_by_number') or {}).get(first,[]),
+                        'source_anchor_block_id':(entry['anchor_block_ids'] or base.get('source_anchor_block_ids') or [base.get('source_anchor_block_id')])[0]}
                     block['question_reading']=parse_question_reading(text,bid,page['page_id'],b,planned)
                     block['question_reading']['review_reasons'].append('partial_source_window')
                     block['question_reading']['status']='unresolved_candidate'

@@ -169,7 +169,7 @@ def paddle_result_to_marker(
         )
         if not bbox:
             continue
-        if max(bbox) <= 1.5:
+        if max(bbox) <= 1.0 and min(bbox) >= 0:
             bbox = [
                 bbox[0] * width,
                 bbox[1] * height,

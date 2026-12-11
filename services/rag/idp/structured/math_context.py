@@ -17,6 +17,13 @@ from PIL import Image
 
 from idp.ocr.completion import digest
 from idp.structured.inline_formula import _box, _coverage
+
+
+def _safe_box(value, size):
+    try:
+        return _box(value, size)
+    except (ValueError, TypeError, KeyError):
+        return None
 from idp.documents.text_quality import has_model_artifact_tokens
 
 CONTEXT_VERSION = "idp-math-context-5"
@@ -43,15 +50,19 @@ class ContextOptions:
 def plan_context(page, regions):
     """Geometry-only line matching; never inspect wording or guess units."""
     size = page['page_size']
-    lines = [(b, _box(b['bbox'],size)) for b in page['blocks']
+    lines = [(b, box) for b in page['blocks']
              if b.get('bbox') and b.get('block_type') in {'Text','Caption','SectionHeader'}
-             and str(b.get('source','')).startswith('tesseract') and not b.get('excluded_from_content')]
-    parents = [_box(r['bbox'],size) for r in regions if r.get('kind') == 'text' and r.get('bbox')]
+             and str(b.get('source','')).startswith('tesseract') and not b.get('excluded_from_content')
+             and (box := _safe_box(b['bbox'], size)) is not None]
+    parents = [box for r in regions if r.get('kind') == 'text' and r.get('bbox')
+               and (box := _safe_box(r['bbox'], size)) is not None]
     groups = {}
     for index, region in enumerate(regions):
         if region.get('kind') != 'inline_formula':
             continue
-        box = _box(region.get('bbox'),size)
+        box = _safe_box(region.get('bbox'), size)
+        if box is None:
+            continue
         h = box[3]-box[1]
         containing = [p for p in parents if _coverage(box,p)>=.8]
         parent = min(containing,key=lambda p:(p[2]-p[0])*(p[3]-p[1])) if containing else [0,0,*size]
@@ -109,11 +120,15 @@ def notation_risk(text):
 
 def plan_risk_context(page,regions,existing,limit):
     """Fairly cover text parents with at most two adjacent source lines per read."""
-    size=page['page_size'];parents=[(i,_box(r['bbox'],size)) for i,r in enumerate(regions) if r.get('kind')=='text']
-    visuals=[_box(r['bbox'],size) for r in regions if r.get('kind') in {'image','table','chart'}]
-    lines=[(b,_box(b['bbox'],size)) for b in page['blocks'] if b.get('bbox')
+    size=page['page_size']
+    parents=[(i,box) for i,r in enumerate(regions) if r.get('kind')=='text' and r.get('bbox')
+             and (box := _safe_box(r['bbox'],size)) is not None]
+    visuals=[box for r in regions if r.get('kind') in {'image','table','chart'} and r.get('bbox')
+             and (box := _safe_box(r['bbox'],size)) is not None]
+    lines=[(b,box) for b in page['blocks'] if b.get('bbox')
            and b.get('block_type') in {'Text','Caption','SectionHeader'} and not b.get('excluded_from_content')
-           and str(b.get('source','')).startswith('tesseract')]
+           and str(b.get('source','')).startswith('tesseract')
+           and (box := _safe_box(b['bbox'],size)) is not None]
     candidates={}
     for pi,parent in parents:
         local=[]

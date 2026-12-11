@@ -28,7 +28,7 @@ def apply_corrections(page_json_path: str | Path, corrections: list[dict]) -> li
             ]
         block["review_flags"] = [
             f for f in block.get("review_flags") or []
-            if f.get("code") in {"FORMULA_PLACEHOLDER"}
+            if f.get("code") not in {"FORMULA_PLACEHOLDER"}
         ]
         block["review_flags"].append({
             "code": "HUMAN_CORRECTED",

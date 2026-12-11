@@ -35,6 +35,10 @@ FALLBACK_REVIEW_CODE = "FALLBACK_ENGINE_REVIEW"
 ENGINES = ("auto", "none", "tesseract", "command")
 
 
+class NoTextFoundError(RuntimeError):
+    """Fallback OCR produced no text on the page."""
+
+
 def marker_engine(path: str | Path) -> str | None:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -53,7 +57,12 @@ def lines_to_marker(
     for line in lines:
         text = (line.get("text") or "").strip()
         bbox = line.get("bbox")
-        if not text or not bbox:
+        try:
+            valid_bbox = (isinstance(bbox, (list, tuple)) and len(bbox) == 4
+                          and float(bbox[2]) > float(bbox[0]) and float(bbox[3]) > float(bbox[1]))
+        except (TypeError, ValueError):
+            valid_bbox = False
+        if not text or not valid_bbox:
             continue
         children.append({
             "block_type": "Text",
@@ -119,7 +128,7 @@ def tesseract_marker(
             detector=layout_detector, options=recovery_options,
         )
     if not lines:
-        raise RuntimeError("tesseract fallback found no text")
+        raise NoTextFoundError("tesseract fallback found no text")
     with Image.open(image_path) as image:
         width, height = image.size
     data = lines_to_marker(lines, width, height, page_id, "tesseract_fallback")
@@ -221,8 +230,10 @@ def crop_text_with_orientation(
     return choose_crop_reading(readings)
 
 
-def _command_argv(command: str) -> list[str]:
-    return shlex.split(command, posix=(os.name != "nt"))
+def _command_argv(command: str):
+    # On Windows subprocess takes the raw command line; shlex would keep
+    # literal quotes in tokens and mangle paths with spaces.
+    return command if os.name == "nt" else shlex.split(command)
 
 
 def command_marker(
@@ -258,7 +269,12 @@ def command_marker(
         detail = (proc.stderr or proc.stdout or "").strip()[-1000:]
         raise RuntimeError(f"fallback command did not write {target.name}: {detail}")
     data = _validate_marker(target)
-    metadata = data.setdefault("metadata", {})
+    metadata = data.get("metadata")
+    if metadata is None:
+        metadata = {}
+        data["metadata"] = metadata
+    if not isinstance(metadata, dict):
+        raise RuntimeError("fallback command produced non-object metadata")
     metadata.setdefault("engine", "command_fallback")
     metadata.setdefault("review_code", FALLBACK_REVIEW_CODE)
     target.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")

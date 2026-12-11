@@ -8,7 +8,7 @@ from __future__ import annotations
 from idp.validation.ingestion_checks import check_ingestion_artifacts
 
 import argparse
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 import json
 import math
 import os
@@ -46,13 +46,17 @@ class PaddleQualityRuntime:
         weights = [directory / n for n in ("inference.yml", "inference.json", "inference.pdiparams")]
         if not all(p.is_file() for p in weights) or "PP-DocLayoutV3" not in weights[0].read_text("utf-8"):
             raise ValueError("provide complete local PP-DocLayoutV3 weights")
-        installed = {name: version(name) for name in SUPPORTED}
+        try:
+            installed = {name: version(name) for name in SUPPORTED}
+            paddle_version = version("paddlepaddle")
+        except PackageNotFoundError as exc:
+            raise ValueError(f"unsupported Paddle runtime; missing package {exc.name}") from exc
         if installed != SUPPORTED:
             raise ValueError("unsupported Paddle runtime; validate the adapter before upgrading")
         self.client = AuditedLocalClient(url, request_timeout=request_timeout, max_requests=max_requests)
         from idp.ocr import completion
         self.identity = {"runner": QUALITY_RUNTIME_VERSION, "revision": revision,
-            "runtime": {**installed, "paddlepaddle": version("paddlepaddle")},
+            "runtime": {**installed, "paddlepaddle": paddle_version},
             "adapter_sha256": digest(Path(__file__).read_bytes()),
             "completion_adapter_sha256": digest(Path(completion.__file__).read_bytes()),
             "layout_weights_sha256": {p.name: digest(p.read_bytes()) for p in weights},

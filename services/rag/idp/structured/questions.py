@@ -204,6 +204,11 @@ def analyze_questions(pages, *, max_pages=2, max_chars=32000):
                           response_mode="unspecified", context_relation="preceding_source_order_unverified")
             active.pop("chars", None)
             groups.append(active)
+        else:
+            active.update(status="needs_review", review_reasons=["incomplete_option_group"],
+                          boundary=boundary, response_mode="unspecified")
+            active.pop("chars", None)
+            groups.append(active)
         active = None
 
     def member(index, text, start=0, end=None, *, unassigned=False):

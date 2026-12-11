@@ -31,7 +31,7 @@ LABELS = {
     "reference_content": "Text", "footnote": "Text", "vision_footnote": "Text",
     "aside_text": "Text", "algorithm": "Code", "seal": "Picture",
 }
-MATH = re.compile(r"\$\$(.+?)\$\$|\\\[(.+?)\\\]|\\\((.+?)\\\)|(?<!\\)\$([^$\n]+?)(?<!\\)\$", re.S)
+MATH = re.compile(r"\$\$(.+?)\$\$|\\\[(.+?)\\\]|\\\((.+?)\\\)|(?<!\\)(?<!\S)\$([^$\n]+?)(?<!\\)\$(?=\s|$|[.,;:!?])", re.S)
 
 
 def _prose_html(value):

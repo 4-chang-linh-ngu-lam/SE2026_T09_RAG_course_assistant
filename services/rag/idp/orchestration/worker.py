@@ -122,8 +122,6 @@ class JobRequest:
             raise ValueError("image_dir does not exist or is not a directory")
         if marker_dir is not None and not marker_dir.is_dir():
             raise ValueError("marker_dir does not exist or is not a directory")
-        if gold_path is not None and not gold_path.is_file():
-            raise ValueError("gold_path does not exist or is not a file")
         source_sha256 = data.get("source_sha256")
         if source_sha256 is not None:
             source_sha256 = str(source_sha256).lower()
@@ -505,6 +503,10 @@ class IngestionWorker:
                 command, cwd=self.package_root, env=env,
                 stdout=log, stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                # POSIX: own session/process group so a timeout or shutdown can
+                # reap the whole tree (batch -> CLI -> OCR engines), not just the
+                # immediate child.
+                start_new_session=(os.name != "nt"),
             )
             try:
                 timeout = self.job_timeout or None
@@ -526,11 +528,26 @@ class IngestionWorker:
                 capture_output=True,
             )
         else:
-            proc.terminate()
+            # The job was started with start_new_session=True, so its pgid is
+            # its pid; signal the group to reach grandchildren too.
+            def _signal_group(sig) -> None:
+                try:
+                    os.killpg(proc.pid, sig)
+                except (ProcessLookupError, PermissionError, OSError):
+                    if sig == signal.SIGTERM:
+                        proc.terminate()
+                    else:
+                        proc.kill()
+
+            _signal_group(signal.SIGTERM)
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                _signal_group(signal.SIGKILL)
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
 
     def _heartbeat(self, job_id: str, stop: threading.Event) -> None:
         while not stop.wait(self.heartbeat_seconds):

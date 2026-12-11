@@ -55,7 +55,14 @@ def analyze_page(image_path: str | Path) -> dict:
     }
     skew = _skew_angle(gray)
     contrast = float(np.std(gray))
-    blur = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    # Compute blur on the ink bounding box (with small padding) so sparse pages
+    # with wide white margins are not falsely flagged as PAGE_BLURRY.
+    if len(xs):
+        pad = 8
+        roi = gray[max(0, y1 - pad):min(h, y2 + pad + 1), max(0, x1 - pad):min(w, x2 + pad + 1)]
+        blur = float(cv2.Laplacian(roi, cv2.CV_64F).var()) if roi.size else 0.0
+    else:
+        blur = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     ink_ratio = float((gray < 128).mean())
     return {
         "preprocess_version": PREPROCESS_VERSION,

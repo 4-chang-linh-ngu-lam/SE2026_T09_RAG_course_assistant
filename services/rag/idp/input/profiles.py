@@ -77,4 +77,9 @@ def resolve_profile(
     name = (value or "general").strip().lower()
     if name == "auto":
         return detect_math_profile(sample or "")
-    return PROFILES.get(name, GENERAL)
+    profile = PROFILES.get(name)
+    if profile is None:
+        raise ValueError(
+            f"unknown ingestion profile: {name!r} (available: {', '.join(sorted(PROFILES))})"
+        )
+    return profile

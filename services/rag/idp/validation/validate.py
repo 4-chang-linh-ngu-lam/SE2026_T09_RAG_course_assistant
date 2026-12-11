@@ -63,7 +63,7 @@ def validate_latex(latex: str) -> ValidationResult:
     ends = len(re.findall(r"\\end\{", s))
     if begins != ends:
         return ValidationResult(False, "environment", "begin/end mismatch")
-    if s.count(r"\left") != s.count(r"\right"):
+    if len(re.findall(r"\\left(?![a-zA-Z])", s)) != len(re.findall(r"\\right(?![a-zA-Z])", s)):
         return ValidationResult(False, "left-right", "left/right mismatch")
     if latex_to_mathml is not None:
         try:

@@ -13,14 +13,17 @@ def validate_outputs(
     block_values = {}
     page_ids = set()
     for page in pages:
-        page_id = page["page_id"]
+        page_id = page.get("page_id")
+        if page_id is None:
+            errors.append("page missing page_id")
+            continue
         if page_id in page_ids:
             errors.append(f"duplicate page {page_id}")
         page_ids.add(page_id)
         page_json = out_dir / "pages" / f"p{page_id:04d}.json"
         if not page_json.exists():
             errors.append(f"missing page json {page_json}")
-        for block in page["blocks"]:
+        for block in page.get("blocks") or []:
             block_id = block.get("block_id")
             if block_id in seen_blocks:
                 errors.append(f"duplicate block id {block_id}")
@@ -34,10 +37,14 @@ def validate_outputs(
                 page_width, page_height = page.get("page_size") or (
                     float("inf"), float("inf")
                 )
-                if not (
-                    0 <= float(bbox[0]) < float(bbox[2]) <= page_width + 1
-                    and 0 <= float(bbox[1]) < float(bbox[3]) <= page_height + 1
-                ):
+                try:
+                    in_page = (
+                        0 <= float(bbox[0]) < float(bbox[2]) <= page_width + 1
+                        and 0 <= float(bbox[1]) < float(bbox[3]) <= page_height + 1
+                    )
+                except (TypeError, ValueError):
+                    in_page = False
+                if not in_page:
                     errors.append(f"{block_id}: bbox outside page")
             crop = block.get("block_crop_path")
             if crop and not Path(crop).exists():

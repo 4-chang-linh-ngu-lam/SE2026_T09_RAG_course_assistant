@@ -6,7 +6,9 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from idp.orchestration.cli import _find_marker, _find_page_image, parse_pages
@@ -143,6 +145,8 @@ def main() -> int:
     parser.add_argument("--figure-cmd", default=os.environ.get("IDP_FIGURE_CMD"))
     parser.add_argument("--figure-timeout", type=int, default=120)
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--page-timeout", type=int, default=1800,
+                        help="per-page CLI subprocess timeout in seconds")
     parser.add_argument("--llama-bin", default=os.environ.get("LLAMA_CPP_BINARY"))
     parser.add_argument("--allow-layout-failure", action="store_true")
     parser.add_argument("--registry", help="SQLite document registry for idempotent reruns")
@@ -223,37 +227,63 @@ def main() -> int:
     _copy_existing_markers(source_markers, args.out / "markers", pages)
 
     status_path = args.out / "batch_status.jsonl"
-    ok, failed = [], []
-    for index, page in enumerate(pages, 1):
+    status_lock = threading.Lock()
+
+    def _run_page(index: int, page: int) -> dict:
         t0 = time.perf_counter()
         cmd = _cli_command(args, str(page), resume=True)
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", env=_child_env(),
-        )
+        try:
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8",
+                errors="replace", env=_child_env(), timeout=args.page_timeout,
+            )
+            returncode, stderr, stdout, timeout_error = proc.returncode, proc.stderr, proc.stdout, None
+        except subprocess.TimeoutExpired as exc:
+            returncode = -1
+            timeout_error = f"page timed out after {args.page_timeout}s"
+            stderr = exc.stderr if isinstance(exc.stderr, str) else (exc.stderr or b"").decode("utf-8", "replace")
+            stdout = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
         elapsed = round(time.perf_counter() - t0, 2)
         record = {
             "page": page,
             "index": index,
             "total": len(pages),
-            "status": "ok" if proc.returncode == 0 else "failed",
+            "status": "ok" if returncode == 0 else "failed",
             "seconds": elapsed,
-            "returncode": proc.returncode,
+            "returncode": returncode,
         }
-        if proc.returncode != 0:
-            record["error"] = (proc.stderr or proc.stdout)[-2000:]
-            failed.append(page)
-        else:
-            ok.append(page)
-        with status_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-        print(f"[{index}/{len(pages)}] page {page} {record['status']} {elapsed}s", flush=True)
+        if returncode != 0:
+            record["error"] = timeout_error or (stderr or stdout)[-2000:]
+        with status_lock:
+            with status_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            print(f"[{index}/{len(pages)}] page {page} {record['status']} {elapsed}s", flush=True)
+        return record
+
+    workers = max(1, args.workers)
+    if workers > 1 and len(pages) > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            records = list(pool.map(lambda item: _run_page(*item), list(enumerate(pages, 1))))
+    else:
+        records = [_run_page(index, page) for index, page in enumerate(pages, 1)]
+    ok = [r["page"] for r in records if r["status"] == "ok"]
+    failed = [r["page"] for r in records if r["status"] != "ok"]
 
     final_cmd = _cli_command(args, ",".join(str(p) for p in pages), resume=True)
-    final = subprocess.run(
-        final_cmd, capture_output=True, text=True, encoding="utf-8",
-        errors="replace", env=_child_env(),
-    )
+    final_timeout = max(3600, args.page_timeout * max(1, len(pages)))
+    try:
+        final = subprocess.run(
+            final_cmd, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", env=_child_env(), timeout=final_timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        final = subprocess.CompletedProcess(
+            final_cmd, -1,
+            stdout=(exc.stdout or "") if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace"),
+            stderr=f"final run timed out after {final_timeout}s\n" + (
+                exc.stderr if isinstance(exc.stderr, str) else (exc.stderr or b"").decode("utf-8", "replace")
+            ),
+        )
     audit_result = None
     summary = {
         "pages": len(pages),

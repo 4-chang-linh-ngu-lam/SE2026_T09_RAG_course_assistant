@@ -178,6 +178,8 @@ class RegionEnricher:
         with Image.open(image_path) as opened:
             image = opened.convert("RGB")
         pw, ph = page.get("page_size") or image.size
+        if not pw or not ph:
+            pw, ph = image.size
         sx, sy = image.width / pw, image.height / ph
         page["page_image"] = str(image_path)
         page["source_image_sha256"] = file_hash(image_path)
@@ -284,7 +286,9 @@ class RegionEnricher:
                     entry["reading"] = value
                 _apply_value(block, value, kind, bounds, options)
                 entry["status"] = "extracted" if kind in {"Table", "Equation"} else "image_preserved"
-                if kind == "Table" and (value.get("cell_disagreements") or value.get("ocr_budget_exhausted") or value.get("ocr_confidence", 1) < .7):
+                conf = value.get("ocr_confidence")
+                weak_confidence = isinstance(conf, (int, float)) and not isinstance(conf, bool) and conf < .7
+                if kind == "Table" and (value.get("cell_disagreements") or value.get("ocr_budget_exhausted") or weak_confidence):
                     entry["status"] = "needs_verification"
                     block.setdefault("review_flags", []).append({"code": "TABLE_OCR_REVIEW", "severity": "warning"})
                     warning("TABLE_OCR_REVIEW")
@@ -386,8 +390,9 @@ def _apply_value(block, value, kind, bounds, options):
         raise ValueError("decoder tokens in structured output")
     if kind == "Equation":
         formulas = value.get("latex")
-        formulas = [formulas] if isinstance(formulas, str) else formulas
-        if not formulas or not all(isinstance(x, str) and x.strip() for x in formulas):
+        if isinstance(formulas, str):
+            formulas = [formulas]
+        if not isinstance(formulas, list) or not all(isinstance(x, str) and x.strip() for x in formulas):
             raise ValueError("empty formula reading")
         validations = [validate_latex(x).as_dict() for x in formulas]
         if not all(x["valid"] for x in validations):

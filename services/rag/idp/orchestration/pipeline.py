@@ -43,11 +43,31 @@ def sha256_file(path: str | Path) -> str:
     return h.hexdigest()
 
 
+_sha256_cache: dict[tuple[str, int, int], str] = {}
+
+
+def cached_sha256_file(path: str | Path) -> str:
+    # Keyed by (path, mtime_ns, size): a changed file is re-hashed, an unchanged
+    # file is hashed once per process even when many pages reference it.
+    p = Path(path)
+    st = p.stat()
+    key = (str(p), st.st_mtime_ns, st.st_size)
+    hit = _sha256_cache.get(key)
+    if hit is not None:
+        return hit
+    digest = sha256_file(p)
+    _sha256_cache[key] = digest
+    return digest
+
+
+def _marker_source_data(data: dict) -> str:
+    metadata = data.get("metadata") or {}
+    return metadata.get("engine") or "marker"
+
+
 def _marker_source(marker_path: str | Path) -> str:
     try:
-        data = json.loads(Path(marker_path).read_text(encoding="utf-8"))
-        metadata = data.get("metadata") or {}
-        return metadata.get("engine") or "marker"
+        return _marker_source_data(json.loads(Path(marker_path).read_text(encoding="utf-8")))
     except Exception:
         return "marker"
 
@@ -75,7 +95,7 @@ def _extract_charts(
     JSON/CSV there. The output is attached for review; it does not bypass
     auto-publish gates.
     """
-    argv = shlex.split(command, posix=(os.name != "nt"))
+    argv = command if os.name == "nt" else shlex.split(command)
     for block in page.get("blocks") or []:
         codes = {flag.get("code") for flag in block.get("review_flags") or []}
         if "CHART_NOT_EXTRACTED" not in codes:
@@ -234,8 +254,19 @@ def pdf_page_count(pdf_path: str | Path) -> int:
         return doc.page_count
 
 
-def ensure_page_image(pdf_path: str | Path, page_id: int, out_path: Path, dpi: int = 300) -> Path:
-    provenance = {"source_sha256": sha256_file(pdf_path), "page_id": page_id, "dpi": dpi}
+def ensure_page_image(
+    pdf_path: str | Path,
+    page_id: int,
+    out_path: Path,
+    dpi: int = 300,
+    source_sha256: str | None = None,
+    render_timeout: int = 300,
+) -> Path:
+    # Callers that render many pages should hash the PDF once and pass
+    # source_sha256 in; otherwise it is computed here per call.
+    if source_sha256 is None:
+        source_sha256 = sha256_file(pdf_path)
+    provenance = {"source_sha256": source_sha256, "page_id": page_id, "dpi": dpi}
     sidecar = out_path.with_name(out_path.name + ".source.json")
     if out_path.exists() and sidecar.exists():
         try:
@@ -245,10 +276,16 @@ def ensure_page_image(pdf_path: str | Path, page_id: int, out_path: Path, dpi: i
             pass
     out_path.parent.mkdir(parents=True, exist_ok=True)
     base = out_path.with_suffix("")
-    subprocess.run([
-        "pdftoppm", "-f", str(page_id), "-l", str(page_id), "-png",
-        "-r", str(dpi), "-singlefile", str(pdf_path), str(base),
-    ], check=True)
+    try:
+        subprocess.run([
+            "pdftoppm", "-f", str(page_id), "-l", str(page_id), "-png",
+            "-r", str(dpi), "-singlefile", str(pdf_path), str(base),
+        ], check=True, timeout=render_timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise InputError(
+            "PAGE_RENDER_TIMEOUT",
+            f"pdftoppm timed out after {render_timeout}s rendering page {page_id}",
+        ) from exc
     _atomic_write(sidecar, json.dumps(provenance))
     return out_path
 
@@ -329,13 +366,15 @@ def run_pipeline(
     page_manifest = []
     failed_pages = []
     source_path = Path(original_source_path) if original_source_path is not None else pdf_path
-    source_sha256 = sha256_file(source_path)
+    source_sha256 = cached_sha256_file(source_path)
 
     def _process_one(page_id):
         image_path = page_images_by_page[page_id]
         marker_path = marker_json_by_page[page_id]
-        image_sha = sha256_file(image_path)
-        marker_sha = sha256_file(marker_path)
+        image_sha = cached_sha256_file(image_path)
+        marker_bytes = Path(marker_path).read_bytes()
+        marker_sha = hashlib.sha256(marker_bytes).hexdigest()
+        marker_data = json.loads(marker_bytes)
         cache_path = out_dir / "pages" / f"p{page_id:04d}.json"
         page = None
         was_cached = False
@@ -383,7 +422,7 @@ def run_pipeline(
                         skip_text_candidate_pages
                         and page_id in skip_text_candidate_pages
                     ),
-                    source_label=_marker_source(marker_path),
+                    source_label=_marker_source_data(marker_data),
                     profile=profile,
                     language=language,
                 )
@@ -418,7 +457,7 @@ def run_pipeline(
                         "bbox": None,
                         **flag,
                     })
-            marker_metadata = json.loads(Path(marker_path).read_text("utf-8")).get("metadata") or {}
+            marker_metadata = marker_data.get("metadata") or {}
             if marker_metadata.get("render_provenance"):
                 page["render_provenance"] = dict(marker_metadata["render_provenance"])
             if marker_metadata.get("quality_source"):

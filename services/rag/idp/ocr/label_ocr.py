@@ -141,7 +141,9 @@ class DetectedLabelReader:
                     not isinstance(p, (list, tuple)) or len(p) != 2 or any(type(v) not in {int, float} or not math.isfinite(v) for v in p) for p in polygon)):
                 raise ValueError("invalid detected text polygon")
             if any(not 0 <= p[0] <= w or not 0 <= p[1] <= h for p in polygon):
-                raise ValueError("detected text polygon outside source pixels")
+                # Detector polygons can spill a pixel or two past the border;
+                # clamp instead of failing the whole page.
+                polygon = [[min(w, max(0, p[0])), min(h, max(0, p[1]))] for p in polygon]
             area = abs(sum(polygon[i][0]*polygon[(i+1)%4][1] - polygon[(i+1)%4][0]*polygon[i][1] for i in range(4))) / 2
             if area <= 0:
                 raise ValueError("degenerate detected text polygon")

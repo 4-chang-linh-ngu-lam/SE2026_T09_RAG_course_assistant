@@ -143,7 +143,9 @@ def read_candidate(reader, image, crop_path, baseline, timeout, *, language="vie
             bounds = [max(0, math.floor(b[0]) - 2), max(0, math.floor(b[1]) - 2),
                       min(image.width, math.ceil(b[2]) + 2), min(image.height, math.ceil(b[3]) + 2)]
             if (bounds[2] - bounds[0]) / max(1, bounds[3] - bounds[1]) > options.max_line_aspect_ratio:
-                raise ValueError("recognition line aspect limit")
+                record.setdefault("skipped_lines", []).append(
+                    {"bbox": line.get("bbox"), "reason": "aspect_limit"})
+                continue
             value = reader(image.crop(bounds))
             text, score = value.get("text"), value.get("confidence")
             if not isinstance(text, str) or len(text) > options.max_output_chars or has_model_artifact_tokens(text):
@@ -219,7 +221,7 @@ def verify_page_text(page, out, reader, timeout, *, language="vie", options=None
             flag("TEXT_RECOGNIZER_BUDGET_EXHAUSTED")
             break
         raw = block.get("bbox")
-        box = _bbox([raw[0] * sx, raw[1] * sy, raw[2] * sx, raw[3] * sy], image.size) if raw and len(raw) == 4 else None
+        box = _bbox([raw[0] * sx, raw[1] * sy, raw[2] * sx, raw[3] * sy], image.size) if isinstance(raw, (list, tuple)) and len(raw) == 4 else None
         if box is None:
             flag("TEXT_RECOGNIZER_FAILED", block)
             continue
@@ -257,7 +259,7 @@ def verify_page_text(page, out, reader, timeout, *, language="vie", options=None
                 except Exception as exc:
                     external.update(status="failed", error=f"{type(exc).__name__}: {exc}"[:300])
                     flag("TEXT_RECOGNIZER_FAILED", block)
-        report["blocks"].append({"block_id": block["block_id"], "status": reading["status"]})
+        report["blocks"].append({"block_id": block.get("block_id"), "status": reading["status"]})
         if reading["status"] != "agreement":
             flag("TEXT_RECOGNIZER_DISAGREEMENT" if reading["status"] == "disagreement" else "TEXT_RECOGNIZER_FAILED", block)
         if reading["unsupported_baseline_characters"]:

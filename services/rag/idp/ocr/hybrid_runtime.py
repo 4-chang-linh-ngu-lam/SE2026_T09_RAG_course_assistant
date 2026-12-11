@@ -91,7 +91,10 @@ def verify_hybrid_page(page, *, source_sha256, image_path):
             or evidence.get("source_sha256") != source_sha256
             or evidence.get("source_image_sha256") != sha256_file(image_path)):
         raise ValueError("hybrid source mismatch")
-    raw_path = Path(evidence["raw_result"])
+    raw_path = Path(evidence["raw_result"]).resolve()
+    work_root = Path(image_path).resolve().parent.parent
+    if not raw_path.is_relative_to(work_root):
+        raise ValueError("hybrid raw result outside page workspace")
     if raw_path.stat().st_size > 16_000_000:
         raise ValueError("hybrid payload byte limit")
     raw = json.loads(raw_path.read_bytes())
@@ -241,15 +244,18 @@ def run_hybrid(input_path, out, *, layout_model_dir, tessdata_dir, url, revision
             or not math.isfinite(context_repetition_penalty) or context_repetition_penalty<=0):
         raise ValueError("invalid hybrid context repetition penalty")
     # Runtime and weights are local and version-scoped, like the quality lane.
-    from importlib.metadata import version
+    from importlib.metadata import PackageNotFoundError, version
     from idp.ocr.quality_runtime import SUPPORTED
-    installed = {k: version(k) for k in SUPPORTED}
+    try:
+        installed = {k: version(k) for k in SUPPORTED}
+    except PackageNotFoundError as exc:
+        raise ValueError(f"unsupported Paddle runtime; missing package {exc.name}") from exc
     if installed != SUPPORTED:
         raise ValueError("unsupported Paddle runtime; validate adapter before upgrading")
     os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
     os.environ["HF_HUB_OFFLINE"] = "1"
     from idp.ocr.recovery import PaddleLayoutDetector
-    from idp.ocr.fallback import tesseract_marker, lines_to_marker
+    from idp.ocr.fallback import NoTextFoundError, tesseract_marker, lines_to_marker
     from idp.structured.enrichment import RegionEnricher, EnrichmentOptions
     from idp.structured.math_context import MathContextEnricher, AuditedContextReader, TableFallbackReader, ContextOptions
     import fitz
@@ -304,9 +310,7 @@ def run_hybrid(input_path, out, *, layout_model_dir, tessdata_dir, url, revision
                     try:
                         markers[index+1] = tesseract_marker(image, index+1, work / "markers",
                             lang=language, layout_detector=detector)
-                    except RuntimeError as exc:
-                        if str(exc) != "tesseract fallback found no text":
-                            raise
+                    except NoTextFoundError:
                         marker = work / "markers" / f"p{index+1:04d}.json"
                         _write(marker, json_bytes(lines_to_marker([], *rendering['size'],
                             index+1, "tesseract_fallback")))

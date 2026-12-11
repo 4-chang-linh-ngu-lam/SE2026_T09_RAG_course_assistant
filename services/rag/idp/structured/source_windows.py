@@ -42,7 +42,7 @@ def plan_source_windows(image,bbox,*,breaks=(),max_pixels=2_000_000,max_side=100
         core_width=width-2*ox;x=l
         while x<r and len(windows)<max_windows:
             right=min(r,x+core_width);wl=max(l,x-ox);wr=min(r,right+ox)
-            height=min(max_side,max_pixels//(wr-wl))
+            height=max(1,min(max_side,max_pixels//max(1,wr-wl)))
             oy=0 if height==b-t else min(overlap,(height-1)//4)
             core_height=height-2*oy;y=t
             while y<b and len(windows)<max_windows:

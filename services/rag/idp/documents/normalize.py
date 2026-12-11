@@ -61,7 +61,7 @@ TEXT_FIXES = [
     (r"song\s+son(?!g)", "song song", "ocr:song-song"),
     (r"thùa", "thừa", "ocr:thua"),
     (r"tíc(?!h)", "tích", "ocr:tich"),
-    (r"m\u09c2", "mũ", "ocr:mu"),
+    (r"m\u0302", "mũ", "ocr:mu"),
     (r"\.J\s*\(enter\)", "Enter", "ocr:enter"),
     (r"sản\s+phầm", "sản phẩm", "ocr:san-pham"),
     (r"dòi\s+đi", "dời đi", "ocr:doi-di"),

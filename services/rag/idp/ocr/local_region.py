@@ -139,6 +139,10 @@ def read_region(image_path, kind, *, base_url="http://127.0.0.1:8081", timeout=8
     if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
             or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in {"", "/"}):
         raise LocalRegionError("ORIGIN", "local region URL must be a loopback HTTP server origin")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise LocalRegionError("ORIGIN", "local region URL has an invalid port") from exc
     if not math.isfinite(timeout) or timeout <= 0 or type(max_tokens) is not int or not 1 <= max_tokens <= 4096:
         raise LocalRegionError("LIMITS", "invalid local region limits")
     if kind not in {"Text", "Table", "Equation", "Picture", "Diagram", "Chart", "PictureGroup"}:
@@ -177,11 +181,17 @@ def read_region(image_path, kind, *, base_url="http://127.0.0.1:8081", timeout=8
         raw = response.read(2_000_001)
     if len(raw) > 2_000_000:
         raise LocalRegionError("RESPONSE_BYTES", "local region response byte limit")
-    result = json.loads(raw)
-    choice = result["choices"][0]
+    try:
+        result = json.loads(raw)
+        choice = result["choices"][0]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise LocalRegionError("RESPONSE", "local region response is not a chat completion") from exc
     if choice.get("finish_reason") != "stop":
         raise LocalRegionError("INCOMPLETE", "local region output incomplete or finish reason unavailable")
-    text = choice["message"]["content"]
+    try:
+        text = choice["message"]["content"]
+    except (KeyError, TypeError) as exc:
+        raise LocalRegionError("RESPONSE", "local region response has no message content") from exc
     if (not isinstance(text, str) or not text.strip() or len(text) > 32768
             or any(marker in text.lower() for marker in ("<unreadable>", "[unreadable]"))):
         raise LocalRegionError("UNREADABLE", "local region reading empty, unreadable or oversized")
@@ -215,7 +225,11 @@ def main():
     parser.add_argument("--max-tokens", type=int, default=1024)
     args = parser.parse_args()
     try:
-        value = read_region(os.environ["IDP_REGION_IMAGE"], os.environ["IDP_REGION_KIND"],
+        image = os.environ.get("IDP_REGION_IMAGE")
+        kind = os.environ.get("IDP_REGION_KIND")
+        if not image or not kind:
+            raise LocalRegionError("ENV", "IDP_REGION_IMAGE and IDP_REGION_KIND are required")
+        value = read_region(image, kind,
                             base_url=args.url, timeout=args.timeout, max_tokens=args.max_tokens, model=args.model,
                             prompt_profile=args.prompt_profile)
     except LocalRegionError as exc:

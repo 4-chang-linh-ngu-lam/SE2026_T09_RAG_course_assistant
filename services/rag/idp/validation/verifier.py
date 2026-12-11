@@ -63,8 +63,10 @@ VERIFY_CODES = {
 }
 
 
-def _command_argv(command: str) -> list[str]:
-    return shlex.split(command, posix=(os.name != "nt"))
+def _command_argv(command: str):
+    # On Windows subprocess takes the raw command line; shlex would keep
+    # literal quotes in tokens and mangle paths with spaces.
+    return command if os.name == "nt" else shlex.split(command)
 
 
 def needs_verification(page: dict) -> bool:

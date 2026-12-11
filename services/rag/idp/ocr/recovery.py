@@ -315,7 +315,12 @@ def recover_text_regions(
                     if field in line:
                         reading[field] = translated(line[field])
                 if "words" in line:
-                    reading["words"] = [{**word, "bbox": translated(word["bbox"])} for word in line["words"]]
+                    words = []
+                    for word in line["words"]:
+                        wb = word.get("bbox")
+                        if isinstance(wb, (list, tuple)) and len(wb) == 4:
+                            words.append({**word, "bbox": translated(wb)})
+                    reading["words"] = words
                 # Text recovery must not silently treat a recognized formula
                 # as ordinary prose or claim it has been validated.
                 operators = sum(c in "=+−-×÷/^<>" for c in text)
@@ -356,9 +361,13 @@ def recover_marker(marker_path, image_path, work, *, lang="vie", profile="genera
     marker_path, work = Path(marker_path), Path(work)
     original = json.loads(marker_path.read_text("utf-8"))
     lines = []
-    for block in original["children"][0]["children"]:
+    page_children = ((original.get("children") or [{}])[0] or {}).get("children") or []
+    for block in page_children:
+        bbox = block.get("bbox")
+        if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+            continue
         line = {
-            "bbox": block["bbox"],
+            "bbox": bbox,
             "text": html_text(block.get("html") or "")[0],
             "confidence": block.get("_idp_confidence", 0),
         }

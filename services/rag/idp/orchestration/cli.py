@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from idp.validation.corrections import apply_corrections
@@ -14,7 +15,7 @@ from idp.ocr.fallback import (
     resolve_engine,
     run_fallback,
 )
-from idp.orchestration.pipeline import ensure_page_image, run_pipeline
+from idp.orchestration.pipeline import cached_sha256_file, ensure_page_image, run_pipeline, sha256_file
 from idp.documents.preprocess import PREPROCESS_VERSION, analyze_page, preprocess_image
 from idp.validation.repair import REPAIR_FLAGS, repair_page
 
@@ -251,6 +252,101 @@ def _retry_empty_marker(
     return marker
 
 
+def _prepare_page(page: int, args, pdf: Path, pdf_sha: str, work: Path) -> dict:
+    # Per-page preparation (render/preprocess/marker/fallback). Safe to run in
+    # threads: every artifact path is page-specific; results are merged by the
+    # caller in page order.
+    result = {
+        "page": page, "image": None, "marker": None,
+        "fast": False, "fallback_errors": [], "errors": [],
+    }
+    if args.image_dir:
+        image = _find_page_image(Path(args.image_dir), page, args.dpi)
+    else:
+        image = work / "pages" / f"p{page:04d}.png"
+        ensure_page_image(pdf, page, image, dpi=args.dpi, source_sha256=pdf_sha)
+    if not image.exists():
+        result["errors"].append({"page": page, "error": f"missing page image {image}"})
+        return result
+    if args.preprocess:
+        analysis = analyze_page(image)
+        corrected = work / "preprocessed" / f"p{page}_{args.dpi}.png"
+        image = Path(preprocess_image(image, corrected, analysis))
+    result["image"] = image
+    marker_output_dir = Path(args.marker_dir) if args.marker_dir else (work / "marker")
+    if args.preprocess and not args.marker_dir:
+        # A corrected image must not reuse markers from the old rotation
+        # policy, or from different prepared pixels under the same name.
+        marker_output_dir /= PREPROCESS_VERSION
+        marker_output_dir /= cached_sha256_file(image)
+
+    if args.marker_dir:
+        marker = _find_marker(Path(args.marker_dir), page, args.dpi)
+    else:
+        marker = _find_marker(marker_output_dir, page, args.dpi)
+    if not marker.exists():
+        if args.run_marker:
+            try:
+                try:
+                    marker = run_marker(
+                        args.marker_bin, image, marker_output_dir,
+                        args.llama_bin, args.marker_timeout, "balanced",
+                    )
+                except subprocess.TimeoutExpired:
+                    if not args.fast_fallback:
+                        raise
+                    marker = run_marker(
+                        args.marker_bin, image, marker_output_dir,
+                        args.llama_bin, max(120, args.marker_timeout // 2), "fast",
+                    )
+                    result["fast"] = True
+                    _mark_fast(marker)
+                _unmark_fallback(marker)
+            except Exception as exc:
+                ok, fallback_error = _try_fallback(
+                    marker, image, marker_output_dir, args, page,
+                    f"marker failed: {exc}",
+                )
+                if fallback_error:
+                    result["fallback_errors"].append({"page": page, "error": fallback_error})
+                if not ok:
+                    if not args.allow_layout_failure:
+                        result["errors"].append({"page": page, "error": f"marker failed: {exc}"})
+                        return result
+                    write_layout_failure_stub(marker, image)
+        elif args.allow_layout_failure:
+            write_layout_failure_stub(marker, image)
+        else:
+            result["errors"].append({"page": page, "error": f"missing marker JSON {marker}"})
+            return result
+    if marker.exists() and not marker_has_content(marker) and args.run_marker:
+        local_fast: set[int] = set()
+        marker = _retry_empty_marker(
+            marker, image, marker_output_dir, args, page, local_fast
+        )
+        if page in local_fast:
+            result["fast"] = True
+    if marker.exists() and not marker_has_content(marker):
+        analysis = analyze_page(image)
+        if not analysis.get("blank") and analysis.get("ink_ratio", 1.0) >= 0.003:
+            ok, fallback_error = _try_fallback(
+                marker, image, marker_output_dir, args, page,
+                "marker returned no content",
+            )
+            if fallback_error:
+                result["fallback_errors"].append({"page": page, "error": fallback_error})
+            if not ok and not args.allow_layout_failure:
+                result["errors"].append({
+                    "page": page,
+                    "error": "marker returned no content and fallback failed",
+                })
+                return result
+    if marker.exists() and _fast_sidecar(marker).exists():
+        result["fast"] = True
+    result["marker"] = marker
+    return result
+
+
 def main() -> int:
     _configure_stdio()
     parser = argparse.ArgumentParser(description="IDP pipeline for scanned math PDFs")
@@ -325,88 +421,26 @@ def main() -> int:
     fallback_errors = []
     errors = []
 
+    pdf_sha = sha256_file(pdf)
+    workers = max(1, args.workers)
+    if workers > 1 and len(pages) > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            prepared = {
+                res["page"]: res
+                for res in pool.map(lambda p: _prepare_page(p, args, pdf, pdf_sha, work), pages)
+            }
+    else:
+        prepared = {page: _prepare_page(page, args, pdf, pdf_sha, work) for page in pages}
     for page in pages:
-        if args.image_dir:
-            image = _find_page_image(Path(args.image_dir), page, args.dpi)
-        else:
-            image = work / "pages" / f"p{page:04d}.png"
-            ensure_page_image(pdf, page, image, dpi=args.dpi)
-        if not image.exists():
-            errors.append({"page": page, "error": f"missing page image {image}"})
-            continue
-        if args.preprocess:
-            analysis = analyze_page(image)
-            corrected = work / "preprocessed" / f"p{page}_{args.dpi}.png"
-            image = Path(preprocess_image(image, corrected, analysis))
-        image_map[page] = image
-        marker_output_dir = Path(args.marker_dir) if args.marker_dir else (work / "marker")
-        if args.preprocess and not args.marker_dir:
-            # A corrected image must not reuse markers from the old rotation
-            # policy, or from different prepared pixels under the same name.
-            marker_output_dir /= PREPROCESS_VERSION
-            marker_output_dir /= hashlib.sha256(image.read_bytes()).hexdigest()
-
-        if args.marker_dir:
-            marker = _find_marker(Path(args.marker_dir), page, args.dpi)
-        else:
-            marker = _find_marker(marker_output_dir, page, args.dpi)
-        if not marker.exists():
-            if args.run_marker:
-                try:
-                    try:
-                        marker = run_marker(
-                            args.marker_bin, image, marker_output_dir,
-                            args.llama_bin, args.marker_timeout, "balanced",
-                        )
-                    except subprocess.TimeoutExpired:
-                        if not args.fast_fallback:
-                            raise
-                        marker = run_marker(
-                            args.marker_bin, image, marker_output_dir,
-                            args.llama_bin, max(120, args.marker_timeout // 2), "fast",
-                        )
-                        fast_pages.add(page)
-                        _mark_fast(marker)
-                    _unmark_fallback(marker)
-                except Exception as exc:
-                    ok, fallback_error = _try_fallback(
-                        marker, image, marker_output_dir, args, page,
-                        f"marker failed: {exc}",
-                    )
-                    if fallback_error:
-                        fallback_errors.append({"page": page, "error": fallback_error})
-                    if not ok:
-                        if not args.allow_layout_failure:
-                            errors.append({"page": page, "error": f"marker failed: {exc}"})
-                            continue
-                        write_layout_failure_stub(marker, image)
-            elif args.allow_layout_failure:
-                write_layout_failure_stub(marker, image)
-            else:
-                errors.append({"page": page, "error": f"missing marker JSON {marker}"})
-                continue
-        if marker.exists() and not marker_has_content(marker) and args.run_marker:
-            marker = _retry_empty_marker(
-                marker, image, marker_output_dir, args, page, fast_pages
-            )
-        if marker.exists() and not marker_has_content(marker):
-            analysis = analyze_page(image)
-            if not analysis.get("blank") and analysis.get("ink_ratio", 1.0) >= 0.003:
-                ok, fallback_error = _try_fallback(
-                    marker, image, marker_output_dir, args, page,
-                    "marker returned no content",
-                )
-                if fallback_error:
-                    fallback_errors.append({"page": page, "error": fallback_error})
-                if not ok and not args.allow_layout_failure:
-                    errors.append({
-                        "page": page,
-                        "error": "marker returned no content and fallback failed",
-                    })
-                    continue
-        if marker.exists() and _fast_sidecar(marker).exists():
+        res = prepared[page]
+        if res["image"] is not None:
+            image_map[page] = res["image"]
+        if res["marker"] is not None:
+            marker_map[page] = res["marker"]
+        if res["fast"]:
             fast_pages.add(page)
-        marker_map[page] = marker
+        fallback_errors.extend(res["fallback_errors"])
+        errors.extend(res["errors"])
 
     if errors:
         print(json.dumps({"status": "failed", "errors": errors}, ensure_ascii=False, indent=1))

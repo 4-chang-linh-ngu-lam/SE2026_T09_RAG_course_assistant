@@ -17,7 +17,10 @@ def is_reading_alternative(block):
 
 def load_blocks(marker_json_path: str | Path) -> list[dict]:
     data = json.loads(Path(marker_json_path).read_text(encoding="utf-8"))
-    page = data["children"][0]
+    children = data.get("children") or []
+    if not children:
+        return []
+    page = children[0]
     blocks = []
 
     def add(block):
