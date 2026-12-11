@@ -24,6 +24,16 @@ from ..ingestion.cli import DeterministicTestEncoder
 from ..pipeline import RagPipeline, educational_structured_config
 from ..retrieval.retrieval import TextRetriever
 from ..worker.secret_loader import runtime_secret
+from .cache_quota import (
+    AnswerCache,
+    InMemoryQuotaLimiter,
+    InMemoryTTLAnswerCache,
+    QuotaExceededError,
+    QuotaLimiter,
+    RedisAnswerCache,
+    RedisQuotaLimiter,
+    build_answer_cache_key,
+)
 from .core_access import CoreAccessClient, build_core_access_client
 from .resilience import ResilientGenerator
 from .service import OnlineRagService, QueryRequestPayload
@@ -386,6 +396,8 @@ class LiveOnlineRagService:
         state_store_backend: str,
         allow_all_published_local: bool = False,
         core_access_client: CoreAccessClient | None = None,
+        answer_cache: AnswerCache | None = None,
+        quota_limiter: QuotaLimiter | None = None,
     ):
         from collections import deque
 
@@ -394,6 +406,8 @@ class LiveOnlineRagService:
         self.state_store_backend = state_store_backend
         self.allow_all_published_local = allow_all_published_local
         self.core_access_client = core_access_client
+        self.answer_cache = answer_cache
+        self.quota_limiter = quota_limiter
         self._lock = threading.Lock()
         self._latencies_ms: deque[float] = deque(maxlen=500)
         self._counts = {
@@ -404,8 +418,11 @@ class LiveOnlineRagService:
             "insufficient_evidence": 0,
             "generation_failed": 0,
             "overloaded_429": 0,
+            "quota_exceeded_429": 0,
             "circuit_open_503": 0,
             "auth_denied_403": 0,
+            "cache_hits": 0,
+            "cache_misses": 0,
         }
 
     def _build_authorizer(self, snapshot: _CorpusSnapshot, req: QueryRequestPayload):
@@ -466,10 +483,72 @@ class LiveOnlineRagService:
     def query(self, req: QueryRequestPayload) -> dict:
         from .resilience import CircuitOpenError, GeneratorOverloadedError
 
+        started = time.perf_counter()
         with self._lock:
             self._counts["total_requests"] += 1
+
+        snapshot = self.corpus_cache.current()
+        if snapshot.pipeline is None:
+            raise ValueError("no published documents are currently indexed")
+
+        authorizer = self._build_authorizer(snapshot, req)
         try:
-            res = self._service_for_request(req).query(req)
+            # Always verify fail-closed authorization before quota or cache lookup.
+            authorizer(req.tenant_id, req.user_id, req.class_id, req.scope_source_ids)
+        except PermissionError:
+            with self._lock:
+                self._counts["auth_denied_403"] += 1
+            raise
+
+        if self.quota_limiter is not None:
+            try:
+                self.quota_limiter.check_and_consume(req.tenant_id, req.user_id)
+            except QuotaExceededError:
+                with self._lock:
+                    self._counts["quota_exceeded_429"] += 1
+                raise
+
+        is_standalone = req.conversation_id is None
+        if not is_standalone and req.conversation_id:
+            try:
+                loaded_state = self.state_store.load(
+                    req.tenant_id, req.user_id, req.conversation_id
+                )
+                is_standalone = loaded_state.turn_count == 0
+            except Exception:
+                is_standalone = False
+
+        cache_key = None
+        if self.answer_cache is not None and is_standalone:
+            cache_key = build_answer_cache_key(
+                tenant_id=req.tenant_id,
+                class_id=req.class_id,
+                corpus_fingerprint=snapshot.fingerprint,
+                authorized_document_ids=req.authorized_document_ids,
+                scope_source_ids=req.scope_source_ids,
+                query=req.query,
+            )
+            cached = self.answer_cache.get(cache_key)
+            if cached is not None:
+                latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+                result = {**cached, "cache_hit": True, "latency_ms": latency_ms}
+                with self._lock:
+                    self._counts["cache_hits"] += 1
+                    self._latencies_ms.append(latency_ms)
+                    status = result.get("status", "answered")
+                    if status in self._counts:
+                        self._counts[status] += 1
+                return result
+            with self._lock:
+                self._counts["cache_misses"] += 1
+
+        try:
+            svc = OnlineRagService(
+                snapshot.pipeline,
+                authorizer=authorizer,
+                state_store=self.state_store,
+            )
+            res = svc.query(req)
         except GeneratorOverloadedError:
             with self._lock:
                 self._counts["overloaded_429"] += 1
@@ -482,21 +561,58 @@ class LiveOnlineRagService:
             with self._lock:
                 self._counts["auth_denied_403"] += 1
             raise
+
+        res["cache_hit"] = False
+        status = res.get("status", "generation_failed")
+        if (
+            cache_key is not None
+            and self.answer_cache is not None
+            and status in {"answered", "misconception_corrected"}
+        ):
+            try:
+                self.answer_cache.set(cache_key, res)
+            except Exception:
+                LOGGER.warning("Failed to populate answer cache", exc_info=False)
+
         with self._lock:
             self._latencies_ms.append(float(res.get("latency_ms", 0.0)))
-            status = res.get("status", "generation_failed")
             if status in self._counts:
                 self._counts[status] += 1
         return res
 
     def stream_query(self, req: QueryRequestPayload):
         try:
-            svc = self._service_for_request(req)
+            res = self.query(req)
+        except QuotaExceededError as exc:
+            def _quota_err():
+                yield f"event: error\ndata: {json.dumps({'code': 429, 'detail': str(exc), 'retry_after': exc.retry_after_seconds}, ensure_ascii=False)}\n\n"
+            return _quota_err()
+        except PermissionError as exc:
+            def _perm_err():
+                yield f"event: error\ndata: {json.dumps({'code': 403, 'detail': str(exc)}, ensure_ascii=False)}\n\n"
+            return _perm_err()
         except ValueError as exc:
-            def _empty_stream():
+            def _val_err():
                 yield f"event: error\ndata: {json.dumps({'code': 400, 'detail': str(exc)}, ensure_ascii=False)}\n\n"
-            return _empty_stream()
-        return svc.stream_query(req)
+            return _val_err()
+        except Exception as exc:
+            def _gen_err():
+                yield f"event: error\ndata: {json.dumps({'code': 503, 'detail': str(exc)}, ensure_ascii=False)}\n\n"
+            return _gen_err()
+
+        def _emit():
+            yield f"event: status\ndata: {json.dumps({'stage': 'cached' if res.get('cache_hit') else 'answered'}, ensure_ascii=False)}\n\n"
+            if res.get("correction_note"):
+                yield f"event: correction\ndata: {json.dumps({'correction_note': res['correction_note']}, ensure_ascii=False)}\n\n"
+            for idx, claim in enumerate(res.get("claims", ()), 1):
+                yield f"event: claim\ndata: {json.dumps({'index': idx, 'text': claim.get('text', ''), 'evidence': claim.get('evidence', [])}, ensure_ascii=False)}\n\n"
+            if res.get("general_knowledge_note"):
+                yield f"event: general_knowledge\ndata: {json.dumps({'general_knowledge_note': res['general_knowledge_note']}, ensure_ascii=False)}\n\n"
+            if res.get("returned_assets"):
+                yield f"event: media\ndata: {json.dumps({'media_refs': res['media_refs'], 'returned_assets': res['returned_assets']}, ensure_ascii=False)}\n\n"
+            yield f"event: done\ndata: {json.dumps({'status': res['status'], 'answer': res['answer'], 'clarification_question': res['clarification_question'], 'conversation_turn': res['conversation_turn'], 'latency_ms': res['latency_ms'], 'cache_hit': res.get('cache_hit', False)}, ensure_ascii=False)}\n\n"
+
+        return _emit()
 
     def delete_conversation(self, tenant_id: str, user_id: str, conversation_id: str) -> None:
         self.state_store.delete(tenant_id, user_id, conversation_id)
@@ -567,10 +683,37 @@ def build_live_query_service(
         in {"1", "true", "yes"}
     )
     core_access_client = build_core_access_client()
+    cache_ttl = int(os.environ.get("RAG_CACHE_TTL_SECONDS", "1800"))
+    tenant_rpm = int(os.environ.get("RAG_TENANT_RPM_LIMIT", "120"))
+    tenant_daily = int(os.environ.get("RAG_TENANT_DAILY_LIMIT", "5000"))
+    user_rpm = int(os.environ.get("RAG_USER_RPM_LIMIT", "20"))
+    if isinstance(state_store, RedisConversationStateStore):
+        answer_cache: AnswerCache | None = (
+            RedisAnswerCache(state_store._redis, ttl_seconds=cache_ttl)
+            if cache_ttl > 0
+            else None
+        )
+        quota_limiter: QuotaLimiter | None = RedisQuotaLimiter(
+            state_store._redis,
+            tenant_rpm=tenant_rpm,
+            tenant_daily=tenant_daily,
+            user_rpm=user_rpm,
+        )
+    else:
+        answer_cache = (
+            InMemoryTTLAnswerCache(ttl_seconds=cache_ttl) if cache_ttl > 0 else None
+        )
+        quota_limiter = InMemoryQuotaLimiter(
+            tenant_rpm=tenant_rpm,
+            tenant_daily=tenant_daily,
+            user_rpm=user_rpm,
+        )
     return LiveOnlineRagService(
         cache,
         state_store=state_store,
         state_store_backend=backend,
         allow_all_published_local=allow_all_local,
         core_access_client=core_access_client,
+        answer_cache=answer_cache,
+        quota_limiter=quota_limiter,
     )

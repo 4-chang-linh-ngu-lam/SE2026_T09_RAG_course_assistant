@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from services.document.metadata import DocumentPublicationError
 from services.rag.ingestion.cli import DeterministicTestEncoder
+from services.rag.serving.cache_quota import QuotaExceededError
 from services.rag.serving.live_loader import (
     build_live_query_service,
     resolve_runtime_encoder,
@@ -171,12 +172,19 @@ def create_app(
                     "insufficient_evidence",
                     "generation_failed",
                     "overloaded_429",
+                    "quota_exceeded_429",
                     "circuit_open_503",
                     "auth_denied_403",
                 ):
                     lines.append(
                         f'rag_query_outcomes_total{{outcome="{outcome}"}} {int(counts.get(outcome, 0))}'
                     )
+                lines.append(
+                    f"rag_query_cache_hits_total {int(counts.get('cache_hits', 0))}"
+                )
+                lines.append(
+                    f"rag_query_cache_misses_total {int(counts.get('cache_misses', 0))}"
+                )
                 lat = serving.get("latency_ms") or {}
                 lines.append(
                     f'rag_query_latency_seconds{{quantile="0.5"}} {round(float(lat.get("p50", 0.0)) / 1000.0, 4)}'
@@ -338,6 +346,12 @@ def create_app(
         )
         try:
             return svc.query(payload)
+        except QuotaExceededError as error:
+            raise HTTPException(
+                status_code=429,
+                detail=str(error),
+                headers={"Retry-After": str(error.retry_after_seconds)},
+            ) from error
         except GeneratorOverloadedError as error:
             raise HTTPException(
                 status_code=429,

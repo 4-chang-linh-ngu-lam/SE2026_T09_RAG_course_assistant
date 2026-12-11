@@ -1,4 +1,14 @@
 """Online serving production layer for Lumi RAG."""
+from .cache_quota import (
+    AnswerCache,
+    InMemoryQuotaLimiter,
+    InMemoryTTLAnswerCache,
+    QuotaExceededError,
+    QuotaLimiter,
+    RedisAnswerCache,
+    RedisQuotaLimiter,
+    build_answer_cache_key,
+)
 from .core_access import CoreAccessClient, CoreAccessDecision, build_core_access_client
 from .resilience import (
     CircuitBreaker,

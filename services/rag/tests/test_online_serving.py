@@ -650,3 +650,165 @@ def test_qdrant_multi_backend_and_prometheus_online_metrics(tmp_path):
     assert 'rag_serving_dense_backend_info{backend="qdrant"} 1' in prom_text
     assert "rag_llm_in_flight 2" in prom_text
     assert "rag_circuit_breaker_open 0" in prom_text
+
+
+def test_answer_cache_isolation_and_per_tenant_user_quota(tmp_path):
+    import hashlib
+    from fastapi import HTTPException
+    from services.rag.indexing.rag_corpus import TextDocument, build_corpus
+    from services.rag.ingestion.cli import DeterministicTestEncoder
+    from services.rag.routes import OnlineQueryRequest
+    from services.rag.serving.cache_quota import (
+        InMemoryQuotaLimiter,
+        InMemoryTTLAnswerCache,
+        QuotaExceededError,
+        RedisAnswerCache,
+        RedisQuotaLimiter,
+        build_answer_cache_key,
+    )
+    from services.rag.serving.live_loader import (
+        LiveOnlineRagService,
+        PublishedCorpusCache,
+    )
+    from services.rag.serving.service import QueryRequestPayload
+
+    # 1. Cache key isolation: tenant, class, corpus fingerprint, authorized docs
+    k1 = build_answer_cache_key(
+        tenant_id="school-A", class_id="10A1", corpus_fingerprint="fp1",
+        authorized_document_ids=("doc-1",), scope_source_ids=(), query="  Định luật II Newton? ",
+    )
+    k1_norm = build_answer_cache_key(
+        tenant_id="school-A", class_id="10A1", corpus_fingerprint="fp1",
+        authorized_document_ids=("doc-1",), scope_source_ids=(), query="định luật ii   newton?",
+    )
+    k_diff_class = build_answer_cache_key(
+        tenant_id="school-A", class_id="10A2", corpus_fingerprint="fp1",
+        authorized_document_ids=("doc-1",), scope_source_ids=(), query="Định luật II Newton?",
+    )
+    k_diff_fp = build_answer_cache_key(
+        tenant_id="school-A", class_id="10A1", corpus_fingerprint="fp2",
+        authorized_document_ids=("doc-1",), scope_source_ids=(), query="Định luật II Newton?",
+    )
+    assert k1 == k1_norm
+    assert k1 != k_diff_class
+    assert k1 != k_diff_fp
+
+    # 2. RedisAnswerCache + RedisQuotaLimiter with fake Redis client
+    class _FakeRedis:
+        def __init__(self):
+            self.kv = {}
+            self.exp = {}
+        def get(self, k):
+            return self.kv.get(k)
+        def setex(self, k, ttl, val):
+            self.kv[k] = val.encode("utf-8") if isinstance(val, str) else val
+            self.exp[k] = ttl
+        def incr(self, k):
+            self.kv[k] = int(self.kv.get(k, 0)) + 1
+            return self.kv[k]
+        def expire(self, k, ttl):
+            self.exp[k] = ttl
+
+    fr = _FakeRedis()
+    rcache = RedisAnswerCache(fr, ttl_seconds=600)
+    rcache.set(k1, {"status": "answered", "answer": "a = F/m"})
+    assert rcache.get(k1)["answer"] == "a = F/m"
+    assert fr.exp[k1] == 600
+
+    rquota = RedisQuotaLimiter(fr, tenant_rpm=3, tenant_daily=10, user_rpm=2, clock=lambda: 1000.0)
+    rquota.check_and_consume("school-A", "u1")
+    rquota.check_and_consume("school-A", "u1")
+    with pytest.raises(QuotaExceededError) as exc_u:
+        rquota.check_and_consume("school-A", "u1")
+    assert exc_u.value.scope == "user_minute"
+    # Second user in same school consumes 3rd tenant slot, 4th trips tenant_minute
+    rquota.check_and_consume("school-A", "u2")
+    with pytest.raises(QuotaExceededError) as exc_t:
+        rquota.check_and_consume("school-A", "u2")
+    assert exc_t.value.scope == "tenant_minute"
+
+    # 3. End-to-end LiveOnlineRagService: cache hit skips LLM, unauth still 403, quota returns 429
+    enc = DeterministicTestEncoder()
+    src_dir = tmp_path / "bundle"
+    build_corpus(
+        [TextDocument(source_id="v1", text="# Vật lí 10\nĐịnh luật II Newton: a = F / m.", format="markdown")],
+        src_dir,
+        encoder=enc,
+    )
+    objects = {
+        f"ai/corpora/g1/v1/a1/{p.relative_to(src_dir).as_posix()}": p.read_bytes()
+        for p in src_dir.rglob("*") if p.is_file()
+    }
+    mkey = "ai/corpora/g1/v1/a1/manifest.json"
+    msha = hashlib.sha256(objects[mkey]).hexdigest()
+
+    class _S3:
+        def read_bytes(self, key, *, expected_sha256=None):
+            return objects[key]
+        def head(self, key):
+            return SimpleNamespace(sha256=hashlib.sha256(objects[key]).hexdigest(), size=len(objects[key])) if key in objects else None
+
+    llm_calls = {"n": 0}
+    def _counting_gen(_m, _s):
+        llm_calls["n"] += 1
+        return _ok_edu_response()
+
+    fgen = _FakeGen(_counting_gen)
+    fgen.counter = enc.counter
+    cache = PublishedCorpusCache(
+        documents=SimpleNamespace(list_published_versions=lambda: [{"id": "v1", "document_id": "doc-1", "indexing_run_id": "r1"}]),
+        indexing=SimpleNamespace(get_run=lambda _id: {"id": "r1", "status": "VERIFIED", "artifact_manifest_key": mkey, "artifact_manifest_sha256": msha}),
+        ai_storage=_S3(),
+        encoder=enc,
+        generator=ResilientGenerator(fgen),
+        work_root=tmp_path / "work",
+    )
+    live_svc = LiveOnlineRagService(
+        cache,
+        state_store=InMemoryTTLStateStore(ttl_seconds=60),
+        state_store_backend="memory",
+        answer_cache=InMemoryTTLAnswerCache(ttl_seconds=60),
+        quota_limiter=InMemoryQuotaLimiter(tenant_rpm=10, tenant_daily=10, user_rpm=2, clock=lambda: 2000.0),
+    )
+
+    # First call: cache miss -> calls LLM once
+    r1 = live_svc.query(QueryRequestPayload(
+        tenant_id="school-A", user_id="student-1", class_id="10A1",
+        query="Định luật II Newton?", authorized_document_ids=("doc-1",),
+    ))
+    assert r1["status"] == "answered"
+    assert r1["cache_hit"] is False
+    assert llm_calls["n"] == 1
+
+    # Second call (different whitespace/case, same class & doc): cache hit -> LLM NOT called again
+    r2 = live_svc.query(QueryRequestPayload(
+        tenant_id="school-A", user_id="student-1", class_id="10A1",
+        query="  định luật II   newton? ", authorized_document_ids=("doc-1",),
+    ))
+    assert r2["status"] == "answered"
+    assert r2["cache_hit"] is True
+    assert llm_calls["n"] == 1
+
+    # Unauthorized user with same cached query -> STILL fails closed 403 before cache
+    with pytest.raises(PermissionError):
+        live_svc.query(QueryRequestPayload(
+            tenant_id="school-A", user_id="intruder", class_id="10A1",
+            query="Định luật II Newton?", authorized_document_ids=None,
+        ))
+
+    # 3rd call by student-1 exceeds user_rpm=2 -> HTTP 429 with Retry-After via FastAPI route
+    app = create_app(runtime=SimpleNamespace(start=lambda: None, stop=lambda: None), query_service=live_svc)
+    query_ep = next(r.endpoint for r in app.routes if getattr(r, "path", None) == "/v1/query")
+    with pytest.raises(HTTPException) as exc429:
+        query_ep(OnlineQueryRequest(
+            tenant_id="school-A", user_id="student-1", class_id="10A1",
+            query="Định luật II Newton?", authorized_document_ids=["doc-1"],
+        ))
+    assert exc429.value.status_code == 429
+    assert "Retry-After" in (exc429.value.headers or {})
+
+    h = live_svc.health()
+    assert h["counts"]["cache_hits"] == 1
+    assert h["counts"]["cache_misses"] == 1
+    assert h["counts"]["quota_exceeded_429"] == 1
+    assert h["counts"]["auth_denied_403"] == 1
