@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     admin_invitation_expire_hours: int = Field(default=24, gt=0)
     student_activation_expire_hours: int = Field(default=24, gt=0)
     internal_service_secret: SecretStr | None = Field(default=None, min_length=32)
+    rag_api_url: str | None = None
+    rag_api_read_token: SecretStr | None = None
+    rag_api_timeout_seconds: float = Field(default=60.0, gt=0)
     cookie_secure: bool = True
     cookie_httponly: Literal[True] = True
     cookie_samesite: Literal["lax"] = "lax"
