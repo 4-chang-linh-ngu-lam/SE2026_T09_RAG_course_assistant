@@ -5,9 +5,33 @@ from dataclasses import dataclass
 import re
 import unicodedata
 
-PLAN_VERSION = "idp-text-search-plan-1"
+PLAN_VERSION = "idp-text-search-plan-3"
 _COMPARE = re.compile(r"^(?:so sánh|compare)\s+(.+?)\s+(?:và|với|and|with)\s+(.+?)[?.!]*$", re.I)
-_ANCHOR = re.compile(r"(?<!\w)(bài tập|câu hỏi|bài|câu|ví dụ|hoạt động|exercise|problem|question|example|activity|section|mục|slide|trang|page)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)", re.I)
+_ANCHOR = re.compile(
+    r"(?<!\w)(bài tập|câu hỏi|bài|câu|ví dụ|hoạt động|hình vẽ|hình|bảng|biểu đồ|sơ đồ|đồ thị|công thức|"
+    r"exercise|problem|question|example|activity|section|mục|slide|trang|page|"
+    r"figure|fig\.?|table|chart|diagram|graph|formula)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)",
+    re.I,
+)
+_CONTEXT_REFERENCE = re.compile(
+    r"\b(?:nó|đó|đây|này|ấy|cái này|cái đó|điều này|điều đó|người này|vị này|sự kiện này|"
+    r"sau đó|khi đó|ông ấy|bà ấy|anh ấy|chị ấy|cô ấy|họ|người đó|vị đó|"
+    r"it|this|that|they|he|she|then|there)\b",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_QUERY = re.compile(
+    r"\b(?:điều gì|những gì|lý do|các loại|loại nào|what|which|who|where|when)\b",
+    re.IGNORECASE,
+)
+_GENERIC_REFERENCE = re.compile(
+    r"\b(?:bài viết|một sản phẩm|sản phẩm|trang này|điều này|"
+    r"các chế độ|các dịch vụ|cách tiếp cận|phương pháp|khu vực pháp lý)\b"
+    r"|^(?:còn|thế còn|vậy còn|ngoài ra|bạn)\b"
+    r"|\b(?:ai|gì|nào|người|cơ sở|loại)\s+khác\b"
+    r"|\b(?:ý em là|ý tôi là|ý mình là|không phải|bước\s+\d+|mục\s+thứ|"
+    r"phần\s+thứ|ví dụ trên|công thức trên|giải thích kỹ hơn|nói rõ hơn)\b",
+    re.IGNORECASE,
+)
 _STOP = set("a an the is are of in on for to and or with what how which compare versus và với của là có các những một về ở cho nào gì hãy so sánh sự giữa".split())
 
 
@@ -24,8 +48,55 @@ def topic_terms(text):
     return set(terms(text)) - _STOP
 
 
+def has_anaphoric_reference(query: str) -> bool:
+    """Recognize reference words without treating common adverbials as coreference."""
+    if not isinstance(query, str):
+        return False
+    query = normalized(query).strip()
+    query = re.sub(r"\b(?:gần|tại|ở)\s+đây\b|\bdo\s+đó\b", " ", query)
+    return bool(_CONTEXT_REFERENCE.search(query))
+
+
 def anchors(text):
     return {(normalized(m[1]), m[2]) for m in _ANCHOR.finditer(normalized(text))}
+
+
+_SIMPLE_CONVERSATION = {
+    "xin chào", "chào", "chào bạn", "hello", "hi", "hey",
+    "cảm ơn", "cảm ơn bạn", "thanks", "thank you",
+    "bạn khỏe không", "bạn là ai", "bạn tên gì", "bạn là gì",
+    "bạn có thể giúp gì", "giúp gì được bạn", "bạn có thể làm gì",
+}
+
+
+def is_simple_conversation_query(query: str) -> bool:
+    if not isinstance(query, str) or len(query) > 120:
+        return False
+    value = normalized(query).strip().strip(" .!?")
+    return value in _SIMPLE_CONVERSATION
+
+
+def should_use_context_hint(query: str, context_hint: str) -> bool:
+    """Keep conversation context only when it can resolve the current query.
+
+    A full previous answer can be a strong distractor for a self-contained
+    question. Explicit references always opt in. Otherwise require topic
+    overlap, with an ambiguity cue or a very short query allowing a single
+    shared term.
+    """
+    if not isinstance(query, str) or not isinstance(context_hint, str):
+        return False
+    hint = context_hint.strip()
+    if not hint:
+        return False
+    query = normalized(query).strip()
+    if has_anaphoric_reference(query) or _GENERIC_REFERENCE.search(query):
+        return True
+    query_topics = topic_terms(query)
+    shared = query_topics & topic_terms(hint)
+    if len(query_topics) <= 2:
+        return bool(shared)
+    return len(shared) >= 2 or bool(shared and _AMBIGUOUS_QUERY.search(query))
 
 
 @dataclass(frozen=True)
@@ -59,10 +130,11 @@ def make_plan(request, *, decompose_comparisons=True):
     if match and all(1 <= len(x.strip()) <= 120 for x in match.groups()):
         facets, basis = [x.strip() for x in match.groups()], "simple_explicit_comparison"
     queries = list(dict.fromkeys([query] + facets))
-    if request.context_hint.strip():
+    use_context = should_use_context_hint(query, request.context_hint)
+    if use_context:
         queries = [f"{request.context_hint.strip()}\n{x}" for x in queries]
     return {"version": PLAN_VERSION, "queries": queries, "facets": facets, "basis": basis,
-        "anchors": sorted(anchors(query)), "has_context_hint": bool(request.context_hint.strip()),
+        "anchors": sorted(anchors(query)), "has_context_hint": use_context,
         "claims_semantic_understanding": False}
 
 

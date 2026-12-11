@@ -22,9 +22,11 @@ def expand_context(bundle: dict, ranked_child_ids: list[str], *, allowed_child_i
     eligible and within the total context budget. Otherwise retain the child.
     `child` and `parent` modes let the caller choose a narrower/broader scope;
     auto is a hit-coverage heuristic, not an inference of question intent.
+    protected_seeds admits only the ranked children, with any overflow reported
+    in skipped_budget_child_ids instead of replacing them with a parent.
     """
-    if mode not in {"auto", "child", "parent", "neighbors", "parent_then_neighbors"}:
-        raise ValueError("mode must be auto, child, parent or neighbors")
+    if mode not in {"auto", "child", "parent", "neighbors", "parent_then_neighbors", "protected_seeds"}:
+        raise ValueError("mode must be auto, child, parent, neighbors, parent_then_neighbors or protected_seeds")
     if type(neighbor_radius) is not int or not 0 <= neighbor_radius <= 3:
         raise ValueError("neighbor_radius must be an integer in 0..3")
     if type(compact_seed_reservation) is not bool:
@@ -44,6 +46,12 @@ def expand_context(bundle: dict, ranked_child_ids: list[str], *, allowed_child_i
     eligible = {cid for cid, c in children.items() if c.get("retrieval_eligible") and cid in allowed_child_ids}
     eligible = eligible_with_context(children, parents, eligible)
     ranked = list(dict.fromkeys(cid for cid in ranked_child_ids if cid in eligible))
+    if mode == "protected_seeds":
+        context = neighbor_context(children, parents, ranked, eligible, counter=counter,
+                                   max_tokens=max_tokens, radius=0, parent_first=False,
+                                   compact_seed_reservation=compact_seed_reservation)
+        context["mode"] = "protected_seeds"
+        return context
     if mode in {"neighbors", "parent_then_neighbors"}:
         return neighbor_context(children, parents, ranked, eligible, counter=counter,
                                 max_tokens=max_tokens, radius=neighbor_radius,

@@ -24,6 +24,7 @@ from ..search.retrieval_probes import augment_fused, probe_candidates
 from ..packing.passage_context import passage_context
 from ..search.retrieval_plan import SearchRequest, anchors, facet_supported, make_plan, topic_terms
 from ..search.text_reranking import PairBudgetError
+from .global_summary import build_global_section_context, is_global_summary_query
 
 RETRIEVAL_VERSION = "idp-text-retrieval-1"
 
@@ -60,10 +61,12 @@ class RetrievalConfig:
     passage_window: int = 0
     passage_bigrams: bool = False
     context_expansion: str = "neighbors"
+    section_unit_fallback: bool = False
     compact_seed_reservation: bool = False
     extend_continuations: bool = False
     passage_strategy: str = "bm25"
     passage_gate: str = "always"
+    enable_global_summary: bool = False
 
     def __post_init__(self):
         if type(self.passage_window) is not int or not 0 <= self.passage_window <= 2:
@@ -93,7 +96,8 @@ class RetrievalConfig:
                 or type(self.seed_limit) is not int or self.probe_seed_limit > self.seed_limit - 1
                 or (self.probe_seed_limit > 0 and self.lexical_probe_limit == 0)):
             raise ValueError("probe_seed_limit must be 0..4, below seed_limit, and enabled by lexical probes")
-        if not isinstance(self.context_expansion, str) or self.context_expansion not in {"neighbors", "parent_then_neighbors"}:
+        if not isinstance(self.context_expansion, str) or self.context_expansion not in {
+                "neighbors", "parent_then_neighbors", "protected_seeds"}:
             raise ValueError("invalid context expansion policy")
         if (not isinstance(self.seed_selection, str) or self.seed_selection not in {"ranked", "mmr"}
                 or type(self.mmr_weight) not in (float, int)
@@ -112,7 +116,8 @@ class RetrievalConfig:
         if not self.seed_limit <= self.rerank_limit <= self.fusion_limit:
             raise ValueError("seed_limit <= rerank_limit <= fusion_limit required")
         for name in ("decompose_comparisons", "balance_facets", "enable_recovery", "accent_fallback",
-                     "compact_seed_reservation", "extend_continuations"):
+                     "section_unit_fallback", "compact_seed_reservation", "extend_continuations",
+                     "enable_global_summary"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} must be bool")
 
@@ -140,9 +145,15 @@ def authorize(callback, known):
 
 class TextRetriever:
     def __init__(self, bundles, *, sources, generation_dir, encoder, chunk_counter,
-                 context_counter=None, config=None, reranker=None):
+                 context_counter=None, config=None, reranker=None, dense_backend=None):
         import numpy as np
         self.np, self.encoder, self.reranker = np, encoder, reranker
+        self.dense_backend = dense_backend
+        if dense_backend is not None and (
+            not callable(getattr(dense_backend, "search", None))
+            or not isinstance(getattr(dense_backend, "identity", None), dict)
+        ):
+            raise ValueError("invalid dense backend")
         self.config = RetrievalConfig() if config is None else config
         if not isinstance(self.config, RetrievalConfig):
             raise ValueError("RetrievalConfig required")
@@ -196,12 +207,19 @@ class TextRetriever:
         self.bundle = {"children": list(children.values()), "parents": list(parents.values())}
         self.row_ids = [r["chunk_id"] for r in rows]
         self.position = {cid: i for i, cid in enumerate(self.row_ids)}
-        self.vectors, self.profile = vectors, profile
+        self._vector_dim = int(vectors.shape[1])
+        self.vectors = (
+            None
+            if (dense_backend is not None and self.config.seed_selection != "mmr")
+            else vectors
+        )
+        self.profile = profile
         self.identity = {"version": RETRIEVAL_VERSION, "profile_id": profile_id(profile),
             "ordered_ids_sha256": manifest["ordered_ids_sha256"], "config": asdict(self.config),
             "chunk_counter": copy.deepcopy(chunk_counter.identity),
             "context_counter": copy.deepcopy(self.counter.identity),
-            "reranker": copy.deepcopy(reranker.identity) if reranker else None}
+            "reranker": copy.deepcopy(reranker.identity) if reranker else None,
+            "dense_backend": copy.deepcopy(dense_backend.identity) if dense_backend else None}
         if self.config.passage_strategy in {"cross_encoder", "sentence_lexical"}:
             from ..packing.semantic_packing import SEMANTIC_PACKING_VERSION
             self.identity["semantic_packing"] = SEMANTIC_PACKING_VERSION
@@ -210,7 +228,7 @@ class TextRetriever:
         if text not in cache:
             vectors, _ = self.encoder.encode([text], role="query", batch_size=1)
             np = self.np
-            if (not isinstance(vectors, np.ndarray) or vectors.shape != (1, self.vectors.shape[1])
+            if (not isinstance(vectors, np.ndarray) or vectors.shape != (1, self._vector_dim)
                     or vectors.dtype != np.float32 or not np.isfinite(vectors).all()
                     or not .999 <= np.linalg.norm(vectors[0]) <= 1.001):
                 raise ValueError("invalid query vector; refusing mismatched/corrupt search")
@@ -227,11 +245,22 @@ class TextRetriever:
             dense, lex = {}, {}
             if "dense" in self.config.arms:
                 ids = [c["id"] for c in children]
-                indices = [self.position[cid] for cid in ids]
-                values = self.vectors[indices] @ self._query_vector(query, cache)
-                dense = dict(zip(ids, (float(x) for x in values)))
-                ranked = sorted(ids, key=lambda cid: (-dense[cid], cid))
-                arms.append(("dense", qi, [(cid, dense[cid]) for cid in ranked[:depth]]))
+                if self.dense_backend is None:
+                    indices = [self.position[cid] for cid in ids]
+                    values = self.vectors[indices] @ self._query_vector(query, cache)
+                    dense = dict(zip(ids, (float(x) for x in values)))
+                else:
+                    dense = dict(self.dense_backend.search(
+                        self._query_vector(query, cache),
+                        document_version_ids=sorted({
+                            c.get("source_id") for c in children if c.get("source_id")
+                        }),
+                        limit=depth,
+                    ))
+                    if set(dense) - set(ids):
+                        raise ValueError("dense backend returned a chunk outside the authorized bundle")
+                ranked = sorted(ids, key=lambda cid: (-dense.get(cid, float("-inf")), cid))
+                arms.append(("dense", qi, [(cid, dense[cid]) for cid in ranked[:depth] if cid in dense]))
             if "lexical" in self.config.arms or "section" in self.config.arms:
                 lex = dict(lexical.rank(query))
                 lexical_arm = "lexical"
@@ -383,14 +412,18 @@ class TextRetriever:
         related = []
         for cid in seed_ids:
             child = self.children[cid]
-            if not child.get("unit_id"):
+            relation_key = child.get("unit_id") or (child.get("section_id") if config.section_unit_fallback else None)
+            if not relation_key:
                 continue
             for other in self.children.values():
+                other_key = other.get("unit_id") or (other.get("section_id") if config.section_unit_fallback else None)
                 if (other["id"] in eligible and other["id"] not in seed_ids + related
-                        and other.get("unit_id") == child["unit_id"]
+                        and other_key == relation_key
                         and other["source_id"] == child["source_id"]):
                     if len(related) < config.linked_unit_limit:
                         related.append(other["id"])
+        if config.context_expansion == "protected_seeds":
+            related = []
         context, passage_trace = None, {"status": "not_configured"}
         if config.context_selection == "passages":
             gate_applied = (config.passage_gate == "always" or any(
@@ -421,6 +454,36 @@ class TextRetriever:
             context = extend_continuations(self.bundle, context, allowed_child_ids=eligible,
                 counter=self.counter, max_tokens=config.context_tokens)
         missing = [i for i, facet in enumerate(plan["facets"]) if not facet_supported(facet, context["items"])]
+        # Passage packing is a query-focused optimization, not an authority to
+        # drop an explicitly requested facet.  If the compact passage view
+        # loses facet support, retry packing from the same authorized ranked
+        # children using the conservative chunk path.  This is intentionally
+        # generic: it uses only the validated plan and never gold answers or
+        # source-specific rules.
+        if (config.context_selection == "passages"
+                and passage_trace.get("status") == "applied"
+                and context is not None and missing):
+            missing_before = list(missing)
+            chunk_context = expand_context(
+                self.bundle, seed_ids + related, allowed_child_ids=eligible,
+                counter=self.counter, max_tokens=config.context_tokens,
+                mode=config.context_expansion, neighbor_radius=config.neighbor_radius,
+                compact_seed_reservation=config.compact_seed_reservation,
+            )
+            chunk_missing = [
+                i for i, facet in enumerate(plan["facets"])
+                if not facet_supported(facet, chunk_context["items"])
+            ]
+            if len(chunk_missing) <= len(missing):
+                context = chunk_context
+                missing = chunk_missing
+                if passage_trace.get("status") == "applied":
+                    passage_trace.update(
+                        status="fallback_chunks_missing_facets",
+                        fallback_reason="missing_lexical_facets",
+                        missing_facets_before=missing_before,
+                        missing_facets_after=list(chunk_missing),
+                    )
         trace.update(rerank=rerank_trace, passage_selection=passage_trace,
                      ranked=copy.deepcopy(ranked), primary_seeds=seed_ids,
                      related_unit_seeds=related, missing_lexical_facets=missing,
@@ -461,26 +524,57 @@ class TextRetriever:
         cache, ranked = {}, []
         context = {"context": "", "items": [], "budget_count": self.counter.count(""),
             "budget_unit": "tokens", "seed_child_ids": [], "skipped_budget_child_ids": []}
-        for attempt in range(2 if self.config.enable_recovery else 1):
-            if not eligible:
-                break
-            depth = min(200, self.config.recall_per_arm * (attempt + 1))
-            begin = time.perf_counter()
-            fused, stage = self._collect(plan, eligible, lexical, request, depth, cache, folded)
-            stage["retrieval_ms"] = (time.perf_counter() - begin) * 1000
-            ranked, context, missing = self._rank_and_pack(fused, plan, eligible,
-                query=plan["queries"][0], deadline=deadline, trace=stage)
-            trace["passes"].append(stage)
-            anchor_hit = any(any(m["arm"] == "structure" for m in c["matches"]) for c in ranked)
-            needs_recovery = bool(missing) or bool(plan["anchors"] and not anchor_hit) or not ranked
-            if not needs_recovery or time.perf_counter() >= deadline:
-                break
+        if self.config.enable_global_summary and eligible and is_global_summary_query(request.query):
+            context = build_global_section_context(
+                self.children, self.row_ids, eligible,
+                query=request.query, counter=self.counter,
+                max_tokens=self.config.context_tokens,
+            )
+            ranked = [{"id": cid} for cid in context["seed_child_ids"]]
+            trace["global_section_overview"] = {
+                "applied": True,
+                "sections_covered": context["sections_covered"],
+                "sections_total": context["sections_total"],
+                "chapter_filtered": context["chapter_filtered"],
+            }
+        else:
+            for attempt in range(2 if self.config.enable_recovery else 1):
+                if not eligible:
+                    break
+                depth = min(200, self.config.recall_per_arm * (attempt + 1))
+                begin = time.perf_counter()
+                fused, stage = self._collect(plan, eligible, lexical, request, depth, cache, folded)
+                stage["retrieval_ms"] = (time.perf_counter() - begin) * 1000
+                ranked, context, missing = self._rank_and_pack(fused, plan, eligible,
+                    query=plan["queries"][0], deadline=deadline, trace=stage)
+                trace["passes"].append(stage)
+                anchor_hit = any(any(m["arm"] == "structure" for m in c["matches"]) for c in ranked)
+                needs_recovery = bool(missing) or bool(plan["anchors"] and not anchor_hit) or not ranked
+                if not needs_recovery or time.perf_counter() >= deadline:
+                    break
         # Revocation may occur during CPU inference. Return no payload/trace if
         # authorization changed, instead of leaking stale context or candidate IDs.
         if _authorization(authorize, set(self.children)) != allowed:
             raise AccessChangedError("authorization changed during retrieval; discard and retry")
+        for item in context.get("items", ()):
+            if not isinstance(item, dict) or item.get("assets"):
+                continue
+            item_assets, seen_asset_ids = [], set()
+            for cid in item.get("child_ids", ()):
+                if cid not in allowed or cid not in self.children:
+                    continue
+                for asset in self.children[cid].get("assets") or ():
+                    if not isinstance(asset, dict):
+                        continue
+                    aid = asset.get("asset_id")
+                    if isinstance(aid, str) and aid and aid not in seen_asset_ids:
+                        seen_asset_ids.add(aid)
+                        item_assets.append(copy.deepcopy(asset))
+            if item_assets:
+                item["assets"] = item_assets
         flags = ["answerability_not_verified"]
-        if trace["passes"] and trace["passes"][-1]["passage_selection"]["status"] == "fallback_chunks":
+        if trace["passes"] and trace["passes"][-1]["passage_selection"]["status"] in {
+                "fallback_chunks", "fallback_chunks_missing_facets"}:
             flags.append("passage_selection_fallback_chunks")
         if trace["passes"] and trace["passes"][-1]["missing_lexical_facets"]:
             flags.append("missing_lexical_facet_support")
