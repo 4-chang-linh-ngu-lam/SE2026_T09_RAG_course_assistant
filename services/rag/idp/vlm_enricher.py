@@ -121,13 +121,25 @@ def enrich_canonical_figures_vlm(
     *,
     base_dir: str | Path,
     generator,
+    fallback_generator=None,
     language: str = "vie",
     max_figures: int = 12,
 ) -> tuple[dict, dict]:
-    """Enrich Picture/Diagram/Chart blocks in ``canonical`` using NIM VLM."""
+    """Enrich Picture/Diagram/Chart blocks in ``canonical`` using a VLM generator.
+
+    Retries on ``fallback_generator`` if provided; otherwise marks failed blocks
+    with ``needs_vlm_retry=True`` so background jobs can recover them later.
+    """
     updated = copy.deepcopy(canonical)
     root = Path(base_dir).resolve()
-    stats = {"processed": 0, "informative": 0, "decorative": 0, "failed": 0, "skipped": 0}
+    stats = {
+        "processed": 0,
+        "informative": 0,
+        "decorative": 0,
+        "failed": 0,
+        "skipped": 0,
+        "fallback_used": 0,
+    }
 
     for page in updated.get("pages") or ():
         page_num = int(page.get("page_number") or 1)
@@ -157,15 +169,29 @@ def enrich_canonical_figures_vlm(
                 stats["skipped"] += 1
                 continue
             try:
-                info = describe_figure_vlm(
-                    img_path,
-                    generator=generator,
-                    kind=btype,
-                    caption=str(block.get("caption") or block.get("text") or ""),
-                    page_number=page_num,
-                    language=language,
-                )
+                try:
+                    info = describe_figure_vlm(
+                        img_path,
+                        generator=generator,
+                        kind=btype,
+                        caption=str(block.get("caption") or block.get("text") or ""),
+                        page_number=page_num,
+                        language=language,
+                    )
+                except Exception:
+                    if fallback_generator is None:
+                        raise
+                    info = describe_figure_vlm(
+                        img_path,
+                        generator=fallback_generator,
+                        kind=btype,
+                        caption=str(block.get("caption") or block.get("text") or ""),
+                        page_number=page_num,
+                        language=language,
+                    )
+                    stats["fallback_used"] += 1
                 stats["processed"] += 1
+                block.pop("needs_vlm_retry", None)
                 block["figure_kind"] = info["figure_kind"]
                 if info["figure_kind"] == "decorative":
                     stats["decorative"] += 1
@@ -185,6 +211,7 @@ def enrich_canonical_figures_vlm(
                 }
             except Exception as exc:
                 stats["failed"] += 1
+                block["needs_vlm_retry"] = True
                 block.setdefault("review_flags", []).append({
                     "code": "VLM_FIGURE_DESCRIPTION_FAILED",
                     "severity": "warning",

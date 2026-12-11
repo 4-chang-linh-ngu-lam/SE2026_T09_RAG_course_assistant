@@ -364,3 +364,218 @@ def test_conversation_state_rolling_turns_context_correction_and_revocation():
     assert wiped.summary == ""
     assert wiped.entities == ()
     assert isinstance(wiped, ConversationState)
+
+
+def test_cross_document_round_robin_global_synthesis_over_12_docs():
+    # 12 documents, doc-0 has 10 sections, docs 1..11 have 2 sections each.
+    # Round-robin MUST cover all 12 documents within max_sections=16!
+    children = {}
+    row_ids = []
+    for d in range(12):
+        n_sec = 10 if d == 0 else 2
+        for s in range(n_sec):
+            cid = f"d{d}_s{s}"
+            row_ids.append(cid)
+            children[cid] = {
+                "id": cid,
+                "source_id": f"doc-{d}",
+                "section_id": f"sec-{s}",
+                "section_path": [f"Tài liệu {d}", f"Mục {s}"],
+                "text": f"Nội dung trọng tâm của tài liệu {d}, mục {s}.",
+                "source_spans": [{"source_start": 0, "source_end": 40}],
+            }
+
+    assert is_global_summary_query("Tổng hợp kiến thức toàn khóa học across all documents") is True
+    ctx = build_global_section_context(
+        children,
+        row_ids,
+        set(row_ids),
+        query="Tổng hợp toàn bộ tài liệu các chương",
+        counter=_CharCounter(),
+        max_tokens=8192,
+        max_sections=16,
+    )
+    assert ctx["documents_total"] == 12
+    assert ctx["documents_covered"] == 12
+    assert ctx["sections_covered"] == 16
+
+
+def test_premise_verifier_handles_edu_tutor_statuses_and_shadow_preprocess_and_vlm_fallback(tmp_path):
+    import cv2
+    import numpy as np
+    from services.rag.citations.answerability import PremiseAwareAnswerabilityVerifier
+    from services.rag.idp.documents.preprocess import (
+        analyze_page,
+        detect_coarse_orientation,
+        preprocess_image,
+    )
+    from services.rag.idp.vlm_enricher import enrich_canonical_figures_vlm
+
+    # 1. PremiseAwareAnswerabilityVerifier returns not_needed on misconception_corrected & needs_clarification
+    verifier = PremiseAwareAnswerabilityVerifier(_StaticGenerator({"decisions": []}))
+    r_misc = verifier.verify("q?", {"status": "misconception_corrected", "claims": [{"text": "x"}]}, [])
+    assert r_misc["state"] == "not_needed"
+    r_clar = verifier.verify("q?", {"status": "needs_clarification", "claims": []}, [])
+    assert r_clar["state"] == "not_needed"
+
+    # 2. Shadowed phone-photo scan triggers uneven_illumination and normalizes cleanly
+    img = np.full((240, 240, 3), 240, dtype=np.uint8)
+    # Dark shadow on right half -> spread > 45
+    img[:, 120:] = 140
+    cv2.putText(img, "F = ma", (20, 120), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (20, 20, 20), 2)
+    src_img = tmp_path / "shadow.png"
+    out_img = tmp_path / "shadow_clean.png"
+    cv2.imwrite(str(src_img), img)
+    analysis = analyze_page(src_img)
+    assert analysis["uneven_illumination"] is True
+    preprocess_image(src_img, out_img, analysis)
+    assert out_img.is_file()
+    assert detect_coarse_orientation(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)) in {0, 90}
+
+    # 3. VLM enricher uses fallback_generator on primary 503, and tags needs_vlm_retry when both fail
+    crop = tmp_path / "fig1.png"
+    cv2.imwrite(str(crop), img)
+    canon = {
+        "pages": [{
+            "page_number": 1,
+            "blocks": [{"block_id": "b1", "type": "Chart", "block_crop_path": str(crop)}],
+        }]
+    }
+
+    class _FailGen:
+        def generate(self, *_a, **_kw):
+            raise RuntimeError("HTTP 503 Service Unavailable")
+
+    class _OkVlmGen:
+        def generate(self, *_a, **_kw):
+            return {
+                "finish_reason": "stop",
+                "text": json.dumps({
+                    "figure_kind": "informative",
+                    "label": "Hình 1",
+                    "description": "Biểu đồ định luật II Newton.",
+                    "key_facts": ["F = ma"],
+                }, ensure_ascii=False),
+            }
+
+    enriched, stats = enrich_canonical_figures_vlm(
+        canon, base_dir=tmp_path, generator=_FailGen(), fallback_generator=_OkVlmGen()
+    )
+    assert stats["fallback_used"] == 1
+    assert stats["informative"] == 1
+    assert enriched["pages"][0]["blocks"][0].get("needs_vlm_retry") is None
+
+    failed_canon, fstats = enrich_canonical_figures_vlm(
+        canon, base_dir=tmp_path, generator=_FailGen(), fallback_generator=None
+    )
+    assert fstats["failed"] == 1
+    assert failed_canon["pages"][0]["blocks"][0]["needs_vlm_retry"] is True
+
+
+def test_edu_tutor_schema_retry_and_cove_premise_verifier_and_multiturn_fast_followup():
+    from services.rag.citations.answerability import PremiseAwareAnswerabilityVerifier
+    from services.rag.retrieval.conversation_state import (
+        ConversationAwareMultiHopPlanner,
+        ConversationState,
+        ConversationStateManager,
+        ConversationStateQueryWriter,
+    )
+    from services.rag.retrieval.multihop import MultiHopDecision
+
+    # 1. edu_tutor 1-shot corrective retry recovers from answer_status_claims_conflict
+    calls = {"n": 0}
+
+    class _FlakyEduGen:
+        def __init__(self):
+            self.counter = _CharCounter()
+            self.identity = {"version": "flaky-edu-1"}
+            self.context_tokens = 8192
+            self.max_new_tokens = 256
+
+        def count_messages(self, messages):
+            return self.counter.count_messages(messages)
+
+        def generate(self, messages, schema):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                # Invalid: answered with empty claims
+                return {
+                    "finish_reason": "stop",
+                    "text": json.dumps({
+                        "status": "answered", "correction_note": "", "claims": [],
+                        "general_knowledge_note": "", "clarification_question": "", "media_refs": [],
+                    }),
+                }
+            return {
+                "finish_reason": "stop",
+                "text": json.dumps({
+                    "status": "answered", "correction_note": "",
+                    "claims": [{"text": "F = m * a", "evidence": [{"id": "S1"}]}],
+                    "general_knowledge_note": "", "clarification_question": "", "media_refs": [],
+                }),
+            }
+
+    ctx = {
+        "version": "t-ctx-1", "mode": "direct", "context": "[c1]\nĐịnh luật II Newton: F = m * a.",
+        "items": [{
+            "id": "c1", "source_id": "s1", "section_id": "sec1", "section_path": ["Vật lí"],
+            "text": "Định luật II Newton: F = m * a.", "child_ids": ["c1"],
+            "source_spans": [{"source_start": 0, "source_end": 32}],
+        }],
+        "budget_count": 32, "budget_unit": "tokens", "seed_child_ids": ["c1"],
+        "skipped_budget_child_ids": [], "added_context_child_ids": [], "grants_authorization": False,
+    }
+    pipe = RagPipeline(_FakeGlobalRetriever(ctx), generator=_FlakyEduGen(), answer_policy="edu_tutor")
+    res = pipe.answer(SearchRequest("F = ma?"), authorize=lambda: {"c1"})
+    assert res["status"] == "answered"
+    assert calls["n"] == 2
+    assert "edu_tutor_schema_retry" in str(res["trace"].get("answer_fallback"))
+
+    # 2. PremiseAwareAnswerabilityVerifier requires rationale + filters when any check is False
+    cove_gen = _StaticGenerator({
+        "decisions": [{
+            "claim_id": "C1",
+            "rationale": "Evidence says X influenced Y, but question asks if Y influenced X (reversed).",
+            "subject_match": True,
+            "relation_direction_match": False,
+            "premise_and_scope_match": True,
+            "answerable": True,
+        }]
+    })
+    v = PremiseAwareAnswerabilityVerifier(cove_gen)
+    ev = [{
+        "id": "S1", "text": "X influenced Y.",
+        "record": {
+            "source_id": "src-1", "text": "X influenced Y.",
+            "source_spans": [{"start": 0, "end": 15, "source_start": 0, "source_end": 15}],
+        },
+    }]
+    ans = {"status": "answered", "claims": [{"text": "X influenced Y.", "evidence": [{"id": "S1"}]}]}
+    vout = v.verify("How did Y influence X?", ans, ev)
+    assert vout["state"] == "completed"
+    assert vout["all_filtered"] is True
+    assert vout["decisions"][0]["answerable"] is False
+
+    # 3. ConversationAwareMultiHopPlanner.plan_follow_up skips slow model follow-up on simple anaphoric turn
+    mgr = ConversationStateManager(
+        state=ConversationState(
+            summary="Động lượng là tích của khối lượng và vận tốc.",
+            entities=("Động lượng",),
+            turn_count=1,
+        )
+    )
+    writer = ConversationStateQueryWriter(mgr)
+    follow_up_called = {"n": 0}
+
+    class _SlowPlanner:
+        identity = {"version": "slow-1"}
+        def plan(self, _req):
+            return MultiHopDecision()
+        def plan_follow_up(self, _req, _ev, *, prior_queries=()):
+            follow_up_called["n"] += 1
+            return MultiHopDecision(mode="decompose", queries=("extra",))
+
+    composed = ConversationAwareMultiHopPlanner(writer, _SlowPlanner())
+    dec = composed.plan_follow_up(SearchRequest("Nó có đơn vị gì?"), [])
+    assert dec.mode == "direct"
+    assert follow_up_called["n"] == 0

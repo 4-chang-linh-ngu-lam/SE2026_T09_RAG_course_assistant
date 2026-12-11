@@ -137,6 +137,10 @@ def build_resilient_generator(
                 "LLM_MODEL",
                 os.environ.get("RAG_NIM_MODEL", DEFAULT_LLM_MODEL),
             ),
+            enable_thinking=os.environ.get("RAG_ENABLE_THINKING", "false").lower()
+            in {"1", "true", "yes"},
+            max_tokens=int(os.environ.get("RAG_LLM_MAX_TOKENS", "2048")),
+            max_retries=int(os.environ.get("RAG_LLM_MAX_RETRIES", "3")),
             timeout_s=float(
                 os.environ.get(
                     "LLM_TIMEOUT_SECONDS",
@@ -144,9 +148,21 @@ def build_resilient_generator(
                 )
             ),
         )
+    secondary = fallback_generator
+    if secondary is None:
+        fb_key = runtime_secret("LLM_FALLBACK_API_KEY")
+        fb_url = os.environ.get("LLM_FALLBACK_BASE_URL", "").strip()
+        fb_model = os.environ.get("LLM_FALLBACK_MODEL", "").strip()
+        if fb_key and fb_url and fb_model:
+            secondary = OpenAICompatGenerator(
+                api_key=fb_key,
+                base_url=fb_url,
+                model=fb_model,
+                timeout_s=float(os.environ.get("LLM_TIMEOUT_SECONDS", "45.0")),
+            )
     return ResilientGenerator(
         primary,
-        fallback=fallback_generator,
+        fallback=secondary,
         max_concurrency=int(os.environ.get("RAG_LLM_MAX_CONCURRENCY", "16")),
         acquire_timeout_seconds=float(os.environ.get("RAG_LLM_ACQUIRE_TIMEOUT", "5.0")),
         failure_threshold=int(os.environ.get("RAG_CB_FAILURE_THRESHOLD", "5")),
@@ -182,6 +198,8 @@ class PublishedCorpusCache:
         refresh_interval_seconds: float = 5.0,
         enable_math_tool: bool = True,
         enable_visual_evidence: bool = False,
+        enable_premise_verifier: bool = False,
+        enable_multihop_planner: bool = True,
     ):
         self.documents = documents
         self.indexing = indexing
@@ -193,6 +211,8 @@ class PublishedCorpusCache:
         self.refresh_interval_seconds = max(0.0, float(refresh_interval_seconds))
         self.enable_math_tool = enable_math_tool
         self.enable_visual_evidence = enable_visual_evidence
+        self.enable_premise_verifier = enable_premise_verifier
+        self.enable_multihop_planner = enable_multihop_planner
         self._lock = threading.RLock()
         self._snapshot: _CorpusSnapshot | None = None
         self._last_checked: float = 0.0
@@ -346,10 +366,22 @@ class PublishedCorpusCache:
             config=educational_structured_config(),
             dense_backend=dense_backend,
         )
+        verifier = None
+        if self.enable_premise_verifier:
+            from ..citations.answerability import PremiseAwareAnswerabilityVerifier
+
+            verifier = PremiseAwareAnswerabilityVerifier(self.generator)
+        planner = None
+        if self.enable_multihop_planner:
+            from ..retrieval.multihop import GeneratorMultiHopPlanner
+
+            planner = GeneratorMultiHopPlanner(self.generator)
         pipeline = RagPipeline(
             retriever,
             generator=self.generator,
             answer_policy="edu_tutor",
+            verifier=verifier,
+            multihop_planner=planner,
             enable_math_tool=self.enable_math_tool,
             enable_visual_evidence=self.enable_visual_evidence,
         )
@@ -677,6 +709,14 @@ def build_live_query_service(
             "RAG_ENABLE_VISUAL_EVIDENCE", "false"
         ).lower()
         in {"1", "true", "yes"},
+        enable_premise_verifier=os.environ.get(
+            "RAG_ENABLE_PREMISE_VERIFIER", "true"
+        ).lower()
+        not in {"0", "false", "no"},
+        enable_multihop_planner=os.environ.get(
+            "RAG_ENABLE_MULTIHOP_PLANNER", "true"
+        ).lower()
+        not in {"0", "false", "no"},
     )
     allow_all_local = (
         os.environ.get("RAG_LOCAL_ALLOW_ALL_PUBLISHED", "false").lower()

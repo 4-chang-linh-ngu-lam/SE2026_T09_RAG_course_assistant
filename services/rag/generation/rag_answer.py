@@ -107,12 +107,17 @@ the source. If context_hint includes verified calculator results ("Kết quả t
 kiểm chứng bằng máy tính"), you MUST include ALL final calculated values in your claims
 using those exact numbers instead of doing mental arithmetic.
 Choose ONE status carefully and strictly obey its field constraints:
-1. "answered": The supplied class evidence supports the question. Return 1-4 concise
-   claims in the question's language (NEVER empty claims), each citing its supporting
-   evidence ID(s). Set correction_note="" and clarification_question="". Only if the
-   student explicitly asks for an extra real-world example or illustration beyond the
-   class text, put that short illustration in general_knowledge_note (WITHOUT any [S1]
-   citation markers); otherwise keep general_knowledge_note="".
+1. "answered": The supplied class evidence supports the question. BEFORE choosing
+   "answered", verify ALL three constraints: (a) exact subject vs object direction
+   (never swap who performs vs receives an action, or reverse cause vs effect),
+   (b) EVERY condition, qualifier, time, and scope in multi-condition questions (never
+   drop a condition), and (c) every premise in the question is supported (never answer a
+   false premise as if it were true). Return 1-4 concise claims in the question's language
+   (NEVER empty claims), each citing its supporting evidence ID(s). Set correction_note=""
+   and clarification_question="". Only if the student explicitly asks for an extra
+   real-world example or illustration beyond the class text, put that short illustration
+   in general_knowledge_note (WITHOUT any [S1] citation markers); otherwise keep
+   general_knowledge_note="".
 2. "misconception_corrected": The student's question contains a false premise, reversed
    relation, or conceptual misconception that the supplied class evidence DIRECTLY
    contradicts. Put ONLY ONE short sentence naming the misconception in correction_note,

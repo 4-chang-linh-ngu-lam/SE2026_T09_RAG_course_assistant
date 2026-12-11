@@ -126,12 +126,39 @@ class OpenAICompatGenerator:
                 total += 4
         return total
 
-    def generate(self, messages, schema=None, *, max_tokens: int | None = None) -> dict:
+    def generate(
+        self,
+        messages,
+        schema=None,
+        *,
+        max_tokens: int | None = None,
+        enable_thinking: bool | None = None,
+    ) -> dict:
+        use_thinking = self.enable_thinking if enable_thinking is None else bool(enable_thinking)
+        eff_max_tokens = (
+            int(max_tokens)
+            if max_tokens is not None
+            else (max(self.max_tokens, 2048) if use_thinking else self.max_tokens)
+        )
+        send_messages = messages
+        if use_thinking:
+            send_messages = []
+            for msg in messages:
+                if (
+                    isinstance(msg, dict)
+                    and msg.get("role") == "system"
+                    and isinstance(msg.get("content"), str)
+                    and msg["content"].rstrip().endswith("/no_think")
+                ):
+                    cleaned = msg["content"].rstrip().removesuffix("/no_think").rstrip()
+                    send_messages.append({**msg, "content": cleaned})
+                else:
+                    send_messages.append(msg)
         body: dict = {
             "model": self.model,
-            "messages": messages,
+            "messages": send_messages,
             "temperature": self.temperature,
-            "max_tokens": int(max_tokens) if max_tokens is not None else self.max_tokens,
+            "max_tokens": eff_max_tokens,
         }
         if schema is not None:
             body["response_format"] = {
@@ -142,8 +169,7 @@ class OpenAICompatGenerator:
                     "schema": schema,
                 },
             }
-        if not self.enable_thinking:
-            body["chat_template_kwargs"] = {"enable_thinking": False}
+        body["chat_template_kwargs"] = {"enable_thinking": use_thinking}
 
         encoded = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
         if len(encoded) > self.max_payload_bytes:
@@ -186,7 +212,12 @@ class OpenAICompatGenerator:
                 status = exc.code
                 last_error = LlmClientError(f"LLM HTTP {status}", status=status)
                 if status in {429, 500, 502, 503, 504} and attempt < self.max_retries:
-                    time.sleep(min(2.0 * (2**attempt), 8.0))
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    try:
+                        delay = min(float(retry_after), 15.0) if retry_after else min(2.0 * (2**attempt), 10.0)
+                    except (TypeError, ValueError):
+                        delay = min(2.0 * (2**attempt), 10.0)
+                    time.sleep(delay)
                     continue
                 raise last_error from None
             except urllib.error.URLError as exc:

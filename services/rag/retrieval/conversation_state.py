@@ -945,6 +945,11 @@ class ConversationAwareMultiHopPlanner:
         if not callable(follow_up):
             return MultiHopDecision()
         state_decision = self.state_writer.plan(request)
+        if (state_decision.is_additional
+                and not should_plan(request.query, allow_follow_up=False)):
+            # Avoid adding a slow second-hop generative planner round for simple
+            # conversational follow-ups already resolved by ConversationState.
+            return MultiHopDecision()
         return follow_up(
             self._resolved_request(request, state_decision),
             evidence,

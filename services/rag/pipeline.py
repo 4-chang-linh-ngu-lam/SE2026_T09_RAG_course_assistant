@@ -17,7 +17,7 @@ from .generation.rag_answer import (
     evidence_items, messages_for, reasoned_synthesis_messages_for, reasoned_synthesis_schema,
     validate_answer, validate_reasoned_synthesis, is_boolean_query,
 )
-from .generation.math_tool import plan_and_compute_math
+from .generation.math_tool import needs_math_tool, plan_and_compute_math
 from .generation.extractive_reader import (
     EXTRACTIVE_ANSWER_VERSION,
     EXTRACTIVE_FALLBACK_ANSWER_VERSION,
@@ -828,8 +828,15 @@ class RagPipeline:
         synthesis_generator_policy = (
             synthesis_required and self._answer_policy_binding not in {
                 "extractive", "extractive_fallback", "focused_quotes",
-                "source_quotes", "step_by_step", "edu_tutor",
+                "source_quotes", "step_by_step",
             }
+            and not (
+                self._answer_policy_binding == "edu_tutor"
+                and (
+                    retrieved.get("context", {}).get("mode") == "global_section_overview"
+                    or (self._enable_math_tool and needs_math_tool(answer_query))
+                )
+            )
         )
         effective_answer_policy = (
             "direct_answer"
@@ -1383,6 +1390,42 @@ class RagPipeline:
                                 "synthesis_error": str(error),
                             }
                             direct_fallback_handled = True
+                    except (ValueError, RuntimeError, OSError):
+                        direct_fallback_handled = False
+                if (not direct_fallback_handled
+                        and self._answer_policy_binding == "edu_tutor"
+                        and fitted
+                        and type(error) is ValueError
+                        and str(error) in {
+                            "invalid_answer_json", "invalid_answer_schema",
+                            "answer_status_claims_conflict", "invalid_claim_schema",
+                            "invalid_citation_schema", "invalid_media_ref",
+                            "general_knowledge_note_cannot_cite_sources",
+                        }):
+                    try:
+                        current()
+                        repair_messages = list(gen_messages) + [{
+                            "role": "user",
+                            "content": (
+                                f"Your previous JSON failed schema check ({error}). "
+                                "Return valid JSON strictly matching the required schema: "
+                                "if status is 'answered' or 'misconception_corrected', claims MUST be non-empty; "
+                                "if status is 'insufficient_evidence' or 'needs_clarification', claims MUST be empty []."
+                            ),
+                        }]
+                        repair_raw = self.generator.generate(
+                            repair_messages,
+                            answer_schema(fitted, policy="edu_tutor"),
+                        )
+                        current()
+                        repair_answer = validate_answer(
+                            repair_raw, fitted, policy="edu_tutor"
+                        )
+                        raw = repair_raw
+                        answer = repair_answer
+                        failure = None
+                        fallback_error = f"edu_tutor_schema_retry:{error}"
+                        direct_fallback_handled = True
                     except (ValueError, RuntimeError, OSError):
                         direct_fallback_handled = False
                 if direct_fallback_handled:

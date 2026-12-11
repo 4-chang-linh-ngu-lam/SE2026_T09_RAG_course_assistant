@@ -64,6 +64,14 @@ def analyze_page(image_path: str | Path) -> dict:
     else:
         blur = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     ink_ratio = float((gray < 128).mean())
+    # Detect uneven illumination / phone-photo shadows across a 4x4 grid.
+    grid_means = [
+        float(gray[r * h // 4 : (r + 1) * h // 4, c * w // 4 : (c + 1) * w // 4].mean())
+        for r in range(4) for c in range(4)
+        if (r + 1) * h // 4 > r * h // 4 and (c + 1) * w // 4 > c * w // 4
+    ]
+    illum_spread = round(float(max(grid_means) - min(grid_means)), 2) if grid_means else 0.0
+    uneven_illumination = illum_spread > 45.0
     return {
         "preprocess_version": PREPROCESS_VERSION,
         "skew_angle_convention": "opencv_corrective_rotation_degrees",
@@ -75,6 +83,8 @@ def analyze_page(image_path: str | Path) -> dict:
         "needs_deskew": abs(skew) >= 1.0,
         "contrast_std": round(contrast, 2),
         "low_contrast": contrast < 25,
+        "illumination_spread": illum_spread,
+        "uneven_illumination": uneven_illumination,
         "laplacian_variance": round(blur, 2),
         "blurry": blur < 100,
         "ink_ratio": round(ink_ratio, 5),
@@ -97,6 +107,31 @@ def write_preprocess_metadata(result: dict, out_path: str | Path) -> None:
     Path(out_path).write_text(
         json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8"
     )
+
+
+def normalize_shadowed_scan(image: np.ndarray) -> np.ndarray:
+    """Remove uneven lighting / phone-photo shadows via background division on luminance."""
+    lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    l_ch, a_ch, b_ch = cv2.split(lab)
+    ksize = max(31, (min(image.shape[:2]) // 20) | 1)
+    bg = cv2.GaussianBlur(l_ch, (ksize, ksize), 0)
+    bg = np.maximum(bg, 1)
+    norm_l = np.clip((l_ch.astype(np.float32) / bg.astype(np.float32)) * 245.0, 0, 255).astype(np.uint8)
+    norm_l = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(norm_l)
+    return cv2.cvtColor(cv2.merge([norm_l, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
+
+
+def detect_coarse_orientation(gray: np.ndarray) -> int:
+    """Return 90 when text lines appear vertical (sideways scan), else 0."""
+    h, w = gray.shape
+    scale = min(1.0, 600.0 / max(h, w))
+    small = cv2.resize(gray, (max(1, int(w * scale)), max(1, int(h * scale))))
+    binary = (small < 190).astype(np.uint8)
+    if binary.sum() < 50:
+        return 0
+    horiz_var = float(np.var(binary.sum(axis=1).astype(np.float32)))
+    vert_var = float(np.var(binary.sum(axis=0).astype(np.float32)))
+    return 90 if vert_var > horiz_var * 2.5 else 0
 
 
 def preprocess_image(
@@ -127,7 +162,9 @@ def preprocess_image(
                 borderMode=cv2.BORDER_CONSTANT,
                 borderValue=(255, 255, 255),
             )
-    if analysis.get("low_contrast"):
+    if analysis.get("uneven_illumination"):
+        image = normalize_shadowed_scan(image)
+    elif analysis.get("low_contrast"):
         lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
         l_channel, a_channel, b_channel = cv2.split(lab)
         l_channel = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l_channel)

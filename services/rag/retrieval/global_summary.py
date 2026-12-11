@@ -18,7 +18,10 @@ GLOBAL_SUMMARY_VERSION = "idp-global-section-summary-1"
 _GLOBAL_SUMMARY_CUE = re.compile(
     r"\b(?:tom\s+tat|tong\s+hop|tong\s+quan|kien\s+thuc\s+trong\s+tam|"
     r"noi\s+dung\s+chinh|chu\s+de\s+chinh|cac\s+muc\s+chinh|"
-    r"summarize|summary\s+of|overview\s+of|main\s+topics|key\s+points)\b",
+    r"toan\s+khoa|toan\s+bo\s+(?:tai\s+lieu|chuong\s+trinh|cac\s+bai)|"
+    r"tat\s+ca\s+(?:cac\s+)?(?:tai\s+lieu|chuong|bai)|"
+    r"summarize|summary\s+of|overview\s+of|main\s+topics|key\s+points|"
+    r"across\s+all\s+(?:documents|chapters|lessons))\b",
     re.IGNORECASE,
 )
 _CHAPTER_ANCHOR = re.compile(
@@ -58,6 +61,32 @@ def _render(items) -> str:
     return "\n\n".join(f"[{item['id']}]\n{item['text']}" for item in items)
 
 
+def _round_robin_by_source(
+    sections: list[tuple[tuple[str, str], dict, bool]],
+) -> list[tuple[tuple[str, str], dict, bool]]:
+    """Interleave sections across documents so 10-20 documents all get fair coverage."""
+    buckets: dict[str, list[tuple[tuple[str, str], dict, bool]]] = {}
+    order: list[str] = []
+    for row in sections:
+        sid = row[0][0]
+        if sid not in buckets:
+            buckets[sid] = []
+            order.append(sid)
+        buckets[sid].append(row)
+    interleaved: list[tuple[tuple[str, str], dict, bool]] = []
+    depth = 0
+    while True:
+        added = False
+        for sid in order:
+            if depth < len(buckets[sid]):
+                interleaved.append(buckets[sid][depth])
+                added = True
+        if not added:
+            break
+        depth += 1
+    return interleaved
+
+
 def build_global_section_context(
     children: dict,
     row_ids: list[str],
@@ -66,9 +95,14 @@ def build_global_section_context(
     query: str,
     counter,
     max_tokens: int,
-    max_sections: int = 16,
+    max_sections: int = 24,
 ) -> dict:
-    """Pack one lead chunk per authorized section within the token budget."""
+    """Pack representative lead chunks across authorized sections and documents.
+
+    Uses round-robin interleaving across documents so cross-document synthesis
+    over 10-20 documents covers every authorized document before any single
+    document consumes multiple slots.
+    """
     query_folded = _fold(query)
     query_anchors = extract_anchors(query)
     has_chapter_filter = bool(query_anchors or _CHAPTER_ANCHOR.search(query_folded))
@@ -90,7 +124,8 @@ def build_global_section_context(
         sections.append((sec_key, child, matched))
 
     matched_sections = [row for row in sections if row[2]]
-    ordered = matched_sections if matched_sections else sections
+    ordered = _round_robin_by_source(matched_sections if matched_sections else sections)
+    total_docs = len({row[0][0] for row in ordered})
 
     selected_items = []
     seed_child_ids = []
@@ -116,6 +151,7 @@ def build_global_section_context(
         seed_child_ids.append(child["id"])
 
     context_text = _render(selected_items)
+    covered_docs = len({item["source_id"] for item in selected_items})
     return {
         "version": GLOBAL_SUMMARY_VERSION,
         "context": context_text,
@@ -128,6 +164,8 @@ def build_global_section_context(
         "mode": "global_section_overview",
         "sections_covered": len(selected_items),
         "sections_total": len(ordered),
+        "documents_covered": covered_docs,
+        "documents_total": total_docs,
         "chapter_filtered": bool(matched_sections),
         "grants_authorization": False,
     }
