@@ -216,6 +216,20 @@ class PostgresDocumentRepository:
                 _row(value) for value in session.scalars(select(DocumentVersion)).all()
             ]
 
+    def list_published_versions(self) -> list[dict]:
+        """Return active, non-deleted published document versions."""
+        with Session(self.engine) as session:
+            rows = session.scalars(
+                select(DocumentVersion)
+                .join(Document, Document.active_version_id == DocumentVersion.id)
+                .where(
+                    Document.deleted_at.is_(None),
+                    Document.deletion_status == "ACTIVE",
+                )
+                .order_by(DocumentVersion.created_at, DocumentVersion.id)
+            ).all()
+            return [_row(value) for value in rows]
+
     def lineage_for_document(self, document_id: uuid.UUID | str) -> list[dict]:
         with Session(self.engine) as session:
             values = session.scalars(

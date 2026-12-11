@@ -65,6 +65,7 @@ class PersistentCorpusIndexer:
         max_tokens: int = 384,
         batch_size: int = 4,
         progress=None,
+        canonical_assets: list[dict] | None = None,
     ) -> dict:
         started = time.perf_counter()
         identity = _identity(document, encoder, max_tokens, batch_size)
@@ -138,6 +139,14 @@ class PersistentCorpusIndexer:
                     "attempt_id": str(attempt_id),
                     "indexing_identity": identity,
                     "indexing_identity_hash": key.identity_hash,
+                    **(
+                        {
+                            "canonical_assets_count": len(canonical_assets),
+                            "canonical_assets": canonical_assets,
+                        }
+                        if canonical_assets
+                        else {}
+                    ),
                 }
             )
             atomic_write_bytes(

@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import os
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from services.document.metadata import DocumentPublicationError
 from services.rag.ingestion.cli import DeterministicTestEncoder
+from services.rag.serving.live_loader import (
+    build_live_query_service,
+    resolve_runtime_encoder,
+)
+from services.rag.serving.resilience import CircuitOpenError, GeneratorOverloadedError
+from services.rag.serving.service import OnlineRagService, QueryRequestPayload
 from services.rag.worker.auth import require_scope
 from services.rag.worker.bootstrap import Runtime
 from services.rag.worker.job_repository import QueueBackpressureError
@@ -38,15 +46,38 @@ class DeleteRequest(BaseModel):
     mode: str = "SOFT_DELETE"
 
 
+class OnlineQueryRequest(BaseModel):
+    tenant_id: str = Field(min_length=1, max_length=64)
+    user_id: str = Field(min_length=1, max_length=64)
+    class_id: str = Field(min_length=1, max_length=64)
+    query: str = Field(min_length=1, max_length=8192)
+    conversation_id: str | None = Field(default=None, max_length=128)
+    scope_source_ids: list[str] = Field(default_factory=list, max_length=64)
+    authorized_document_ids: list[str] | None = Field(default=None, max_length=256)
+
+
+def _resolve_encoder(encoder):
+    return resolve_runtime_encoder(encoder)
+
+
 def create_app(
-    *, runtime: Runtime | None = None, encoder=None, idp_runner=None
+    *,
+    runtime: Runtime | None = None,
+    encoder=None,
+    idp_runner=None,
+    query_service=None,
 ) -> FastAPI:
     configure_worker_logging()
     app = FastAPI(title="Lumi RAG Worker API", version="0.1.0")
     state = runtime or Runtime(
-        encoder=encoder or DeterministicTestEncoder(), idp_runner=idp_runner
+        encoder=_resolve_encoder(encoder), idp_runner=idp_runner
     )
     app.state.runtime = state
+    app.state.query_service = (
+        query_service
+        if query_service is not None
+        else (build_live_query_service(state) if runtime is None else None)
+    )
 
     @app.on_event("startup")
     def start() -> None:
@@ -86,7 +117,16 @@ def create_app(
             state.input_storage.client.head_bucket(Bucket=state.input_storage.bucket)
             if state.qdrant is not None:
                 state.qdrant.get_collections()
-            return {"status": "ok", "workers": state.manager.threads != []}
+            svc = app.state.query_service
+            if svc is not None and callable(getattr(getattr(svc, "state_store", None), "ping", None)):
+                if not svc.state_store.ping():
+                    raise RuntimeError("state store ping failed")
+            return {
+                "status": "ok",
+                "workers": state.manager.threads != [],
+                "role": "combined" if getattr(state, "enable_workers", True) else "api",
+                "serving_ready": svc is not None,
+            }
         except Exception as error:
             raise HTTPException(
                 status_code=503, detail="dependencies unavailable"
@@ -116,6 +156,66 @@ def create_app(
             lines.append(
                 f'rag_active_alerts{{code="{alert["code"]}",severity="{alert["severity"]}"}} 1'
             )
+        svc = app.state.query_service
+        if svc is not None:
+            try:
+                serving = svc.health()
+                counts = serving.get("counts") or {}
+                lines.append(
+                    f"rag_query_requests_total {int(counts.get('total_requests', 0))}"
+                )
+                for outcome in (
+                    "answered",
+                    "misconception_corrected",
+                    "needs_clarification",
+                    "insufficient_evidence",
+                    "generation_failed",
+                    "overloaded_429",
+                    "circuit_open_503",
+                    "auth_denied_403",
+                ):
+                    lines.append(
+                        f'rag_query_outcomes_total{{outcome="{outcome}"}} {int(counts.get(outcome, 0))}'
+                    )
+                lat = serving.get("latency_ms") or {}
+                lines.append(
+                    f'rag_query_latency_seconds{{quantile="0.5"}} {round(float(lat.get("p50", 0.0)) / 1000.0, 4)}'
+                )
+                lines.append(
+                    f'rag_query_latency_seconds{{quantile="0.95"}} {round(float(lat.get("p95", 0.0)) / 1000.0, 4)}'
+                )
+                if "published_documents" in serving:
+                    lines.append(
+                        f"rag_published_documents {int(serving['published_documents'])}"
+                    )
+                backend = serving.get("dense_backend")
+                if backend:
+                    lines.append(
+                        f'rag_serving_dense_backend_info{{backend="{backend}"}} 1'
+                    )
+                gen = serving.get("generator") or {}
+                if "in_flight" in gen:
+                    lines.append(f"rag_llm_in_flight {int(gen['in_flight'])}")
+                if "total_calls" in gen:
+                    lines.append(f"rag_llm_calls_total {int(gen['total_calls'])}")
+                if "overloaded_rejects" in gen:
+                    lines.append(
+                        f"rag_llm_overloaded_rejects_total {int(gen['overloaded_rejects'])}"
+                    )
+                if "vision_degradations" in gen:
+                    lines.append(
+                        f"rag_llm_vision_degradations_total {int(gen['vision_degradations'])}"
+                    )
+                cb = gen.get("circuit_breaker") or {}
+                if "state" in cb:
+                    lines.append(
+                        f"rag_circuit_breaker_open {1 if cb['state'] == 'open' else 0}"
+                    )
+                    lines.append(
+                        f"rag_circuit_breaker_trips_total {int(cb.get('total_trips', 0))}"
+                    )
+            except Exception:
+                lines.append("rag_serving_metrics_scrape_error 1")
         return Response(
             content="\n".join(lines) + "\n",
             media_type="text/plain; version=0.0.4",
@@ -207,6 +307,85 @@ def create_app(
     )
     def restore(document_id: str) -> dict:
         return call(state.restore, document_id)
+
+    def _require_query_service() -> OnlineRagService:
+        svc = app.state.query_service
+        if svc is None:
+            raise HTTPException(
+                status_code=503, detail="online query serving is not configured"
+            )
+        return svc
+
+    @app.get("/v1/serving/health", dependencies=[Depends(require_scope("READ"))])
+    def serving_health() -> dict:
+        return _require_query_service().health()
+
+    @app.post("/v1/query", dependencies=[Depends(require_scope("READ"))])
+    def online_query(request: OnlineQueryRequest) -> dict:
+        svc = _require_query_service()
+        payload = QueryRequestPayload(
+            tenant_id=request.tenant_id,
+            user_id=request.user_id,
+            class_id=request.class_id,
+            query=request.query,
+            conversation_id=request.conversation_id,
+            scope_source_ids=tuple(request.scope_source_ids),
+            authorized_document_ids=(
+                tuple(request.authorized_document_ids)
+                if request.authorized_document_ids is not None
+                else None
+            ),
+        )
+        try:
+            return svc.query(payload)
+        except GeneratorOverloadedError as error:
+            raise HTTPException(
+                status_code=429,
+                detail=str(error),
+                headers={"Retry-After": "3"},
+            ) from error
+        except CircuitOpenError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        except PermissionError as error:
+            raise HTTPException(status_code=403, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @app.post("/v1/query/stream", dependencies=[Depends(require_scope("READ"))])
+    def online_query_stream(request: OnlineQueryRequest) -> StreamingResponse:
+        svc = _require_query_service()
+        payload = QueryRequestPayload(
+            tenant_id=request.tenant_id,
+            user_id=request.user_id,
+            class_id=request.class_id,
+            query=request.query,
+            conversation_id=request.conversation_id,
+            scope_source_ids=tuple(request.scope_source_ids),
+            authorized_document_ids=(
+                tuple(request.authorized_document_ids)
+                if request.authorized_document_ids is not None
+                else None
+            ),
+        )
+        return StreamingResponse(
+            svc.stream_query(payload),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.delete(
+        "/v1/conversations/{conversation_id}",
+        dependencies=[Depends(require_scope("WRITE"))],
+    )
+    def delete_conversation(
+        conversation_id: str, tenant_id: str, user_id: str
+    ) -> dict:
+        svc = _require_query_service()
+        try:
+            svc.delete_conversation(tenant_id, user_id, conversation_id)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return {"status": "deleted", "conversation_id": conversation_id}
 
     return app
 

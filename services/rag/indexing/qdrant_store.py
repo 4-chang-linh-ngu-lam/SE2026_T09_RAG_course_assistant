@@ -64,6 +64,66 @@ class QdrantDenseBackend:
         ]
 
 
+class MultiGenerationQdrantDenseBackend:
+    """Dense backend that routes authorized document_version_ids to their Qdrant collections."""
+
+    def __init__(
+        self,
+        client,
+        *,
+        version_to_generation: dict[str, str],
+        encoder_profile_id: str,
+    ):
+        self.client = client
+        self.version_to_collection = {
+            str(vid): collection_name(gid)
+            for vid, gid in version_to_generation.items()
+        }
+        self.identity = {
+            "type": "qdrant_multi",
+            "collections": sorted(set(self.version_to_collection.values())),
+            "encoder_profile_id": encoder_profile_id,
+        }
+
+    def search(
+        self, query_vector, *, document_version_ids: list[str], limit: int
+    ) -> list[tuple[str, float]]:
+        if not document_version_ids or limit <= 0:
+            return []
+        by_collection: dict[str, list[str]] = {}
+        for vid in document_version_ids:
+            col = self.version_to_collection.get(str(vid))
+            if col:
+                by_collection.setdefault(col, []).append(str(vid))
+        if not by_collection:
+            return []
+        vector = query_vector.tolist()
+        scored: dict[str, float] = {}
+        for col, vids in by_collection.items():
+            response = self.client.query_points(
+                collection_name=col,
+                query=vector,
+                query_filter=models.Filter(
+                    must=[
+                        models.FieldCondition(
+                            key="document_version_id",
+                            match=models.MatchAny(any=vids),
+                        )
+                    ]
+                ),
+                limit=limit,
+                with_payload=True,
+                with_vectors=False,
+            )
+            for point in response.points:
+                cid = point.payload["chunk_id"]
+                score = float(point.score)
+                if cid not in scored or score > scored[cid]:
+                    scored[cid] = score
+        ranked = sorted(scored.items(), key=lambda item: (-item[1], item[0]))
+        return ranked[:limit]
+
+
 class QdrantCorpusIndex:
     def __init__(self, client):
         self.client = client
@@ -166,5 +226,14 @@ class QdrantCorpusIndex:
             self.client,
             collection=collection_name(generation_id),
             generation_id=generation_id,
+            encoder_profile_id=encoder_profile_id,
+        )
+
+    def multi_backend(
+        self, *, version_to_generation: dict[str, str], encoder_profile_id: str
+    ) -> MultiGenerationQdrantDenseBackend:
+        return MultiGenerationQdrantDenseBackend(
+            self.client,
+            version_to_generation=version_to_generation,
             encoder_profile_id=encoder_profile_id,
         )

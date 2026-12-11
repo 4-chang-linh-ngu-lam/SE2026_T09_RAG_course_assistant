@@ -160,9 +160,10 @@ class DocumentRagPipeline:
                 "metrics": {**metrics, "total_seconds": time.perf_counter() - started},
             }
         if version["status"] in {"CANONICAL_READY", "INDEXING"}:
+            canonical_dir = self.work_root / "canonical" / uuid.uuid4().hex
             _, text = self.artifacts.download_canonical(
                 version["canonical_manifest_key"],
-                self.work_root / "canonical" / uuid.uuid4().hex,
+                canonical_dir,
                 expected_manifest_sha256=version["canonical_manifest_sha256"],
             )
             return self._index_and_publish(
@@ -172,6 +173,7 @@ class DocumentRagPipeline:
                 version["canonical_sha256"],
                 started,
                 metrics,
+                canonical_dir=canonical_dir,
             )
         attempt_id = uuid.uuid4()
         self.documents.begin_idp(
@@ -263,12 +265,41 @@ class DocumentRagPipeline:
                 canonical.canonical_sha256,
                 started,
                 metrics,
+                canonical_dir=output_directory,
             )
         except Exception as error:
             current = self.documents.get_version(version_id)
             if current and current["status"] == "PROCESSING":
                 self.documents.fail_idp(version_id, attempt_id, type(error).__name__)
             raise
+
+    def _extract_canonical_assets(
+        self, version_id: uuid.UUID, canonical_dir: Path | None
+    ) -> list[dict]:
+        if canonical_dir is None:
+            return []
+        canonical_path = canonical_dir / "canonical.json"
+        if not canonical_path.is_file():
+            return []
+        try:
+            from ..idp.rag_bridge import canonical_to_rag_chunks
+
+            chunks = canonical_to_rag_chunks(
+                canonical_path, source_id=str(version_id), base_dir=canonical_dir
+            )
+            assets = []
+            for ch in chunks:
+                for asset in ch.get("assets") or ():
+                    assets.append(
+                        {
+                            **asset,
+                            "chunk_section_path": list(ch.get("section_path", ())),
+                            "page_number": ch.get("page_number"),
+                        }
+                    )
+            return assets
+        except Exception:
+            return []
 
     def _index_and_publish(
         self,
@@ -278,10 +309,13 @@ class DocumentRagPipeline:
         canonical_sha256: str,
         started: float,
         metrics: dict,
+        *,
+        canonical_dir: Path | None = None,
     ) -> dict:
         self._check_publication_guard()
         self.documents.mark_indexing(version_id)
         index_started = time.perf_counter()
+        canonical_assets = self._extract_canonical_assets(version_id, canonical_dir)
         with trace_span(
             trace_id=self.trace_id,
             stage="indexing",
@@ -294,6 +328,11 @@ class DocumentRagPipeline:
                 canonical_sha256=canonical_sha256,
                 encoder=self.encoder,
                 max_tokens=self.max_tokens,
+                **(
+                    {"canonical_assets": canonical_assets}
+                    if canonical_assets
+                    else {}
+                ),
             )
         metrics.update(indexed.get("metrics", {}))
         self.documents.mark_index_verified(
