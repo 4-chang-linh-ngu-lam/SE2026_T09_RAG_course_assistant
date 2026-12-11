@@ -159,7 +159,10 @@ original query vẫn là fallback. Packer của đường này giữ item ưu ti
 required need trước khi thêm record tùy chọn, báo rõ need chưa được cấp phát do
 budget và không gọi đó là semantic answerability. Planner, authorization và
 bounded rerank vẫn dùng contract hiện có; `always_plan` và coverage packing đều
-opt-in, chưa thay đường `RagPipeline` mặc định. Khi `always_plan` bật, follow-up
+opt-in, chưa thay đường `RagPipeline` mặc định. `max_concurrent_needs` mặc định
+là một; khi lớn hơn một, chỉ các initial needs độc lập chạy song song có giới
+hạn, authorization được tuần tự hóa và thứ tự kết quả không đổi, còn follow-up
+vẫn tuần tự. Khi `always_plan` bật, follow-up
 có structured resolutions: answer trung gian phải xuất hiện trong evidence được
 chỉ định, còn `query_uses` gắn query với resolution bằng index thay vì bắt lặp
 nguyên văn answer. Muốn rerank toàn

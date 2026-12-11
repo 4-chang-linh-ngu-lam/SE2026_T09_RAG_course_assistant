@@ -43,6 +43,7 @@ class JobRunner:
         worker_id=None,
         idp_runner=run_idp,
         max_tokens: int = 384,
+        max_upload_bytes: int = 25 * 1024 * 1024,
         lease_seconds: int = 60,
         idp_timeout_seconds: float | None = None,
         corpus_timeout_seconds: float | None = None,
@@ -60,6 +61,7 @@ class JobRunner:
         self.worker_id = worker_id
         self.idp_runner = idp_runner
         self.max_tokens = max_tokens
+        self.max_upload_bytes = max_upload_bytes
         self.lease_seconds = lease_seconds
         self.idp_timeout_seconds = idp_timeout_seconds
         self.corpus_timeout_seconds = corpus_timeout_seconds
@@ -86,6 +88,7 @@ class JobRunner:
             work_root=self.work_root / job["id"].hex / "ingestion",
             idp_runner=self.idp_runner,
             max_tokens=self.max_tokens,
+            max_upload_bytes=self.max_upload_bytes,
             worker_id=self.worker_id,
             lease_seconds=self.lease_seconds,
             idp_timeout_seconds=self.idp_timeout_seconds,

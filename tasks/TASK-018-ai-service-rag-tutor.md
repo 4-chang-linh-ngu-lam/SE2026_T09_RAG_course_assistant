@@ -6,6 +6,8 @@
 - **Business Rules liên quan:** `C1`, `C2`, `C3`, `C4`, `C5`, `C6`, `D6`, `E5`, `F3`, `H4`, `H5`, `QAS-06`
 - **Tài liệu căn cứ:** [BUSINESS_RULES.md](../docs/architect/BUSINESS_RULES.md#c-ai-tutor), [QUALITY_ATTRIBUTES.md](../docs/architect/microservices-v1/QUALITY_ATTRIBUTES.md#qas-06--chất-lượng-rag-rag-quality), [ARCHITECTURE.md](../docs/architect/microservices-v1/ARCHITECTURE.md)
 
+**Đề xuất pipeline và ownership:** [RAG_PIPELINE_PROPOSAL.md](../docs/architect/ai/RAG_PIPELINE_PROPOSAL.md). Tài liệu này giữ IDP ở ingestion và đặt chunking/index/retrieval/generation trong AI Service; endpoint, DB schema và vector store vẫn cần review trước khi triển khai.
+
 ## Rà soát đồng bộ — 2026-10-16
 
 **Hiện trạng:** chưa có AI Service/RAG. Model và schema bên dưới là draft cần thiết kế, chưa chốt provider/vector store/queue hoặc hợp đồng HTTP Document.

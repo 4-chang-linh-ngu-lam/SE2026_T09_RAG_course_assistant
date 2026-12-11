@@ -53,6 +53,8 @@ services:
       DATABASE_POOL_TIMEOUT_SECONDS: ${DATABASE_POOL_TIMEOUT_SECONDS:-3}
       SECRET_KEY:
       INTERNAL_SERVICE_SECRET:
+      RAG_API_URL: ${RAG_API_URL:-http://rag-api:8010}
+      RAG_API_READ_TOKEN: ${RAG_API_READ_TOKEN:-local-rag-token}
       COOKIE_SECURE:
       STUDENT_ACTIVATION_EXPIRE_HOURS: ${STUDENT_ACTIVATION_EXPIRE_HOURS:-24}
       SMTP_HOST:
@@ -209,6 +211,26 @@ services:
       - qdrant-data:/qdrant/storage
     networks:
       - rag-data
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    user: "999:999"
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - rag-data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
   rustfs-init:
     build: ./services/rag
     command: ["python", "-m", "services.rag.storage.bootstrap"]
@@ -237,6 +259,7 @@ services:
       context: .
       dockerfile: Dockerfile.rag-api
       target: runtime
+    restart: unless-stopped
     environment:
       DOCUMENT_DATABASE_URL: ${DOCUMENT_DATABASE_URL:-postgresql+psycopg://rag_document_runtime:change-me-document-runtime-local-only@db:5432/rag_course}
       RAG_DATABASE_URL: ${RAG_DATABASE_URL:-postgresql+psycopg://rag_ai_runtime:change-me-ai-runtime-local-only@db:5432/rag_course}
@@ -257,6 +280,17 @@ services:
       RAG_API_WRITE_TOKEN_PREVIOUS: ${RAG_API_WRITE_TOKEN_PREVIOUS:-}
       RAG_API_ADMIN_TOKEN_PREVIOUS: ${RAG_API_ADMIN_TOKEN_PREVIOUS:-}
       RAG_WORK_ROOT: /tmp
+      RAG_ENABLE_WORKERS: ${RAG_ENABLE_WORKERS:-false}
+      RAG_ENABLE_ONLINE_SERVING: ${RAG_ENABLE_ONLINE_SERVING:-true}
+      RAG_REDIS_URL: ${RAG_REDIS_URL:-redis://redis:6379/0}
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+      RAG_NIM_MODEL: ${RAG_NIM_MODEL:-nvidia/nemotron-3.5-super-vl-120b-a12b}
+      RAG_LLM_MAX_CONCURRENCY: ${RAG_LLM_MAX_CONCURRENCY:-16}
+      RAG_BGE_MODEL_PATH: ${RAG_BGE_MODEL_PATH:-}
+      RAG_BGE_TOKENIZER_PATH: ${RAG_BGE_TOKENIZER_PATH:-}
+      CORE_API_URL: ${RAG_CORE_API_URL:-}
+      INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-}
+      RAG_LOCAL_ALLOW_ALL_PUBLISHED: ${RAG_LOCAL_ALLOW_ALL_PUBLISHED:-false}
       RAG_WORKER_CONCURRENCY: ${RAG_WORKER_CONCURRENCY:-2}
       RAG_TENANT_RUNNING_LIMIT: ${RAG_TENANT_RUNNING_LIMIT:-1}
       RAG_GLOBAL_RUNNING_LIMIT: ${RAG_GLOBAL_RUNNING_LIMIT:-4}
@@ -291,11 +325,13 @@ services:
         condition: service_completed_successfully
       qdrant:
         condition: service_started
+      redis:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${RAG_API_PORT:-8010}:8010"
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:size=512m
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -309,6 +345,71 @@ services:
       timeout: 5s
       retries: 12
       start_period: 10s
+  rag-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.rag-api
+      target: runtime
+    command: ["python", "-m", "services.rag.worker.worker_main"]
+    restart: unless-stopped
+    environment:
+      DOCUMENT_DATABASE_URL: ${DOCUMENT_DATABASE_URL:-postgresql+psycopg://rag_document_runtime:change-me-document-runtime-local-only@db:5432/rag_course}
+      RAG_DATABASE_URL: ${RAG_DATABASE_URL:-postgresql+psycopg://rag_ai_runtime:change-me-ai-runtime-local-only@db:5432/rag_course}
+      RAG_S3_ENDPOINT_URL: http://rustfs:9000
+      RAG_S3_ACCESS_KEY: ${RAG_S3_ACCESS_KEY:-rustfs-local}
+      RAG_S3_SECRET_KEY: ${RAG_S3_SECRET_KEY:-change-me-rustfs-local-only}
+      RAG_S3_BUCKET: ${RAG_S3_BUCKET:-lumi-rag-local}
+      RAG_BACKUP_S3_BUCKET: ${RAG_BACKUP_S3_BUCKET:-lumi-rag-backup-local}
+      RAG_S3_REGION: ${RAG_S3_REGION:-us-east-1}
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      RAG_ENV: ${RAG_ENV:-local}
+      RAG_WORK_ROOT: /tmp
+      RAG_ENABLE_WORKERS: "true"
+      RAG_ENABLE_LOCAL_OCR: ${RAG_ENABLE_LOCAL_OCR:-true}
+      RAG_WORKER_CONCURRENCY: ${RAG_WORKER_CONCURRENCY:-2}
+      RAG_MAX_UPLOAD_BYTES: ${RAG_MAX_UPLOAD_BYTES:-26214400}
+      RAG_MAX_PDF_PAGES: ${RAG_MAX_PDF_PAGES:-250}
+      RAG_TENANT_RUNNING_LIMIT: ${RAG_TENANT_RUNNING_LIMIT:-1}
+      RAG_GLOBAL_RUNNING_LIMIT: ${RAG_GLOBAL_RUNNING_LIMIT:-4}
+      RAG_TENANT_QUEUE_LIMIT: ${RAG_TENANT_QUEUE_LIMIT:-20}
+      RAG_GLOBAL_QUEUE_LIMIT: ${RAG_GLOBAL_QUEUE_LIMIT:-100}
+      RAG_IDP_TIMEOUT_SECONDS: ${RAG_IDP_TIMEOUT_SECONDS:-900}
+      RAG_CORPUS_TIMEOUT_SECONDS: ${RAG_CORPUS_TIMEOUT_SECONDS:-600}
+      RAG_DB_STATEMENT_TIMEOUT_MS: ${RAG_DB_STATEMENT_TIMEOUT_MS:-60000}
+      RAG_DB_CONNECT_TIMEOUT_SECONDS: ${RAG_DB_CONNECT_TIMEOUT_SECONDS:-5}
+      RAG_DB_POOL_SIZE: ${RAG_DB_POOL_SIZE:-5}
+      RAG_DB_MAX_OVERFLOW: ${RAG_DB_MAX_OVERFLOW:-4}
+      RAG_DB_POOL_TIMEOUT_SECONDS: ${RAG_DB_POOL_TIMEOUT_SECONDS:-5}
+      RAG_S3_CONNECT_TIMEOUT_SECONDS: ${RAG_S3_CONNECT_TIMEOUT_SECONDS:-5}
+      RAG_S3_READ_TIMEOUT_SECONDS: ${RAG_S3_READ_TIMEOUT_SECONDS:-60}
+      RAG_QDRANT_TIMEOUT_SECONDS: ${RAG_QDRANT_TIMEOUT_SECONDS:-60}
+      RAG_BGE_MODEL_PATH: ${RAG_BGE_MODEL_PATH:-}
+      RAG_BGE_TOKENIZER_PATH: ${RAG_BGE_TOKENIZER_PATH:-}
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      document-migrate:
+        condition: service_completed_successfully
+      rag-migrate:
+        condition: service_completed_successfully
+      security-init:
+        condition: service_completed_successfully
+      rustfs-init:
+        condition: service_completed_successfully
+      qdrant:
+        condition: service_started
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - default
+      - rag-data
   rag-test:
     build:
       context: .

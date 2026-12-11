@@ -94,6 +94,101 @@ rate, and scored coverage. An API failure or missing verdict lowers coverage;
 it does not count as a correct rejection. Generated draft quality needs separate
 labels from an audit of the generated questions.
 
+## Adaptive LLM answerer and independent grounding
+
+`answer_policy="adaptive_answer"` uses the injected LLM generator without an
+MRC reader. With `answer_form="factoid"`, validation requires one claim of at
+most 15 words that is an exact contiguous substring of its cited evidence. An
+output that misses this constraint is retained as `answer_form="explanation"`
+with `answer_form_fallback=true` instead of becoming a generation failure.
+`answer_form="explanation"` permits up to three evidence-cited claims for
+comparisons, procedures, summaries and multi-part questions. The policy preserves subject, relation,
+time, location and qualifiers, and returns `insufficient_evidence` when no
+requested part is supported. The policy is also available as
+`--policy adaptive_answer` in `public_e2e.py`.
+
+Grounding is a separate decision from generation. When a `ClaimVerifier` is
+injected, it checks `question_match` and an exact source quote for every retained
+claim rather than relying on an answerer confidence score. With
+`on_verifier_error="refuse"`, verification failures become
+`insufficient_evidence`; verification can only filter claims, never rewrite them.
+This second model call is optional and its latency is recorded separately.
+`public_e2e.py --verify --verifier-kind span` selects `SpanClaimVerifier`, which
+lets the verifier choose a source-mapped span instead of copying a free-form
+quote. In two 16-case development probes, adaptive generation with the Ultra
+span verifier measured F1 **0.7816** on the clean cohort and **0.4880** on the
+error cohort, with negative abstention **3/5** and **3/8** respectively. These
+small diagnostics do not establish production quality or justify enabling
+verification by default.
+
+`public_e2e.py --verify --verifier-kind binary` selects the opt-in
+`BinaryAnswerabilityVerifier`. It reviews every claim against the original
+question and its cited evidence, returns one boolean answerability decision per
+claim and never rewrites an answer. Invalid or incomplete decisions fail closed.
+It is not enabled by default.
+
+On the 1,000-case development sample, `nvidia/nemotron-3.5-super-vl-120b-a12b`
+without a verifier measured F1 **0.7223**, negative abstention **156/304
+(51.32%)**, p50 **2.45 s** and p95 **3.68 s**. Its strict span verifier changed
+these to **0.7154**, **178/304 (58.55%)**, **3.28 s** and **5.24 s**. A separate,
+zero-ID-overlap 1,000-case validation sample measured F1 **0.7327**, negative
+abstention **159/305 (52.13%)**, p50 **4.72 s** and p95 **6.93 s** with the same
+frozen span-verifier configuration. No generation failed in that run and no
+parameter was changed on the independent sample. Thus the verifier did not
+reproduce its development abstention gain, and none of these candidates meets
+the production target. A separate binary answerability probe measured F1
+**0.7161**, negative abstention **170/304 (55.92%)** and p50/p95 **3.39/6.26 s**
+on the same development sample. On the independent sample it measured F1
+**0.7354**, negative abstention **165/305 (54.10%)** and p50/p95 **4.38/6.37 s**,
+with no generation failure and no retuning. This is a better balanced candidate,
+but still not production quality.
+
+The unscoped corpus retrieval also means a passage-scoped
+ViQuAD negative is not necessarily unanswerable: source review found valid answers
+such as `Orléans` and `Stade de France` in other corpus passages. Negative
+abstention therefore must not be optimized as a pure unsupported-answer metric
+without a semantic audit of the retrieved evidence. In a 64-case audit of answered
+negatives, the judge found **40** correct answers, **3** partial answers and **21**
+incorrect answers. This confirms both label noise and real relation errors; it
+is not independent human validation or a production abstention score. In the
+matching 64-case positive audit, **62** answers were fully correct, **1** partial
+and **1** incorrect. Positive semantic quality therefore must not be inferred
+from lexical F1 alone, but the negative relation errors still block production.
+
+A fresh combined-corpus pilot evaluated 16 cases each of multi-turn, multi-hop
+and reasoning with the unverified Super-VL answerer. Citation-free F1 was
+**0.5744**, **0.8068** and **0.6507**; fully correct semantic-judge rates were
+**14/16**, **14/16** and **12/16**, respectively. All 48 cases received a verdict.
+The multi-turn run used real dialogue replay on `sequential_state`, with p50/p95
+latency **12.51/24.31 s** including replay. These are small diagnostic results,
+not production certification: lexical F1 penalizes valid conversational
+paraphrases and some noisy references, while the model judge is not independent
+human annotation.
+
+Expanded frozen runs measured F1 **0.3976** on 64 multi-turn cases, **0.5981**
+on 96 multi-hop cases and **0.6396** on 256 reasoning cases. Prompt source hit
+was **75%**, **100%** and **99.61%**, respectively; joint source coverage was
+**75%**, **87.5%** and **80.08%**. No generation failed. These broader results
+supersede optimistic interpretations of the 16-case pilots. Forcing structured
+synthesis on the same 96 multi-hop IDs raised F1 to **0.6777** (paired delta
+**+0.0796**, bootstrap 95% CI **+0.0093..+0.1550**), with 16 clear gains and 7
+clear losses. It remains an experiment, not a global routing default or a
+production-quality result; latency from differently concurrent runs is not
+considered comparable. An integrated Super-VL planner on those 96 IDs reached
+F1 **0.7342**, answered **91/96**, and joint source coverage **92.71%**. Its
+paired F1 gain over adaptive was **+0.1361** (95% CI **+0.0669..+0.2098**);
+the smaller gain over forced synthesis had a CI crossing zero. p50/p95 latency
+was **8.11/17.59 s**, so the planner is also not a production candidate yet.
+Its semantic judge rated **90/96** answers fully correct, with **2** justified
+and **3** unjustified abstentions and **1** incorrect answer. This is a strong
+multi-hop diagnostic, but it is not independent human validation or an F1
+**>=0.9** result.
+
+On all 256 reasoning IDs, the integrated planner measured F1 **0.7181** versus
+**0.6396** for adaptive, answered **236/256** versus **211/256**, and joint
+source coverage **91.02%** versus **80.08%**. p50/p95 was **9.98/16.96 s**;
+no generation failed, but this remains below the quality and latency targets.
+
 ## Optional Vietnamese MRC reader
 
 The default answer policies remain local-generator based.  A non-commercial,
@@ -124,6 +219,30 @@ and set `require_model_manifest=True`; the reader rejects an un-attested
 checkpoint. The benchmark artifact used during development has no such
 manifest, so its identity reports `model_manifest_sha256: null` and it is not a
 production release artifact.
+The `public_e2e.py` and `dialdoc_multiturn_e2e.py` benchmark CLIs accept
+`--mrc-device cpu|cuda` (default `cpu`). On 125 context-disjoint development
+cases, FP32 CUDA produced identical answers and statuses to CPU on all 125 cases;
+end-to-end latency was p50 **1.71 s** and p95 **2.34 s**, versus **2.35 s** and
+**7.27 s** on CPU. This is a runtime parity result, not a held-out quality claim.
+Tail recovery beyond the fitted reader evidence accepts an answer only when its
+null margin meets `retry_margin_threshold`; the trace records the margin, floor
+and acceptance decision. The primary reader's null-margin threshold is unchanged.
+A frozen comparison of the reader-default primary null margin **5** against the
+pilot value `-2` was evaluated on the same 1,000-case ViQuAD validation sample.
+Null margin 5 preserved quality within **0.0031 F1** (**0.8018** versus
+**0.8048**) while increasing negative abstention from **92/304 to 126/304**;
+latency was p50 **3.11 s** and p95 **3.94 s** on CUDA. A following frozen
+candidate combined null margin 5 with 8 passages and fast path 3. On the same
+held-out sample it improved F1 to **0.8346** and negative abstention to
+**120/304**, versus **0.8048** and **92/304** for the pilot baseline, with p50
+**2.90 s** and p95 **3.97 s**. This is the best balanced serving candidate, not
+a production-quality claim: negative abstention remains only **39.47%**. Both
+benchmark CLIs accept `--mrc-top-passages` and `--mrc-device` for this runtime.
+A second 1,000-case sample drawn from the remaining validation cases, with zero
+ID overlap with the selection sample, measured F1 **0.8146**, negative
+abstention **132/305 (43.28%)**, p50 **3.34 s** and p95 **6.86 s**. No parameter
+was changed on this independent sample; these figures are a stability check,
+not a paired baseline comparison or a production-quality claim.
 For `nội dung` and `danh sách/ở đâu` questions, a second source-bound sentence
 reranker can prefer an exact evidence sentence containing the answer cue (for
 example `đầy đủ hơn tại ...` or `nội dung ... bao gồm ...`). Essence/core
@@ -259,8 +378,15 @@ adapts the same planner decision to an `EvidencePlan`, preserves the original
 query as a fallback, and packs the highest-ranked available item for every
 required need before spending budget on optional records. Its coverage trace
 reports item allocation only; it is not a semantic answerability judgment.
-Setting `rerank_limit=fusion_limit` lets the existing reranker score the whole
-bounded candidate union instead of only the RRF head. `always_plan=True` on
+`max_concurrent_needs` defaults to one. Values above one run independent initial
+needs in bounded parallel while serializing authorization checks and preserving
+result order; follow-up needs remain sequential. A latency candidate is
+`BAAI/bge-reranker-base` at revision `2cfc18c9415c912f9d8155881c133215df768a70`,
+using an FP32 ONNX export with `OnnxCrossEncoder` and
+`max_concurrent_needs=2`. This is still an experimental serving choice, not a
+production default or a reason to quantize weights. Setting
+`rerank_limit=fusion_limit` lets the existing reranker score the whole bounded
+candidate union instead of only the RRF head. `always_plan=True` on
 `GeneratorMultiHopPlanner` opts into a planner call even when the legacy gate
 would return direct; the default gate is unchanged. In this mode, follow-up
 responses include evidence-bound resolutions. Their answer must occur in the
@@ -275,7 +401,10 @@ changes the default `RagPipeline` route or establishes production quality.
 the previous user query, explicit entities, task state, retrieved source IDs and
 capped snippets. The previous query keeps the answer summary attached to the
 turn that introduced it, which allows follow-up references such as `nó` or `cái
-này` to be resolved without prepending an unrelated answer. Source IDs are audit
+này` to be resolved without prepending an unrelated answer. Generic demonstratives
+`này/ấy` and a leading continuity marker `còn` also opt into state rewriting;
+standalone questions such as `ngày nào` do not trigger that path by themselves.
+Source IDs are audit
 metadata only: every turn still performs a fresh authorization check, and
 snippets are never evidence. Applications that own summarization can call
 `update(...)`; `record_result(...)` stores only bounded answer/evidence metadata
@@ -299,6 +428,17 @@ cited answer entities are preferred, followed by cited source titles, and the
 latest answer summary remains the fallback anchor. Callers with an entity
 extractor can set reviewed entities through `manager.update(entities=...)`.
 Without this argument, the pipeline remains stateless for backward compatibility.
+
+An optional `conversation_query_rewriter` factory can inject
+`ModelConversationQueryRewriter`. It returns a boolean `rewrite_required` and one
+standalone query, keeps the original query as a fallback on invalid output or
+uncertainty, and caches the decision within each turn. The pipeline retrieves both
+original and rewritten forms when a rewrite is useful. This is opt-in and does not
+change the deterministic default or establish production quality. On the 64-case
+multi-turn development cohort, model-assisted semantic review found 41/64 fully
+correct answers versus 44/64 for the deterministic baseline, with 7/64 justified
+and 3/64 unjustified abstentions in both configurations. The model rewrite was
+therefore rejected and was not evaluated on the independent cohort.
 
 `ConversationStateQueryWriter` implements the existing planner contract. Pass it
 as `multihop_planner` to rewrite reference-heavy questions (for example,
@@ -900,7 +1040,9 @@ is not a production answerability model.
 
 The NIM adapter now supports opt-in streaming while preserving non-streaming as
 the default. It concatenates deltas before normal response validation, records
-TTFT from the first content chunk and never exposes a partial answer. Unit suites
+TTFT from the first content chunk and never exposes a partial answer. A truncated
+HTTP error body is also treated as a retryable network failure instead of escaping
+the retry loop; the adapter test covers this path. Unit suites
 passed **198 tests with four skips** and **32 tool tests**. A real provider smoke
 request returned valid JSON with TTFT **0.588 s**. A separate two-case external
 E2E measured TTFT p50 **3.134 s** and p95 **3.135 s**; both statuses stayed

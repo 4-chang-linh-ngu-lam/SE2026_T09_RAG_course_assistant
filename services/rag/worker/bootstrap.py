@@ -27,10 +27,21 @@ from .worker_metrics import WorkerMetrics
 
 class Runtime:
     def __init__(
-        self, *, encoder, idp_runner=None, work_root: str | Path | None = None
+        self,
+        *,
+        encoder,
+        idp_runner=None,
+        work_root: str | Path | None = None,
+        enable_workers: bool | None = None,
     ):
         self.encoder = encoder
         self.idp_runner = idp_runner
+        if enable_workers is None:
+            enable_workers = (
+                os.environ.get("RAG_ENABLE_WORKERS", "true").lower()
+                not in {"0", "false", "no"}
+            )
+        self.enable_workers = bool(enable_workers)
         self.work_root = Path(
             work_root or os.environ.get("RAG_WORK_ROOT", ".pytest_cache/rag-worker")
         )
@@ -122,6 +133,9 @@ class Runtime:
             work_root=self.work_root,
             qdrant_index=self.qdrant_index,
             idp_runner=idp_runner or run_idp,
+            max_upload_bytes=int(
+                os.environ.get("RAG_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024))
+            ),
             idp_timeout_seconds=float(os.environ.get("RAG_IDP_TIMEOUT_SECONDS", "900")),
             corpus_timeout_seconds=float(
                 os.environ.get("RAG_CORPUS_TIMEOUT_SECONDS", "600")
@@ -147,10 +161,11 @@ class Runtime:
         )
 
     def start(self) -> None:
-        self.manager.start()
+        if self.enable_workers:
+            self.manager.start()
 
     def stop(self) -> bool:
-        stopped = self.manager.stop()
+        stopped = self.manager.stop() if self.manager.threads else True
         self.document_engine.dispose()
         self.ai_engine.dispose()
         if self.qdrant:
