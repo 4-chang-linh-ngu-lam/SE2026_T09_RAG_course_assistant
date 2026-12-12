@@ -8,6 +8,7 @@ import { notifyAuthenticationLost } from '../auth-events';
 export type LiveIdentitySession = {
   identity: DataAdapter['identity'];
   authenticated<T>(run: (request: ReturnType<typeof createHttpClient>) => Promise<T>, mutation?: boolean): Promise<T>;
+  authenticatedFetch<T>(run: (fetcher: typeof fetch, accessToken: string) => Promise<T>, mutation?: boolean): Promise<T>;
   currentUser(): User | null;
   sessionGeneration(): number;
 };
@@ -56,6 +57,20 @@ export function createLiveIdentitySession(options: { fetcher?: typeof fetch; now
     const captured = token;
     try { const value = await run(http(captured)); check(expected, mutation); return value; }
     catch (error) { if (error instanceof ApiError && error.status === 401 && error.code !== 'SESSION_CHANGED') clear(expected); throw error; }
+  }
+  async function authenticatedFetch<T>(run: (fetcher: typeof fetch, accessToken: string) => Promise<T>, mutation = false): Promise<T> {
+    const expected = generation;
+    check(expected);
+    if (!token || now() >= expiresAt) await refresh(expected);
+    check(expected);
+    try {
+      const value = await run(options.fetcher ?? fetch, token!);
+      check(expected, mutation);
+      return value;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401 && error.code !== 'SESSION_CHANGED') clear(expected);
+      throw error;
+    }
   }
   async function logout(all: boolean): Promise<void> {
     const captured = token, expected = ++generation;
@@ -126,7 +141,7 @@ export function createLiveIdentitySession(options: { fetcher?: typeof fetch; now
     createStudent: (username, displayName) => authenticated(async request => decodeMutation(decodeCode, await request('createStudent', { body: { username, ...(displayName ? { display_name: displayName } : {}) } })), true),
     issueCode: (userId, identityVerified) => authenticated(async request => decodeMutation(decodeCode, await request('issueStudentCode', { userId, body: identityVerified ? { identity_verified: true } : {} })), true),
   };
-  return { identity, authenticated, currentUser: () => user, sessionGeneration: () => generation };
+  return { identity, authenticated, authenticatedFetch, currentUser: () => user, sessionGeneration: () => generation };
 }
 
 export function createLiveIdentity(options: { fetcher?: typeof fetch; now?: () => number; onLost?: () => void } = {}): DataAdapter['identity'] {

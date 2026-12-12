@@ -1,0 +1,7 @@
+services:
+  ai:
+    volumes:
+      - ./.testing/openrouter.key:/run/secrets/openrouter.key:ro
+  ai-worker:
+    volumes:
+      - ./.testing/openrouter.key:/run/secrets/openrouter.key:ro

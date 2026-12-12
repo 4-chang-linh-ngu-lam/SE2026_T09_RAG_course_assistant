@@ -15,6 +15,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from app.common.db import Base
 
 OUTBOX_SCHEMA_VERSION = 2
+NOTIFICATION_RECONCILIATION_HOLD = "NOTIFICATION_RECONCILIATION_REQUIRED"
 
 
 class OutboxEvent(Base):
@@ -70,4 +71,8 @@ def record_outbox_event(
         else payload_json.get("version"),
     )
     session.add(event)
+    from app.common.config import settings
+
+    if settings.core_cloud_tasks_dispatch_enabled:
+        session.info.setdefault("core_outbox_wakeups", []).append(event.id)
     return event

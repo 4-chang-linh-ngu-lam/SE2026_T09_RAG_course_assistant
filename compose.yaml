@@ -2,7 +2,7 @@ services:
   db:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-rag_course}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
       POSTGRES_USER: ${POSTGRES_USER:-rag_course}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-local-only}
     ports:
@@ -10,16 +10,25 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rag_course} -d ${POSTGRES_DB:-rag_course}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rag_course} -d ${POSTGRES_DB:-postgres}"]
       interval: 5s
       timeout: 5s
       retries: 10
-  migrate:
-    image: ${CORE_IMAGE:-rag-course-core:local}
-    build: ./services/core
-    command: ["python", "-m", "alembic", "upgrade", "head"]
+  core-db-init:
+    image: postgres:16-alpine
+    command: ["/bin/sh", "/provision_database.sh"]
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://rag_course:change-me-local-only@db:5432/rag_course}
+      LUMI_ENVIRONMENT: ${LUMI_ENVIRONMENT:-development}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-local-only}
+      APP_DB_NAME: ${CORE_DATABASE_NAME:-lumi_core}
+      APP_DB_USER: ${CORE_DATABASE_USER:-lumi_core}
+      APP_DB_PASSWORD: ${CORE_DATABASE_PASSWORD:-change-me-core-local-only}
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-rag_course}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-change-me-local-only}
+    volumes:
+      - ./tasks/testing/provision_database.sh:/provision_database.sh:ro
     depends_on:
       db:
         condition: service_healthy
@@ -31,19 +40,53 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+  migrate:
+    image: ${CORE_IMAGE:-rag-course-core:local}
+    build:
+      context: .
+      dockerfile: services/core/Dockerfile
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://lumi_core:change-me-core-local-only@db:5432/lumi_core}
+    depends_on:
+      core-db-init:
+        condition: service_completed_successfully
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
   core:
     image: ${CORE_IMAGE:-rag-course-core:local}
-    build: ./services/core
+    build:
+      context: .
+      dockerfile: services/core/Dockerfile
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://rag_course:change-me-local-only@db:5432/rag_course}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://lumi_core:change-me-core-local-only@db:5432/lumi_core}
       CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:3000"]}
       PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:3000}
       DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-5}
       DATABASE_MAX_OVERFLOW: ${DATABASE_MAX_OVERFLOW:-10}
       DATABASE_POOL_TIMEOUT_SECONDS: ${DATABASE_POOL_TIMEOUT_SECONDS:-3}
-      SECRET_KEY:
-      INTERNAL_SERVICE_SECRET:
-      COOKIE_SECURE:
+      CLOUD_RUN_IAM_AUTH_ENABLED: ${CLOUD_RUN_IAM_AUTH_ENABLED:-false}
+      SECRET_KEY: ${SECRET_KEY:-}
+      SERVICE_JWT_IDENTITY: ${CORE_SERVICE_JWT_IDENTITY:-}
+      SERVICE_JWT_ISSUER: ${CORE_SERVICE_JWT_ISSUER:-}
+      SERVICE_JWT_KEY_ID: ${CORE_SERVICE_JWT_KEY_ID:-}
+      SERVICE_JWT_PRIVATE_KEY_FILE: ${CORE_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      SERVICE_JWT_TRUSTED_KEYS_JSON: ${CORE_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      SERVICE_JWT_EXPECTED_AUDIENCE: ${CORE_SERVICE_JWT_EXPECTED_AUDIENCE:-}
+      SERVICE_JWT_ISSUED_AUDIENCES: ${CORE_SERVICE_JWT_ISSUED_AUDIENCES:-[]}
+      SERVICE_JWT_ISSUED_SCOPES: ${CORE_SERVICE_JWT_ISSUED_SCOPES:-[]}
+      SERVICE_JWT_TTL_SECONDS: ${CORE_SERVICE_JWT_TTL_SECONDS:-300}
+      SERVICE_JWT_CLOCK_SKEW_SECONDS: ${CORE_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+      NOTIFICATION_API_URL: ${NOTIFICATION_API_URL:-http://notification:8300}
+      NOTIFICATION_TIMEOUT_SECONDS: ${NOTIFICATION_TIMEOUT_SECONDS:-3}
+      NOTIFICATION_BACKOFF_MAX_SECONDS: ${NOTIFICATION_BACKOFF_MAX_SECONDS:-300}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
       STUDENT_ACTIVATION_EXPIRE_HOURS: ${STUDENT_ACTIVATION_EXPIRE_HOURS:-24}
       SMTP_HOST:
       SMTP_PORT:
@@ -74,11 +117,14 @@ services:
       start_period: 10s
   notification-worker:
     image: ${CORE_IMAGE:-rag-course-core:local}
-    build: ./services/core
+    build:
+      context: .
+      dockerfile: services/core/Dockerfile
     command: ["python", "-m", "app.background_worker"]
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://rag_course:change-me-local-only@db:5432/rag_course}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://lumi_core:change-me-core-local-only@db:5432/lumi_core}
       PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:3000}
+      CLOUD_RUN_IAM_AUTH_ENABLED: ${CLOUD_RUN_IAM_AUTH_ENABLED:-false}
       SECRET_KEY: ${SECRET_KEY:-}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
@@ -87,6 +133,19 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
       SMTP_TIMEOUT_SECONDS: ${SMTP_TIMEOUT_SECONDS:-10}
+      SERVICE_JWT_IDENTITY: ${CORE_SERVICE_JWT_IDENTITY:-}
+      SERVICE_JWT_ISSUER: ${CORE_SERVICE_JWT_ISSUER:-}
+      SERVICE_JWT_KEY_ID: ${CORE_SERVICE_JWT_KEY_ID:-}
+      SERVICE_JWT_PRIVATE_KEY_FILE: ${CORE_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      SERVICE_JWT_TRUSTED_KEYS_JSON: ${CORE_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      SERVICE_JWT_EXPECTED_AUDIENCE: ${CORE_SERVICE_JWT_EXPECTED_AUDIENCE:-}
+      SERVICE_JWT_ISSUED_AUDIENCES: ${CORE_SERVICE_JWT_ISSUED_AUDIENCES:-[]}
+      SERVICE_JWT_ISSUED_SCOPES: ${CORE_SERVICE_JWT_ISSUED_SCOPES:-[]}
+      SERVICE_JWT_TTL_SECONDS: ${CORE_SERVICE_JWT_TTL_SECONDS:-300}
+      SERVICE_JWT_CLOCK_SKEW_SECONDS: ${CORE_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+      NOTIFICATION_API_URL: ${NOTIFICATION_API_URL:-http://notification:8300}
+      NOTIFICATION_TIMEOUT_SECONDS: ${NOTIFICATION_TIMEOUT_SECONDS:-3}
+      NOTIFICATION_BACKOFF_MAX_SECONDS: ${NOTIFICATION_BACKOFF_MAX_SECONDS:-300}
     depends_on:
       db:
         condition: service_healthy
@@ -100,17 +159,809 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+  core-seed:
+    image: ${CORE_IMAGE:-rag-course-core:local}
+    build:
+      context: .
+      dockerfile: services/core/Dockerfile
+    command:
+      - python
+      - -m
+      - app.maintenance
+      - seed-dev
+      - --environment
+      - test
+      - --expected-database
+      - ${CORE_DATABASE_NAME:-lumi_core}
+      - --school-id
+      - ${CORE_SEED_SCHOOL_ID:-00000000-0000-4000-8000-000000000001}
+      - --school-name
+      - ${CORE_SEED_SCHOOL_NAME:-Lumi Testing School}
+      - --fixture-teachers
+      - ${CORE_SEED_FIXTURE_TEACHER_COUNT:-0}
+      - --fixture-students
+      - ${CORE_SEED_FIXTURE_STUDENT_COUNT:-0}
+      - --fixture-manifest
+      - ${CORE_SEED_FIXTURE_MANIFEST:-}
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://lumi_core:change-me-core-local-only@db:5432/lumi_core}
+      CORE_SEED_ADMIN_PASSWORD: ${CORE_SEED_ADMIN_PASSWORD:-}
+      CORE_SEED_FIXTURE_TEACHER_COUNT: ${CORE_SEED_FIXTURE_TEACHER_COUNT:-0}
+      CORE_SEED_FIXTURE_STUDENT_COUNT: ${CORE_SEED_FIXTURE_STUDENT_COUNT:-0}
+      CORE_SEED_FIXTURE_MANIFEST: ${CORE_SEED_FIXTURE_MANIFEST:-}
+    depends_on:
+      core:
+        condition: service_healthy
+    profiles: ["testing"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
   web:
     build:
       context: ./apps/web
+      args:
+        NEXT_PUBLIC_LEARNING_AI_SHORT_ESSAY_ENABLED: ${NEXT_PUBLIC_LEARNING_AI_SHORT_ESSAY_ENABLED:-false}
     environment:
       NEXT_PUBLIC_DATA_MODE: ${NEXT_PUBLIC_DATA_MODE:-live}
       CORE_API_URL: ${CORE_API_URL:-http://core:8000}
+      DOCUMENT_API_URL: ${DOCUMENT_API_URL:-http://document:8100}
+      LEARNING_API_URL: ${LEARNING_API_URL:-http://learning:8200}
+      NOTIFICATION_API_URL: ${NOTIFICATION_API_URL:-http://notification:8300}
+      AI_API_URL: ${AI_API_URL:-http://ai:8001}
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+      CLOUD_RUN_IAM_AUTH_ENABLED: ${CLOUD_RUN_IAM_AUTH_ENABLED:-false}
     ports:
       - "127.0.0.1:${WEB_PORT:-3000}:3000"
     depends_on:
       core:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+  document-db-init:
+    image: ${DOCUMENT_IMAGE:-lumi-document:local}
+    build:
+      context: .
+      dockerfile: services/document/Dockerfile
+    command: ["python", "-m", "document_service.bootstrap_database"]
+    environment:
+      DOCUMENT_DATABASE_ADMIN_URL: ${DOCUMENT_DATABASE_ADMIN_URL:-postgresql+psycopg://${POSTGRES_USER:-rag_course}:${POSTGRES_PASSWORD:-change-me-local-only}@db:5432/postgres}
+      DOCUMENT_DATABASE_URL: ${DOCUMENT_DATABASE_URL:-postgresql+psycopg://${DOCUMENT_DATABASE_USER:-lumi_document}:${DOCUMENT_DATABASE_PASSWORD:-change-me-document-local-only}@db:5432/${DOCUMENT_DATABASE_NAME:-lumi_document}}
+      DOCUMENT_DATABASE_NAME: ${DOCUMENT_DATABASE_NAME:-lumi_document}
+      DOCUMENT_DATABASE_USER: ${DOCUMENT_DATABASE_USER:-lumi_document}
+      DOCUMENT_DATABASE_PASSWORD: ${DOCUMENT_DATABASE_PASSWORD:-change-me-document-local-only}
+      DOCUMENT_ALLOW_LOCAL_DATABASE_PROVISIONING: "true"
+      DOCUMENT_TEST_DATABASE_DISPOSABLE: ${DOCUMENT_TEST_DATABASE_DISPOSABLE:-false}
+    depends_on:
+      db:
+        condition: service_healthy
+    profiles: ["document"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  document-migrate:
+    image: ${DOCUMENT_IMAGE:-lumi-document:local}
+    build:
+      context: .
+      dockerfile: services/document/Dockerfile
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment:
+      DOCUMENT_DATABASE_URL: ${DOCUMENT_DATABASE_URL:-postgresql+psycopg://${DOCUMENT_DATABASE_USER:-lumi_document}:${DOCUMENT_DATABASE_PASSWORD:-change-me-document-local-only}@db:5432/${DOCUMENT_DATABASE_NAME:-lumi_document}}
+    depends_on:
+      document-db-init:
+        condition: service_completed_successfully
+    profiles: ["document"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  clamav:
+    image: ${CLAMAV_IMAGE:-clamav/clamav:1.4.7_base-debian}
+    environment:
+      CLAMD_CONF_StreamMaxLength: ${CLAMD_CONF_STREAM_MAX_LENGTH:-60M}
+      CLAMD_CONF_ReadTimeout: ${CLAMD_CONF_READ_TIMEOUT:-180}
+      CLAMD_CONF_CommandReadTimeout: ${CLAMD_CONF_COMMAND_READ_TIMEOUT:-10}
+      CLAMD_STARTUP_TIMEOUT: ${CLAMD_STARTUP_TIMEOUT:-1800}
+    volumes:
+      - clamav-db:/var/lib/clamav
+    mem_limit: ${CLAMAV_MEMORY_LIMIT:-4g}
+    cpus: ${CLAMAV_CPU_LIMIT:-2.0}
+    profiles: ["document"]
+    restart: unless-stopped
+  document:
+    image: ${DOCUMENT_IMAGE:-lumi-document:local}
+    build:
+      context: .
+      dockerfile: services/document/Dockerfile
+    environment:
+      DOCUMENT_DATABASE_URL: ${DOCUMENT_DATABASE_URL:-postgresql+psycopg://${DOCUMENT_DATABASE_USER:-lumi_document}:${DOCUMENT_DATABASE_PASSWORD:-change-me-document-local-only}@db:5432/${DOCUMENT_DATABASE_NAME:-lumi_document}}
+      DOCUMENT_STORAGE_ROOT: ${DOCUMENT_STORAGE_ROOT:-/var/lib/lumi-document/files}
+      DOCUMENT_STORAGE_BACKEND: ${DOCUMENT_STORAGE_BACKEND:-local}
+      DOCUMENT_GCS_BUCKET_NAME: ${DOCUMENT_GCS_BUCKET_NAME:-}
+      DOCUMENT_GCS_PREFIX: ${DOCUMENT_GCS_PREFIX:-}
+      DOCUMENT_CORE_API_URL: ${DOCUMENT_CORE_API_URL:-http://core:8000}
+      DOCUMENT_CORE_AUTHORIZATION_TIMEOUT_SECONDS: ${DOCUMENT_CORE_AUTHORIZATION_TIMEOUT_SECONDS:-}
+      DOCUMENT_ENVIRONMENT: ${DOCUMENT_ENVIRONMENT:-development}
+      DOCUMENT_AI_MODE: ${DOCUMENT_AI_MODE:-mock}
+      DOCUMENT_AI_API_URL: ${DOCUMENT_AI_API_URL:-}
+      DOCUMENT_INTERNAL_URL: ${DOCUMENT_INTERNAL_URL:-http://document:8100}
+      DOCUMENT_AI_TIMEOUT_SECONDS: ${DOCUMENT_AI_TIMEOUT_SECONDS:-10}
+      DOCUMENT_WORKER_LEASE_SECONDS: ${DOCUMENT_WORKER_LEASE_SECONDS:-180}
+      DOCUMENT_WORKER_MAX_CONCURRENCY: ${DOCUMENT_WORKER_MAX_CONCURRENCY:-1}
+      DOCUMENT_WORKER_POLL_MIN_SECONDS: ${DOCUMENT_WORKER_POLL_MIN_SECONDS:-3}
+      DOCUMENT_WORKER_POLL_MAX_SECONDS: ${DOCUMENT_WORKER_POLL_MAX_SECONDS:-30}
+      DOCUMENT_WORKER_BACKOFF_MIN_SECONDS: ${DOCUMENT_WORKER_BACKOFF_MIN_SECONDS:-5}
+      DOCUMENT_WORKER_BACKOFF_MAX_SECONDS: ${DOCUMENT_WORKER_BACKOFF_MAX_SECONDS:-300}
+      DOCUMENT_WORKER_CIRCUIT_FAILURE_THRESHOLD: ${DOCUMENT_WORKER_CIRCUIT_FAILURE_THRESHOLD:-5}
+      DOCUMENT_WORKER_CIRCUIT_WINDOW_SECONDS: ${DOCUMENT_WORKER_CIRCUIT_WINDOW_SECONDS:-30}
+      DOCUMENT_WORKER_CIRCUIT_COOLDOWN_SECONDS: ${DOCUMENT_WORKER_CIRCUIT_COOLDOWN_SECONDS:-30}
+      DOCUMENT_WORKER_UPLOAD_RECOVERY_INTERVAL_SECONDS: ${DOCUMENT_WORKER_UPLOAD_RECOVERY_INTERVAL_SECONDS:-30}
+      DOCUMENT_WORKER_UPLOAD_RECOVERY_GRACE_SECONDS: ${DOCUMENT_WORKER_UPLOAD_RECOVERY_GRACE_SECONDS:-300}
+      DOCUMENT_SERVICE_JWT_IDENTITY: ${DOCUMENT_SERVICE_JWT_IDENTITY:-document}
+      DOCUMENT_CLOUD_RUN_IAM_AUTH_ENABLED: ${CLOUD_RUN_IAM_AUTH_ENABLED:-false}
+      DOCUMENT_SERVICE_JWT_ISSUER: ${DOCUMENT_SERVICE_JWT_ISSUER:-}
+      DOCUMENT_SERVICE_JWT_KEY_ID: ${DOCUMENT_SERVICE_JWT_KEY_ID:-}
+      DOCUMENT_SERVICE_JWT_PRIVATE_KEY_FILE: ${DOCUMENT_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      DOCUMENT_SERVICE_JWT_TRUSTED_KEYS_JSON: ${DOCUMENT_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      DOCUMENT_SERVICE_JWT_EXPECTED_AUDIENCE: ${DOCUMENT_SERVICE_JWT_EXPECTED_AUDIENCE:-document}
+      DOCUMENT_SERVICE_JWT_ISSUED_AUDIENCES: ${DOCUMENT_SERVICE_JWT_ISSUED_AUDIENCES:-["core","ai"]}
+      DOCUMENT_SERVICE_JWT_ISSUED_SCOPES: ${DOCUMENT_SERVICE_JWT_ISSUED_SCOPES:-["core:check_access","core:auth:introspect","ai:ingestion:submit","ai:ingestion:status"]}
+      DOCUMENT_SERVICE_JWT_TTL_SECONDS: ${DOCUMENT_SERVICE_JWT_TTL_SECONDS:-300}
+      DOCUMENT_SERVICE_JWT_CLOCK_SKEW_SECONDS: ${DOCUMENT_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+      DOCUMENT_MAX_UPLOAD_SIZE_BYTES: ${DOCUMENT_MAX_UPLOAD_SIZE_BYTES:-50000000}
+      DOCUMENT_MAX_UPLOAD_REQUEST_OVERHEAD_BYTES: ${DOCUMENT_MAX_UPLOAD_REQUEST_OVERHEAD_BYTES:-1048576}
+      DOCUMENT_MAX_OOXML_ENTRIES: ${DOCUMENT_MAX_OOXML_ENTRIES:-2000}
+      DOCUMENT_MAX_OOXML_UNCOMPRESSED_BYTES: ${DOCUMENT_MAX_OOXML_UNCOMPRESSED_BYTES:-250000000}
+      DOCUMENT_MAX_OOXML_ENTRY_BYTES: ${DOCUMENT_MAX_OOXML_ENTRY_BYTES:-64000000}
+      DOCUMENT_MAX_OOXML_COMPRESSION_RATIO: ${DOCUMENT_MAX_OOXML_COMPRESSION_RATIO:-200}
+      DOCUMENT_MALWARE_SCANNER_HOST: ${DOCUMENT_MALWARE_SCANNER_HOST:-clamav}
+      DOCUMENT_MALWARE_SCANNER_PORT: ${DOCUMENT_MALWARE_SCANNER_PORT:-3310}
+      DOCUMENT_MALWARE_SCANNER_CONNECT_TIMEOUT_SECONDS: ${DOCUMENT_MALWARE_SCANNER_CONNECT_TIMEOUT_SECONDS:-3}
+      DOCUMENT_MALWARE_SCANNER_READ_TIMEOUT_SECONDS: ${DOCUMENT_MALWARE_SCANNER_READ_TIMEOUT_SECONDS:-180}
+    volumes:
+      - document-files:/var/lib/lumi-document
+    depends_on:
+      document-migrate:
+        condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
+    profiles: ["document"]
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+  document-worker:
+    image: ${DOCUMENT_IMAGE:-lumi-document:local}
+    build:
+      context: .
+      dockerfile: services/document/Dockerfile
+    command: ["python", "-m", "document_service.worker_main"]
+    environment:
+      DOCUMENT_DATABASE_URL: ${DOCUMENT_DATABASE_URL:-postgresql+psycopg://${DOCUMENT_DATABASE_USER:-lumi_document}:${DOCUMENT_DATABASE_PASSWORD:-change-me-document-local-only}@db:5432/${DOCUMENT_DATABASE_NAME:-lumi_document}}
+      DOCUMENT_STORAGE_ROOT: ${DOCUMENT_STORAGE_ROOT:-/var/lib/lumi-document/files}
+      DOCUMENT_STORAGE_BACKEND: ${DOCUMENT_STORAGE_BACKEND:-local}
+      DOCUMENT_GCS_BUCKET_NAME: ${DOCUMENT_GCS_BUCKET_NAME:-}
+      DOCUMENT_GCS_PREFIX: ${DOCUMENT_GCS_PREFIX:-}
+      DOCUMENT_ENVIRONMENT: ${DOCUMENT_ENVIRONMENT:-development}
+      DOCUMENT_AI_MODE: ${DOCUMENT_AI_MODE:-mock}
+      DOCUMENT_AI_API_URL: ${DOCUMENT_AI_API_URL:-}
+      DOCUMENT_INTERNAL_URL: ${DOCUMENT_INTERNAL_URL:-http://document:8100}
+      DOCUMENT_AI_TIMEOUT_SECONDS: ${DOCUMENT_AI_TIMEOUT_SECONDS:-10}
+      DOCUMENT_WORKER_LEASE_SECONDS: ${DOCUMENT_WORKER_LEASE_SECONDS:-180}
+      DOCUMENT_WORKER_MAX_CONCURRENCY: ${DOCUMENT_WORKER_MAX_CONCURRENCY:-1}
+      DOCUMENT_WORKER_POLL_MIN_SECONDS: ${DOCUMENT_WORKER_POLL_MIN_SECONDS:-3}
+      DOCUMENT_WORKER_POLL_MAX_SECONDS: ${DOCUMENT_WORKER_POLL_MAX_SECONDS:-30}
+      DOCUMENT_WORKER_BACKOFF_MIN_SECONDS: ${DOCUMENT_WORKER_BACKOFF_MIN_SECONDS:-5}
+      DOCUMENT_WORKER_BACKOFF_MAX_SECONDS: ${DOCUMENT_WORKER_BACKOFF_MAX_SECONDS:-300}
+      DOCUMENT_WORKER_CIRCUIT_FAILURE_THRESHOLD: ${DOCUMENT_WORKER_CIRCUIT_FAILURE_THRESHOLD:-5}
+      DOCUMENT_WORKER_CIRCUIT_WINDOW_SECONDS: ${DOCUMENT_WORKER_CIRCUIT_WINDOW_SECONDS:-30}
+      DOCUMENT_WORKER_CIRCUIT_COOLDOWN_SECONDS: ${DOCUMENT_WORKER_CIRCUIT_COOLDOWN_SECONDS:-30}
+      DOCUMENT_WORKER_UPLOAD_RECOVERY_INTERVAL_SECONDS: ${DOCUMENT_WORKER_UPLOAD_RECOVERY_INTERVAL_SECONDS:-30}
+      DOCUMENT_WORKER_UPLOAD_RECOVERY_GRACE_SECONDS: ${DOCUMENT_WORKER_UPLOAD_RECOVERY_GRACE_SECONDS:-300}
+      DOCUMENT_MAX_UPLOAD_SIZE_BYTES: ${DOCUMENT_MAX_UPLOAD_SIZE_BYTES:-50000000}
+      DOCUMENT_MAX_OOXML_ENTRIES: ${DOCUMENT_MAX_OOXML_ENTRIES:-2000}
+      DOCUMENT_MAX_OOXML_UNCOMPRESSED_BYTES: ${DOCUMENT_MAX_OOXML_UNCOMPRESSED_BYTES:-250000000}
+      DOCUMENT_MAX_OOXML_ENTRY_BYTES: ${DOCUMENT_MAX_OOXML_ENTRY_BYTES:-64000000}
+      DOCUMENT_MAX_OOXML_COMPRESSION_RATIO: ${DOCUMENT_MAX_OOXML_COMPRESSION_RATIO:-200}
+      DOCUMENT_MALWARE_SCANNER_HOST: ${DOCUMENT_MALWARE_SCANNER_HOST:-clamav}
+      DOCUMENT_MALWARE_SCANNER_PORT: ${DOCUMENT_MALWARE_SCANNER_PORT:-3310}
+      DOCUMENT_MALWARE_SCANNER_CONNECT_TIMEOUT_SECONDS: ${DOCUMENT_MALWARE_SCANNER_CONNECT_TIMEOUT_SECONDS:-3}
+      DOCUMENT_MALWARE_SCANNER_READ_TIMEOUT_SECONDS: ${DOCUMENT_MALWARE_SCANNER_READ_TIMEOUT_SECONDS:-180}
+      DOCUMENT_SERVICE_JWT_IDENTITY: ${DOCUMENT_SERVICE_JWT_IDENTITY:-document}
+      DOCUMENT_CLOUD_RUN_IAM_AUTH_ENABLED: ${CLOUD_RUN_IAM_AUTH_ENABLED:-false}
+      DOCUMENT_SERVICE_JWT_ISSUER: ${DOCUMENT_SERVICE_JWT_ISSUER:-}
+      DOCUMENT_SERVICE_JWT_KEY_ID: ${DOCUMENT_SERVICE_JWT_KEY_ID:-}
+      DOCUMENT_SERVICE_JWT_PRIVATE_KEY_FILE: ${DOCUMENT_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      DOCUMENT_SERVICE_JWT_TRUSTED_KEYS_JSON: ${DOCUMENT_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      DOCUMENT_SERVICE_JWT_EXPECTED_AUDIENCE: ${DOCUMENT_SERVICE_JWT_EXPECTED_AUDIENCE:-document}
+      DOCUMENT_SERVICE_JWT_ISSUED_AUDIENCES: ${DOCUMENT_SERVICE_JWT_ISSUED_AUDIENCES:-["core","ai"]}
+      DOCUMENT_SERVICE_JWT_ISSUED_SCOPES: ${DOCUMENT_SERVICE_JWT_ISSUED_SCOPES:-["core:check_access","core:auth:introspect","ai:ingestion:submit","ai:ingestion:status"]}
+      DOCUMENT_SERVICE_JWT_TTL_SECONDS: ${DOCUMENT_SERVICE_JWT_TTL_SECONDS:-300}
+      DOCUMENT_SERVICE_JWT_CLOCK_SKEW_SECONDS: ${DOCUMENT_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+    depends_on:
+      document-migrate:
+        condition: service_completed_successfully
+      clamav:
+        condition: service_healthy
+    profiles: ["document"]
+    volumes:
+      - document-files:/var/lib/lumi-document
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  notification-db-init:
+    image: ${NOTIFICATION_IMAGE:-lumi-notification:local}
+    build:
+      context: .
+      dockerfile: services/notification/Dockerfile
+    command: ["python", "-m", "notification_service.bootstrap_database"]
+    environment:
+      NOTIFICATION_ENVIRONMENT: ${NOTIFICATION_ENVIRONMENT:-development}
+      NOTIFICATION_ALLOW_LOCAL_DATABASE_PROVISIONING: "true"
+      NOTIFICATION_DATABASE_ADMIN_URL: ${NOTIFICATION_DATABASE_ADMIN_URL:-postgresql+psycopg://${POSTGRES_USER:-rag_course}:${POSTGRES_PASSWORD:-change-me-local-only}@db:5432/postgres}
+      NOTIFICATION_DATABASE_URL: ${NOTIFICATION_DATABASE_URL:-postgresql+psycopg://${NOTIFICATION_DATABASE_USER:-lumi_notification}:${NOTIFICATION_DATABASE_PASSWORD:-change-me-notification-local-only}@db:5432/${NOTIFICATION_DATABASE_NAME:-lumi_notification}}
+      NOTIFICATION_DATABASE_NAME: ${NOTIFICATION_DATABASE_NAME:-lumi_notification}
+      NOTIFICATION_DATABASE_USER: ${NOTIFICATION_DATABASE_USER:-lumi_notification}
+      NOTIFICATION_DATABASE_PASSWORD: ${NOTIFICATION_DATABASE_PASSWORD:-change-me-notification-local-only}
+    depends_on:
+      db:
+        condition: service_healthy
+    profiles: ["notification"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  notification-migrate:
+    image: ${NOTIFICATION_IMAGE:-lumi-notification:local}
+    build:
+      context: .
+      dockerfile: services/notification/Dockerfile
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment:
+      NOTIFICATION_DATABASE_URL: ${NOTIFICATION_DATABASE_URL:-postgresql+psycopg://${NOTIFICATION_DATABASE_USER:-lumi_notification}:${NOTIFICATION_DATABASE_PASSWORD:-change-me-notification-local-only}@db:5432/${NOTIFICATION_DATABASE_NAME:-lumi_notification}}
+    depends_on:
+      notification-db-init:
+        condition: service_completed_successfully
+    profiles: ["notification"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  notification:
+    image: ${NOTIFICATION_IMAGE:-lumi-notification:local}
+    build:
+      context: .
+      dockerfile: services/notification/Dockerfile
+    environment:
+      NOTIFICATION_ENVIRONMENT: ${NOTIFICATION_ENVIRONMENT:-development}
+      NOTIFICATION_DATABASE_URL: ${NOTIFICATION_DATABASE_URL:-postgresql+psycopg://${NOTIFICATION_DATABASE_USER:-lumi_notification}:${NOTIFICATION_DATABASE_PASSWORD:-change-me-notification-local-only}@db:5432/${NOTIFICATION_DATABASE_NAME:-lumi_notification}}
+      NOTIFICATION_CORE_API_URL: ${NOTIFICATION_CORE_API_URL:-http://core:8000}
+      NOTIFICATION_LEARNING_API_URL: ${NOTIFICATION_LEARNING_API_URL:-http://learning:8200}
+      NOTIFICATION_DEPENDENCY_TIMEOUT_SECONDS: ${NOTIFICATION_DEPENDENCY_TIMEOUT_SECONDS:-3}
+      NOTIFICATION_CLOUD_RUN_IAM_AUTH_ENABLED: ${CLOUD_RUN_IAM_AUTH_ENABLED:-false}
+      NOTIFICATION_SERVICE_JWT_IDENTITY: ${NOTIFICATION_SERVICE_JWT_IDENTITY:-notification}
+      NOTIFICATION_SERVICE_JWT_ISSUER: ${NOTIFICATION_SERVICE_JWT_ISSUER:-}
+      NOTIFICATION_SERVICE_JWT_KEY_ID: ${NOTIFICATION_SERVICE_JWT_KEY_ID:-}
+      NOTIFICATION_SERVICE_JWT_PRIVATE_KEY_FILE: ${NOTIFICATION_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      NOTIFICATION_SERVICE_JWT_TRUSTED_KEYS_JSON: ${NOTIFICATION_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      NOTIFICATION_SERVICE_JWT_EXPECTED_AUDIENCE: ${NOTIFICATION_SERVICE_JWT_EXPECTED_AUDIENCE:-notification}
+      NOTIFICATION_SERVICE_JWT_ISSUED_AUDIENCES: ${NOTIFICATION_SERVICE_JWT_ISSUED_AUDIENCES:-["core","learning"]}
+      NOTIFICATION_SERVICE_JWT_ISSUED_SCOPES: ${NOTIFICATION_SERVICE_JWT_ISSUED_SCOPES:-["core:auth:introspect","core:notifications:resolve","learning:notifications:resolve"]}
+      NOTIFICATION_SERVICE_JWT_TTL_SECONDS: ${NOTIFICATION_SERVICE_JWT_TTL_SECONDS:-300}
+      NOTIFICATION_SERVICE_JWT_CLOCK_SKEW_SECONDS: ${NOTIFICATION_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+    ports:
+      - "127.0.0.1:${NOTIFICATION_PORT:-8300}:8300"
+    depends_on:
+      notification-migrate:
+        condition: service_completed_successfully
+    profiles: ["notification"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8300/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+  in-app-notification-worker:
+    image: ${NOTIFICATION_IMAGE:-lumi-notification:local}
+    build:
+      context: .
+      dockerfile: services/notification/Dockerfile
+    command: ["python", "-m", "notification_service.worker_main"]
+    environment:
+      NOTIFICATION_ENVIRONMENT: ${NOTIFICATION_ENVIRONMENT:-development}
+      NOTIFICATION_DATABASE_URL: ${NOTIFICATION_DATABASE_URL:-postgresql+psycopg://${NOTIFICATION_DATABASE_USER:-lumi_notification}:${NOTIFICATION_DATABASE_PASSWORD:-change-me-notification-local-only}@db:5432/${NOTIFICATION_DATABASE_NAME:-lumi_notification}}
+      NOTIFICATION_CORE_API_URL: ${NOTIFICATION_CORE_API_URL:-http://core:8000}
+      NOTIFICATION_LEARNING_API_URL: ${NOTIFICATION_LEARNING_API_URL:-http://learning:8200}
+      NOTIFICATION_DEPENDENCY_TIMEOUT_SECONDS: ${NOTIFICATION_DEPENDENCY_TIMEOUT_SECONDS:-3}
+      NOTIFICATION_WORKER_LEASE_SECONDS: ${NOTIFICATION_WORKER_LEASE_SECONDS:-60}
+      NOTIFICATION_WORKER_POLL_SECONDS: ${NOTIFICATION_WORKER_POLL_SECONDS:-2}
+      NOTIFICATION_WORKER_BACKOFF_MIN_SECONDS: ${NOTIFICATION_WORKER_BACKOFF_MIN_SECONDS:-5}
+      NOTIFICATION_WORKER_BACKOFF_MAX_SECONDS: ${NOTIFICATION_WORKER_BACKOFF_MAX_SECONDS:-300}
+      NOTIFICATION_WORKER_CIRCUIT_FAILURE_THRESHOLD: ${NOTIFICATION_WORKER_CIRCUIT_FAILURE_THRESHOLD:-5}
+      NOTIFICATION_WORKER_CIRCUIT_WINDOW_SECONDS: ${NOTIFICATION_WORKER_CIRCUIT_WINDOW_SECONDS:-30}
+      NOTIFICATION_WORKER_CIRCUIT_COOLDOWN_SECONDS: ${NOTIFICATION_WORKER_CIRCUIT_COOLDOWN_SECONDS:-30}
+      NOTIFICATION_CLOUD_RUN_IAM_AUTH_ENABLED: ${CLOUD_RUN_IAM_AUTH_ENABLED:-false}
+      NOTIFICATION_SERVICE_JWT_IDENTITY: ${NOTIFICATION_SERVICE_JWT_IDENTITY:-notification}
+      NOTIFICATION_SERVICE_JWT_ISSUER: ${NOTIFICATION_SERVICE_JWT_ISSUER:-}
+      NOTIFICATION_SERVICE_JWT_KEY_ID: ${NOTIFICATION_SERVICE_JWT_KEY_ID:-}
+      NOTIFICATION_SERVICE_JWT_PRIVATE_KEY_FILE: ${NOTIFICATION_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      NOTIFICATION_SERVICE_JWT_TRUSTED_KEYS_JSON: ${NOTIFICATION_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      NOTIFICATION_SERVICE_JWT_EXPECTED_AUDIENCE: ${NOTIFICATION_SERVICE_JWT_EXPECTED_AUDIENCE:-notification}
+      NOTIFICATION_SERVICE_JWT_ISSUED_AUDIENCES: ${NOTIFICATION_SERVICE_JWT_ISSUED_AUDIENCES:-["core","learning"]}
+      NOTIFICATION_SERVICE_JWT_ISSUED_SCOPES: ${NOTIFICATION_SERVICE_JWT_ISSUED_SCOPES:-["core:auth:introspect","core:notifications:resolve","learning:notifications:resolve"]}
+      NOTIFICATION_SERVICE_JWT_TTL_SECONDS: ${NOTIFICATION_SERVICE_JWT_TTL_SECONDS:-300}
+      NOTIFICATION_SERVICE_JWT_CLOCK_SKEW_SECONDS: ${NOTIFICATION_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+    depends_on:
+      notification-migrate:
+        condition: service_completed_successfully
+    profiles: ["notification"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  learning-db-init:
+    image: ${LEARNING_IMAGE:-lumi-learning:local}
+    build:
+      context: .
+      dockerfile: services/learning/Dockerfile
+    command: ["python", "-m", "learning_service.bootstrap_database"]
+    environment:
+      LEARNING_ENVIRONMENT: ${LEARNING_ENVIRONMENT:-development}
+      LEARNING_ALLOW_LOCAL_DATABASE_PROVISIONING: "true"
+      LEARNING_DATABASE_ADMIN_URL: ${LEARNING_DATABASE_ADMIN_URL:-postgresql+psycopg://${POSTGRES_USER:-rag_course}:${POSTGRES_PASSWORD:-change-me-local-only}@db:5432/postgres}
+      LEARNING_DATABASE_URL: ${LEARNING_DATABASE_URL:-postgresql+psycopg://${LEARNING_DATABASE_USER:-lumi_learning}:${LEARNING_DATABASE_PASSWORD:-change-me-learning-local-only}@db:5432/${LEARNING_DATABASE_NAME:-lumi_learning}}
+      LEARNING_DATABASE_NAME: ${LEARNING_DATABASE_NAME:-lumi_learning}
+      LEARNING_DATABASE_USER: ${LEARNING_DATABASE_USER:-lumi_learning}
+      LEARNING_DATABASE_PASSWORD: ${LEARNING_DATABASE_PASSWORD:-change-me-learning-local-only}
+    depends_on:
+      db:
+        condition: service_healthy
+    profiles: ["learning"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  learning-migrate:
+    image: ${LEARNING_IMAGE:-lumi-learning:local}
+    build:
+      context: .
+      dockerfile: services/learning/Dockerfile
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment:
+      LEARNING_DATABASE_URL: ${LEARNING_DATABASE_URL:-postgresql+psycopg://${LEARNING_DATABASE_USER:-lumi_learning}:${LEARNING_DATABASE_PASSWORD:-change-me-learning-local-only}@db:5432/${LEARNING_DATABASE_NAME:-lumi_learning}}
+    depends_on:
+      learning-db-init:
+        condition: service_completed_successfully
+    profiles: ["learning"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  learning:
+    image: ${LEARNING_IMAGE:-lumi-learning:local}
+    build:
+      context: .
+      dockerfile: services/learning/Dockerfile
+    environment:
+      LEARNING_DATABASE_URL: ${LEARNING_DATABASE_URL:-postgresql+psycopg://${LEARNING_DATABASE_USER:-lumi_learning}:${LEARNING_DATABASE_PASSWORD:-change-me-learning-local-only}@db:5432/${LEARNING_DATABASE_NAME:-lumi_learning}}
+      LEARNING_CORE_API_URL: ${LEARNING_CORE_API_URL:-http://core:8000}
+      LEARNING_CORE_TIMEOUT_SECONDS: ${LEARNING_CORE_TIMEOUT_SECONDS:-2}
+      LEARNING_NOTIFICATION_API_URL: ${NOTIFICATION_API_URL:-http://notification:8300}
+      LEARNING_NOTIFICATION_TIMEOUT_SECONDS: ${LEARNING_NOTIFICATION_TIMEOUT_SECONDS:-3}
+      LEARNING_AI_MODE: ${LEARNING_AI_MODE:-disabled}
+      LEARNING_AI_API_URL: ${LEARNING_AI_API_URL:-}
+      LEARNING_AI_TIMEOUT_SECONDS: ${LEARNING_AI_TIMEOUT_SECONDS:-10}
+      LEARNING_DOCUMENT_API_URL: ${LEARNING_DOCUMENT_API_URL:-http://document:8100}
+      LEARNING_DOCUMENT_TIMEOUT_SECONDS: ${LEARNING_DOCUMENT_TIMEOUT_SECONDS:-3}
+      LEARNING_ENVIRONMENT: ${LEARNING_ENVIRONMENT:-development}
+      LEARNING_AI_SHORT_ESSAY_GENERATION_ENABLED: ${LEARNING_AI_SHORT_ESSAY_GENERATION_ENABLED:-false}
+      LEARNING_CLOUD_RUN_IAM_AUTH_ENABLED: ${CLOUD_RUN_IAM_AUTH_ENABLED:-false}
+      LEARNING_SERVICE_JWT_IDENTITY: ${LEARNING_SERVICE_JWT_IDENTITY:-learning}
+      LEARNING_SERVICE_JWT_ISSUER: ${LEARNING_SERVICE_JWT_ISSUER:-}
+      LEARNING_SERVICE_JWT_KEY_ID: ${LEARNING_SERVICE_JWT_KEY_ID:-}
+      LEARNING_SERVICE_JWT_PRIVATE_KEY_FILE: ${LEARNING_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      LEARNING_SERVICE_JWT_TRUSTED_KEYS_JSON: ${LEARNING_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      LEARNING_SERVICE_JWT_EXPECTED_AUDIENCE: ${LEARNING_SERVICE_JWT_EXPECTED_AUDIENCE:-learning}
+      LEARNING_SERVICE_JWT_ISSUED_AUDIENCES: ${LEARNING_SERVICE_JWT_ISSUED_AUDIENCES:-["core","notification","document","ai"]}
+      LEARNING_SERVICE_JWT_ISSUED_SCOPES: ${LEARNING_SERVICE_JWT_ISSUED_SCOPES:-["core:auth:introspect","core:check_access","notification:events:write","document:rag_scope:read","document:rag_scope:validate","ai:question-generation:submit","ai:question-generation:status","ai:grading:submit","ai:grading:status"]}
+      LEARNING_SERVICE_JWT_TTL_SECONDS: ${LEARNING_SERVICE_JWT_TTL_SECONDS:-300}
+      LEARNING_SERVICE_JWT_CLOCK_SKEW_SECONDS: ${LEARNING_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+    ports:
+      - "127.0.0.1:${LEARNING_PORT:-8200}:8200"
+    depends_on:
+      learning-migrate:
+        condition: service_completed_successfully
+      core:
+        condition: service_healthy
+    profiles: ["learning"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8200/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+  learning-worker:
+    image: ${LEARNING_IMAGE:-lumi-learning:local}
+    build:
+      context: .
+      dockerfile: services/learning/Dockerfile
+    command: ["python", "-m", "learning_service.worker_main"]
+    environment:
+      LEARNING_DATABASE_URL: ${LEARNING_DATABASE_URL:-postgresql+psycopg://${LEARNING_DATABASE_USER:-lumi_learning}:${LEARNING_DATABASE_PASSWORD:-change-me-learning-local-only}@db:5432/${LEARNING_DATABASE_NAME:-lumi_learning}}
+      LEARNING_NOTIFICATION_API_URL: ${NOTIFICATION_API_URL:-http://notification:8300}
+      LEARNING_NOTIFICATION_TIMEOUT_SECONDS: ${LEARNING_NOTIFICATION_TIMEOUT_SECONDS:-3}
+      LEARNING_AI_MODE: ${LEARNING_AI_MODE:-disabled}
+      LEARNING_AI_API_URL: ${LEARNING_AI_API_URL:-}
+      LEARNING_AI_TIMEOUT_SECONDS: ${LEARNING_AI_TIMEOUT_SECONDS:-10}
+      LEARNING_DOCUMENT_API_URL: ${LEARNING_DOCUMENT_API_URL:-http://document:8100}
+      LEARNING_DOCUMENT_TIMEOUT_SECONDS: ${LEARNING_DOCUMENT_TIMEOUT_SECONDS:-3}
+      LEARNING_ENVIRONMENT: ${LEARNING_ENVIRONMENT:-development}
+      LEARNING_AI_SHORT_ESSAY_GENERATION_ENABLED: ${LEARNING_AI_SHORT_ESSAY_GENERATION_ENABLED:-false}
+      LEARNING_CLOUD_RUN_IAM_AUTH_ENABLED: ${CLOUD_RUN_IAM_AUTH_ENABLED:-false}
+      LEARNING_SERVICE_JWT_IDENTITY: ${LEARNING_SERVICE_JWT_IDENTITY:-learning}
+      LEARNING_SERVICE_JWT_ISSUER: ${LEARNING_SERVICE_JWT_ISSUER:-}
+      LEARNING_SERVICE_JWT_KEY_ID: ${LEARNING_SERVICE_JWT_KEY_ID:-}
+      LEARNING_SERVICE_JWT_PRIVATE_KEY_FILE: ${LEARNING_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      LEARNING_SERVICE_JWT_TRUSTED_KEYS_JSON: ${LEARNING_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      LEARNING_SERVICE_JWT_EXPECTED_AUDIENCE: ${LEARNING_SERVICE_JWT_EXPECTED_AUDIENCE:-learning}
+      LEARNING_SERVICE_JWT_ISSUED_AUDIENCES: ${LEARNING_SERVICE_JWT_ISSUED_AUDIENCES:-["core","notification","document","ai"]}
+      LEARNING_SERVICE_JWT_ISSUED_SCOPES: ${LEARNING_SERVICE_JWT_ISSUED_SCOPES:-["core:auth:introspect","core:check_access","notification:events:write","document:rag_scope:read","document:rag_scope:validate","ai:question-generation:submit","ai:question-generation:status","ai:grading:submit","ai:grading:status"]}
+      LEARNING_SERVICE_JWT_TTL_SECONDS: ${LEARNING_SERVICE_JWT_TTL_SECONDS:-300}
+      LEARNING_SERVICE_JWT_CLOCK_SKEW_SECONDS: ${LEARNING_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+    depends_on:
+      learning-migrate:
+        condition: service_completed_successfully
+    profiles: ["learning"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  ai-db-init:
+    image: postgres:16-alpine
+    command: ["/bin/sh", "/provision_database.sh"]
+    environment:
+      LUMI_ENVIRONMENT: ${LUMI_ENVIRONMENT:-development}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-local-only}
+      APP_DB_NAME: ${AI_DATABASE_NAME:-lumi_ai}
+      APP_DB_USER: ${AI_DATABASE_USER:-lumi_ai}
+      APP_DB_PASSWORD: ${AI_DATABASE_PASSWORD:-change-me-ai-local-only}
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-rag_course}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-change-me-local-only}
+    volumes:
+      - ./tasks/testing/provision_database.sh:/provision_database.sh:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    profiles: ["ai"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  ai-migrate:
+    image: ${AI_IMAGE:-rag-course-ai:local}
+    build:
+      context: .
+      dockerfile: services/ai/Dockerfile
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment:
+      AI_DATABASE_URL: ${AI_DATABASE_URL:-postgresql+psycopg://lumi_ai:change-me-ai-local-only@db:5432/lumi_ai}
+    depends_on:
+      ai-db-init:
+        condition: service_completed_successfully
+    profiles: ["ai"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  ai:
+    image: ${AI_IMAGE:-rag-course-ai:local}
+    build:
+      context: .
+      dockerfile: services/ai/Dockerfile
+    command: ["python", "-m", "app"]
+    environment:
+      AI_DATABASE_URL: ${AI_DATABASE_URL:-postgresql+psycopg://lumi_ai:change-me-ai-local-only@db:5432/lumi_ai}
+      AI_BUDGET_LEDGER_BACKEND: ${AI_BUDGET_LEDGER_BACKEND:-sqlite}
+      AI_DATABASE_POOL_SIZE: ${AI_DATABASE_POOL_SIZE:-5}
+      AI_DATABASE_MAX_OVERFLOW: ${AI_DATABASE_MAX_OVERFLOW:-5}
+      AI_ENVIRONMENT: ${AI_ENVIRONMENT:-service}
+      LUMI_ENVIRONMENT: ${LUMI_ENVIRONMENT:-development}
+      AI_TESTING_CONTROLLED_GENERATOR_ENABLED: ${AI_TESTING_CONTROLLED_GENERATOR_ENABLED:-false}
+      AI_TESTING_GENERATOR_LATENCY_MS: ${AI_TESTING_GENERATOR_LATENCY_MS:-0}
+      AI_TESTING_GENERATOR_FAULT_MODE: ${AI_TESTING_GENERATOR_FAULT_MODE:-none}
+      AI_TESTING_RECOVERY_DELAY_SECONDS: ${AI_TESTING_RECOVERY_DELAY_SECONDS:-0}
+      AI_INDEX_ROOT: ${AI_INDEX_ROOT:-/var/lib/lumi-ai-index}
+      AI_INDEX_STORAGE_BACKEND: ${AI_INDEX_STORAGE_BACKEND:-local}
+      AI_INDEX_GCS_BUCKET_NAME: ${AI_INDEX_GCS_BUCKET_NAME:-}
+      AI_INDEX_GCS_PREFIX: ${AI_INDEX_GCS_PREFIX:-rag/indexes}
+      AI_RAG_WORKERS: ${AI_RAG_WORKERS:-2}
+      AI_BACKGROUND_WORKERS: ${AI_BACKGROUND_WORKERS:-1}
+      AI_INLINE_QUIZ_EXECUTION: ${AI_INLINE_QUIZ_EXECUTION:-false}
+      AI_WORKER_POLL_SECONDS: ${AI_WORKER_POLL_SECONDS:-2}
+      AI_STALE_OPERATION_SECONDS: ${AI_STALE_OPERATION_SECONDS:-300}
+      AI_INGESTION_MAX_FILE_BYTES: ${AI_INGESTION_MAX_FILE_BYTES:-52428800}
+      AI_INGESTION_TIMEOUT_SECONDS: ${AI_INGESTION_TIMEOUT_SECONDS:-120}
+      AI_INGESTION_BACKOFF_MIN_SECONDS: ${AI_INGESTION_BACKOFF_MIN_SECONDS:-5}
+      AI_INGESTION_BACKOFF_MAX_SECONDS: ${AI_INGESTION_BACKOFF_MAX_SECONDS:-300}
+      CORE_API_URL: ${CORE_API_URL:-http://core:8000}
+      SERVICE_JWT_IDENTITY: ${AI_SERVICE_JWT_IDENTITY:-ai}
+      CLOUD_RUN_IAM_AUTH_ENABLED: ${CLOUD_RUN_IAM_AUTH_ENABLED:-false}
+      SERVICE_JWT_ISSUER: ${AI_SERVICE_JWT_ISSUER:-}
+      SERVICE_JWT_KEY_ID: ${AI_SERVICE_JWT_KEY_ID:-}
+      SERVICE_JWT_PRIVATE_KEY_FILE: ${AI_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      SERVICE_JWT_TRUSTED_KEYS_JSON: ${AI_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      SERVICE_JWT_EXPECTED_AUDIENCE: ${AI_SERVICE_JWT_EXPECTED_AUDIENCE:-ai}
+      SERVICE_JWT_ISSUED_AUDIENCES: ${AI_SERVICE_JWT_ISSUED_AUDIENCES:-["core","document","learning"]}
+      SERVICE_JWT_ISSUED_SCOPES: ${AI_SERVICE_JWT_ISSUED_SCOPES:-[]}
+      SERVICE_JWT_TTL_SECONDS: ${AI_SERVICE_JWT_TTL_SECONDS:-300}
+      SERVICE_JWT_CLOCK_SKEW_SECONDS: ${AI_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+      DOCUMENT_MODE: ${DOCUMENT_MODE:-http}
+      DOCUMENT_API_URL: ${DOCUMENT_API_URL:-http://document:8100}
+      LEARNING_MODE: ${LEARNING_MODE:-http}
+      LEARNING_API_URL: ${LEARNING_API_URL:-http://learning:8200}
+      AI_DEPENDENCY_TIMEOUT_SECONDS: ${AI_DEPENDENCY_TIMEOUT_SECONDS:-3}
+      LLAMA_MODE: ${LLAMA_MODE:-disabled}
+      LLAMA_URL: ${LLAMA_URL:-http://127.0.0.1:8080}
+      LLM_API_BASE: ${LLM_API_BASE:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_API_KEY_FILE: ${LLM_API_KEY_FILE:-}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+      LLM_OPENROUTER_PROVIDER: ${LLM_OPENROUTER_PROVIDER:-}
+      LLM_OPENROUTER_MAX_PROMPT_PRICE: ${LLM_OPENROUTER_MAX_PROMPT_PRICE:-}
+      LLM_OPENROUTER_MAX_COMPLETION_PRICE: ${LLM_OPENROUTER_MAX_COMPLETION_PRICE:-}
+      LLM_CONTEXT_TOKENS: ${LLM_CONTEXT_TOKENS:-}
+      AI_OPENROUTER_BUDGET_USD: ${AI_OPENROUTER_BUDGET_USD:-2.50}
+      AI_OPENROUTER_BUDGET_PATH: ${AI_OPENROUTER_BUDGET_PATH:-/var/lib/lumi-ai-index/openrouter-budget/budget.sqlite3}
+      AI_OPENROUTER_MAX_CONCURRENT_REQUESTS: ${AI_OPENROUTER_MAX_CONCURRENT_REQUESTS:-1}
+      AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE: ${AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE:-1}
+      AI_OPENROUTER_PROVIDER_QUOTA_VERIFIED: ${AI_OPENROUTER_PROVIDER_QUOTA_VERIFIED:-false}
+      AI_OPENROUTER_PROVIDER_RPM_LIMIT: ${AI_OPENROUTER_PROVIDER_RPM_LIMIT:-}
+      AI_OPENROUTER_PROVIDER_TPM_LIMIT: ${AI_OPENROUTER_PROVIDER_TPM_LIMIT:-}
+      AI_OPENROUTER_BILLING_SAFETY_CONFIRMED: ${AI_OPENROUTER_BILLING_SAFETY_CONFIRMED:-false}
+      AI_LEARNING_SHORT_ESSAY_ENABLED: ${AI_LEARNING_SHORT_ESSAY_ENABLED:-false}
+      TESTING_AI_PROFILE: ${TESTING_AI_PROFILE:-safe-smoke}
+      TESTING_AI_PROVIDER_QUOTA_VERIFIED: ${TESTING_AI_PROVIDER_QUOTA_VERIFIED:-false}
+      TESTING_AI_BILLING_SAFETY_CONFIRMED: ${TESTING_AI_BILLING_SAFETY_CONFIRMED:-false}
+      AI_LLM_SLOTS: ${AI_LLM_SLOTS:-}
+      AI_EMBEDDING_MODEL_PATH: ${AI_EMBEDDING_MODEL_PATH:-}
+      AI_EMBEDDING_TOKENIZER_PATH: ${AI_EMBEDDING_TOKENIZER_PATH:-}
+      AI_EMBEDDING_REPO: ${AI_EMBEDDING_REPO:-}
+      AI_EMBEDDING_REVISION: ${AI_EMBEDDING_REVISION:-}
+      AI_EMBEDDING_VARIANT: ${AI_EMBEDDING_VARIANT:-}
+      AI_EMBEDDING_THREADS: ${AI_EMBEDDING_THREADS:-2}
+      AI_EMBEDDING_MAX_TOKENS: ${AI_EMBEDDING_MAX_TOKENS:-512}
+      AI_RERANKER_MODEL_PATH: ${AI_RERANKER_MODEL_PATH:-}
+      AI_RERANKER_TOKENIZER_PATH: ${AI_RERANKER_TOKENIZER_PATH:-}
+      AI_RERANKER_REPO: ${AI_RERANKER_REPO:-}
+      AI_RERANKER_REVISION: ${AI_RERANKER_REVISION:-}
+      AI_RERANKER_VARIANT: ${AI_RERANKER_VARIANT:-}
+      AI_RERANKER_THREADS: ${AI_RERANKER_THREADS:-2}
+      AI_RERANKER_MAX_TOKENS: ${AI_RERANKER_MAX_TOKENS:-512}
+      AI_QA_JUDGE_ENABLED: ${AI_QA_JUDGE_ENABLED:-true}
+      AI_QUIZ_EXTERNAL_VERIFY: ${AI_QUIZ_EXTERNAL_VERIFY:-solver}
+    volumes:
+      - ai-index:/var/lib/lumi-ai-index
+    depends_on:
+      ai-migrate:
+        condition: service_completed_successfully
+    profiles: ["ai"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/ready', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 5
+      start_period: 15s
+  ai-worker:
+    image: ${AI_IMAGE:-rag-course-ai:local}
+    build:
+      context: .
+      dockerfile: services/ai/Dockerfile
+    command: ["python", "-m", "app.background_worker"]
+    environment:
+      AI_DATABASE_URL: ${AI_DATABASE_URL:-postgresql+psycopg://lumi_ai:change-me-ai-local-only@db:5432/lumi_ai}
+      AI_BUDGET_LEDGER_BACKEND: ${AI_BUDGET_LEDGER_BACKEND:-sqlite}
+      AI_DATABASE_POOL_SIZE: ${AI_DATABASE_POOL_SIZE:-5}
+      AI_DATABASE_MAX_OVERFLOW: ${AI_DATABASE_MAX_OVERFLOW:-5}
+      AI_ENVIRONMENT: ${AI_ENVIRONMENT:-service}
+      LUMI_ENVIRONMENT: ${LUMI_ENVIRONMENT:-development}
+      AI_TESTING_CONTROLLED_GENERATOR_ENABLED: ${AI_TESTING_CONTROLLED_GENERATOR_ENABLED:-false}
+      AI_TESTING_GENERATOR_LATENCY_MS: ${AI_TESTING_GENERATOR_LATENCY_MS:-0}
+      AI_TESTING_GENERATOR_FAULT_MODE: ${AI_TESTING_GENERATOR_FAULT_MODE:-none}
+      AI_TESTING_RECOVERY_DELAY_SECONDS: ${AI_TESTING_RECOVERY_DELAY_SECONDS:-0}
+      AI_INDEX_ROOT: ${AI_INDEX_ROOT:-/var/lib/lumi-ai-index}
+      AI_INDEX_STORAGE_BACKEND: ${AI_INDEX_STORAGE_BACKEND:-local}
+      AI_INDEX_GCS_BUCKET_NAME: ${AI_INDEX_GCS_BUCKET_NAME:-}
+      AI_INDEX_GCS_PREFIX: ${AI_INDEX_GCS_PREFIX:-rag/indexes}
+      AI_RAG_WORKERS: ${AI_RAG_WORKERS:-2}
+      AI_BACKGROUND_WORKERS: ${AI_BACKGROUND_WORKERS:-1}
+      AI_INLINE_QUIZ_EXECUTION: ${AI_INLINE_QUIZ_EXECUTION:-false}
+      AI_WORKER_POLL_SECONDS: ${AI_WORKER_POLL_SECONDS:-2}
+      AI_STALE_OPERATION_SECONDS: ${AI_STALE_OPERATION_SECONDS:-300}
+      CORE_API_URL: ${CORE_API_URL:-http://core:8000}
+      SERVICE_JWT_IDENTITY: ${AI_SERVICE_JWT_IDENTITY:-ai}
+      CLOUD_RUN_IAM_AUTH_ENABLED: ${CLOUD_RUN_IAM_AUTH_ENABLED:-false}
+      SERVICE_JWT_ISSUER: ${AI_SERVICE_JWT_ISSUER:-}
+      SERVICE_JWT_KEY_ID: ${AI_SERVICE_JWT_KEY_ID:-}
+      SERVICE_JWT_PRIVATE_KEY_FILE: ${AI_SERVICE_JWT_PRIVATE_KEY_FILE:-}
+      SERVICE_JWT_TRUSTED_KEYS_JSON: ${AI_SERVICE_JWT_TRUSTED_KEYS_JSON:-}
+      SERVICE_JWT_EXPECTED_AUDIENCE: ${AI_SERVICE_JWT_EXPECTED_AUDIENCE:-ai}
+      SERVICE_JWT_ISSUED_AUDIENCES: ${AI_SERVICE_JWT_ISSUED_AUDIENCES:-["core","document","learning"]}
+      SERVICE_JWT_ISSUED_SCOPES: ${AI_SERVICE_JWT_ISSUED_SCOPES:-[]}
+      SERVICE_JWT_TTL_SECONDS: ${AI_SERVICE_JWT_TTL_SECONDS:-300}
+      SERVICE_JWT_CLOCK_SKEW_SECONDS: ${AI_SERVICE_JWT_CLOCK_SKEW_SECONDS:-30}
+      DOCUMENT_MODE: ${DOCUMENT_MODE:-http}
+      DOCUMENT_API_URL: ${DOCUMENT_API_URL:-http://document:8100}
+      LEARNING_MODE: ${LEARNING_MODE:-http}
+      LEARNING_API_URL: ${LEARNING_API_URL:-http://learning:8200}
+      AI_DEPENDENCY_TIMEOUT_SECONDS: ${AI_DEPENDENCY_TIMEOUT_SECONDS:-3}
+      LLAMA_MODE: ${LLAMA_MODE:-disabled}
+      LLAMA_URL: ${LLAMA_URL:-http://127.0.0.1:8080}
+      LLM_API_BASE: ${LLM_API_BASE:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_API_KEY_FILE: ${LLM_API_KEY_FILE:-}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+      LLM_OPENROUTER_PROVIDER: ${LLM_OPENROUTER_PROVIDER:-}
+      LLM_OPENROUTER_MAX_PROMPT_PRICE: ${LLM_OPENROUTER_MAX_PROMPT_PRICE:-}
+      LLM_OPENROUTER_MAX_COMPLETION_PRICE: ${LLM_OPENROUTER_MAX_COMPLETION_PRICE:-}
+      LLM_CONTEXT_TOKENS: ${LLM_CONTEXT_TOKENS:-}
+      AI_OPENROUTER_BUDGET_USD: ${AI_OPENROUTER_BUDGET_USD:-2.50}
+      AI_OPENROUTER_BUDGET_PATH: ${AI_OPENROUTER_BUDGET_PATH:-/var/lib/lumi-ai-index/openrouter-budget/budget.sqlite3}
+      AI_OPENROUTER_MAX_CONCURRENT_REQUESTS: ${AI_OPENROUTER_MAX_CONCURRENT_REQUESTS:-1}
+      AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE: ${AI_OPENROUTER_MAX_REQUESTS_PER_MINUTE:-1}
+      AI_OPENROUTER_PROVIDER_QUOTA_VERIFIED: ${AI_OPENROUTER_PROVIDER_QUOTA_VERIFIED:-false}
+      AI_OPENROUTER_PROVIDER_RPM_LIMIT: ${AI_OPENROUTER_PROVIDER_RPM_LIMIT:-}
+      AI_OPENROUTER_PROVIDER_TPM_LIMIT: ${AI_OPENROUTER_PROVIDER_TPM_LIMIT:-}
+      AI_OPENROUTER_BILLING_SAFETY_CONFIRMED: ${AI_OPENROUTER_BILLING_SAFETY_CONFIRMED:-false}
+      AI_LEARNING_SHORT_ESSAY_ENABLED: ${AI_LEARNING_SHORT_ESSAY_ENABLED:-false}
+      TESTING_AI_PROFILE: ${TESTING_AI_PROFILE:-safe-smoke}
+      TESTING_AI_PROVIDER_QUOTA_VERIFIED: ${TESTING_AI_PROVIDER_QUOTA_VERIFIED:-false}
+      TESTING_AI_BILLING_SAFETY_CONFIRMED: ${TESTING_AI_BILLING_SAFETY_CONFIRMED:-false}
+      AI_LLM_SLOTS: ${AI_LLM_SLOTS:-}
+      AI_EMBEDDING_MODEL_PATH: ${AI_EMBEDDING_MODEL_PATH:-}
+      AI_EMBEDDING_TOKENIZER_PATH: ${AI_EMBEDDING_TOKENIZER_PATH:-}
+      AI_EMBEDDING_REPO: ${AI_EMBEDDING_REPO:-}
+      AI_EMBEDDING_REVISION: ${AI_EMBEDDING_REVISION:-}
+      AI_EMBEDDING_VARIANT: ${AI_EMBEDDING_VARIANT:-}
+      AI_EMBEDDING_THREADS: ${AI_EMBEDDING_THREADS:-2}
+      AI_EMBEDDING_MAX_TOKENS: ${AI_EMBEDDING_MAX_TOKENS:-512}
+      AI_RERANKER_MODEL_PATH: ${AI_RERANKER_MODEL_PATH:-}
+      AI_RERANKER_TOKENIZER_PATH: ${AI_RERANKER_TOKENIZER_PATH:-}
+      AI_RERANKER_REPO: ${AI_RERANKER_REPO:-}
+      AI_RERANKER_REVISION: ${AI_RERANKER_REVISION:-}
+      AI_RERANKER_VARIANT: ${AI_RERANKER_VARIANT:-}
+      AI_RERANKER_THREADS: ${AI_RERANKER_THREADS:-2}
+      AI_RERANKER_MAX_TOKENS: ${AI_RERANKER_MAX_TOKENS:-512}
+      AI_QA_JUDGE_ENABLED: ${AI_QA_JUDGE_ENABLED:-true}
+      AI_QUIZ_EXTERNAL_VERIFY: ${AI_QUIZ_EXTERNAL_VERIFY:-solver}
+    volumes:
+      - ai-index:/var/lib/lumi-ai-index
+    depends_on:
+      ai-migrate:
+        condition: service_completed_successfully
+    profiles: ["ai"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+  gateway:
+    image: nginx:1.27-alpine
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - web
+    profiles: ["gateway"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 volumes:
   pgdata:
+  document-files:
+  ai-index:
+  clamav-db:

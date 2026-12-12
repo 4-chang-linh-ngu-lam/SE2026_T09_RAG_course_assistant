@@ -9,6 +9,7 @@ model error — so the subset cannot drift silently.
 from __future__ import annotations
 
 import json
+import math
 
 _KNOWN = {"type", "enum", "const", "oneOf", "anyOf", "properties", "required",
           "additionalProperties", "items", "minItems", "maxItems", "minLength",
@@ -25,7 +26,7 @@ def _type_ok(value, expected):
     return {"object": isinstance(value, dict), "array": isinstance(value, list),
             "string": isinstance(value, str), "boolean": isinstance(value, bool),
             "integer": type(value) is int,
-            "number": isinstance(value, (int, float)) and not isinstance(value, bool),
+            "number": isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value),
             "null": value is None}[expected]
 
 
@@ -66,6 +67,8 @@ def check(value, schema: dict, path: str = "$") -> None:
         if len(value) < schema.get("minLength", 0) or len(value) > schema.get("maxLength", len(value)):
             raise SchemaViolation(path, "string length")
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not math.isfinite(value):
+            raise SchemaViolation(path, "non-finite number")
         if "minimum" in schema and value < schema["minimum"]:
             raise SchemaViolation(path, "below minimum")
         if "maximum" in schema and value > schema["maximum"]:

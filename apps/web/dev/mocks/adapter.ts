@@ -826,15 +826,27 @@ export const adapter: DataAdapter = {
         }
       }
     },
+    async delete(id) {
+      const user = signedIn();
+      const found = notifications.find(item => item.id === id);
+      if (!found) throw new ApiError('NOT_FOUND', 'Không tìm thấy thông báo.', 404);
+      if (found.userId !== user.id) throw new ApiError('FORBIDDEN', 'Không có quyền xóa thông báo của người khác.', 403);
+      notifications = notifications.filter(item => item.id !== id);
+      projectedNotificationReads.delete(id);
+    },
   },
   document: {
     async previewClassSource(input) {
       const user = signedIn();
-      if (!user.roles.includes('LECTURER') || !previewContext.teachingRole(user.id, input.classId) || !previewContext.sourceAccessible(user.id, input.classId, input.documentId, input.version)) throw new ApiError('FORBIDDEN', 'Nguồn không còn được chia sẻ hoặc bạn không được phân công trong lớp.', 403);
       const doc = documents.find(d => d.id === input.documentId);
       const content = mockReaderModels[input.documentId];
-      if (!doc || !content || (content.viewingVersion ?? content.servingVersion) !== input.version || !content.pageContents?.length) throw new ApiError('UNAVAILABLE', 'Nội dung đọc của phiên bản này chưa sẵn sàng.', 503);
-      return { documentId: doc.id, classId: input.classId, title: doc.title, version: input.version, totalPages: content.totalPages, pages: structuredClone(content.pageContents) };
+      const version = input.version ?? (content?.viewingVersion ?? content?.servingVersion);
+      const canRead = user.roles.includes('LECTURER')
+        ? previewContext.teachingRole(user.id, input.classId)
+        : previewContext.studentMembership(user.id, input.classId);
+      if (!doc || !content || !version || !canRead || !previewContext.sourceAccessible(user.id, input.classId, input.documentId, version)) throw new ApiError('FORBIDDEN', 'Nguồn không còn được chia sẻ hoặc bạn không được phân công trong lớp.', 403);
+      if ((content.viewingVersion ?? content.servingVersion) !== version || !content.pageContents?.length) throw new ApiError('UNAVAILABLE', 'Nội dung đọc của phiên bản này chưa sẵn sàng.', 503);
+      return { documentId: doc.id, classId: input.classId, title: doc.title, version, totalPages: content.totalPages, pages: structuredClone(content.pageContents) };
     },
     async uploadDocument(file) {
       const user = signedIn();
@@ -884,6 +896,7 @@ export const adapter: DataAdapter = {
       documentGrants[docId] = [];
       return structuredClone(newDoc);
     },
+    async downloadVersion() { throw new ApiError('UNAVAILABLE', 'Tải tệp mẫu chưa được hỗ trợ ở chế độ xem trước.', 503); },
     async uploadVersion(documentId, file) {
       const user = signedIn();
       const doc = documents.find(d => d.id === documentId);

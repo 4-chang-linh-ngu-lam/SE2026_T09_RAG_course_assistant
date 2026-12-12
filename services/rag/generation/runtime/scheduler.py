@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import math
 import threading
 import time
 from contextlib import contextmanager
@@ -45,24 +46,35 @@ class SlotScheduler:
 
     @contextmanager
     def slot(self, priority: int = P0_INTERACTIVE, timeout: float | None = None):
-        if priority not in PRIORITIES:
+        if type(priority) is not int or priority not in PRIORITIES:
             raise ValueError("invalid priority")
+        if timeout is not None and (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout < 0
+        ):
+            raise ValueError("invalid timeout")
         ticket = (priority, next(self._seq))
         started = self._clock()
         deadline = None if timeout is None else started + timeout
         with self._cond:
             heapq.heappush(self._queue, ticket)
-            while not (self._busy < self._slots and self._queue[0] == ticket):
-                remaining = None if deadline is None else deadline - self._clock()
-                if remaining is not None and remaining <= 0:
+            try:
+                while not (self._busy < self._slots and self._queue[0] == ticket):
+                    remaining = None if deadline is None else deadline - self._clock()
+                    if remaining is not None and remaining <= 0:
+                        raise SchedulerBusy("generator_busy")
+                    self._cond.wait(remaining)
+                heapq.heappop(self._queue)
+                waited = self._clock() - started
+            except BaseException:
+                if ticket in self._queue:
                     self._queue.remove(ticket)
                     heapq.heapify(self._queue)
                     self._cond.notify_all()
-                    raise SchedulerBusy("generator_busy")
-                self._cond.wait(remaining)
-            heapq.heappop(self._queue)
+                raise
             self._busy += 1
-            waited = self._clock() - started
             samples = self._waits[priority]
             samples.append(waited)
             del samples[:-1000]

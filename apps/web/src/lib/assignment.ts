@@ -1,4 +1,4 @@
-import type { AssessmentGrading, AssessmentResult } from './assessment';
+import type { AssessmentGrading, AssessmentResult, AssessmentSummary } from './assessment';
 import type { CalendarEvent, ClassSummary, RouteParams, TeacherActivityItem } from './domain';
 
 // Frontend-only read models. Learning service contracts remain unapproved.
@@ -11,9 +11,11 @@ export type AssignmentSubmission = { id: string; assignmentId: string; assignmen
 export type AssignmentUpload = { id: string; assignmentId: string; file: SubmissionFile; acknowledgedAt: string; previewOnly: true };
 export type GradeAppeal = { officialTarget?: { classId: string; assessmentId: string; attemptId: string }; id: string; classId: string; submissionId: string; studentId: string; reason: string; createdAt: string; status: 'OPEN' | 'PROPOSED' | 'RESOLVED'; resolution?: string };
 export type GradeProposal = { officialTarget?: { classId: string; assessmentId: string; attemptId: string }; id: string; appealId: string; classId: string; submissionId: string; score: number; reason: string; expectedGradeVersion: number; proposerId: string; proposerName: string; proposedAt: string; status: 'PENDING' | 'APPROVED' | 'REJECTED'; decisionReason?: string; decidedAt?: string; decidedBy?: string };
-export type GradingQueueItem = { id: string; title: string; studentName: string; number: number; submittedAt: string; late: boolean; graded: boolean; membershipEnded: boolean; href: string; kind: 'ASSIGNMENT' | 'ASSESSMENT' };
+export type GradingQueueItem = { id: string; title: string; studentName: string; number: number; submittedAt: string; late?: boolean; graded: boolean; membershipEnded?: boolean; href: string; kind: 'ASSIGNMENT' | 'ASSESSMENT' };
 export type AssignmentPage =
  | { kind: 'official-history'; classSummary: ClassSummary; result: AssessmentResult; limitedHistory: boolean }
+ | { kind: 'quiz-list'; classSummary: ClassSummary; assignments: AssessmentSummary[] }
+ | { kind: 'quiz-list'; classSummary: ClassSummary; assignments: AssessmentSummary[] }
  | { kind: 'list'; classSummary: ClassSummary; assignments: { assignment: AssignmentDefinition; submissions: AssignmentSubmission[] }[] }
  | { kind: 'detail'; classSummary: ClassSummary; assignment: AssignmentDefinition; submissions: AssignmentSubmission[]; canSubmit: boolean; submitBlockedReason?: string; canAppeal: boolean; appeals: GradeAppeal[]; proposals: GradeProposal[] }
  | { kind: 'history'; classSummary: ClassSummary; assignment: AssignmentDefinition; submission: AssignmentSubmission; canAppeal: boolean; appeals: GradeAppeal[]; proposals: GradeProposal[]; limitedHistory: boolean }
@@ -24,6 +26,7 @@ export type AssignmentPage =
  | { kind: 'approval'; officialEvidence?: AssessmentGrading; classSummary: ClassSummary; assignment: AssignmentDefinition; submission: AssignmentSubmission; appeal: GradeAppeal; proposal: GradeProposal; canDecide: boolean };
 export type AssignmentDraftInput = { classId: string; assignmentId: string; title: string; topic: string; instructions: string; dueAt: string; policy: AssignmentPolicy; source?: AssignmentSource; expectedRevision: number; publish: boolean };
 export interface AssignmentPort {
+ publishLearningAssignment?(input:{classId:string;assessmentId:string;opensAt:string|null;dueAt:string|null;timeLimitSeconds:number|null;maxAttempts:number;allowLate:boolean;operationId:string}):Promise<{assignmentId:string}>;
  listCalendarEvents(classId:string):Promise<CalendarEvent[]>;
  listTeacherActivities(classId: string): Promise<TeacherActivityItem[]>;
  setRecipients(input: {classId: string; assignmentId: string; studentIds: string[]; expectedRevision: number}): Promise<void>;

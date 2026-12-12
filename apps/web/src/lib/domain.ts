@@ -304,6 +304,7 @@ export type TutorMode = 'QUICK_QA' | 'STEP_BY_STEP';
 export type CitationItem = {
   id: string;
   documentId: string;
+  sourceVersionId?: string;
   documentTitle: string;
   version?: number;
   locator: string;
@@ -321,6 +322,7 @@ export type TutorMessage = {
   timestamp: string;
   stepNumber?: number;
   totalSteps?: number;
+  stepState?: 'PLANNED' | 'HINT' | 'IN_PROGRESS' | 'SOLVED' | 'REVEALED';
   pedagogicalHint?: string;
   knowledgeType?: 'CLASS_SOURCE' | 'GENERAL_KNOWLEDGE';
   citations?: CitationItem[];
@@ -347,8 +349,10 @@ export type StudentTutorWorkspaceData = {
   assessmentTitle?: string;
   assessmentHref?: string;
   classHasSources: boolean; // AI01 state
+  classDocuments?: DocumentItem[];
   citations: CitationItem[];
   quickNotes: PersonalNoteItem[];
+  quickNotesAvailable?: boolean;
 };
 
 export type TeacherTutorInstructionConfig = {

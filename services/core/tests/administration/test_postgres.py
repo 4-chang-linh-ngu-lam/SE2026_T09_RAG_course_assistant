@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from alembic import command
 from openpyxl import Workbook
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, select, text
 
 from app.common.audit import AuditEvent
 from app.common.errors import AppError
@@ -32,8 +32,6 @@ from app.modules.identity.models import (
     User,
     UserStatus,
 )
-from app.modules.notification.models import Notification
-from app.modules.notification.worker import drain_outbox
 
 
 def csv_body(value, **kwargs):
@@ -628,6 +626,8 @@ def test_import_auto_enrollment_outbox_failure_rolls_back_every_owner(system, mo
     from app.modules.classroom import service as classroom_service
 
     original = classroom_service.record_outbox_event
+    with system.factory() as db:
+        original_event_ids = set(db.scalars(select(OutboxEvent.id)))
 
     def fail(*args, **kwargs):
         raise AppError(503, "Synthetic outbox failure")
@@ -638,29 +638,24 @@ def test_import_auto_enrollment_outbox_failure_rolls_back_every_owner(system, mo
         assert db.scalar(select(User).where(User.username == "student.import")) is None
         assert db.scalar(select(func.count()).select_from(HomeroomRoster)) == 0
         assert db.scalar(select(func.count()).select_from(ClassMembership)) == 0
-        assert db.scalar(select(func.count()).select_from(OutboxEvent)) == 0
+        assert set(db.scalars(select(OutboxEvent.id))) == original_event_ids
         assert db.get(StudentImportBatch, draft["preview_id"]).status == "PREVIEW"
     monkeypatch.setattr(classroom_service, "record_outbox_event", original)
     result = confirm(system, draft["preview_id"])
     assert result.status_code == 200, result.text
     imported_id = UUID(result.json()["items"][0]["student"]["id"])
-    # This assertion exercises committed recipients/rollback, not wall-clock
-    # scheduling. Establish due events explicitly; retry scheduling has its own tests.
-    with system.factory.begin() as db:
-        db.execute(
-            update(OutboxEvent)
-            .where(OutboxEvent.attempts == 0)
-            .values(available_at=func.now() - timedelta(days=1))
-        )
-    delivered = drain_outbox(session_factory=system.factory)
     with system.factory() as db:
-        timing = db.execute(
-            text(
-                "SELECT attempts,available_at,clock_timestamp(),published_at FROM core.outbox_events"
+        new_events = list(
+            db.scalars(
+                select(OutboxEvent).where(OutboxEvent.id.not_in(original_event_ids))
             )
-        ).all()
-    assert delivered == 1, timing
-    with system.factory() as db:
+        )
+        assert len(new_events) == 1
+        event = new_events[0]
+        assert event.event_type == "CLASS_ENROLLMENT_CHANGED"
+        assert event.aggregate_id == str(klass.id)
+        assert str(imported_id) in event.payload_json["recipient_ids"]
+        assert event.published_at is None
         assert (
             db.scalar(
                 select(ClassMembership).where(
@@ -669,10 +664,10 @@ def test_import_auto_enrollment_outbox_failure_rolls_back_every_owner(system, mo
             )
             is not None
         )
-        assert (
-            db.scalar(select(Notification).where(Notification.recipient_id == imported_id))
-            is not None
-        )
+    replay = confirm(system, draft["preview_id"])
+    assert replay.status_code == 200 and replay.json()["replayed"] is True
+    with system.factory() as db:
+        assert len(list(db.scalars(select(OutboxEvent)))) == len(original_event_ids) + 1
 
 
 def test_audit_tenant_filter_pagination_and_redaction_do_not_leak(system):

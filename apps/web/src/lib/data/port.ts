@@ -70,11 +70,14 @@ export interface DataAdapter {
   notifications: {
     markAsRead(id: string): Promise<void>;
     markAllAsRead(): Promise<void>;
+    delete(id: string): Promise<void>;
   };
   document: {
-    previewClassSource(input: {classId: string; documentId: string; version: number}): Promise<ClassSourcePreview>;
-    uploadDocument(file: { name: string; size: number; type: string; title: string; description?: string }): Promise<DocumentItem>;
-    uploadVersion(documentId: string, file: { name: string; size: number; type: string }): Promise<DocumentVersion>;
+    previewClassSource(input: {classId: string; documentId: string; version?: number; versionId?: string}): Promise<ClassSourcePreview>;
+    downloadClassDocument?(classId: string, documentId: string, version?: number, versionId?: string): Promise<{blob: Blob; filename?: string}>;
+    uploadDocument(file: { name: string; size: number; type: string; title: string; description?: string; file?: File }): Promise<DocumentItem>;
+    uploadVersion(documentId: string, file: { name: string; size: number; type: string; file?: File }): Promise<DocumentVersion>;
+    downloadVersion(documentId: string, versionNumber?: number): Promise<{ name: string; type: string; bytes: Uint8Array }>;
     retryProcessing(documentId: string, versionNumber?: number): Promise<DocumentItem>;
     shareDocument(documentId: string, classIds: string[]): Promise<void>;
     revokeShare(documentId: string, classId: string): Promise<void>;
@@ -85,12 +88,14 @@ export interface DataAdapter {
   };
   tutor: {
     updateConfig(classId: string, instructions: string): Promise<TeacherTutorInstructionConfig>;
+    listMessages?(classId: string, conversationId: string, signal?: AbortSignal): Promise<TutorMessage[]>;
     createConversation(classId: string, title?: string): Promise<TutorConversation>;
     sendMessage(input: {
       classId: string;
       conversationId: string;
       content: string;
       mode: TutorMode;
+      operation?: 'ASK' | 'CHECK' | 'HINT' | 'REVEAL';
       onChunk?: (chunk: string) => void;
       signal?: AbortSignal;
       isRetry?: boolean;

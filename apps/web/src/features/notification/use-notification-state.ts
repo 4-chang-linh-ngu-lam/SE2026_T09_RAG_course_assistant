@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { adapter } from '@/lib/data';
 import type { NotificationItem, User, WorkspaceData } from '@/lib/domain';
-import { ApiError } from '@/lib/api/errors';
+import { ApiError, errorMessage } from '@/lib/api/errors';
 import { matchRoute, canOpenRoute } from '@/lib/navigation';
 import { createNotificationReadController, type NotificationReadController, type NotificationReadState, type NotificationSnapshotRequest } from '@/lib/notification-read-controller';
 
@@ -17,6 +17,8 @@ export function useNotificationState(data: WorkspaceData | null, user: User, rel
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [accessNotice, setAccessNotice] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const controllerRef = useRef<NotificationReadController | null>(null);
   const snapshotRef = useRef(data);
   snapshotRef.current = data;
@@ -47,7 +49,11 @@ export function useNotificationState(data: WorkspaceData | null, user: User, rel
       snapshot?.kind === 'ready' ? snapshot.notificationUnreadCount : undefined,
     );
     setState(controller.getState()); setFilter('all'); setSelectedId(null); setAccessNotice(null);
-    return () => { ++generation.current; unsubscribe(); controller.dispose(); if (controllerRef.current === controller) controllerRef.current = null; };
+    const refreshWhenVisible = () => { if (document.visibilityState === 'visible') void controller.refresh(); };
+    const poll = window.setInterval(refreshWhenVisible, 30_000);
+    window.addEventListener('focus', refreshWhenVisible);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => { window.clearInterval(poll); window.removeEventListener('focus', refreshWhenVisible); document.removeEventListener('visibilitychange', refreshWhenVisible); ++generation.current; unsubscribe(); controller.dispose(); if (controllerRef.current === controller) controllerRef.current = null; };
   }, [actorId]);
 
   useEffect(() => { if (data?.kind === 'ready') controllerRef.current?.receiveSnapshot(data.notifications ?? [], undefined, data.notificationUnreadCount); else if (data?.kind === 'empty') controllerRef.current?.receiveSnapshot([]); }, [data, actorId]);
@@ -68,13 +74,26 @@ export function useNotificationState(data: WorkspaceData | null, user: User, rel
     if (!canOpenRoute(route, user.roles)) { setAccessNotice('Bạn không có quyền truy cập vào nội dung này.'); return; }
     setAccessNotice(null); router.push(item.targetHref);
   }
+  async function deleteNotification(id: string) {
+    if (!currentState.items.some(item => item.id === id) || deleteBusy) return;
+    setDeleteError(null); setDeleteBusy(true);
+    try {
+      await adapter.notifications.delete(id);
+      setSelectedId(current => current === id ? null : current);
+      reloadParent();
+    } catch (error) {
+      setDeleteError(errorMessage(error));
+      reloadParent();
+    } finally { setDeleteBusy(false); }
+  }
   return {
     loadState: !data ? 'loading' as const : data.kind === 'unavailable' ? 'unavailable' as const : 'ready' as const,
     loadMessage: data?.kind === 'unavailable' || data?.kind === 'empty' ? data.message : undefined,
     items, selected, filter, totalCount: currentState.items.length, unreadCount: currentState.unreadCount,
-    busy: currentState.busy || currentState.reconciling, issue: currentState.issue, snapshotError: currentState.snapshotError, accessNotice,
+    busy: currentState.busy || currentState.reconciling, issue: currentState.issue, snapshotError: currentState.snapshotError, accessNotice, deleteError, deleteBusy,
     onSelect: select, onFilter: setFilter, onNavigate: navigate,
     onMarkAll: () => { void controllerRef.current?.markAll(); },
+    onDelete: (id: string) => { void deleteNotification(id); },
     onRetry: () => { void controllerRef.current?.retry(); },
     onReconcile: () => { controllerRef.current?.reconcile(); },
     onRefresh: () => { if (!data || data.kind !== 'ready') reloadParent(); else controllerRef.current?.refresh(); },

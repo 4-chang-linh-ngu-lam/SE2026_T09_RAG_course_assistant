@@ -47,6 +47,8 @@ def solver_view(item: dict, seed: int) -> tuple[dict, object]:
         return ({"type": item["type"], "context": item["context"],
                  "statements": [s["text"] for s in item["statements"]]},
                 [s["truth"] for s in item["statements"]])
+    if item["type"] == "short_essay":
+        return {"type": item["type"], "stem": item["stem"]}, None
     return {"type": item["type"], "stem": item["stem"]}, item["answer"]
 
 
@@ -93,6 +95,8 @@ def solver_agrees(item: dict, response: dict, key) -> str | None:
         return None if sorted(response["choices"]) == key else "solver_disagrees"
     if kind == "true_false_4":
         return None if response["answers"] == key else "solver_disagrees"
+    if kind == "short_essay":
+        return None
     answer = response["answer"].strip()
     if not answer:
         return "solver_undetermined"
@@ -140,6 +144,8 @@ def support_verifier(item, ctx) -> Verdict:
                 return Verdict(item, flags, reject="true_statement_not_entailed")
             if not statement["truth"] and verdict not in ("contradicted", None):
                 return Verdict(item, flags, reject="false_statement_not_contradicted")
+    elif kind == "short_essay":
+        return Verdict(item, flags)
     else:
         key = item["answer"]["value"] + (" " + item["answer"]["unit"] if item["answer"].get("unit") else "")
         if judge(key, item["stem"]) not in ("entailed", None):
@@ -148,6 +154,8 @@ def support_verifier(item, ctx) -> Verdict:
 
 
 def solver_verifier(item, ctx) -> Verdict:
+    if item["type"] == "short_essay":
+        return Verdict(item)
     if ctx.task_input.get("verify", "full") == "basic":
         return Verdict(item)
     question, key = solver_view(item, ctx.seed)

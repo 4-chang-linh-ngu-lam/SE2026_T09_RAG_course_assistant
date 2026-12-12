@@ -200,6 +200,7 @@ def seed_development(
     school_id: UUID,
     school_name: str,
     admin_password: SecretStr,
+    fixture_counts: tuple[int, int] | None = None,
 ) -> dict:
     if environment not in ("development", "test"):
         raise ValueError("Seed is restricted to development/test databases")
@@ -208,6 +209,13 @@ def seed_development(
         raise ValueError("Specify the exact dedicated database name prefixed dev_ or test_")
     _lock_core(session)
     profile = {"version": 1, "school_id": str(school_id), "school_name": school_name}
+    if fixture_counts is not None:
+        if environment != "test":
+            raise ValueError("Load-test fixture seeds are restricted to the Testing environment")
+        profile["load_fixture_counts"] = {
+            "teachers": fixture_counts[0],
+            "students": fixture_counts[1],
+        }
     signature = UUID(hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()[:32])
     marker = session.scalar(select(AuditEvent).where(AuditEvent.action == "DEV_SEED_COMPLETED"))
     if marker is not None:
@@ -223,9 +231,12 @@ def seed_development(
             )
     maintenance_provision_schools({school_id: school_name}, session=session)
     identities = bootstrap_dev_identity(
-        school_id=school_id, admin_password=admin_password, session=session
+        school_id=school_id,
+        admin_password=admin_password,
+        session=session,
+        fixture_counts=fixture_counts,
     )
-    seed_dev_classroom(identities=identities, session=session)
+    classroom_resources = seed_dev_classroom(identities=identities, session=session)
     record_audit(
         session,
         actor_id=identities["admin_id"],
@@ -237,7 +248,16 @@ def seed_development(
         metadata_json=AuditMetadata(),
     )
     session.flush()
-    return {"school_id": str(school_id), "created": True}
+    result = {"school_id": str(school_id), "created": True}
+    if fixture_counts is not None:
+        result["fixture_manifest"] = {
+            "schema_version": 1,
+            "namespace": str(school_id),
+            "roles": {"admins": 1, "teachers": fixture_counts[0], "students": fixture_counts[1]},
+            "users": identities["fixture_users"],
+            **classroom_resources,
+        }
+    return result
 
 
 def _bootstrap_first_admin(

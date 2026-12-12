@@ -9,7 +9,7 @@ class PassageBM25(FieldedBM25):
 
     def __init__(self, children, *, fold_accents, bigrams):
         self.bigrams = bigrams
-        super().__init__(children, fold_accents=fold_accents)
+        super().__init__(children, fold_accents=fold_accents, use_bigrams=False)
 
     def query_terms(self, text):
         words = super().query_terms(text)

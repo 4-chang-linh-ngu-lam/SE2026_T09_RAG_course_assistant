@@ -19,6 +19,7 @@ export function StudentClassDocumentsView({ data, params, reload }: Props) {
   const [formatFilter, setFormatFilter] = useState('all');
   const [sortFilter, setSortFilter] = useState<'newest' | 'oldest' | 'name'>('newest');
   const [actionError, setActionError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState<string | null>(null);
   const [, startTransition] = useTransition();
 
   const rawDocs = data && data.kind === 'ready' ? data.classDocuments ?? [] : [];
@@ -74,6 +75,20 @@ export function StudentClassDocumentsView({ data, params, reload }: Props) {
         setActionError(err instanceof Error ? err.message : 'Không thể lưu dấu trang.');
       }
     });
+  };
+
+  const handleDownload = async (docId: string, version: number) => {
+    setActionError(null);
+    setDownloading(docId);
+    try {
+      const file = await adapter.document.downloadVersion(docId, version);
+      const blobBytes = new Uint8Array(file.bytes.byteLength); blobBytes.set(file.bytes);
+      const url = URL.createObjectURL(new Blob([blobBytes.buffer], { type: file.type }));
+      const anchor = document.createElement('a'); anchor.href = url; anchor.download = file.name; anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Không thể tải tài liệu được cấp quyền.');
+    } finally { setDownloading(null); }
   };
 
   return (
@@ -154,7 +169,7 @@ export function StudentClassDocumentsView({ data, params, reload }: Props) {
                     <span className="doc-format-pill" data-format={doc.format.toLowerCase()}>
                       {doc.format}
                     </span>
-                    <button
+                    {adapter.source === 'mock' && <button
                       type="button"
                       className="student-doc-bookmark-btn"
                       data-bookmarked={isBookmarked ? 'true' : 'false'}
@@ -163,11 +178,11 @@ export function StudentClassDocumentsView({ data, params, reload }: Props) {
                       onClick={() => handleToggleBookmark(doc.id)}
                     >
                       <Icon name="star" />
-                    </button>
+                    </button>}
                   </div>
 
                   <h3 className="student-doc-card-title">
-                    <Link href={readerHref}>{doc.title}</Link>
+                    {adapter.source === 'mock' ? <Link href={readerHref}>{doc.title}</Link> : doc.title}
                   </h3>
 
                   {doc.description && <p className="student-doc-card-desc">{doc.description}</p>}
@@ -181,10 +196,8 @@ export function StudentClassDocumentsView({ data, params, reload }: Props) {
                     <span className="student-doc-version">v{doc.currentVersion}</span>
                   </div>
 
-                  <Link href={readerHref} className="button small primary student-doc-open-btn">
-                    <span>Xem tài liệu</span>
-                    <Icon name="chevronRight" />
-                  </Link>
+                  {adapter.source === 'mock' ? <Link href={readerHref} className="button small primary student-doc-open-btn"><span>Xem tài liệu</span><Icon name="chevronRight" /></Link>
+                    : <button type="button" className="button small primary student-doc-open-btn" disabled={downloading === doc.id} onClick={() => void handleDownload(doc.id, doc.currentVersion)}>{downloading === doc.id ? 'Đang tải…' : 'Tải tài liệu'}</button>}
                 </div>
               </article>
             );

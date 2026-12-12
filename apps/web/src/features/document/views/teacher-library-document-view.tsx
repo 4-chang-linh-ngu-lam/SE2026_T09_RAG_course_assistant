@@ -108,6 +108,7 @@ export function TeacherLibraryDocumentView({ data, reload }: Props) {
           name: selectedFile.name,
           size: selectedFile.size,
           type: selectedFile.type,
+          file: selectedFile,
         });
         if (mutationScope.current !== generation) return;
         setNewVersionOpen(false);
@@ -424,6 +425,10 @@ export function TeacherLibraryDocumentView({ data, reload }: Props) {
           <p className="lumi-source-dialog-desc">
             Phiên bản tiếp theo sẽ là v{Math.max(doc.currentVersion, ...versions.map(v => v.versionNumber)) + 1}. Nếu phiên bản này xử lý thành công, hệ thống sẽ tự động
             phục vụ bản mới nhất cho các lớp được chia sẻ.
+          </p>
+
+          <p className="lumi-source-dialog-desc">
+            PDF scan chỉ có hình ảnh chưa được hỗ trợ ở phiên bản này; hãy dùng PDF có thể chọn văn bản hoặc tài liệu văn bản khác.
           </p>
 
           <div className="lumi-source-dialog-actions">

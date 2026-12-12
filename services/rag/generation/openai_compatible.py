@@ -1,0 +1,837 @@
+"""OpenAI-compatible / DeepSeek chat completions adapter for GroundedTaskPipeline."""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Mapping
+from decimal import Decimal
+from typing import Any, ClassVar, Protocol, Self
+from urllib.parse import urlsplit
+
+try:
+    import httpx
+except ImportError:
+    httpx = None  # type: ignore[assignment]
+
+
+_TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
+_RETRY_BACKOFF_SECONDS = (1.0, 2.5, 5.0)
+
+
+class OpenRouterBudgetGuard(Protocol):
+    """Narrow callback contract to reserve and settle one external inference attempt."""
+
+    def reserve(
+        self,
+        *,
+        max_prompt_tokens: int,
+        max_completion_tokens: int,
+        model: str,
+        provider: str,
+    ) -> str: ...
+
+    def settle(self, reservation_id: str, usage: Mapping, *, provider: str | None) -> None: ...
+
+    def reject(self, reservation_id: str, *, status_code: int) -> None: ...
+
+    def mark_unknown(self, reservation_id: str, *, reason: str) -> None: ...
+
+
+def _retry_delay_seconds(resp, attempt: int) -> float:
+    default_delay = _RETRY_BACKOFF_SECONDS[min(attempt, len(_RETRY_BACKOFF_SECONDS) - 1)]
+    header = resp.headers.get("Retry-After") if hasattr(resp, "headers") else None
+    if isinstance(header, str):
+        try:
+            parsed = float(header.strip())
+            if math.isfinite(parsed) and 0 < parsed <= 15:
+                return parsed
+        except ValueError:
+            pass
+    return default_delay
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            newurl, code, f"redirect blocked ({code})", headers, fp
+        )
+
+
+def _compact_schema_for_prompt(node: Any) -> Any:
+    """Replace huge citation quote/sentence-ID enums with concise prompt constraints."""
+    if isinstance(node, dict):
+        props = node.get("properties")
+        if isinstance(props, dict):
+            id_spec = props.get("id")
+            quote_spec = props.get("quote")
+            if (
+                isinstance(id_spec, dict)
+                and isinstance(id_spec.get("const"), str)
+                and isinstance(quote_spec, dict)
+                and isinstance(quote_spec.get("enum"), list)
+            ):
+                compact_props = {
+                    k: (
+                        {
+                            "type": "string",
+                            "minLength": quote_spec.get("minLength", 3),
+                            "maxLength": quote_spec.get("maxLength", 160),
+                            "description": (
+                                "Exact verbatim sentence or clause copied from this source's "
+                                "text in evidence"
+                            ),
+                        }
+                        if k == "quote"
+                        else _compact_schema_for_prompt(v)
+                    )
+                    for k, v in props.items()
+                }
+                return {**node, "properties": compact_props}
+            cite_spec = props.get("cite")
+            if (
+                isinstance(cite_spec, dict)
+                and cite_spec.get("type") == "array"
+                and isinstance(cite_spec.get("items"), dict)
+                and isinstance(cite_spec["items"].get("enum"), list)
+                and len(cite_spec["items"]["enum"]) > 12
+            ):
+                compact_cite = {
+                    **cite_spec,
+                    "items": {
+                        "type": "string",
+                        "description": 'Sentence ID from evidence brackets, e.g. "S1.1"',
+                    },
+                }
+                return {
+                    **node,
+                    "properties": {
+                        k: (compact_cite if k == "cite" else _compact_schema_for_prompt(v))
+                        for k, v in props.items()
+                    },
+                }
+        return {k: _compact_schema_for_prompt(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_compact_schema_for_prompt(item) for item in node]
+    return node
+
+
+def _has_cite_id_schema(node: Any) -> bool:
+    if isinstance(node, dict):
+        props = node.get("properties")
+        if isinstance(props, dict) and "cite" in props:
+            return True
+        return any(_has_cite_id_schema(v) for v in node.values())
+    if isinstance(node, list):
+        return any(_has_cite_id_schema(item) for item in node)
+    return False
+
+
+def _schema_instruction(schema: dict[str, Any]) -> str:
+    compact = json.dumps(
+        _compact_schema_for_prompt(schema),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    if _has_cite_id_schema(schema):
+        return (
+            "Respond with ONE valid JSON object only (no markdown fences, no extra prose) "
+            'matching this JSON Schema. For "cite", list 1-2 exact sentence IDs from the [S1.1] '
+            f"tags in evidence (without brackets):\n{compact}"
+        )
+    return (
+        "You MUST respond with a single valid JSON object (no markdown fences, no extra prose) "
+        'that strictly conforms to this JSON Schema. Whenever a field specifies "enum" or '
+        '"const", copy an exact value verbatim. For citation "quote" fields, copy an exact '
+        "verbatim sentence or clause (3-160 chars) directly from the referenced source's text "
+        f"in the evidence without altering wording:\n{compact}"
+    )
+
+
+def _extract_quote_enums(node: Any, out: dict[str, list[str]]) -> None:
+    if isinstance(node, dict):
+        props = node.get("properties")
+        if isinstance(props, dict):
+            id_spec = props.get("id")
+            quote_spec = props.get("quote")
+            if (
+                isinstance(id_spec, dict)
+                and isinstance(id_spec.get("const"), str)
+                and isinstance(quote_spec, dict)
+                and isinstance(quote_spec.get("enum"), list)
+            ):
+                snippets = [s for s in quote_spec["enum"] if isinstance(s, str)]
+                if snippets:
+                    out.setdefault(id_spec["const"], []).extend(snippets)
+        for value in node.values():
+            _extract_quote_enums(value, out)
+    elif isinstance(node, list):
+        for item in node:
+            _extract_quote_enums(item, out)
+
+
+def _match_quote_enums(quote: str, snippets: list[str], *, max_snippets: int = 1) -> list[str]:
+    if not snippets:
+        return []
+    if quote in snippets:
+        return [quote]
+    q_norm = " ".join(quote.split()).lower()
+    if not q_norm:
+        return []
+    ordered = sorted(snippets, key=lambda s: (len(s.strip()) < 15, len(s)))
+    for snippet in ordered:
+        if " ".join(snippet.split()).lower() == q_norm:
+            return [snippet]
+    for snippet in ordered:
+        s_norm = " ".join(snippet.split()).lower()
+        if len(q_norm) >= 16 and q_norm in s_norm:
+            return [snippet]
+        if len(s_norm) >= 15 and s_norm in q_norm and len(s_norm) / len(q_norm) >= 0.75:
+            return [snippet]
+
+    if len(q_norm) < 16:
+        return []
+
+    # Multiline/composite verbatim quote spanning two adjacent source snippets
+    # (e.g. a lead-in line followed by a formula or wrapped line): only snap
+    # when verified enum snippets cover >= 75% of the non-space quote text.
+    covered = [False] * len(q_norm)
+    matched: list[tuple[int, int, str]] = []
+    by_longest = sorted(snippets, key=len, reverse=True)
+    for snippet in by_longest:
+        s_norm = " ".join(snippet.split()).lower()
+        s_core = s_norm.lstrip("•-*–— ").rstrip(".,;:")
+        if len(s_core) < 8:
+            continue
+        pos = q_norm.find(s_core)
+        if pos != -1:
+            end = pos + len(s_core)
+            if not all(covered[pos:end]):
+                for i in range(pos, end):
+                    covered[i] = True
+                matched.append((pos, end - pos, snippet))
+    if not matched:
+        return []
+    # Also allow an uncovered tail/head fragment (>= 10 chars) that is an exact
+    # verbatim substring of an offered snippet (e.g. truncated formula line).
+    idx = 0
+    while idx < len(q_norm):
+        if covered[idx] or q_norm[idx].isspace():
+            idx += 1
+            continue
+        end = idx
+        while end < len(q_norm) and not covered[end]:
+            end += 1
+        frag = q_norm[idx:end].strip(" \t\r\n.,;:-•")
+        if len(frag) >= 10:
+            for snippet in ordered:
+                s_norm = " ".join(snippet.split()).lower()
+                if frag in s_norm:
+                    for i in range(idx, end):
+                        covered[i] = True
+                    matched.append((idx, len(frag), snippet))
+                    break
+        idx = end
+
+    nonspace = [i for i, ch in enumerate(q_norm) if not ch.isspace()]
+    if not nonspace:
+        return []
+    coverage = sum(1 for i in nonspace if covered[i]) / len(nonspace)
+    if coverage < 0.75:
+        return []
+    matched.sort(key=lambda item: (-item[1], item[0]))
+    selected = []
+    for _, _, snip in matched:
+        if snip not in selected:
+            selected.append(snip)
+            if len(selected) >= max(1, max_snippets):
+                break
+    return selected
+
+
+def _match_quote_enum(quote: str, snippets: list[str]) -> str | None:
+    hits = _match_quote_enums(quote, snippets, max_snippets=1)
+    return hits[0] if hits else None
+
+
+def _snap_quote_enums(node: Any, enums_by_id: dict[str, list[str]]) -> Any:
+    if isinstance(node, dict):
+        if (
+            isinstance(node.get("id"), str)
+            and isinstance(node.get("quote"), str)
+            and node["id"] in enums_by_id
+        ):
+            matched = _match_quote_enum(node["quote"], enums_by_id[node["id"]])
+            if matched is not None:
+                node["quote"] = matched
+            return node
+        for key, value in node.items():
+            if key in ("evidence", "quotes") and isinstance(value, list):
+                expanded = []
+                max_expand = 2 if len(value) == 1 else 1
+                for item in value:
+                    if (
+                        isinstance(item, dict)
+                        and isinstance(item.get("id"), str)
+                        and isinstance(item.get("quote"), str)
+                        and item["id"] in enums_by_id
+                    ):
+                        hits = _match_quote_enums(
+                            item["quote"], enums_by_id[item["id"]], max_snippets=max_expand
+                        )
+                        if hits:
+                            for hit in hits:
+                                expanded.append({**item, "quote": hit})
+                            continue
+                    expanded.append(_snap_quote_enums(item, enums_by_id))
+                deduped = []
+                seen: set[tuple[str, str]] = set()
+                for item in expanded:
+                    if (
+                        isinstance(item, dict)
+                        and isinstance(item.get("id"), str)
+                        and isinstance(item.get("quote"), str)
+                    ):
+                        pair = (item["id"], item["quote"])
+                        if pair in seen:
+                            continue
+                        seen.add(pair)
+                    deduped.append(item)
+                node[key] = deduped
+            else:
+                node[key] = _snap_quote_enums(value, enums_by_id)
+        return node
+    if isinstance(node, list):
+        return [_snap_quote_enums(item, enums_by_id) for item in node]
+    return node
+
+
+def _strip_code_fence(content: str) -> str:
+    stripped = content.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if len(lines) >= 2 and lines[-1].strip() == "```":
+            return "\n".join(lines[1:-1]).strip()
+    return stripped
+
+
+def _fill_empty_arrays(value: Any, schema: dict[str, Any]) -> Any:
+    """Add required array fields an API model omitted, only where empty is valid.
+
+    JSON mode does not enforce the schema; models often drop an empty list
+    such as ``missing_parts`` of an ``answered`` result. The branch is chosen
+    by its ``status`` const when present; fields with ``minItems`` >= 1 are
+    never filled, so a genuinely incomplete answer still fails the schema.
+    """
+    if not isinstance(value, dict):
+        return value
+    for branch in schema.get("oneOf") or [schema]:
+        if not isinstance(branch, dict):
+            continue
+        props = branch.get("properties") or {}
+        status = (props.get("status") or {}).get("const")
+        if status is not None and value.get("status") != status:
+            continue
+        for key in branch.get("required") or []:
+            prop = props.get(key) or {}
+            if key not in value and prop.get("type") == "array" and not prop.get("minItems"):
+                value[key] = []
+        break
+    return value
+
+
+def _normalize_cite_ids(node: Any) -> Any:
+    if isinstance(node, dict):
+        out = {}
+        for key, value in node.items():
+            if key == "cite" and isinstance(value, list):
+                normalized = []
+                for item in value:
+                    if isinstance(item, str):
+                        clean = item.strip()
+                        if clean.startswith("[") and clean.endswith("]"):
+                            clean = clean[1:-1].strip()
+                        normalized.append(clean)
+                    else:
+                        normalized.append(item)
+                out[key] = normalized
+            else:
+                out[key] = _normalize_cite_ids(value)
+        return out
+    if isinstance(node, list):
+        return [_normalize_cite_ids(item) for item in node]
+    return node
+
+
+def _normalize_response_json(content: str, schema: dict[str, Any]) -> str:
+    try:
+        parsed = json.loads(_strip_code_fence(content))
+    except ValueError:
+        return content
+    parsed = _fill_empty_arrays(parsed, schema)
+    parsed = _normalize_cite_ids(parsed)
+    enums_by_id: dict[str, list[str]] = {}
+    _extract_quote_enums(schema, enums_by_id)
+    if enums_by_id:
+        parsed = _snap_quote_enums(parsed, enums_by_id)
+    return json.dumps(parsed, ensure_ascii=False)
+
+
+def _inject_schema_prompt(
+    messages: list[dict[str, str]], schema: dict[str, Any]
+) -> list[dict[str, str]]:
+    instruction = _schema_instruction(schema)
+    copied = [dict(m) for m in messages]
+    if copied and copied[0].get("role") == "system":
+        copied[0]["content"] = (
+            f"{copied[0].get('content', '').rstrip()}\n\n{instruction}".strip()
+        )
+        return copied
+    return [{"role": "system", "content": instruction}, *copied]
+
+
+class _ApproxTokenCounter:
+    """Character-based token counter matching count_messages for external API models."""
+
+    identity: ClassVar[dict[str, str]] = {
+        "unit": "approx_tokens",
+        "adapter": "openai-compatible-generator-1",
+    }
+
+    def count(self, text: str) -> int:
+        if not text:
+            return 0
+        return max(1, (len(text) + 1) // 2)
+
+
+class OpenAICompatibleGenerator:
+    """Adapter matching LlamaGenerator's contract against an OpenAI-compatible HTTP API."""
+
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        *,
+        model: str = "deepseek-chat",
+        context_tokens: int = 8192,
+        max_new_tokens: int = 1024,
+        output_ceiling: int = 1024,
+        timeout: float = 60.0,
+        disable_reasoning: bool | None = None,
+        openrouter_provider: str | None = None,
+        openrouter_max_price: Mapping[str, float] | None = None,
+        external_provider: str | None = None,
+        external_max_price: Mapping[str, float] | None = None,
+        budget_guard: OpenRouterBudgetGuard | None = None,
+    ) -> None:
+        clean_base = str(base_url).strip().rstrip("/")
+        if not clean_base.startswith(("https://", "http://")):
+            raise ValueError("base_url must be http or https")
+        clean_base = clean_base.removesuffix("/chat/completions")
+        is_openrouter = urlsplit(clean_base).hostname == "openrouter.ai"
+        if openrouter_provider is not None:
+            if not isinstance(openrouter_provider, str) or not openrouter_provider.strip():
+                raise ValueError("openrouter_provider must be a nonempty string")
+            if not is_openrouter:
+                raise ValueError("Provider routing requires an OpenRouter URL")
+            clean_provider: str | None = openrouter_provider.strip()
+        else:
+            clean_provider = None
+        clean_max_price: dict[str, float] | None = None
+        if openrouter_max_price is not None:
+            if not is_openrouter or clean_provider is None:
+                raise ValueError("OpenRouter max_price requires pinned OpenRouter provider routing")
+            prompt_price = openrouter_max_price.get("prompt")
+            completion_price = openrouter_max_price.get("completion")
+            if any(
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+                for value in (prompt_price, completion_price)
+            ):
+                raise ValueError("OpenRouter max_price requires finite positive prompt/completion prices")
+            clean_max_price = {
+                "prompt": float(prompt_price),
+                "completion": float(completion_price),
+            }
+        clean_external_provider = None
+        clean_external_max_price = None
+        if external_provider is not None:
+            if not isinstance(external_provider, str) or not external_provider.strip() or is_openrouter:
+                raise ValueError("External provider name is invalid for this endpoint")
+            clean_external_provider = external_provider.strip()
+        if external_max_price is not None:
+            if is_openrouter or clean_external_provider is None:
+                raise ValueError("External provider max prices require a named non-OpenRouter provider")
+            prompt_price = external_max_price.get("prompt")
+            completion_price = external_max_price.get("completion")
+            if any(
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+                for value in (prompt_price, completion_price)
+            ):
+                raise ValueError("External provider prices must be finite and positive")
+            clean_external_max_price = {
+                "prompt": float(prompt_price),
+                "completion": float(completion_price),
+            }
+        budget_provider = clean_provider if is_openrouter else clean_external_provider
+        budget_prices = clean_max_price if is_openrouter else clean_external_max_price
+        if budget_guard is not None and (budget_provider is None or budget_prices is None):
+            raise ValueError("External AI budget enforcement requires a pinned provider and price ceiling")
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise ValueError("api_key is required")
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError("model is required")
+        if (
+            type(context_tokens) is not int
+            or type(max_new_tokens) is not int
+            or context_tokens < 833
+            or max_new_tokens < 64
+            or max_new_tokens + 64 >= context_tokens
+        ):
+            raise ValueError("invalid generator context/output budget")
+        if (
+            type(output_ceiling) is not int
+            or not max_new_tokens <= output_ceiling <= 4096
+            or output_ceiling + 64 >= context_tokens
+        ):
+            raise ValueError("invalid generator output ceiling")
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or not 0 < timeout <= 600
+        ):
+            raise ValueError("timeout must be in (0, 600]")
+
+        self.base_url = clean_base
+        self._api_key = api_key.strip()
+        self.model = model.strip()
+        self.openrouter_provider = clean_provider
+        self.openrouter_max_price = clean_max_price
+        self.external_provider = clean_external_provider
+        self.external_max_price = clean_external_max_price
+        self.budget_provider = budget_provider
+        self.budget_prices = budget_prices
+        self.budget_guard = budget_guard
+        self.context_tokens = context_tokens
+        self.max_new_tokens = max_new_tokens
+        self.output_ceiling = output_ceiling
+        self.timeout = float(timeout)
+        self.disable_reasoning = (
+            is_openrouter if disable_reasoning is None else bool(disable_reasoning)
+        )
+        self.counter = _ApproxTokenCounter()
+        self._default_opener = urllib.request.build_opener(_NoRedirect())
+        self.opener = self._default_opener
+        self._client_lock = threading.Lock()
+        self._closed = False
+        self._http_client = (
+            httpx.Client(
+                follow_redirects=False,
+                timeout=self.timeout,
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+            )
+            if httpx is not None
+            else None
+        )
+        self.identity = {
+            "adapter": "openai-compatible-generator-1",
+            "model": self.model,
+            "base_url": self.base_url,
+            "context_tokens": context_tokens,
+            "max_new_tokens": max_new_tokens,
+            "output_ceiling": output_ceiling,
+            "external_inference": True,
+        }
+        if self.openrouter_provider is not None:
+            self.identity["openrouter_provider"] = self.openrouter_provider
+        if self.openrouter_max_price is not None:
+            self.identity["openrouter_max_price"] = self.openrouter_max_price
+        if self.external_provider is not None:
+            self.identity["external_provider"] = self.external_provider
+        if self.external_max_price is not None:
+            self.identity["external_max_price"] = self.external_max_price
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_args) -> None:
+        self.close()
+
+    def close(self) -> None:
+        lock = getattr(self, "_client_lock", None)
+        if lock is not None:
+            with lock:
+                self._closed = True
+                client = getattr(self, "_http_client", None)
+                self._http_client = None
+        else:
+            self._closed = True
+            client = getattr(self, "_http_client", None)
+            self._http_client = None
+        if client is not None:
+            client.close()
+
+    def count_messages(self, messages: list[dict[str, str]]) -> int:
+        total = 4
+        for message in messages:
+            serialized = json.dumps(message, ensure_ascii=False)
+            total += max(4, (len(serialized) + 1) // 2)
+        return total
+
+    def count_request_tokens(
+        self, messages: list[dict[str, str]], schema: dict[str, Any]
+    ) -> int:
+        return self.count_messages(_inject_schema_prompt(messages, schema))
+
+    def effective_max_new_tokens(self, max_new_tokens: int) -> int:
+        return (
+            max_new_tokens
+            if max_new_tokens <= 256
+            else min(max_new_tokens * 3, max(max_new_tokens, self.output_ceiling))
+        )
+
+    def generate(
+        self,
+        messages: list[dict[str, str]],
+        schema: dict[str, Any],
+        *,
+        profile: dict[str, Any] | Any = None,
+        max_new_tokens: int | None = None,
+        seed: int | None = None,
+    ) -> dict[str, Any]:
+        budget = self.max_new_tokens if max_new_tokens is None else max_new_tokens
+        if type(budget) is not int or not 1 <= budget <= self.output_ceiling:
+            raise ValueError("invalid max_new_tokens")
+        if seed is not None and type(seed) is not int:
+            raise ValueError("invalid seed")
+
+        temperature = 0.2
+        top_p: float | None = None
+        presence_penalty: float | None = None
+        if isinstance(profile, dict):
+            prof_temp = profile.get("temperature")
+            prof_top_p = profile.get("top_p")
+            prof_penalty = profile.get("presence_penalty")
+        elif profile is not None:
+            prof_temp = getattr(profile, "temperature", None)
+            prof_top_p = getattr(profile, "top_p", None)
+            prof_penalty = getattr(profile, "presence_penalty", None)
+        else:
+            prof_temp = prof_top_p = prof_penalty = None
+
+        if isinstance(prof_temp, (int, float)) and not isinstance(prof_temp, bool):
+            temperature = float(prof_temp)
+        if isinstance(prof_top_p, (int, float)) and not isinstance(prof_top_p, bool):
+            top_p = float(prof_top_p)
+        if isinstance(prof_penalty, (int, float)) and not isinstance(prof_penalty, bool):
+            presence_penalty = float(prof_penalty)
+
+        effective_budget = self.effective_max_new_tokens(budget)
+        prompt_tokens = self.count_request_tokens(messages, schema)
+        if prompt_tokens + budget > self.context_tokens:
+            raise ValueError("complete chat prompt exceeds budget; truncation forbidden")
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": _inject_schema_prompt(messages, schema),
+            "max_tokens": effective_budget,
+            "temperature": temperature,
+            "response_format": {"type": "json_object"},
+            "stream": False,
+        }
+        if self.openrouter_provider is not None:
+            provider_policy = {
+                "only": [self.openrouter_provider],
+                "allow_fallbacks": False,
+            }
+            if self.openrouter_max_price is not None:
+                provider_policy["max_price"] = self.openrouter_max_price
+            payload["provider"] = provider_policy
+        if self.budget_guard is not None and self.openrouter_provider is not None:
+            payload["usage"] = {"include": True}
+        if self.disable_reasoning:
+            payload["reasoning"] = {"enabled": False}
+        if top_p is not None and 0 < top_p <= 1:
+            payload["top_p"] = top_p
+        if presence_penalty is not None and presence_penalty != 0:
+            payload["presence_penalty"] = presence_penalty
+        if seed is not None:
+            payload["seed"] = seed
+
+        data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self._api_key}",
+        }
+        started = time.perf_counter()
+        lock = getattr(self, "_client_lock", None)
+        if lock is not None:
+            with lock:
+                closed = getattr(self, "_closed", False)
+                client = getattr(self, "_http_client", None)
+        else:
+            closed = getattr(self, "_closed", False)
+            client = getattr(self, "_http_client", None)
+        using_default_opener = self.opener is self._default_opener
+        if closed and using_default_opener:
+            raise OSError("generator client is closed")
+        if self.budget_guard is not None and (
+            not using_default_opener or client is None or httpx is None
+        ):
+                raise OSError("budgeted external AI calls require the guarded HTTP transport")
+        if using_default_opener and client is not None and httpx is not None:
+            raw: bytes | None = None
+            reservation_id: str | None = None
+            for attempt in range(len(_RETRY_BACKOFF_SECONDS) + 1):
+                if self.budget_guard is not None:
+                    reservation_id = self.budget_guard.reserve(
+                        max_prompt_tokens=self.context_tokens,
+                        max_completion_tokens=effective_budget,
+                        model=self.model,
+                        provider=self.budget_provider,
+                    )
+                delay: float | None = None
+                try:
+                    with client.stream(
+                        "POST",
+                        f"{self.base_url}/chat/completions",
+                        content=data,
+                        headers=headers,
+                    ) as resp:
+                        if 300 <= resp.status_code < 400:
+                            if self.budget_guard is not None and reservation_id is not None:
+                                self.budget_guard.mark_unknown(
+                                    reservation_id, reason="redirect_response"
+                                )
+                            raise OSError(f"redirect blocked ({resp.status_code})")
+                        if (
+                            self.budget_guard is not None
+                            and resp.status_code in {400, 401, 402, 403, 404, 422}
+                        ):
+                            if reservation_id is not None:
+                                self.budget_guard.reject(
+                                    reservation_id, status_code=resp.status_code
+                                )
+                            raise OSError(f"HTTP {resp.status_code}")
+                        elif (
+                            self.budget_guard is not None
+                            and resp.status_code in _TRANSIENT_HTTP_STATUSES
+                        ):
+                            if reservation_id is not None:
+                                self.budget_guard.mark_unknown(
+                                    reservation_id, reason=f"http_{resp.status_code}"
+                                )
+                            raise OSError(f"HTTP {resp.status_code}; usage requires reconciliation")
+                        elif resp.status_code in _TRANSIENT_HTTP_STATUSES and self.budget_guard is None and attempt < len(
+                            _RETRY_BACKOFF_SECONDS
+                        ):
+                            delay = _retry_delay_seconds(resp, attempt)
+                        elif resp.status_code >= 400:
+                            if self.budget_guard is not None and reservation_id is not None:
+                                self.budget_guard.mark_unknown(
+                                    reservation_id, reason=f"http_{resp.status_code}"
+                                )
+                            raise OSError(f"HTTP {resp.status_code}")
+                        else:
+                            chunks = bytearray()
+                            for chunk in resp.iter_bytes():
+                                chunks.extend(chunk)
+                                if len(chunks) > 2_000_000:
+                                    if self.budget_guard is not None and reservation_id is not None:
+                                        self.budget_guard.mark_unknown(
+                                            reservation_id, reason="response_size_limit"
+                                        )
+                                    raise ValueError("generation response byte limit")
+                            raw = bytes(chunks)
+                            break
+                except httpx.TimeoutException as exc:
+                    if self.budget_guard is not None and reservation_id is not None:
+                        self.budget_guard.mark_unknown(reservation_id, reason="request_timeout")
+                    raise TimeoutError(str(exc)) from exc
+                except (httpx.HTTPError, RuntimeError) as exc:
+                    if self.budget_guard is not None and reservation_id is not None:
+                        self.budget_guard.mark_unknown(reservation_id, reason="transport_error")
+                    raise OSError(str(exc)) from exc
+                if delay is not None:
+                    time.sleep(delay)
+            if raw is None:
+                raise OSError("HTTP 429")
+        else:
+            request = urllib.request.Request(
+                f"{self.base_url}/chat/completions",
+                data=data,
+                headers=headers,
+                method="POST",
+            )
+            with self.opener.open(request, timeout=self.timeout) as response:
+                raw = response.read(2_000_001)
+        seconds = time.perf_counter() - started
+        if len(raw) > 2_000_000:
+            if self.budget_guard is not None and reservation_id is not None:
+                self.budget_guard.mark_unknown(reservation_id, reason="response_size_limit")
+            raise ValueError("generation response byte limit")
+        try:
+            body = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            if self.budget_guard is not None and reservation_id is not None:
+                self.budget_guard.mark_unknown(reservation_id, reason="invalid_json_response")
+            raise ValueError("invalid completion response") from None
+        usage = body.get("usage") if isinstance(body, dict) else None
+        response_provider = body.get("provider") if isinstance(body, dict) else None
+        if not isinstance(response_provider, str) or not response_provider:
+            response_provider = self.budget_provider
+        if self.budget_guard is not None:
+            if reservation_id is None or not isinstance(usage, dict):
+                if reservation_id is not None:
+                    self.budget_guard.mark_unknown(reservation_id, reason="usage_missing")
+                raise ValueError("External AI usage is unavailable; budget is held for reconciliation")
+            if usage.get("cost") is None and self.budget_prices is not None:
+                prompt_tokens = usage.get("prompt_tokens")
+                completion_tokens = usage.get("completion_tokens")
+                if (
+                    type(prompt_tokens) is not int
+                    or prompt_tokens < 0
+                    or type(completion_tokens) is not int
+                    or completion_tokens < 0
+                ):
+                    self.budget_guard.mark_unknown(reservation_id, reason="usage_cost_missing")
+                    raise ValueError("External AI usage cost is unavailable; budget is held for reconciliation")
+                cost = (
+                    Decimal(prompt_tokens) * Decimal(str(self.budget_prices["prompt"]))
+                    + Decimal(completion_tokens) * Decimal(str(self.budget_prices["completion"]))
+                ) / Decimal(1_000_000)
+                usage = {**usage, "cost": str(cost)}
+            if usage.get("cost") is None:
+                self.budget_guard.mark_unknown(reservation_id, reason="usage_cost_missing")
+                raise ValueError("External AI usage cost is unavailable; budget is held for reconciliation")
+            self.budget_guard.settle(reservation_id, usage, provider=response_provider)
+        choices = body.get("choices") if isinstance(body, dict) else None
+        if not isinstance(choices, list) or not choices:
+            raise ValueError("missing choices in completion response")
+        first = choices[0]
+        message = first.get("message") if isinstance(first, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str):
+            raise ValueError(  # noqa: TRY004 -- keep malformed completion errors compatible with the pipeline contract
+                "missing message content in completion response"
+                if content is None
+                else "invalid message content type"
+            )
+        return {
+            "text": _normalize_response_json(content, schema),
+            "finish_reason": first.get("finish_reason"),
+            "usage": usage,
+            "cost_usd": usage.get("cost") if isinstance(usage, dict) else None,
+            "provider": response_provider,
+            "seconds": seconds,
+            "max_new_tokens": effective_budget,
+        }

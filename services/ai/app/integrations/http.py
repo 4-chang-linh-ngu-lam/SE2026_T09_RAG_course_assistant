@@ -1,0 +1,63 @@
+import httpx
+from lumi_service_auth import ServiceJwtConfigurationError, issue_service_jwt
+from pydantic import AnyHttpUrl, BaseModel
+
+from app.common.errors import AppError
+from app.config import Settings
+from app.service_auth import service_auth_config
+
+
+def service_headers(
+    settings: Settings,
+    correlation_id: str,
+    *,
+    audience: str,
+    scope: str,
+) -> dict[str, str]:
+    if settings.service_jwt_identity != "ai":
+        raise AppError(503)
+    try:
+        token = issue_service_jwt(
+            service_auth_config(settings), audience=audience, scopes={scope}
+        )
+    except ServiceJwtConfigurationError:
+        raise AppError(503) from None
+    return {
+        "Authorization": f"Bearer {token}",
+        "X-Correlation-ID": correlation_id,
+    }
+
+
+async def request_model[ResponseModel: BaseModel](
+    client: httpx.AsyncClient,
+    origin: AnyHttpUrl | None,
+    path: str | None,
+    model: type[ResponseModel],
+    *,
+    headers: dict[str, str],
+    method: str = "GET",
+    params: dict | None = None,
+    payload: dict | None = None,
+    expected_statuses: tuple[int, ...] = (200,),
+    public_core: bool = False,
+    preserve_statuses: tuple[int, ...] = (),
+) -> ResponseModel:
+    if origin is None or path is None:
+        raise AppError(503)
+    try:
+        response = await client.request(
+            method,
+            f"{str(origin).rstrip('/')}{path}",
+            headers=headers,
+            params=params,
+            json=payload,
+        )
+        if response.status_code in preserve_statuses:
+            raise AppError(response.status_code)
+        if public_core and response.status_code in (401, 403, 404):
+            raise AppError(response.status_code)
+        if response.status_code not in expected_statuses:
+            raise AppError(503)
+        return model.model_validate_json(response.content)
+    except (httpx.HTTPError, ValueError):
+        raise AppError(503) from None

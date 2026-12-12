@@ -17,7 +17,6 @@ from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
 from sqlalchemy import create_engine, delete, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
@@ -26,9 +25,13 @@ from app.bootstrap import register_routers
 from app.common.config import settings
 from app.common.db import get_db
 from app.common.errors import AppError, register_error_handlers
-from app.common.outbox import OutboxEvent, record_outbox_event
+from app.common.outbox import (
+    NOTIFICATION_RECONCILIATION_HOLD,
+    OutboxEvent,
+    record_outbox_event,
+)
 from app.common.pagination import Pagination
-from app.common.security import create_access_token
+from app.common.task_dispatch import reconcile_core_outbox
 from app.modules.classroom.models import ClassMembership, EnrollmentMode, School
 from app.modules.classroom.schemas import (
     ClassCreateRequest,
@@ -239,6 +242,28 @@ def test_auto_roster_sync_and_mode_change_produce_notifications(system):
     system.classroom.set_roster(system.users["admin"], room.id, [])
     assert drain_outbox(session_factory=system.factory) == 1
     assert len(_rows(system, system.users["late"].id)) == 3
+
+
+def test_core_reconciler_does_not_dispatch_held_notification(database, monkeypatch):
+    monkeypatch.setattr(settings, "core_cloud_tasks_dispatch_enabled", True)
+    with database.factory.begin() as session:
+        event = record_outbox_event(
+            session,
+            event_type="ASSIGNMENT_PUBLISHED",
+            aggregate_id=uuid4(),
+            payload_json={"synthetic": True},
+        )
+        event.last_error_code = NOTIFICATION_RECONCILIATION_HOLD
+        event.available_at = datetime.now(UTC) - timedelta(minutes=1)
+
+    dispatched = []
+    monkeypatch.setattr(
+        "app.common.task_dispatch.dispatch_core_outbox",
+        lambda event_id, *, attempt=0: dispatched.append((event_id, attempt)),
+    )
+    with database.factory() as session:
+        assert reconcile_core_outbox(session, attempt=42, limit=10) == (0, 0)
+    assert dispatched == []
 
 
 def test_producer_rollback_and_outbox_write_failure_are_atomic(system, monkeypatch):
@@ -491,13 +516,7 @@ def test_malformed_event_retries_without_leaking_and_unknown_event_is_left_for_i
     assert "INVALID_EVENT" not in caplog.text
 
 
-def test_http_recipient_only_pagination_mark_read_all_and_current_account_status(
-    system, monkeypatch
-):
-    monkeypatch.setattr(settings, "secret_key", SecretStr("test-only-signing-key-" + "x" * 32))
-    for _ in range(3):
-        _post(system)
-    drain_outbox(session_factory=system.factory)
+def test_core_does_not_mount_notification_inbox_public_api(system):
     app = FastAPI()
     register_error_handlers(app)
     register_routers(app)
@@ -507,61 +526,9 @@ def test_http_recipient_only_pagination_mark_read_all_and_current_account_status
             yield session
 
     app.dependency_overrides[get_db] = db
-    student = system.users["student"]
-    headers = {"Authorization": "Bearer " + create_access_token(student.id, student.roles, 1)}
-    other_headers = {
-        "Authorization": "Bearer "
-        + create_access_token(system.users["outsider"].id, ["STUDENT"], 1)
-    }
     with TestClient(app) as client:
-        first = client.get("/api/v1/notifications?limit=2", headers=headers).json()
-        assert first["unread_count"] == 3 and len(first["items"]) == 2
-        second = client.get(
-            f"/api/v1/notifications?limit=2&cursor={first['next_cursor']}", headers=headers
-        ).json()
-        assert len(second["items"]) == 1 and second["next_cursor"] is None
-        assert len({row["id"] for row in first["items"] + second["items"]}) == 3
-        notification_id = first["items"][0]["id"]
-        assert (
-            client.patch(
-                f"/api/v1/notifications/{notification_id}/read", headers=other_headers
-            ).status_code
-            == 404
-        )
-        assert (
-            client.patch(f"/api/v1/notifications/{uuid4()}/read", headers=headers).status_code
-            == 404
-        )
-        assert (
-            client.get(
-                f"/api/v1/notifications?cursor={first['next_cursor']}", headers=other_headers
-            ).status_code
-            == 400
-        )
-        assert (
-            client.patch(
-                f"/api/v1/notifications/{notification_id}/read", headers=headers
-            ).status_code
-            == 200
-        )
-        with system.factory() as check:
-            read_at = check.get(Notification, notification_id).read_at
-        assert (
-            client.patch(
-                f"/api/v1/notifications/{notification_id}/read", headers=headers
-            ).status_code
-            == 200
-        )
-        with system.factory() as check:
-            assert check.get(Notification, notification_id).read_at == read_at
-        assert client.get("/api/v1/notifications", headers=headers).json()["unread_count"] == 2
-        assert client.post("/api/v1/notifications/read-all", headers=headers).status_code == 204
-        assert client.get("/api/v1/notifications", headers=headers).json()["unread_count"] == 0
-        assert len(_rows(system, system.users["student2"].id)) == 3
-        assert all(row.read_at is None for row in _rows(system, system.users["student2"].id))
-        with system.factory.begin() as change:
-            change.get(User, student.id).status = UserStatus.LOCKED
-        assert client.get("/api/v1/notifications", headers=headers).status_code == 401
+        assert client.get("/api/v1/notifications").status_code == 404
+        assert client.post("/api/v1/notifications/read-all").status_code == 404
 
 
 def test_concurrent_workers_skip_locked_and_deduplicate(system):

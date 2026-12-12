@@ -1,0 +1,596 @@
+# RAG Engine — Thiết kế kiến trúc chi tiết (DESIGN)
+
+**Mã tài liệu:** `LUMI-LLD-RAG-001` · **Trạng thái:** `IMPLEMENTED — CODE GROUNDED (QAS-06 trên GGUF thật còn mở)` · **Cập nhật:** `2026-11-29`
+**Phạm vi code:** `services/rag/` (engine dùng chung) và điểm tích hợp trong `services/ai/app/` (Tutor, Indexing, Quiz).
+**Nguồn chuẩn:** [BUSINESS_RULES.md](../../BUSINESS_RULES.md) (`B6`, `B7`, `C1–C6`, `D1`, `D2`, `D5`, `D6`, `E5`, `F3`, `H4`, `H5`), [ADR-001](../ADR-001.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [QUALITY_ATTRIBUTES.md](../QUALITY_ATTRIBUTES.md) (`QAS-01`, `QAS-06`, `QAS-10`), [AI DESIGN](../ai/DESIGN.md).
+
+> Tài liệu này mô tả **cách engine đang chạy trong code**. Nó không định nghĩa Business Rule hay endpoint mới. Tài liệu chỉ mô tả hành vi đã có; nó không phải bằng chứng đã đạt KPI. Số liệu chất lượng phải lấy từ benchmark được chạy lại (xem §12).
+
+---
+
+## Mục lục
+
+1. [Tổng quan và ranh giới](#1-tổng-quan-và-ranh-giới)
+2. [Luồng dữ liệu end-to-end](#2-luồng-dữ-liệu-end-to-end)
+3. [Tầng 1 — IDP và Canonical v1 (`idp/`)](#3-tầng-1--idp-và-canonical-v1-idp)
+4. [Tầng 2 — Chiếu Canonical sang Markdown (`indexing/canonical_text.py`)](#4-tầng-2--chiếu-canonical-sang-markdown)
+5. [Tầng 3 — Chunking cấu trúc (`chunking/`)](#5-tầng-3--chunking-cấu-trúc-chunking)
+6. [Tầng 4 — Embedding và corpus bất biến (`embedding/`, `indexing/`)](#6-tầng-4--embedding-và-corpus-bất-biến)
+7. [Tầng 5 — Truy hồi lai có lọc quyền (`search/`, `retrieval/`)](#7-tầng-5--truy-hồi-lai-có-lọc-quyền)
+8. [Tầng 6 — Đóng gói ngữ cảnh (`packing/`)](#8-tầng-6--đóng-gói-ngữ-cảnh-packing)
+9. [Tầng 7 — Sinh có căn cứ (`generation/`)](#9-tầng-7--sinh-có-căn-cứ-generation)
+10. [Trích dẫn: quote-enum, sentence-ID, định vị và che nguồn](#10-trích-dẫn)
+11. [Orchestration một lượt Tutor trong `services/ai`](#11-orchestration-một-lượt-tutor-trong-servicesai)
+12. [Cấu hình, phiên bản, kiểm thử và việc còn mở](#12-cấu-hình-phiên-bản-kiểm-thử-và-việc-còn-mở)
+
+---
+
+## 1. Tổng quan và ranh giới
+
+### 1.1 Vai trò
+
+`services/rag` là **thư viện engine**, không phải microservice. Nó không có endpoint, không có database và không gọi Core, Document hay Learning. Nó cung cấp:
+
+| Chức năng | Gói | Bên gọi |
+|---|---|---|
+| Phân tích tài liệu → Canonical v1 | `idp/` | `services/document` (worker IDP) |
+| Chiếu Canonical → Markdown, chunk, embedding, bundle | `indexing/`, `chunking/`, `embedding/` | `services/ai` (module `indexing`) |
+| Truy hồi lai (dense + BM25 + cấu trúc), rerank, đóng gói ngữ cảnh | `search/`, `retrieval/`, `packing/` | `services/ai` (module `tutor`, `quiz`) |
+| Sinh có căn cứ (Tutor QA, Step-by-step, Quiz, judge) | `generation/` | `services/ai` |
+| Ràng buộc trích dẫn với nguồn | `citations/`, `generation/contracts/` | `generation/`, `services/ai` |
+
+Code engine được import với tiền tố `rag.*` (đặt `services` vào `PYTHONPATH`). IDP được import trực tiếp là `idp.*` từ `services/rag`. Image AI đóng gói kèm `services/rag` (build context `./services`).
+
+### 1.2 Phân chia trách nhiệm (ai làm gì)
+
+```mermaid
+flowchart LR
+  subgraph Document["services/document"]
+    DU[Upload / Version] --> DW[IDP worker]
+    DW -->|idp.ingest.ingest_file| CAN[(canonical.json)]
+    CAN --> OB[outbox: document.version.published]
+    LOC[/internal/v1/documents/locate/]
+    AG[/active-grants/]
+  end
+  subgraph AI["services/ai"]
+    IB[indexing/builder.py] -->|build_corpus| IDX[(AI_INDEX_ROOT/&lt;generation_id&gt;)]
+    TG[tutor/generation.py] -->|TextRetriever.retrieve| IDX
+    TG -->|GroundedTaskPipeline| LLM[[llama.cpp / OpenAI-compatible]]
+    TG -->|locate_citations| LOC
+    TG -->|scope| AG
+    QZ[quiz/service.py] -->|run_job| LLM
+  end
+  OB -->|POST .../index/build| IB
+  IB -->|GET /canonical| CAN
+```
+
+| Mối quan tâm | Engine (`services/rag`) | Service (`services/ai`) |
+|---|---|---|
+| Xác thực, quyền lớp, `ACTIVE` (H5) | Không | `common/auth.py`, `common/class_access.py` qua Core |
+| Grant tài liệu hiện hành (B6/B7) | Nhận callback `authorize` và **kiểm lại sau khi truy hồi** | Lấy `active-grants` từ Document, fail closed |
+| Khóa kiểm tra chính thức (D6) | Không | `require_tutor_available` gọi Learning |
+| Chính sách sư phạm (C1–C6) | `TutorConfig`, router intent, `guidance_only`, ẩn kế hoạch lời giải | Lưu `ai.tutor_configs`, áp vào từng lượt |
+| Vị trí trang/slide của trích dẫn | Chỉ trả `source_spans` (offset ký tự) | `locate_citations` → Document `/locate` |
+| Che trích dẫn của nguồn bị thu hồi (H4) | `render.mask_revoked` | Kiểm grant lúc mở lịch sử |
+| Lưu trữ, log | Chỉ tạo provenance dạng hash | Lưu `ai.generation_provenance`; không log nguyên văn (E5/F3) |
+
+**Nguyên tắc thiết kế xuyên suốt:**
+
+- **Fail closed.** Không xác minh được quyền hoặc bằng chứng thì không trả nội dung. Trả `insufficient_evidence` là kết quả hợp lệ.
+- **Bằng chứng trước, model sau.** Model chỉ được chọn trích dẫn trong tập quote có thật của evidence (ràng buộc bằng grammar/enum). Model không tự viết tên tài liệu hay số trang.
+- **Bất biến và có phiên bản.** Mỗi tầng có hằng số phiên bản (`*_VERSION`) và hash. Bundle index không bao giờ bị sửa tại chỗ. Muốn đổi thì dựng generation mới rồi đổi con trỏ (QAS-10).
+- **Không trộn thang điểm.** Điểm dense, BM25 và reranker không cộng với nhau. Các arm được hợp nhất theo thứ hạng (RRF). Nếu reranker lỗi thì giữ nguyên thứ tự RRF và gắn cờ.
+
+---
+
+## 2. Luồng dữ liệu end-to-end
+
+```mermaid
+flowchart TB
+  A[PDF / DOCX / PPTX / XLSX / TXT] --> B[IDP L0–L4<br/>idp.ingest.ingest_file]
+  B --> C[Canonical v1<br/>idp-canonical-1 + publish_decision]
+  C --> D[canonical_to_markdown<br/>Equation/Table/Heading projection]
+  D --> E[chunk_text<br/>idp-text-chunking-10<br/>parents + children ≤ 384 tok]
+  E --> F[OnnxBgeM3.encode<br/>search_text → 1024-d CLS+L2]
+  F --> G[(Corpus bundle<br/>idp-text-rag-corpus-1<br/>manifest + SHA-256)]
+  G --> H[load_retriever → TextRetriever]
+  Q[Câu hỏi học sinh] --> R[condense / route / expand]
+  R --> S[make_plan<br/>idp-text-search-plan-5]
+  H --> T
+  S --> T[4 arms: dense, lexical, structure, section<br/>RRF k=60]
+  T --> U[OnnxCrossEncoder rerank top-20<br/>khi đã cấu hình reranker]
+  U --> V[seeds ≤ 8 + related unit<br/>expand_context neighbors ≤ 2048 tok]
+  V --> W[fit_quotable_evidence]
+  W --> X[GroundedTaskPipeline<br/>pack → grammar → generate → validate → verify]
+  X --> Y[claims + citations source_spans]
+  Y --> Z[locate_citations → page/slide<br/>mask nguồn thu hồi]
+```
+
+Có hai đường phục vụ:
+
+1. **Đường index (chuẩn):** document version đã có corpus `READY` trong `ai.indexed_document_versions`. Truy hồi chạy qua `TextRetriever`.
+2. **Đường canonical fallback:** chưa có corpus, corpus cũ (lệch `chunking_version` hoặc encoder), hoặc chưa cấu hình embedding. Lúc đó AI xếp hạng trực tiếp trên bản ghi canonical bằng BM25 nội bộ (`tutor/canonical_fallback.py`). Tutor và Quiz vẫn chạy, không trả `503`.
+
+---
+
+## 3. Tầng 1 — IDP và Canonical v1 (`idp/`)
+
+### 3.1 Điểm vào và nguyên tắc
+
+- Điểm vào công khai: `idp.ingest.ingest_file()` (kèm CLI `python -m idp.ingest`).
+- Bộ điều phối: `AdaptiveHybridOrchestrator` (`idp/pipeline/orchestrator.py`), `PIPELINE_VERSION = "idp-adaptive-hybrid-1.0"`.
+- Nguyên tắc **Native-first, CPU-first, GPU-on-demand**. Text layer có sẵn thì dùng ngay. Chỉ vùng khó (công thức, bảng không kẻ, chữ hỏng, độ tin cậy thấp) mới được đẩy sang model thị giác.
+
+### 3.2 Năm cấp xử lý
+
+| Cấp | Việc | Công nghệ | Thiết bị | Module |
+|---|---|---|---|---|
+| L0 | Kiểm tra đầu vào, profile, parse native | PyMuPDF (PDF), Pandoc + OMML (DOCX), openpyxl / python-pptx, text | CPU | `input/validation.py`, `input/profiler.py`, `backends/native/*` |
+| L1 | OCR nhanh | Tesseract + tiền xử lý OpenCV (deskew, CLAHE) | CPU | `backends/text_ocr.py`, `processing/preprocess.py` |
+| L2 | Bố cục và lưới bảng | `PP-DocLayoutV3`, OpenCV phát hiện bảng kẻ/panel | CPU/GPU | `backends/layout.py`, `processing/table.py` |
+| L3 | Nhận dạng chọn lọc bằng VLM | `PaddleOCR-VL 1.6 GGUF` qua `llama.cpp` loopback | GPU (theo yêu cầu) | `backends/vision_ocr.py`, `serving/client.py` |
+| L4 | Đối chiếu, dựng Canonical, cổng xuất bản | Cross-read, `audit_canonical`, `stamp_publish_decisions` | CPU | `evidence/cross_read.py`, `evidence/vl_fusion.py`, `canonical/*`, `validation/quality_gate.py` |
+
+### 3.3 Định tuyến hai mức
+
+- **Theo trang** (`pipeline/page_router.py`): profile trang trước khi render (`input/profiler.py`) rồi gán một trong `SKIP_BLANK`, `NATIVE_PURE`, `NATIVE_ADAPTIVE`, `SCAN_FAST_OCR`, `SCAN_LAYOUT_HYBRID`.
+- **Theo vùng** (`pipeline/region_router.py`): block native sạch hoặc có độ tin cậy ≥ 0.85 thì dừng sớm trên CPU. Bảng kẻ thử OpenCV + Tesseract (`GridTableReader`) trước. Công thức, bảng không đều, chữ hỏng và vùng tin cậy thấp được đẩy vào hàng đợi GPU có giới hạn (`pipeline/scheduler.py`). Trang native có dấu hiệu rủi ro được nâng cấp qua `pipeline/native_escalation.py`.
+- **Tối ưu:** `PageRenderCache` render trang khi cần, dùng chung crop và giải phóng ảnh giữa các batch. `ModelPool` giữ model ấm. `DocumentRegistry` (SQLite) cache theo fingerprint.
+
+### 3.4 Xử lý nội dung đặc thù
+
+| Nội dung | Module | Ghi chú |
+|---|---|---|
+| Công thức | `processing/formula.py` | Dựng lại TeX từ hình học text layer (chỉ số trên/dưới, `\frac`, font OMX). VLM chỉ dùng cho vùng không khôi phục được. |
+| Bảng | `processing/table.py` | HTML/GFM, `table_cells`, phát hiện header. Bảng kẻ dùng OpenCV, bảng khó dùng VLM. |
+| Hình | `processing/figure.py` | `visual_evidence`, caption. Hình không phải text nên không index. |
+| Thứ tự đọc | `processing/reading_order.py` | Chèn block theo cột và chồng lấn ngang. |
+| Câu hỏi/bài tập | `canonical/questions.py` | Nhận diện cấu trúc bài tập trong Canonical. |
+| Đối chiếu hai lần đọc | `evidence/cross_read.py`, `evidence/vl_fusion.py`, `evidence/recovery.py` | So bản OCR với VLM hoặc native. Đồng thuận thì gắn mã `OCR_DUAL_READ_AGREED` / `FORMULA_AGREED`. Bất đồng thì giữ (held). |
+
+### 3.5 Hợp đồng Canonical v1
+
+`CANONICAL_VERSION = "idp-canonical-1"` (`validation/quality_gate.py`). Mỗi tài liệu gồm `pages[] → blocks[]`. Mỗi block có:
+
+- `block_type` (`Text`, `SectionHeader`, `ListGroup`, `Caption`, `Equation`, `Table`, `Figure`, …), `text` / `markdown` / `table_html`, `bbox`, `page`, `heading_level`.
+- `provenance` (parser, backend, revision model), `confidence`, `flags` (mã rủi ro).
+- Cờ xuất bản `held` và `hold_reasons`. Mức xác minh lấy từ `VERIFICATION_TIERS = ("none", "scored", "verified", "trusted")`.
+- Ở mức tài liệu: `source_sha256` và `publish_decision` (`idp-publish-decision-1`).
+
+`contracts/canonical.py` là lớp tương thích nhỏ cho các bên tiêu thụ ngoài IDP.
+
+### 3.6 Cổng xuất bản (Quality Gate)
+
+`audit_canonical` và `stamp_publish_decisions` trong `validation/quality_gate.py`:
+
+- Chính sách `PUBLISH_POLICIES = {"page", "block"}`, mặc định `block`. Chỉ block có vấn đề bị giữ, không giữ cả trang.
+- Lý do giữ đến từ các nhóm mã: `MATH_REVIEW_CODES`, `FIGURE_REVIEW_CODES`, `LAYOUT_REVIEW_CODES`, `PAGE_TEXT_RISK_CODES`, `REGION_LOSS_CODES`, `RECOVERY_GAP_CODES`, `STRUCTURED_GAP_CODES`. Cross-read có thể gỡ một số mã (`CROSS_READ_RESOLVES`).
+- Vùng chưa phiên âm được giữ bằng **placeholder gap** (`canonical/schema.py: materialize_region_gaps`). Retrieval nhờ đó không coi phần thiếu là "không có nội dung".
+- Block bị giữ vẫn nằm trong Canonical để người duyệt xem (`validation/review.py`, `review_queue.jsonl`), nhưng **không vào chỉ mục**.
+- `validation/content_checks.py` kiểm nội dung, `validation/calibration.py` hiệu chỉnh độ tin cậy.
+
+---
+
+## 4. Tầng 2 — Chiếu Canonical sang Markdown
+
+`indexing/canonical_text.canonical_to_markdown(artifact)` là **nguồn đầu vào duy nhất** của chunker trong sản phẩm. Hàm trả `(full_text, page_ranges)`.
+
+| Block | Cách chiếu |
+|---|---|
+| `Equation` | Dùng `markdown` nếu đó là công thức display có delimiter (`$$\n…\n$$`, `\[…\]`, `\begin{align}…\end{align}`). |
+| `Table` | Dùng `markdown` dạng GFM, hoặc đổi HTML đơn giản sang GFM (không rowspan/colspan/lồng). |
+| `SectionHeader` / `Title` | Theo `heading_level` / `level`. `Title` là cấp 1, mặc định `##`. |
+| Khác | `text`. |
+
+`page_ranges` ánh xạ offset ký tự về trang. Khi gọi với `include_block=True`, kết quả có thêm `block_id` và `bbox`. Document service giữ **bản sao giống hệt** để định vị trích dẫn (`document/app/modules/versions/service.py`). Test parity `document/tests/test_canonical_projection_parity.py` bảo đảm hai bên khớp offset.
+
+`source_sha256 = sha256(full_text)` là khóa nhận diện nội dung. Builder dựa vào nó để biết có cần dựng lại hay không.
+
+---
+
+## 5. Tầng 3 — Chunking cấu trúc (`chunking/`)
+
+`CHUNKING_VERSION = "idp-text-chunking-10"`. Hàm `chunk_text(text, source_id, counter, format, max_tokens)` trả bundle `{parents, children, report, export_id, source_text_sha256}`. Bundle được kiểm `validate_chunking` mức `full` ngay khi dựng. Chi tiết quy tắc có trong [services/rag/chunking/README.md](../../../../services/rag/chunking/README.md). Phần dưới tóm tắt kiến trúc.
+
+### 5.1 Pipeline
+
+```mermaid
+flowchart LR
+  T[text] --> P[text_source.parse_text<br/>source blocks]
+  P --> H[hierarchy.build_hierarchy<br/>cây heading]
+  H --> U[text_units.plan_units<br/>logical parents]
+  U --> A[text_atoms<br/>atom công thức/code]
+  A --> C[chunking._parent_ranges<br/>children theo ngân sách token]
+  C --> R[chunk_relations + chunk_views<br/>search_text, index_body]
+  R --> V[validator.validate_chunking]
+```
+
+| Bước | Module | Bảo đảm |
+|---|---|---|
+| Tách block nguồn | `text_source.py` | Bảng, `$$…$$`, `\[…\]`, `\begin{…}`, fence code là block riêng. Delimiter chưa đóng được cô lập và gắn cờ. |
+| Cây heading | `hierarchy.py` | `section_id`, `context_path` (breadcrumb). |
+| Đơn vị logic | `text_units.py` | Loại đơn vị: `exercise`, `example`, `activity`, `statement` (Định nghĩa, Định lý, Tính chất, Hệ quả, …), `remark` (Chú ý, Nhận xét, Phương pháp giải…), `caption` (`Bảng 2.`), `callout`, `prose`. Lời giải đi cùng bài. Câu "Giải các phương trình sau:" là đề, không phải lời giải. |
+| Atom | `text_atoms.py` | Mỗi công thức display hoặc code block là một atom (`content_atoms`) và **không bao giờ bị cắt**, nhưng vẫn ở trong parent logic của nó. |
+| Cắt child | `chunking.py`, `chunk_boundaries.py`, `boundary_cost.py`, `token_budget.py` | Greedy mặc định, "gallop" (nhân đôi cửa sổ rồi chia đôi) để không token hóa lại phần còn lại. Không quay về ngắt đoạn nếu phần lấy được nhỏ hơn 1/3 cửa sổ. `cost` còn thử nghiệm. |
+| View | `chunk_views.py`, `chunk_relations.py` | `search_text` = breadcrumb + ref đã index + text. `index_body` cho BM25. Bảng giữ ref tới header. |
+| Kiểm | `validator.py` | Hai mức `fast` / `full`: span, hash, phân hoạch parent, token thật, không cắt trong atom/inline math/tổ hợp dấu. |
+
+### 5.2 Trường quan trọng cho tầng sau
+
+| Trường | Dùng ở |
+|---|---|
+| `retrieval_eligible` | Chỉ child đủ điều kiện mới được embed và tìm kiếm. |
+| `context_eligible` | Child bị giữ **chỉ vì quá lớn** (công thức/bảng dài nhưng nguồn đầy đủ). Không bao giờ làm seed, nhưng được đóng gói cạnh seed cùng phạm vi. |
+| `unit_id`, `unit_label`, `unit_subtype` | Arm `structure` (anchor "bài 3", "định lý 2") và related-unit seeds. |
+| `review_flags` | Lý do giữ, đưa vào báo cáo coverage. |
+| `source_spans` | `[{source_start, source_end}]`, nền cho mọi trích dẫn. |
+
+---
+
+## 6. Tầng 4 — Embedding và corpus bất biến
+
+### 6.1 Encoder (`embedding/bge_embedding.py`)
+
+`OnnxBgeM3`: BAAI/bge-m3 chạy ONNX Runtime trên CPU, pooling `cls_l2`, **1024 chiều**, `max_input_tokens` mặc định 512, không prefix query/passage. Có vector cache trên đĩa cho passage (và cho query nếu bật). `identity` của encoder (model SHA, tokenizer, pooling, …) được ghi vào profile của corpus. Encoder khác thì corpus bị coi là không tương thích.
+
+### 6.2 Dựng corpus (`indexing/rag_corpus.build_corpus`)
+
+`CORPUS_VERSION = "idp-text-rag-corpus-1"`. Các bước:
+
+1. Kiểm đầu vào: `TextDocument` duy nhất, không rỗng, thư mục đích mới hoặc rỗng.
+2. `chunk_text(..., max_tokens=384)` cho từng tài liệu. Bundle nào không qua validation thì dừng.
+3. Embed `search_text` của các child `retrieval_eligible` (`role="passage"`). Mỗi dòng ghi `embedding_input_sha256` và `input_tokens`.
+4. `embedding_store.save_generation` → `embeddings/`, rồi đọc lại `load_generation` để kiểm.
+5. Ghi nguyên tử (`atomic_write_bytes`) `sources.json`, `bundles.json`. Ghi `manifest.json` **cuối cùng** với `complete: true`, SHA-256 từng payload, `chunking_version`, `profile_id`, `source_coverage` và `grants_authorization: false`.
+
+Nếu ghi hỏng giữa chừng thì không có manifest hoàn chỉnh, và bundle đó không bao giờ được load.
+
+```text
+AI_INDEX_ROOT/<generation_id>/
+├── manifest.json            # version, complete, payload_sha256, chunking_version, profile_id, source_coverage
+├── sources.json             # [{source_id, text, format}]
+├── bundles.json             # chunk bundles (parents, children, report)
+└── embeddings/
+    ├── manifest.json
+    ├── profile.json         # dimension, encoder identity, input_view = child.search_text-1
+    └── ...                  # ma trận vector + rows
+```
+
+`source_coverage` (`idp-text-index-coverage-1`) đo tỉ lệ ký tự thân bài (không tính khoảng trắng) được index và liệt kê child bị giữ cùng lý do. Báo cáo này **không** chứng nhận độ chính xác OCR hay khả năng trả lời (`certifies_source_accuracy: false`).
+
+### 6.3 Load và tương thích (`retrieval/corpus.py`)
+
+- `load_index_bundle` kiểm version, `complete`, SHA-256 từng payload, số nguồn, `chunking_version` của từng bundle và tính lại `source_coverage`.
+- `load_retriever(directory, encoder, reranker, chunk_validation="fast")` dựng `TextRetriever`, rồi đối chiếu `profile_id`, số child và số child eligible với manifest.
+- `chunking_is_current` / `corpus_is_compatible` chỉ đọc `manifest.json` và `embeddings/profile.json`, có cache theo `(inode, mtime, size)`. Dùng để kiểm nhanh mỗi request.
+
+### 6.4 Vòng đời generation trong `services/ai` (QAS-10)
+
+`app/modules/indexing/builder.build_and_publish_version`:
+
+1. Lấy Canonical từ Document (`canonical_artifact`), chiếu Markdown, tính `source_sha256`.
+2. Nếu bản `READY` hiện tại có cùng SHA **và** `corpus_is_compatible` thì trả `already_ready`.
+3. Nếu không, dựng vào `AI_INDEX_ROOT/<uuid4>`. `publish_generation` load thử rồi đổi con trỏ trong transaction, có kiểm `expected_generation_id` để chống ghi đè đồng thời.
+4. Lỗi thì xóa thư mục mới và gọi `record_failed_build`. **Bản `READY` cũ vẫn phục vụ.**
+5. Thành công thì evict retriever cũ khỏi cache và giữ retriever mới trong `RagRuntime`.
+
+Thiếu `AI_INDEX_ROOT` hoặc cấu hình embedding thì version được đánh dấu chưa cấu hình (`skipped_unconfigured`) và Tutor dùng canonical fallback. `active_corpora` bỏ qua corpus cũ và `mark_index_needs_rebuild` để worker dựng lại.
+
+---
+
+## 7. Tầng 5 — Truy hồi lai có lọc quyền
+
+### 7.1 Kế hoạch truy vấn (`search/retrieval_plan.py`)
+
+`PLAN_VERSION = "idp-text-search-plan-5"`. `make_plan(SearchRequest)` tạo:
+
+- `queries` / `raw_queries`: câu hỏi (ghép `context_hint` nếu có). Câu so sánh "so sánh A và B" được **tách** thành nhiều truy vấn (`decompose_comparisons`).
+- `anchors`: nhãn cấu trúc như "bài tập 3", "ví dụ 2", "định lý 1.2", nhận cả dạng không dấu.
+- `facets`: các khía cạnh phải có bằng chứng. Thiếu facet thì kích hoạt vòng phục hồi.
+- **Làm phẳng LaTeX** (`_flatten_latex`): `\frac{a}{b}`, `x_{1}`, `\mathbb{R}`, chữ Hy Lạp, ký tự chỉ số Unicode được đổi thành term tìm kiếm, để câu hỏi gõ `x^2` vẫn khớp nguồn TeX.
+
+`SearchRequest` có `scope_source_ids` (phạm vi cứng) và `focus_source_ids` (chỉ là ưu tiên, thêm arm `focus_*`, không thay recall toàn cục).
+
+### 7.2 Bốn arm truy hồi (`retrieval/retrieval.py: TextRetriever._collect`)
+
+| Arm | Cách tính | Ghi chú |
+|---|---|---|
+| `dense` | Tích vô hướng vector query (BGE-M3) với ma trận child eligible | Vector query được cache theo `(profile_id, query)` trong `RagRuntime`. |
+| `lexical` | `FieldedBM25` (`search/retrieval_lexical.py`) trên `index_body` (trọng số 1), tiêu đề section (0.5), `context_path` (0.25), có bigram | Chuẩn hóa chính tả tiếng Việt (`normalize_vi_orthography`: i/y, vị trí dấu thanh). |
+| `lexical_accent_fallback` | BM25 trên chỉ mục **đã bỏ dấu** | Thay arm `lexical` (không thêm phiếu) khi câu hỏi gõ không dấu và chỉ mục bỏ dấu khớp nhiều term hơn rõ rệt. Text, quote và offset vẫn giữ nguyên dấu. |
+| `structure` | Khớp anchor với `unit_label` / `context_path` | Ưu tiên bài tập đánh số thật hơn bài học cùng số. Kết quả khớp trực tiếp được đẩy lên đầu. |
+| `section` | Độ trùng term chủ đề với tiêu đề section (≥ 40% và ≥ 2 term) | Trọng số fusion thấp (`0.02`), chỉ dùng để phá hòa. |
+
+Các arm tùy chọn (mặc định tắt): `lexical_bridge` (câu hỏi hai bước, `bridge_seeds`), lexical probe (`lexical_probe_limit`), `lexical_folded_boost`.
+
+### 7.3 Hợp nhất, rerank, chọn seed
+
+1. **Fusion** (`search/retrieval_fusion.py`): RRF với `k = 60`, có trọng số theo arm. Lấy `fusion_limit = 40`.
+2. **Rerank** (`search/text_reranking.py`): `OnnxCrossEncoder` (cross-encoder ONNX, model/tokenizer cấu hình qua `AI_RERANKER_MODEL_PATH`, `AI_RERANKER_TOKENIZER_PATH`, `AI_RERANKER_MAX_TOKENS=512`) chấm `search_text` của top `rerank_limit = 20`. Nếu cặp quá ngân sách token thì thử lại bằng câu hỏi gốc. Nếu lỗi hoặc output không hợp lệ thì giữ thứ tự RRF và gắn cờ `reranker_fallback_rrf`. Quá `soft_deadline_ms = 10000` thì bỏ rerank (`reranker_skipped_soft_deadline`).
+3. **Seed**: top `seed_limit = 8`. Có thể dùng MMR (`search/retrieval_diversity.py`). Khi `balance_facets` bật, mỗi facet được bảo đảm có ít nhất một seed hỗ trợ.
+4. **Related unit**: các child cùng `unit_id` với seed (ví dụ đề và lời giải của cùng một bài) được thêm làm seed phụ, tối đa `linked_unit_limit = 4`. Không bao giờ đẩy seed chính ra.
+5. **Vòng phục hồi** (`enable_recovery`): nếu thiếu facet, không khớp anchor hoặc không có kết quả, mà còn có thể mở rộng, thì chạy lại với độ sâu gấp đôi (tối đa 200 mỗi arm).
+
+### 7.4 Kiểm quyền hai lần (B6/B7)
+
+```python
+allowed = _authorization(authorize, set(self.children))   # trước khi truy hồi
+...                                                        # dense/BM25/rerank/pack (CPU, có thể vài giây)
+if _authorization(authorize, set(self.children)) != allowed:
+    raise AccessChangedError(...)                          # thu hồi giữa chừng → bỏ kết quả, không lộ trace
+```
+
+- `authorize` là callback **bắt buộc**, trả tập child ID được phép **ngay lúc gọi**. Engine không tự cấp quyền (`grants_authorization: False`).
+- Tập eligible = được phép ∩ `retrieval_eligible` ∩ `scope_source_ids`. Child có phụ thuộc ngữ cảnh mà phần cha không được phép thì bị loại (`eligible_with_context`).
+- Kết quả trả về có `status` (`retrieved_unverified` / `no_context`), `ranked_child_ids`, `context`, `flags` (luôn có `answerability_not_verified`), `trace` (hash query, số arm, …) và `certifies_answerability: False`.
+
+### 7.5 Ghép nhiều tài liệu của lớp (`services/ai`)
+
+`tutor/generation._retrieve_records`:
+
+- **Một tài liệu có index:** gọi `retrieve` với `scope_source_ids = {source_id}` và rerank bên trong.
+- **Nhiều tài liệu:** truy hồi song song (`runtime.retrieval_pool`), mỗi tài liệu `skip_rerank=True`. Điểm giữa các retriever không so được với nhau, nên `fuse_ranked_lists` (RRF `k=60`, tối đa 6 mỗi nguồn, tối đa 16 ứng viên) gộp thứ hạng cùng một BM25 toàn lớp. Sau đó **rerank một lần ở cấp lớp** và lấy top 10.
+- **Tài liệu chưa có index:** `rank_canonical_scope` xếp hạng trên bản ghi canonical (cửa sổ khoảng 900 ký tự, BM25 + bigram, lọc mục lục/heading/tổng quan chương, cổng phủ term `MIN_QUERY_COVERAGE = 0.25`), rồi đưa vào cùng bước fuse.
+- `fit_quotable_evidence` cắt mỗi bản ghi về cửa sổ có thể trích dẫn, quanh các term của câu hỏi.
+
+### 7.6 Đường fallback trên Canonical (`retrieval/canonical_harness.py`)
+
+`LocalRagIndex` / `build_chunks` index trực tiếp block Canonical đã duyệt (không `held`, theo `trusted_parsers` và mức xác minh tối thiểu). Có tùy chọn bỏ header/footer lặp (`_running_lines`), cửa sổ đoạn và fusion theo trang. Đường này dùng cho benchmark IDP và script cũ. Sản phẩm dùng `tutor/canonical_fallback.py`.
+
+---
+
+## 8. Tầng 6 — Đóng gói ngữ cảnh (`packing/`)
+
+Mục tiêu: từ các child seed, dựng ngữ cảnh **liên tục, có nguồn, nằm trong ngân sách token** (`context_tokens = 2048`) để đưa vào prompt.
+
+| Module | Version | Vai trò |
+|---|---|---|
+| `retrieval_context.expand_context` | — | Điểm vào. Chế độ `auto` / `child` / `parent` / `neighbors` (mặc định trong `RetrievalConfig`) / `parent_then_neighbors`. Chỉ mở lên parent khi **tất cả** child của parent đều được phép, eligible và vừa ngân sách. |
+| `neighbor_context` | `idp-text-context-2` | Lấy seed cùng ±`neighbor_radius` child kề trong cùng parent, gộp đoạn liền nhau, ghi `skipped_budget_child_ids`. |
+| `continuation_context` | `idp-continuation-context-1` | (Tùy chọn `extend_continuations`) nối tiếp câu hoặc đoạn bị cắt dở ở cuối seed, quét tối đa 4096 ký tự. |
+| `passage_context` | `idp-extractive-context-2` | (Tùy chọn `context_selection="passages"`) chọn đoạn trích theo BM25 hoặc cross-encoder thay vì nguyên chunk. |
+| `semantic_packing` | `idp-cross-encoder-sentence-windows-2` | Cửa sổ câu cho reranker, phân bổ công bằng giữa các run. |
+| `evidence_budget.fit_evidence` | `idp-evidence-budget-1` | Cắt danh sách evidence theo ngân sách. |
+
+Child `context_eligible` (công thức/bảng quá lớn) chỉ được xếp **cạnh** seed cùng phạm vi được phép. Chúng không bao giờ là seed.
+
+---
+
+## 9. Tầng 7 — Sinh có căn cứ (`generation/`)
+
+### 9.1 `GroundedTaskPipeline` (`generation/pipeline.py`)
+
+Mọi tác vụ LLM (QA, step, condense, expand, judge, quiz) được mô tả bằng `TaskSpec` và chạy qua **một** pipeline chung:
+
+```mermaid
+flowchart LR
+  E[evidence] --> P[BudgetPlanner.pack<br/>drop_tail / sentences]
+  P --> S[build_schema<br/>quote enum hoặc cite-ID enum]
+  S --> L[SlotScheduler lease<br/>P0/P1/P2]
+  L --> G[generate với JSON grammar]
+  G --> J[parse + kiểm schema lần 2]
+  J --> V[validate]
+  V --> X[verifiers: lexical, judge, solver]
+  X -->|reject| R[retry seed+1 ≤ max_attempts]
+  X -->|ok| O[TaskResult + provenance mỗi lần thử]
+```
+
+- `TaskSpec`: `name`, `version`, `profile` (sampling), `max_new_tokens` (16–2048), `build_messages`, `build_schema`, `validate`, `verifiers`, `max_attempts` (1–5), `trim`, `min_evidence`.
+- Lỗi chất lượng trả `ok=False` kèm `error_code` (`insufficient_evidence_input`, `prompt_over_budget`, `evidence_not_quotable`, `schema_violation`, …). Lỗi runtime ném `SchedulerBusy` / `GenerationUnavailable` / `GenerationCancelled`.
+- Đếm token thật của request (`count_request_tokens`) và tiếp tục bỏ evidence ở đuôi hoặc cắt câu cho tới khi vừa.
+- `registry.py`: tra `(task, version) → TaskSpec`.
+
+### 9.2 Runtime
+
+| Thành phần | File | Chi tiết |
+|---|---|---|
+| Sampling | `runtime/sampling.py` | `GROUNDED_QA` (T=0.2, top_p 0.8, top_k 20), `ITEM_GENERATION` (T=0.7), `JUDGE` (T=0, top_k 1). Seed tất định qua `derive_seed`. |
+| Scheduler | `runtime/scheduler.py` | `SlotScheduler(slots)` cấp lease theo ưu tiên `P0_INTERACTIVE` (Tutor) > `P1_TEACHER` (giáo viên tạo lại item) > `P2_BACKGROUND` (quiz job, trích fact). Job nền nhường slot **giữa** các lần gọi, không cắt ngang một lần gọi. |
+| Ngân sách | `runtime/budget.py` | `BudgetPlanner(count_messages, context_tokens, margin=64)`. |
+| Provenance | `runtime/provenance.py` | Hash schema/prompt/evidence/raw response, model SHA, sampling, seed, token, thời gian, mã lỗi. **Không lưu nguyên văn.** |
+| Adapter | `rag_generation.py` (`LlamaGenerator`: llama.cpp loopback, khớp SHA model, `output_ceiling`) và `openai_compatible.py` (DeepSeek/OpenRouter/OpenAI-compatible, retry 429/502/503/504 với backoff 1–2.5–5 s, schema rút gọn) | Chọn bằng `LLAMA_MODE`. |
+
+### 9.3 Grounding
+
+| Module | Việc |
+|---|---|
+| `grounding/lexical.py` | `lexical_gaps`: số và tên riêng trong claim phải có trong quote/chunk được trích hoặc trong câu hỏi. `quote_contradiction`: phát hiện phủ định/đổi cực tính so với quote. |
+| `grounding/judge.py` | `judge-entailment-1`: model chấm `entailed` / `contradicted` / `not_mentioned` cho từng claim, **chỉ trên quote đã trích**. |
+| `grounding/safe_math.py` | Bộ tính biểu thức dựa trên AST (không `eval`) cho đáp án số của quiz và bước kiểm. |
+
+### 9.4 Tác vụ Tutor (`generation/tasks/qa/`)
+
+| Tác vụ | Version | Đầu ra / quy tắc |
+|---|---|---|
+| `condense` | `qa-condense-1` | Viết lại câu hỏi theo ngữ cảnh (đại từ, tỉnh lược; tối đa 6 lượt × 600 ký tự) và phân loại intent: `DOC_QUESTION`, `EXERCISE_HELP`, `GENERAL`, `META`, `OUT_OF_SCOPE`. Chỉ gọi khi `should_condense` thấy dấu hiệu chỉ trỏ/tỉnh lược. |
+| `route` | — | `OUT_OF_SCOPE → DECLINE`, `META → META`, `EXERCISE_HELP → STEP_BY_STEP` (C4: hướng dẫn, không giải hộ), còn lại theo chế độ hội thoại. |
+| `expand` | `qa-expand-1` | Khi lần truy hồi đầu rỗng: sinh 1–3 truy vấn giàu từ khóa (≤ 200 ký tự), có gợi ý tên tài liệu, giữ nguyên ký hiệu toán. |
+| `quick` | `qa-quick-1` / **`qa-quick-2`** (sentence-ID) | `status ∈ {answered, partially_answered, insufficient_evidence}`, ≤ 4 claim (≤ 600 ký tự), ≤ 2 claim `basis: "general"` (chỉ khi giáo viên bật), ≤ 3 `missing_parts`. Verifier: `lexical_verifier` rồi `judge_verifier` (khi `AI_QA_JUDGE_ENABLED`). Claim bị bỏ thì trạng thái hạ xuống (`answered → partially_answered → insufficient_evidence`). Có chế độ `guidance_only` cho bài tập cụ thể khi không cho xem lời giải. |
+| `step` (v1) | `qa-step-plan-1`, `qa-step-check-1` | Kế hoạch lời giải **ẩn** ≤ 6 bước (goal, hint, hint_more, expected, evidence). Bước kiểm dùng `deterministic_check` (số học) trước, rồi mới gọi model. |
+| `step` (v2) | **`qa-step-plan-2`**, **`qa-step-turn-1`** | Kế hoạch v2 + một lượt hội thoại tự nhiên mỗi bước (`STEP_TURN`). Chống lặp (so token overlap với câu trả lời trước) và chống lộ đáp án bước (`hint_leaks_step_result`, `meta_step_rejected`). Có hint dự phòng tất định khi model lỗi. |
+| `explain` | — | "Vì sao mình sai?" cho Learning (`/internal/v1/explain-mistake`). |
+| `render` | — | `render_answer` ghép vị trí qua callback `locate`. `mask_revoked(rendered, allowed_source_ids)` che nguồn bị thu hồi (H4). |
+
+**`StepSession`** (`tasks/qa/step.py`) là máy trạng thái lưu phía server (`ai.messages.pedagogical_hint`): `PLANNED → HINT → … → SOLVED | REVEALED`, có `step_index`, `hint_level` (0–2), `wrong_attempts`. Sau `hint_reveal_after` lần sai, bước đó được mở (`step_revealed`). `public_view()` chỉ trả `state`, `step`, `total_steps`, `goal`. `expected` và `final_answer` **không bao giờ** gửi xuống client trước khi giải xong hoặc được phép mở.
+
+**`TutorConfig`** (`policy/config.py`): `allow_general_knowledge=False`, `hint_reveal_after=3`, `allow_solution_reveal=True`, `guidance_level ∈ {light, balanced, strong}`, `max_answer_words` (40–300, mặc định 220). Một số mặc định còn đánh dấu `PENDING GD-xx`. `style_instruction(grade)` chỉnh văn phong theo khối lớp 6–12.
+
+### 9.5 Tác vụ Quiz (`generation/tasks/quiz/`)
+
+```mermaid
+flowchart LR
+  R[evidence records] --> K[knowledge_units<br/>build_knowledge_units]
+  K --> F[facts.extract_facts<br/>cache theo fact key]
+  S[QuizSpec<br/>blueprint.parse_quiz_spec] --> B[fill_blueprint<br/>slot × level]
+  F --> I[items: 4 loại D2<br/>quiz-item-1]
+  B --> I
+  I --> C[checks + verify<br/>judge + safe_math solver]
+  C --> A[assemble<br/>xáo có seed, cân bằng vị trí đáp án, dedup]
+  A --> D[ItemDraft → review D1 → export_payload]
+```
+
+- `job.run_job` (`quiz-job-1`) chạy ở `P2_BACKGROUND`, mỗi lần một lệnh gọi model. Báo tiến độ theo item và có thể tiếp tục sau khi khởi động lại mà không sinh lại item đã xong. `draft_id` tất định theo `(job_id, slot_id)`.
+- Model chỉ viết `correct_answer` và `distractors`. **Server xáo phương án** theo seed, nên "đúng một đáp án đúng" luôn đúng theo cấu trúc.
+- Câu đúng/sai: ý sai phải bị evidence **phủ định** (`contradicted`), không chỉ là "không được nhắc tới".
+- Đáp án số được kiểm bằng `safe_math`.
+- Kết quả chỉ là **bản nháp**. Giáo viên duyệt (`review.review`) rồi mới xuất sang Learning (D1).
+
+---
+
+## 10. Trích dẫn
+
+### 10.1 Quote-enum (`citations/source_quotes.py`, `generation/contracts/citations.py`)
+
+- `source_quote_enums(evidence)` cắt mỗi evidence thành các đoạn câu/mệnh đề **có thật trong nguồn** (3–160 ký tự, tối đa 256 snippet/item). Mỗi đoạn phải được `source_spans` của bản ghi phủ kín.
+- `citation_array(enums)` dựng JSON-Schema dạng `oneOf` theo từng `id`, với `quote` thuộc enum. Grammar khiến model **không thể** trích một câu không tồn tại.
+- `resolve(citations, evidence, enums)` kiểm `(id, quote)` thuộc enum, bỏ trùng, ánh xạ quote về `source_spans` (`citations/span_mapping.quote_spans`) và gắn `source_id`.
+
+### 10.2 Sentence-ID (P1, `qa-quick-2` / `qa-step-plan-2`)
+
+Prompt kiểu quote-enum dài và tốn token. Khi bật `AI_SENTENCE_ID_CITATIONS`:
+
+1. `non_overlapping_sentence_units(text)` tách câu không chồng lấn và chỉ giữ câu có trong enum.
+2. `sentence_id_index` đánh số `S1.1`, `S1.2`, … và đưa vào prompt dạng `[S1.2] <câu>`.
+3. Schema chỉ còn `cite: {"type": "array", "items": {"enum": ["S1.1", …]}}` (`cite_id_array`), tối đa 2 ID mỗi claim.
+4. `resolve_cite_ids` đổi ID về `{id, quote}` rồi đi qua cùng `resolve`, nên bảo đảm vẫn như quote-enum.
+
+ID được tính trên đúng evidence sau khi đã cắt ngân sách, nên luôn tất định và luôn resolve được.
+
+### 10.3 Định vị và che nguồn (`services/ai`)
+
+- `locate_citations` gọi Document `POST /internal/v1/documents/locate` với `source_spans` để lấy `page` / `slide` / `section`. Engine không bao giờ tự sinh số trang.
+- Khi mở lịch sử: kiểm lại grant hiện hành. Trích dẫn của nguồn bị thu hồi được trả `masked: true`, ẩn `quote` và `location` (B7/H4).
+
+### 10.4 Soft Landing (P3, `AI_SOFT_LANDING_ENABLED`)
+
+Khi QA trả `insufficient_evidence` mà không có claim, thay vì chỉ trả "không đủ căn cứ", hệ thống có thể **chỉ chỗ trong tài liệu** để học sinh tự đọc. Cách này không gọi LLM và đi qua 5 cổng:
+
+| Cổng | Điều kiện | Nơi kiểm |
+|---|---|---|
+| G1 | Bản ghi được **cả** arm `dense` lẫn `lexical` tìm thấy (không tính `accent_fallback` đơn lẻ) | `_build_soft_landing_pointer` |
+| G2 | Câu được chọn có ≥ 2 term nội dung trùng câu hỏi, hoặc ≥ 1 token đặc trưng (số, ký hiệu toán, LaTeX) | `_build_soft_landing_pointer` |
+| G3 | Loại heading, mục lục, tổng quan chương, đoạn < 40 ký tự, câu meta | `_build_soft_landing_pointer` |
+| G4 | Trích dẫn phải được Document `/locate` xác minh, có `document_id` và trang ≥ 1 | `locate_citations` |
+| G5 | Tối đa 2 trích dẫn, mỗi trang một trích dẫn, không trùng `(document_id, page)` | cả hai |
+
+Không còn trích dẫn nào qua đủ cổng thì quay về `refusal("no_evidence")`. Phản hồi soft landing vẫn có `status: insufficient_evidence` (`soft-landing-1`).
+
+---
+
+## 11. Orchestration một lượt Tutor trong `services/ai`
+
+`app/modules/tutor/generation.generate_turn` chạy trong thread executor, sau khi router đã qua các gate Core (quyền lớp, ACTIVE), Learning (D6) và Document (active grants → `GrantSnapshot`).
+
+```mermaid
+sequenceDiagram
+  participant W as Web (SSE)
+  participant R as tutor/router + service
+  participant G as generate_turn
+  participant E as rag engine
+  participant D as Document
+  W->>R: POST message (QUICK_QA | STEP_BY_STEP)
+  R->>R: Core access + ACTIVE, D6 lock, active-grants (fail closed)
+  R->>G: question, mode, StepSession, scope, deadline 25s
+  alt đang có StepSession và tin nhắn là câu trả lời / xin gợi ý
+    G->>E: check_step_v2 / request_hint_v2 (P0)
+  else lượt mới
+    G->>G: _classify_direct_intent (regex META / OUT_OF_SCOPE / bài tập)
+    G->>E: condense (khi có history + dấu hiệu chỉ trỏ)
+    G->>E: route(mode, intent)
+    G->>E: retrieve (index hoặc canonical fallback)
+    opt evidence rỗng
+      G->>E: expand_query → _retrieve_multi
+    end
+    alt QUICK_QA
+      G->>E: answer_quick (qa-quick-2 + lexical + judge)
+      G->>G: retry có giới hạn (ít claim hơn / ít evidence hơn) nếu lỗi schema
+      G->>G: soft landing G1–G3 nếu insufficient
+    else STEP_BY_STEP
+      G->>E: start_session_v2 (qa-step-plan-2) → lượt đầu qa-step-turn-1
+    end
+  end
+  G->>D: locate_citations (G4/G5, masking)
+  R-->>W: SSE claims + citations + step public_view
+```
+
+Các quy tắc chính trong `generate_turn`:
+
+- **Deadline mỗi lượt** `AI_TURN_DEADLINE_SECONDS` (mặc định 25 s). Mỗi lần gọi model lấy `wait_timeout = min(còn lại, 10s)` (`_budget_timeout`). Hết ngân sách thì bỏ qua bước tùy chọn (condense, expand, retry).
+- **Ép chế độ:** câu hỏi lý thuyết/phương pháp ("là gì", "vì sao", "cách giải…") ở chế độ STEP được chuyển sang QUICK_QA. Bài tập cụ thể (`_is_concrete_exercise`) khi `allow_solution_reveal=False` thì đặt `guidance_only=True` (C4/C6).
+- **Hỏi làm rõ trong lúc giải từng bước:** giữ `StepSession`, trả lời bằng QUICK_QA và thêm `context_hint` "Đang hướng dẫn bài … Bước k: goal" vào truy hồi.
+- **Không có evidence và tắt kiến thức chung** thì trả `refusal("no_evidence")`, **không gọi model**.
+- **Nguồn của StepSession** được kiểm lại mỗi lượt (`step_session_sources_allowed`). Nguồn đã lập kế hoạch bị thu hồi thì không tiếp tục phiên.
+- **Hủy:** `cancelled` (nút Stop) được kiểm giữa mọi bước, trả `409`.
+- **Provenance** của tất cả lệnh gọi phụ (condense, expand, judge, …) được gom vào `TurnResult`.
+
+---
+
+## 12. Cấu hình, phiên bản, kiểm thử và việc còn mở
+
+### 12.1 Cờ cấu hình liên quan RAG (`services/ai/app/config.py`)
+
+| Biến môi trường | Mặc định | Tác dụng |
+|---|---|---|
+| `AI_INDEX_ROOT` | — | Thư mục chứa các generation corpus. Thiếu thì dùng canonical fallback. |
+| `LLAMA_MODE` | — | `disabled` / `local` / `openai_compatible`. |
+| `LLAMA_CONTEXT_TOKENS` / `LLM_CONTEXT_TOKENS` | 4096 / ≥ 16384 | Ngân sách context cho `BudgetPlanner`. |
+| `LLAMA_OUTPUT_CEILING` | 768 | Phải ≥ `max_new_tokens` lớn nhất của các spec. |
+| `AI_LLM_SLOTS` | 1 (local) | Số slot của `SlotScheduler`. |
+| `AI_RAG_WORKERS` / `AI_RAG_ADMISSION_SECONDS` | 4 / 3 s | Thread pool truy hồi, thời gian chờ nhận việc. |
+| `AI_QA_JUDGE_ENABLED` | `true` | Bật `judge_verifier` cho QUICK_QA. |
+| `AI_SENTENCE_ID_CITATIONS` | `true` | P1: trích dẫn sentence-ID (`qa-quick-2`). |
+| `AI_STEP_V2_ENABLED` | `true` | P2: `qa-step-plan-2` + `qa-step-turn-1`. |
+| `AI_SOFT_LANDING_ENABLED` | `true` | P3: soft landing 5 cổng. Đồng thời giữ trace arm cần cho G1. |
+| `AI_TURN_DEADLINE_SECONDS` | 25 (3–120) | P4: tổng ngân sách thời gian một lượt Tutor. |
+
+`RetrievalConfig` (engine) dùng mặc định trong sản phẩm: `arms=(dense, lexical, structure, section)`, `recall_per_arm=20`, `fusion_limit=40`, `rerank_limit=20`, `seed_limit=8`, `context_tokens=2048`, `rrf_constant=60`, `neighbor_radius=1`, `context_expansion="neighbors"`, `accent_fallback=True`, `soft_deadline_ms=10000`. Cấu hình được **gắn với index**: nếu đổi config, encoder, reranker hoặc counter sau khi bind thì `retrieve` báo lỗi.
+
+### 12.2 Bảng phiên bản
+
+| Tầng | Hằng số | Giá trị |
+|---|---|---|
+| IDP | `PIPELINE_VERSION` | `idp-adaptive-hybrid-1.0` |
+| Canonical | `CANONICAL_VERSION` / `PUBLISH_DECISION_VERSION` | `idp-canonical-1` / `idp-publish-decision-1` |
+| Chunking | `CHUNKING_VERSION` | `idp-text-chunking-10` |
+| Corpus | `CORPUS_VERSION` | `idp-text-rag-corpus-1` |
+| Kế hoạch tìm kiếm | `PLAN_VERSION` | `idp-text-search-plan-5` |
+| Retrieval | `RETRIEVAL_VERSION` | `idp-text-retrieval-2` |
+| Packing | `CONTEXT_VERSION` | `idp-text-context-2` |
+| QA | `qa-quick-1`, `qa-quick-2`, `qa-condense-1`, `qa-expand-1` | |
+| Step | `qa-step-plan-1`, `qa-step-plan-2`, `qa-step-check-1`, `qa-step-turn-1` | |
+| Judge / Quiz | `judge-entailment-1` / `quiz-job-1`, `quiz-item-1` | |
+
+Tăng `CHUNKING_VERSION` hoặc đổi encoder làm mọi corpus cũ thành **stale**. `active_corpora` bỏ qua chúng (phục vụ qua canonical fallback) và worker dựng lại từ Canonical.
+
+### 12.3 Kiểm thử
+
+```powershell
+# Engine (offline, model giả lập cho generation)
+cd services/rag
+.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
+.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests/generation
+
+# Service AI (policies, SSE, quiz lifecycle, Postgres khi đặt AI_TEST_DATABASE_URL)
+cd services/ai
+python -m pytest -q
+```
+
+Benchmark IDP: `python -m tools.benchmark_idp` (trên `tests/fixtures/generated/`). Kiểm tunnel GPU: `python -m idp.verify_remote`.
+
+### 12.4 Bất biến cần giữ khi sửa code
+
+1. Không đưa block `held` hoặc child không `retrieval_eligible` vào embedding hay seed.
+2. Không bỏ lần kiểm `authorize` thứ hai trong `TextRetriever.retrieve`.
+3. Không cho model sinh trích dẫn ngoài enum. Không để model tự viết số trang hay tên tài liệu.
+4. Không cộng điểm khác thang (dense + BM25 + reranker). Chỉ fuse theo thứ hạng.
+5. Không cắt bên trong atom công thức, code, inline math hay tổ hợp dấu tiếng Việt.
+6. Không sửa bundle tại chỗ. Muốn đổi thì dựng generation mới rồi đổi con trỏ.
+7. Không log nguyên văn câu hỏi, câu trả lời hay quote. Chỉ lưu provenance dạng hash.
+
+### 12.5 Việc còn mở
+
+- Benchmark `QAS-06` trên GGUF thật chưa hoàn tất. Không được tuyên bố KPI chất lượng trả lời khi chưa chạy lại bộ vàng.
+- Consumer tự động hóa outbox `document.version.published` → `/canonical` còn mở (xem [AI DESIGN](../ai/DESIGN.md)).
+- Các quyết định `GD-01..GD-07` (mặc định `TutorConfig`) còn `PENDING`.
+- Lớp an toàn nội dung cho trẻ vị thành niên và sinh biến thể từ bài tập có sẵn chưa làm.
+- `chunk boundary = cost`, `passages`, `lexical_bridge`, `lexical_probe` vẫn là tùy chọn thử nghiệm, mặc định tắt.

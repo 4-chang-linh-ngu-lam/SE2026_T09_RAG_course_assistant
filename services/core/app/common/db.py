@@ -50,7 +50,23 @@ def transaction(session: Session) -> Iterator[Session]:
         session.commit()
     except Exception:
         session.rollback()
+        session.info.pop("core_outbox_wakeups", None)
         raise
+    else:
+        if settings.core_cloud_tasks_dispatch_enabled:
+            from logging import getLogger
+
+            from lumi_service_auth.cloud_tasks import TaskDispatchError
+
+            from app.common.task_dispatch import dispatch_core_outbox
+
+            for event_id in session.info.pop("core_outbox_wakeups", []):
+                try:
+                    dispatch_core_outbox(event_id)
+                except (TaskDispatchError, ValueError):
+                    # The business transaction is already committed; operator
+                    # reconciliation can rediscover the durable unpublished row.
+                    getLogger(__name__).warning("Core outbox wake-up is unconfirmed")
 
 
 def ping_database() -> None:

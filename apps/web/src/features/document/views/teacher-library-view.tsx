@@ -94,6 +94,7 @@ export function TeacherLibraryView({ data, reload }: Props) {
           type: selectedFile.type,
           title: title.trim(),
           description: description.trim() || undefined,
+          file: selectedFile,
         });
         setUploadOpen(false);
         setTitle('');
@@ -312,7 +313,7 @@ export function TeacherLibraryView({ data, reload }: Props) {
             />
           </div>
 
-          <div className="lumi-library-form-group">
+          {adapter.source === 'mock' && <div className="lumi-library-form-group">
             <label htmlFor="ux-doc-description" className="lumi-library-label">Mô tả ngắn (tùy chọn)</label>
             <textarea
               id="ux-doc-description"
@@ -323,7 +324,7 @@ export function TeacherLibraryView({ data, reload }: Props) {
               onChange={e => setDescription(e.target.value)}
               disabled={isPending}
             />
-          </div>
+          </div>}
           <div className="lumi-library-form-group">
             <label htmlFor="ux-doc-file" className="lumi-library-label">
               Tệp tài liệu <span className="lumi-library-required" aria-hidden="true">*</span>
@@ -342,6 +343,7 @@ export function TeacherLibraryView({ data, reload }: Props) {
             <p id="ux-doc-file-help" className="lumi-library-file-hint">
               Hỗ trợ {capability?.allowedExtensions.join(', ') ?? 'chưa xác định'}.
               {capability && ` Tối đa ${(capability.maxSizeBytes / 1024 / 1024).toFixed(0)} MB.`} Chọn tệp khác để thay thế.
+              {' '}PDF scan chỉ có hình ảnh chưa được hỗ trợ; hãy tải PDF có văn bản hoặc tệp tài liệu khác.
             </p>
             {selectedFile && (
               <div className="lumi-library-selected-file">

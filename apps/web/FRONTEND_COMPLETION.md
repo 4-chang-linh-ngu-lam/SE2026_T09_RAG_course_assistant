@@ -102,7 +102,7 @@ Browser role bên dưới là vai trò đã dùng trong smoke; shared routes kh�
 | t.examGrading | `/teacher/classes/:classId/assessments/:assessmentId/attempts/:attemptId/grade` | Teacher | Ready smoke PASS | Pending domain contract / unavailable live |
 | t.correction | `/teacher/classes/:classId/appeals/:appealId` | Teacher | Ready smoke PASS | Pending domain contract / unavailable live |
 | t.correctionApproval | `/teacher/classes/:classId/grade-proposals/:proposalId/review` | Teacher | UI-created resource + focused PASS | Pending domain contract / unavailable live |
-| t.analytics | `/teacher/classes/:classId/analytics` | Teacher | Ready smoke PASS | Pending domain contract / unavailable live |
+| t.analytics | `/teacher/classes/:classId/analytics` | Teacher | Ready smoke PASS | Live aggregate-only summary: attempts, published attempts and average published score for a Core-confirmed assigned class. Completion stays unavailable; no roster, student rows, activity/topic breakdown or Tutor aggregate is fabricated. |
 | t.studentAnalytics | `/teacher/classes/:classId/analytics/students/:studentId` | Teacher | Ready smoke PASS | Pending domain contract / unavailable live |
 | t.library | `/teacher/library` | Teacher | Ready smoke PASS | Pending domain contract / unavailable live |
 | t.libraryDocument | `/teacher/library/:documentId` | Teacher | Ready smoke PASS | Pending domain contract / unavailable live |

@@ -9,68 +9,24 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app.common.auth_dependencies import CurrentUser, get_current_user
 from app.common.errors import AppError
 from app.common.outbox import OutboxEvent, record_outbox_event
-from app.common.pagination import Pagination
 from app.main import app
 from app.modules.classroom.schemas import NotificationAudienceDTO
 from app.modules.notification import events, public
-from app.modules.notification.router import get_notification_service
-from app.modules.notification.schemas import MarkReadResponse, NotificationListResponse
 
 
-def test_notification_openapi_and_authentication():
+def test_core_no_longer_owns_public_notification_api_and_protects_internal_resolvers():
     paths = app.openapi()["paths"]
-    actual = {path: set(value) for path, value in paths.items() if "/notifications" in path}
-    assert actual == {
-        "/api/v1/notifications": {"get"},
-        "/api/v1/notifications/{id}/read": {"patch"},
-        "/api/v1/notifications/read-all": {"post"},
-    }
-    assert "content" not in paths["/api/v1/notifications/read-all"]["post"]["responses"]["204"]
+    assert "/api/v1/notifications" not in paths
+    assert paths["/internal/v1/notifications/resolve-core-event"].keys() == {"post"}
+    assert paths["/internal/v1/notifications/resolve-recipients"].keys() == {"post"}
     with TestClient(app) as client:
-        for method, path in (
-            ("get", "/api/v1/notifications"),
-            ("patch", f"/api/v1/notifications/{uuid4()}/read"),
-            ("post", "/api/v1/notifications/read-all"),
-        ):
-            response = getattr(client, method)(path)
-            assert response.status_code == 401
-            assert response.json()["error"]["code"] == "UNAUTHENTICATED"
-
-
-def test_routes_use_authenticated_user_and_no_store():
-    actor = CurrentUser(id=uuid4(), status="ACTIVE", roles=["STUDENT"], session_version=1)
-    service = MagicMock()
-    service.list_notifications.return_value = NotificationListResponse(items=[], unread_count=0)
-    notification_id = uuid4()
-    service.mark_as_read.return_value = MarkReadResponse(id=notification_id, read=True)
-    previous = app.dependency_overrides.copy()
-    app.dependency_overrides[get_current_user] = lambda: actor
-    app.dependency_overrides[get_notification_service] = lambda: service
-    try:
-        with TestClient(app) as client:
-            response = client.get(f"/api/v1/notifications?user_id={uuid4()}")
-            assert response.status_code == 200
-            assert response.headers["Cache-Control"] == "no-store"
-            service.list_notifications.assert_called_once_with(
-                actor.id, Pagination(limit=20, cursor=None)
-            )
-            assert client.patch(f"/api/v1/notifications/{notification_id}/read").json() == {
-                "id": str(notification_id),
-                "read": True,
-            }
-            service.mark_as_read.assert_called_once_with(notification_id, actor.id)
-            result = client.post("/api/v1/notifications/read-all")
-            assert result.status_code == 204 and result.content == b""
-            assert result.headers["Cache-Control"] == "no-store"
-            service.mark_all_as_read.assert_called_once_with(actor.id)
-            for query in ("limit=0", "limit=101", "cursor=invalid"):
-                assert client.get(f"/api/v1/notifications?{query}").status_code in (400, 422)
-    finally:
-        app.dependency_overrides.clear()
-        app.dependency_overrides.update(previous)
+        response = client.post(
+            "/internal/v1/notifications/resolve-recipients",
+            json={"classroom_id": str(uuid4()), "recipient_kind": "STUDENTS"},
+        )
+        assert response.status_code == 401
 
 
 def test_public_snapshot_is_dto_only_and_does_not_commit(monkeypatch):
@@ -112,8 +68,8 @@ def delivery(monkeypatch):
         events,
         "get_users_summaries",
         lambda *args, **kwargs: {
-            student: SimpleNamespace(school_id=school),
-            outsider: SimpleNamespace(school_id=uuid4()),
+            student: SimpleNamespace(school_id=school, status="ACTIVE"),
+            outsider: SimpleNamespace(school_id=uuid4(), status="ACTIVE"),
         },
     )
     event = OutboxEvent(

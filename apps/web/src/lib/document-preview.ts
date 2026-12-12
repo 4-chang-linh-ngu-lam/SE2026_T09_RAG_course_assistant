@@ -1,4 +1,4 @@
-import type { DocumentReaderModel } from './domain';
+import type { DocumentFormat, DocumentReaderModel } from './domain';
 
 /** Retain the captured source version when opening a saved personal locator. */
 export function personalSourceHref(source: { classId: string; documentId: string; version?: number; pageNumber?: number }): string {
@@ -12,8 +12,10 @@ export function personalSourceHref(source: { classId: string; documentId: string
 export type ClassSourcePreview = {
   documentId: string;
   classId: string;
+  versionId?: string;
   title: string;
+  format?: DocumentFormat;
   version: number;
-  totalPages: number;
+  totalPages?: number;
   pages: NonNullable<DocumentReaderModel['pageContents']>;
 };

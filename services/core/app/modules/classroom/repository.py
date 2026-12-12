@@ -197,6 +197,15 @@ class ClassroomRepository:
             query = query.where(SubjectClass.id > cursor)
         return list(self.session.scalars(query.order_by(SubjectClass.id).limit(limit + 1)))
 
+    def school_class_ids(self, school_id: UUID) -> list[UUID]:
+        return list(
+            self.session.scalars(
+                select(SubjectClass.id)
+                .where(SubjectClass.school_id == school_id)
+                .order_by(SubjectClass.id)
+            )
+        )
+
     def display_summaries(self, class_ids: list[UUID]):
         counts = dict(
             self.session.execute(
