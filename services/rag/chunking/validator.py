@@ -61,6 +61,7 @@ def validate_chunking(bundle: dict, source_text: str, counter, *, level: str = "
         _content_atoms,
         _context_eligible,
         _flags,
+        _has_usable_text,
         _parent_ranges,
         _sha,
         _table_info,
@@ -207,7 +208,7 @@ def validate_chunking(bundle: dict, source_text: str, counter, *, level: str = "
                   or flags != _flags(parent, flags[0] if flags and flags[0] in _SPLIT_REASONS else None, unit)):
                 errors.append(f"{child_id}: changed partition/eligibility policy")
             flags = flags if isinstance(flags, list) else ["invalid_flags"]
-            if (child["retrieval_eligible"] != (not flags and bool(child["text"].strip()))
+            if (child["retrieval_eligible"] != (not flags and _has_usable_text(child["text"]))
                     or child.get("context_eligible") != _context_eligible(flags, child["text"], unit)):
                 errors.append(f"{child_id}: changed partition/eligibility policy")
             if (child["search_text"] != expected_search or child["budget_count"] != count or child["budget_fit"] != fits

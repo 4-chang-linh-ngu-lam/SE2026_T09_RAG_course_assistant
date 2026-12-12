@@ -240,6 +240,7 @@ def plan_units(blocks, nodes, assignments):
             # following ordinary paragraph into its task/example.
             active = None
             current = None
+            solution_mode, solution_last = False, None
         cursor, part_start = 0, 0
         for line in block["text"].splitlines(keepends=True):
             value = _visible(line)

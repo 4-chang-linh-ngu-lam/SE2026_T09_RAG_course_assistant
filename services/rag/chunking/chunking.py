@@ -26,14 +26,17 @@ CONTENT_POLICY = "idp-text-atoms-3"
 VALIDATION_LEVELS = ("fast", "full")
 # A multi-line formula never spans a blank line: a stray `$$` or `\[` must not
 # turn the rest of a section into one indivisible protected span.
-_NO_BLANK = r"(?:(?!\n[ \t]*\r?\n)[\s\S])*?"
-_PROTECTED = re.compile(
-    rf"(?<!\\)\$\$(?!\$){_NO_BLANK}(?<!\\)\$\$"
-    r"|(?<!\\)\$[^$\n]+?(?<!\\)\$"
-    rf"|\\\({_NO_BLANK}\\\)"
-    rf"|\\\[{_NO_BLANK}\\\]"
-    rf"|\\begin\{{(?P<env>{'|'.join(MATH_ENVIRONMENTS)})(?P<star>\*?)\}}{_NO_BLANK}\\end\{{(?P=env)(?P=star)\}}"
-    r"|`[^`\n]+`")
+_BLANK_LINE_RE = re.compile(r"\r?\n[ \t]*\r?\n")
+_UNAVAILABLE_MARKER_RE = re.compile("\u27e6Phần tài liệu chưa dùng được: [^\u27e6\u27e7]*\u27e7")
+_PROTECTED_TOKEN = re.compile(
+    r"\u27e6Phần tài liệu chưa dùng được: [^\u27e6\u27e7]*\u27e7"
+    r"|\$\$"
+    r"|\$"
+    r"|\\\("
+    r"|\\\["
+    rf"|\\begin\{{(?P<env>{'|'.join(MATH_ENVIRONMENTS)})(?P<star>\*?)\}}"
+    r"|`[^`\n]+`"
+)
 # Held only because they are larger than one search input. Their source is
 # complete and closed, so packing may still show them next to an eligible seed.
 SIZE_ONLY_FLAGS = frozenset({"indivisible_text_exceeds_budget", "atomic_block_exceeds_budget",
@@ -42,11 +45,108 @@ _SPLIT_REASONS = SIZE_ONLY_FLAGS | {"breadcrumb_exceeds_budget", "unsupported_ma
                                     "unsupported_table_structure"}
 
 
+def _unescaped(text: str, pos: int) -> bool:
+    backslashes = 0
+    k = pos - 1
+    while k >= 0 and text[k] == "\\":
+        backslashes += 1
+        k -= 1
+    return backslashes % 2 == 0
+
+
+def _protected_spans(text: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        match = _PROTECTED_TOKEN.search(text, pos)
+        if not match:
+            break
+        start = match.start()
+        token = match.group(0)
+        if token.startswith("\u27e6"):
+            spans.append((start, match.end()))
+            pos = match.end()
+            continue
+        if token.startswith("`"):
+            if _unescaped(text, start):
+                spans.append((start, match.end()))
+                pos = match.end()
+            else:
+                pos = start + 1
+            continue
+        if token == "$$":
+            if not _unescaped(text, start) or (match.end() < length and text[match.end()] == "$"):
+                pos = start + 1 if match.end() < length and text[match.end()] == "$" else match.end()
+                continue
+            blank = _BLANK_LINE_RE.search(text, match.end())
+            limit = blank.start() if blank else length
+            k = text.find("$$", match.end(), limit)
+            while k != -1:
+                if _unescaped(text, k):
+                    spans.append((start, k + 2))
+                    pos = k + 2
+                    break
+                k = text.find("$$", k + 1, limit)
+            else:
+                pos = match.end()
+            continue
+        if token == "$":
+            if not _unescaped(text, start):
+                pos = match.end()
+                continue
+            nl = text.find("\n", match.end())
+            limit = nl if nl != -1 else length
+            k = text.find("$", match.end(), limit)
+            while k != -1:
+                if k > match.end() and _unescaped(text, k):
+                    spans.append((start, k + 1))
+                    pos = k + 1
+                    break
+                k = text.find("$", k + 1, limit)
+            else:
+                pos = match.end()
+            continue
+        if token in {r"\(", r"\["}:
+            if not _unescaped(text, start):
+                pos = match.end()
+                continue
+            closing = r"\)" if token == r"\(" else r"\]"
+            blank = _BLANK_LINE_RE.search(text, match.end())
+            limit = blank.start() if blank else length
+            k = text.find(closing, match.end(), limit)
+            while k != -1:
+                if _unescaped(text, k):
+                    spans.append((start, k + 2))
+                    pos = k + 2
+                    break
+                k = text.find(closing, k + 2, limit)
+            else:
+                pos = match.end()
+            continue
+        if not _unescaped(text, start):
+            pos = match.end()
+            continue
+        closing = f"\\end{{{match.group('env')}{match.group('star')}}}"
+        blank = _BLANK_LINE_RE.search(text, match.end())
+        limit = blank.start() if blank else length
+        k = text.find(closing, match.end(), limit)
+        while k != -1:
+            if _unescaped(text, k):
+                spans.append((start, k + len(closing)))
+                pos = k + len(closing)
+                break
+            k = text.find(closing, k + len(closing), limit)
+        else:
+            pos = match.end()
+    return spans
+
+
 def protected_spans(text: str) -> list[tuple[int, int]]:
-    """Return protected formula/code spans for downstream text packing."""
+    """Return protected formula/code/marker spans for downstream text packing."""
     if not isinstance(text, str):
         raise ValueError("text must be a string")
-    return [(match.start(), match.end()) for match in _PROTECTED.finditer(text)]
+    return _protected_spans(text)
 
 
 def _sha(text):
@@ -77,10 +177,10 @@ def split_text(text: str, path: list[str], counter, limit: int, *,
         return [(0, len(text), None)]
     if counter.count(contextualize(path, "")) >= limit:
         return [(0, len(text), "breadcrumb_exceeds_budget")]
-    inline = [(m.start(), m.end()) for m in _PROTECTED.finditer(text)] if inline_protection else []
+    inline = _protected_spans(text) if inline_protection else []
     protected = merge_protected(inline + list(protected_ranges))
     protected_starts = [a for a, _ in protected]
-    preferred = [[m.end() for m in re.finditer(r"\n[ \t]*\n+", text)],
+    preferred = [[m.end() for m in re.finditer(r"\r?\n(?:[ \t]*\r?\n)+", text)],
                  candidate_points(text)[1:-1],
                  [m.end() for m in re.finditer(r"\s+", text)]]
 
@@ -209,7 +309,7 @@ def _hard_ranges(parent):
     the code with one outside it; that match is not a formula and is dropped.
     """
     atoms = [(a["start"], a["end"]) for a in parent.get("content_atoms", [])]
-    inline = [(m.start(), m.end()) for m in _PROTECTED.finditer(parent["text"])]
+    inline = _protected_spans(parent["text"])
     inline = [(x, y) for x, y in inline
               if all(y <= a or b <= x or (a <= x and y <= b) for a, b in atoms)]
     return merge_protected(atoms + inline)
@@ -273,12 +373,27 @@ def _parent_ranges(parent, counter, config, table=None):
         return [(0, len(parent["text"]), "unsupported_math_structure")], diagnostic
     hard = _hard_ranges(parent) if not parent["atomic"] else []
     if not parent["atomic"] and config["split_strategy"] == "cost":
-        protected = hard + quoted_spans(parent["text"])
-        if config["format"] == "markdown":
-            for span in parent["source_spans"]:
-                value = parent["text"][span["start"]:span["end"]]
-                if value.startswith(">") and not re.search(r"(?m)^(?:>\s*)+#{1,6}\s+", value):
-                    protected.append((span["start"], span["end"]))
+        protected = list(hard)
+        if counter.count(contextualize(parent["context_path"], parent["text"])) > limit:
+            soft_candidates = list(quoted_spans(parent["text"]))
+            if config["format"] == "markdown":
+                for span in parent["source_spans"]:
+                    value = parent["text"][span["start"]:span["end"]]
+                    if value.startswith(">") and not re.search(r"(?m)^(?:>\s*)+#{1,6}\s+", value):
+                        soft_candidates.append((span["start"], span["end"]))
+            for a, b in sorted(soft_candidates, key=lambda r: (-(r[1] - r[0]), r)):
+                changed = True
+                while changed:
+                    changed = False
+                    for x, y in protected:
+                        if x < b and a < y and (x < a or y > b):
+                            a, b = min(a, x), max(b, y)
+                            changed = True
+                if any(x <= a and b <= y for x, y in protected):
+                    continue
+                if counter.count(contextualize(parent["context_path"], parent["text"][a:b])) <= limit:
+                    protected = [(x, y) for x, y in protected if not (x < b and a < y)]
+                    protected.append((a, b))
         return split_cost(parent["text"], parent["context_path"], counter, limit,
                           config["boundary_policy"], protected=protected, fallback=split_text)
     if not parent["atomic"]:
@@ -304,9 +419,19 @@ def _flags(parent, reason, unit):
     return flags
 
 
+def _has_usable_text(text: str) -> bool:
+    """Return whether text contains content beyond projection unavailable markers."""
+    if "\u27e6" not in text:
+        return bool(text.strip())
+    return bool(_UNAVAILABLE_MARKER_RE.sub("", text).strip())
+
+
 def _context_eligible(flags, text, unit):
-    """Size-only holds stay out of search but may be packed next to a seed."""
-    return bool(flags) and set(flags) <= SIZE_ONLY_FLAGS and unit == "tokens" and bool(text.strip())
+    """Size-only holds or marker-only chunks stay out of search but may be packed next to a seed."""
+    return unit == "tokens" and bool(text.strip()) and (
+        (bool(flags) and set(flags) <= SIZE_ONLY_FLAGS)
+        or (not flags and not _has_usable_text(text))
+    )
 
 
 def _warnings(parent, table):
@@ -411,7 +536,7 @@ def chunk_text(text: str, *, counter, source_id: str, format: str = "markdown",
                 "budget_count": count, "budget_unit": identity["unit"],
                 "token_count": count if identity["unit"] == "tokens" else None,
                 "budget_fit": count <= max_tokens, "review_flags": flags,
-                "retrieval_eligible": not flags and bool(value.strip()),
+                "retrieval_eligible": not flags and _has_usable_text(value),
                 "context_eligible": _context_eligible(flags, value, identity["unit"]),
                 "publishable": False}
             parent["child_ids"].append(child["id"])

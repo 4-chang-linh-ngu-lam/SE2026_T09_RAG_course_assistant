@@ -4,7 +4,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from rag.generation.tasks.quiz.blueprint import MAX_ITEMS_PER_JOB, parse_quiz_spec
+from rag.generation.tasks.quiz.blueprint import (
+    MAX_FOCUS_TOPIC_CHARS,
+    MAX_ITEMS_PER_JOB,
+    parse_quiz_spec,
+)
 
 from app.common.api import ERROR_RESPONSES, Actor, ApiServices, Credentials
 from app.common.class_access import require_active_teacher
@@ -60,6 +64,15 @@ class QuizScopeRequest(QuizInput):
     language: Literal["vi", "en"] = "vi"
     scope: list[VersionScope] = Field(min_length=1, max_length=100)
     options: QuizOptions = Field(default_factory=QuizOptions)
+    # Teacher's free-text focus ("chú trọng phần ..."): ranks source units and
+    # facts and is shown to the item prompt as data; it never widens the scope.
+    focus_topic: (
+        Annotated[
+            str,
+            StringConstraints(strip_whitespace=True, max_length=MAX_FOCUS_TOPIC_CHARS),
+        ]
+        | None
+    ) = None
 
 
 class ProposalRequest(QuizScopeRequest):

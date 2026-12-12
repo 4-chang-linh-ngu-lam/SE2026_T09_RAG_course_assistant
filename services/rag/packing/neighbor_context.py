@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 
 from ..chunking.token_budget import contextualize
-from ..chunking.chunk_views import materialize, partition as source_partition
+from ..chunking.chunk_views import eligible_with_context, materialize, partition as source_partition
 
 CONTEXT_VERSION = "idp-text-context-2"
 
@@ -21,7 +21,7 @@ def _child_record(child):
         "context_path": list(child.get("context_path", child["section_path"])),
         "parent_id": child["parent_id"], "parent_start": child["parent_start"], "parent_end": child["parent_end"],
         "search_text": contextualize(child.get("context_path", child["section_path"]), child["text"]),
-        "source_spans": child["source_spans"], "child_ids": [child["id"]],
+        "source_spans": [dict(s) for s in child["source_spans"]], "child_ids": [child["id"]],
         **({"source_quality_warnings": list(child["quality_warnings"])} if child.get("quality_warnings") else {})}
 
 
@@ -63,6 +63,7 @@ def neighbor_context(children, parents, ranked, eligible, *, counter, max_tokens
     def render(records):
         return "\n\n".join(f"[{r['id']}]\n{r['search_text']}" for r in records)
 
+    eligible = eligible_with_context(children, parents, eligible)
     valid, positions = {}, {}
     for cid in ranked:
         child = children[cid]
@@ -122,7 +123,12 @@ def neighbor_context(children, parents, ranked, eligible, *, counter, max_tokens
         if cached is not None:
             return cached
         child = children[cid]
-        if child_token_counts is not None and cid in child_token_counts and not child.get("context_path", child["section_path"]):
+        if (
+            child_token_counts is not None
+            and cid in child_token_counts
+            and not child.get("context_path", child["section_path"])
+            and not child.get("context_refs")
+        ):
             val = max(0, child_token_counts[cid] - empty_tokens)
         else:
             val = max(0, counter.count(child["text"]) - empty_tokens)
@@ -246,7 +252,11 @@ def neighbor_context(children, parents, ranked, eligible, *, counter, max_tokens
             order = dict(priorities)
             for cid in siblings - chosen:
                 order[cid] = priorities[seed]
-            candidate = compact(candidate_ids, order)
+            try:
+                candidate = compact(candidate_ids, order)
+            except ValueError:
+                parent_attempts.append({"parent_id": pid, "status": "not_fully_eligible"})
+                continue
             cand_tokens = counter.count(render(candidate))
             if cand_tokens > max_tokens:
                 parent_attempts.append({"parent_id": pid, "status": "budget"})
@@ -259,6 +269,7 @@ def neighbor_context(children, parents, ranked, eligible, *, counter, max_tokens
                 reservation_trace["final_representation"] = "compact"
             parent_attempts.append({"parent_id": pid, "status": "expanded" if added else "already_covered",
                                     "added_children": added})
+    ref_ids = {rcid for r in records for rcid in r.get("child_ids", ())}
     for seed in seeds:
         parent = parents[children[seed]["parent_id"]]
         if not valid.get(parent["id"]):
@@ -281,15 +292,25 @@ def neighbor_context(children, parents, ranked, eligible, *, counter, max_tokens
                     and child_ids[index - 1] in chosen
                     and child_ids[index + 1] in chosen
                 )
-                if use_fast_bounds and not bridges_two and current_tokens + child_text_tok(cid) - 12 > max_tokens:
+                has_or_is_ref = bool(children[cid].get("context_refs")) or cid in ref_ids
+                if (
+                    use_fast_bounds
+                    and not bridges_two
+                    and not has_or_is_ref
+                    and current_tokens + child_text_tok(cid) - 12 > max_tokens
+                ):
                     break
                 candidate_ids = chosen | {cid}
                 order = {**priorities, cid: priorities[seed]}
-                candidate = compact(candidate_ids, order)
+                try:
+                    candidate = compact(candidate_ids, order)
+                except ValueError:
+                    break
                 cand_tokens = counter.count(render(candidate))
                 if cand_tokens > max_tokens:
                     break
                 chosen, priorities, records = candidate_ids, order, candidate
+                ref_ids = {rcid for r in records for rcid in r.get("child_ids", ())}
                 current_tokens = cand_tokens
                 if reservation_trace is not None:
                     reservation_trace["final_representation"] = "compact"

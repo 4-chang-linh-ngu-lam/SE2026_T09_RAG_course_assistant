@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from idp.config import NATIVE_TRUSTED_PARSERS, PIPELINE_VERSION, resolve_profile
 from idp.input.validation import InputError
 from idp.pipeline.scheduler import GLOBAL_MODEL_POOL
 from idp.processing.figure import classify_page
-from idp.processing.formula import incomplete_formula_reasons, normalize_text, validate_latex
+from idp.processing.formula import incomplete_formula_reasons, normalize_text, normalize_text_lines, validate_latex
 from idp.processing.render import atomic_write_text
 from idp.runtime.compatibility import runtime_manifest
 from idp.validation.quality_gate import (
@@ -96,6 +97,25 @@ def enrichment_summary(pages: list[dict]) -> dict:
     }
 
 
+def _rewrite_path_string(value: str, replacements: list[tuple[str, str]]) -> str:
+    for old_prefix, new_prefix in replacements:
+        if value == old_prefix:
+            return new_prefix
+        if value.startswith(old_prefix + "/") or value.startswith(old_prefix + "\\"):
+            return new_prefix + value[len(old_prefix) :]
+    return value
+
+
+def _rewrite_copied_paths(value: Any, replacements: list[tuple[str, str]]) -> Any:
+    if isinstance(value, str):
+        return _rewrite_path_string(value, replacements)
+    if isinstance(value, list):
+        return [_rewrite_copied_paths(item, replacements) for item in value]
+    if isinstance(value, dict):
+        return {k: _rewrite_copied_paths(v, replacements) for k, v in value.items()}
+    return value
+
+
 def copy_cached_artifacts(cached_canonical: Path, out_dir: Path) -> dict | None:
     cached_dir = cached_canonical.parent.resolve()
     target_dir = out_dir.resolve()
@@ -120,11 +140,74 @@ def copy_cached_artifacts(cached_canonical: Path, out_dir: Path) -> dict | None:
             src_sub = cached_dir / sub
             if src_sub.is_dir():
                 shutil.copytree(src_sub, target_dir / sub, dirs_exist_ok=True)
+
+        raw_report = json.loads((target_dir / "report.json").read_text(encoding="utf-8"))
+        old_roots = [cached_dir]
+        raw_can = raw_report.get("canonical_path")
+        if isinstance(raw_can, str) and raw_can:
+            raw_parent = Path(raw_can).parent
+            if raw_parent != cached_dir:
+                old_roots.append(raw_parent)
+        replacements: list[tuple[str, str]] = []
+        seen_pairs: set[tuple[str, str]] = set()
+        new_native = str(target_dir)
+        new_posix = target_dir.as_posix()
+        for old_root in old_roots:
+            for old_s, new_s in ((str(old_root), new_native), (old_root.as_posix(), new_posix)):
+                if old_s and old_s != new_s and (old_s, new_s) not in seen_pairs:
+                    seen_pairs.add((old_s, new_s))
+                    replacements.append((old_s, new_s))
+
+        if replacements:
+            for json_name in (
+                "canonical.json",
+                "ingestion_report.json",
+                "manifest.json",
+                "audit_report.json",
+                "report.json",
+            ):
+                jf = target_dir / json_name
+                if jf.is_file():
+                    data = json.loads(jf.read_text(encoding="utf-8"))
+                    atomic_write_text(
+                        jf,
+                        json.dumps(_rewrite_copied_paths(data, replacements), ensure_ascii=False, indent=1),
+                    )
+            pages_dir = target_dir / "pages"
+            if pages_dir.is_dir():
+                for pf in pages_dir.glob("*.json"):
+                    data = json.loads(pf.read_text(encoding="utf-8"))
+                    atomic_write_text(
+                        pf,
+                        json.dumps(_rewrite_copied_paths(data, replacements), ensure_ascii=False, indent=1),
+                    )
+                for mf in pages_dir.glob("*.md"):
+                    txt = mf.read_text(encoding="utf-8")
+                    for old_s, new_s in replacements:
+                        txt = txt.replace(old_s, new_s)
+                    atomic_write_text(mf, txt)
+            root_md = target_dir / "markdown.md"
+            if root_md.is_file():
+                txt = root_md.read_text(encoding="utf-8")
+                for old_s, new_s in replacements:
+                    txt = txt.replace(old_s, new_s)
+                atomic_write_text(root_md, txt)
+            rq = target_dir / "review_queue.jsonl"
+            if rq.is_file():
+                lines = [line for line in rq.read_text(encoding="utf-8").splitlines() if line.strip()]
+                if lines:
+                    rewritten_lines = [
+                        json.dumps(_rewrite_copied_paths(json.loads(line), replacements), ensure_ascii=False)
+                        for line in lines
+                    ]
+                    atomic_write_text(rq, "\n".join(rewritten_lines) + "\n")
+
     report = json.loads((target_dir / "report.json").read_text(encoding="utf-8"))
     report["canonical_path"] = str(target_dir / "canonical.json")
     report["markdown_path"] = str(target_dir / "markdown.md")
     report["review_queue_path"] = str(target_dir / "review_queue.jsonl")
     report["ingestion_report_path"] = str(target_dir / "ingestion_report.json")
+    report["audit_report_path"] = str(target_dir / "audit_report.json")
     report["cache_hit"] = True
     return report
 
@@ -169,6 +252,8 @@ def maybe_upgrade_auto_profile(
                     existing_md = str(block.get("markdown") or "")
                     prefix = existing_md.split(" ", 1)[0] if existing_md.lstrip().startswith("#") else "##"
                     block["markdown"] = f"{prefix} {fixed}".strip()
+                elif block.get("block_type") == "ListGroup" and block.get("markdown"):
+                    block["markdown"] = normalize_text_lines(str(block["markdown"]), detected)
                 elif block.get("markdown") and block.get("block_type") == "Text":
                     block["markdown"] = fixed
     return detected
@@ -260,6 +345,7 @@ def finalize_and_write_outputs(
     all_markdown = "\n\n---\n\n".join(
         md for page in pages if (md := markdown_for_page_fn(page.get("blocks") or []))
     )
+    all_markdown = re.sub(r"\]\(\.\./assets/", "](assets/", all_markdown)
     markdown_path = out / "markdown.md"
     atomic_write_text(markdown_path, all_markdown + ("\n" if all_markdown else ""))
 
@@ -303,7 +389,7 @@ def finalize_and_write_outputs(
     )
     stamp_publish_decisions(canonical, audit)
 
-    review_items = collect_review(pages, audit["quality"].get("page_quality"))
+    review_items = collect_review(canonical["pages"], audit["quality"].get("page_quality"))
     canonical_path = out / "canonical.json"
     atomic_write_text(canonical_path, json.dumps(canonical, ensure_ascii=False, indent=1))
     ingestion_report_path = out / "ingestion_report.json"

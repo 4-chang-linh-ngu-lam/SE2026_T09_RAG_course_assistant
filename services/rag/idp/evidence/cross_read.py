@@ -219,11 +219,54 @@ def _supers_printed(match, positions: list[int], raw: str) -> bool:
     return True
 
 
+_DECIMAL_MARKS = ",."
+
+
+def _splits_number(raw: str, first: int, last: int) -> bool:
+    """True when [first, last] starts or ends inside a decimal number such as "9,5"."""
+    return (
+        (
+            first >= 2
+            and raw[first].isdigit()
+            and raw[first - 1] in _DECIMAL_MARKS
+            and raw[first - 2].isdigit()
+        )
+        or (
+            last + 2 < len(raw)
+            and raw[last].isdigit()
+            and raw[last + 1] in _DECIMAL_MARKS
+            and raw[last + 2].isdigit()
+        )
+    )
+
+
+_CONTINUES_MATH = frozenset("=+-−–×÷:<>≤≥≠")
+
+
+def _continues_formula(raw: str, first: int, last: int) -> bool:
+    """True when the OCR line carries the same expression on past the matched span.
+
+    A read that stops at "(8 + 11) : 2" while the line goes on "= 9,5" dropped a term;
+    finding it inside the longer line is not agreement.
+    """
+    after = raw[last + 1:].lstrip()
+    before = raw[:first].rstrip()
+    if raw[last] in _CONTINUES_MATH and after[:1].isalnum():
+        return True  # the span ends on a dangling "=" whose right side was cut off
+    return bool(
+        (after and after[0] in _CONTINUES_MATH and raw[last] not in _CONTINUES_MATH)
+        # A colon before the span is usually a label ("tập hợp số: N ⊂ Z"), not division.
+        or (before and before[-1] in _CONTINUES_MATH - {":"} and raw[first] not in _CONTINUES_MATH)
+    )
+
+
 def _bounded(match, positions: list[int], raw: str) -> bool:
     first, last = positions[match.start()], positions[match.end() - 1]
     return not (
         (first > 0 and raw[first - 1].isalnum() and raw[first].isalnum())
         or (last + 1 < len(raw) and raw[last + 1].isalnum() and raw[last].isalnum())
+        or _splits_number(raw, first, last)
+        or _continues_formula(raw, first, last)
     )
 
 
@@ -259,6 +302,8 @@ def formula_agreement(latex: str, ocr_text: str) -> dict | None:
             if (
                 (first > 0 and raw[first - 1].isalnum() and raw[first].isalnum())
                 or (last + 1 < len(raw) and raw[last + 1].isalnum() and raw[last].isalnum())
+                or _splits_number(raw, first, last)
+                or _continues_formula(raw, first, last)
             ):
                 continue
             ratio = SequenceMatcher(None, plain, window, autojunk=False).ratio()
@@ -350,25 +395,92 @@ def _wordchar(ch: str) -> bool:
 
 
 def word_probs(tokens) -> list[tuple[str, float]]:
+    chars = [(ch, item[1]) for item in tokens for ch in item[0]]
     words, current, low, command, previous = [], "", 1.0, False, ""
-    for item in tokens:
-        text, prob = item[0], item[1]
-        for ch in text:
-            if ch in "_^{}" and current:
-                continue
-            if _wordchar(ch):
-                if not current:
-                    command = previous == "\\"
-                current += ch
-                low = min(low, prob)
-            else:
-                if current and not command:
-                    words.append((flat(current), low))
-                current, low = "", 1.0
+    for index, (ch, prob) in enumerate(chars):
+        if ch in "_^{}" and current:
+            continue
+        if (
+            ch in _DECIMAL_MARKS
+            and current.isdigit()
+            and index + 1 < len(chars)
+            and chars[index + 1][0].isdigit()
+        ):
+            # "9,5" is one number: splitting it would let a VLM "9" be confirmed by
+            # the "9" of a Tesseract "9,5".
+            current += ch
+            low = min(low, prob)
             previous = ch
+            continue
+        if _wordchar(ch):
+            if not current:
+                command = previous == "\\"
+            current += ch
+            low = min(low, prob)
+        else:
+            if current and not command:
+                words.append((flat(current), low))
+            current, low = "", 1.0
+        previous = ch
     if current and not command:
         words.append((flat(current), low))
     return words
+
+
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_SCRIPT_ARG = re.compile(r"[_^]\s*(?:\{[^{}]*\}|\S)")
+
+
+def _numbers(text: str) -> list[str]:
+    """Numbers in reading order; LaTeX sub/superscripts are dropped (OCR rarely keeps them)."""
+    value = _SCRIPT_ARG.sub(" ", unicodedata.normalize("NFKC", text or ""))
+    value = _COMMAND.sub(" ", value)
+    return [n.replace(".", ",") for n in _NUMBER.findall(value)]
+
+
+# A Tesseract number must be read at least this confidently to outvote the VLM.
+CONFIDENT_OCR_WORD = 0.85
+
+
+def numeric_disagreements(
+    lines: list[str],
+    ocr_text: str,
+    ocr_words: list | None = None,
+    *,
+    min_ocr_confidence: float = CONFIDENT_OCR_WORD,
+) -> list[dict]:
+    """Numbers two readers place at the same position but read differently.
+
+    Aligns the numbers of the VLM lines with the numbers of the Tesseract text of the same
+    region. Only 1:1 substitutions count: a number one reader dropped (subscripts, noise)
+    is not evidence, while "9" against "9,5" in the same slot is a disagreement. With
+    per-word Tesseract confidences, a substitution counts only when Tesseract read its own
+    number confidently; a shaky Tesseract word ("27" for '2"') is not evidence against
+    the VLM. Without them every substitution counts (fail closed).
+    """
+    if ocr_words:
+        ocr = [
+            (n, float(conf))
+            for word, conf in ocr_words
+            for n in _numbers(str(word))
+        ]
+    else:
+        ocr = [(n, None) for n in _numbers(ocr_text)]
+    if not ocr:
+        return []
+    ours: list[tuple[int, str]] = [(i, n) for i, line in enumerate(lines) for n in _numbers(line)]
+    found = []
+    matcher = SequenceMatcher(None, [n for _, n in ours], [n for n, _ in ocr], autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag != "replace" or i2 - i1 != j2 - j1:
+            continue
+        for k in range(i2 - i1):
+            line_index, value = ours[i1 + k]
+            other, conf = ocr[j1 + k]
+            if conf is not None and conf < min_ocr_confidence:
+                continue
+            found.append({"line": line_index, "read": value, "ocr": other, "ocr_confidence": conf})
+    return found
 
 
 def split_lines(tokens) -> list[list[tuple]]:
@@ -421,6 +533,41 @@ def repair_line(tokens, tess_words: set[str]) -> tuple[list[tuple], list[dict]]:
     return tokens, repairs
 
 
+_MATH_SIGN_CHARS = frozenset("+-−=<>≤≥≠∈∉×÷±⊂⊃∪∩")
+_MATH_SIGN_LOW = 0.85
+
+
+def _norm_math_sign(ch: str) -> str:
+    return "-" if ch in {"-", "−", "–", "—"} else ch
+
+
+def _unconfirmed_math_sign_probs(
+    rest: list[tuple[str, float]],
+    tess_text: str,
+) -> list[float]:
+    rest_ops = [(_norm_math_sign(c), p) for c, p in rest if c in _MATH_SIGN_CHARS]
+    if not rest_ops:
+        return []
+    tess_ops = [
+        _norm_math_sign(c)
+        for c in unicodedata.normalize("NFC", tess_text or "")
+        if c in _MATH_SIGN_CHARS or c in {"–", "—"}
+    ]
+    confirmed_ops = [False] * len(rest_ops)
+    if tess_ops:
+        rest_syms = [sym for sym, _ in rest_ops]
+        for tag, i1, i2, _, _ in SequenceMatcher(None, rest_syms, tess_ops, autojunk=False).get_opcodes():
+            if tag == "equal":
+                for idx in range(i1, i2):
+                    confirmed_ops[idx] = True
+    has_tess = bool((tess_text or "").strip())
+    return [
+        prob
+        for (_, prob), ok in zip(rest_ops, confirmed_ops)
+        if not ok and (prob < _MATH_SIGN_LOW or has_tess)
+    ]
+
+
 def line_confidence(tokens, kind: str, tess_text: str, tess_words: set[str]) -> float | None:
     chars = [(c, t[1]) for t in tokens for c in t[0]]
     text = "".join(c for c, _ in chars)
@@ -444,6 +591,7 @@ def line_confidence(tokens, kind: str, tess_text: str, tess_words: set[str]) -> 
                 return round(min(sym_probs), 4)
         return None
     unconfirmed = [p for w, p in words if w not in tess_words]
+    unconfirmed.extend(_unconfirmed_math_sign_probs(rest, tess_text))
     return round(min(unconfirmed), 4) if unconfirmed else 1.0
 
 

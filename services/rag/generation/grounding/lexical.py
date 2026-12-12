@@ -14,9 +14,11 @@ import unicodedata
 _NUMBER = re.compile(r"(?<![\w.,])[-−]?\d+(?:[.,]\d+)*(?:\s?%)?")
 _WORD = re.compile(r"\w+", re.UNICODE)
 _SENTENCE_START = re.compile(r"(?:^|[.!?:;\n•\-–—\"“'”«(]\s*|^\s*[-*+]\s*)$")
-_LATEX_SCRIPT = re.compile(r"([A-Za-zα-ωΑ-Ω])[_^]\{([^{}]*)\}")
-_LATEX_SIMPLE_SCRIPT = re.compile(r"([A-Za-zα-ωΑ-Ω])[_^](\d+)")
-_SUB_SUPER_DIGIT = re.compile(r"([A-Za-zα-ωΑ-Ω])([₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹]+)")
+_LATEX_SUBSCRIPT = re.compile(r"([A-Za-zα-ωΑ-Ω])_\{([^{}]*)\}")
+_LATEX_SIMPLE_SUBSCRIPT = re.compile(r"([A-Za-zα-ωΑ-Ω])_(\d+)")
+_SUB_DIGIT = re.compile(r"([A-Za-zα-ωΑ-Ω])([₀-₉]+)")
+_LATEX_SUPERSCRIPT = re.compile(r"([A-Za-zα-ωΑ-Ω])\^\{([^{}]*)\}")
+_SUPER_DIGIT = re.compile(r"([A-Za-zα-ωΑ-Ω])([⁰¹²³⁴⁵⁶⁷⁸⁹]+)")
 _VI_THOUSANDS = re.compile(r"^\d{1,3}(?:\.\d{3})+(?:,\d+)?$")
 _EN_THOUSANDS = re.compile(r"^\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
 _PLAIN_INT = re.compile(r"^\d+$")
@@ -42,14 +44,19 @@ _STRUCTURAL_CAP_PHRASES = frozenset(
 
 
 def _normalize_math(text: str) -> str:
-    """Fold math subscript/superscript notation (x_{0}, x_0, x₀ -> x0) for number checks."""
+    """Fold math subscripts (x_{0}, x_0, x₀ -> x0) and keep superscript '^' markers."""
     value = unicodedata.normalize("NFC", text)
     previous = None
     while previous != value:
         previous = value
-        value = _LATEX_SCRIPT.sub(r"\1\2", value)
-    value = _LATEX_SIMPLE_SCRIPT.sub(r"\1\2", value)
-    value = _SUB_SUPER_DIGIT.sub(lambda m: m.group(1) + unicodedata.normalize("NFKC", m.group(2)), value)
+        value = _LATEX_SUBSCRIPT.sub(r"\1\2", value)
+    value = _LATEX_SIMPLE_SUBSCRIPT.sub(r"\1\2", value)
+    value = _SUB_DIGIT.sub(lambda m: m.group(1) + unicodedata.normalize("NFKC", m.group(2)), value)
+    previous = None
+    while previous != value:
+        previous = value
+        value = _LATEX_SUPERSCRIPT.sub(r"\1^\2", value)
+    value = _SUPER_DIGIT.sub(lambda m: m.group(1) + "^" + unicodedata.normalize("NFKC", m.group(2)), value)
     return value
 
 _NUMBER_WORDS = {"một": 1, "hai": 2, "ba": 3, "bốn": 4, "năm": 5,
@@ -316,4 +323,90 @@ def quote_contradiction(claim: str, quotes: Sequence[str] | str) -> str | None:
     for pred in _negated_predicates(quote_norm):
         if _has_affirmative_term(claim_norm, pred) and pred not in set(_negated_predicates(claim_norm)):
             return "negation_contradiction"
+    return relation_contradiction(claim, quotes_joined)
+
+
+# --- variable/relation/value checks -------------------------------------------
+# Number-set checks accept "x < -1" against "x > -1" and "x = 3, y = 2" against
+# "x = 2, y = 3": every digit is present. These checks compare (variable,
+# relation, value) triples between a claim and the exact quotes it cites.
+_LATEX_RELATIONS = (
+    (re.compile(r"\\(?:leq|le|leqslant)(?![A-Za-z])"), "≤"),
+    (re.compile(r"\\(?:geq|ge|geqslant)(?![A-Za-z])"), "≥"),
+    (re.compile(r"\\(?:neq|ne)(?![A-Za-z])"), "≠"),
+)
+_RELATION = re.compile(
+    r"(?<![\w\\])([A-Za-z](?:_\{?[A-Za-z0-9]+\}?|\^[0-9]+|[0-9])?)(?![\w(])\s*(<=|>=|!=|≤|≥|⩽|⩾|≠|<|>|=)\s*"
+    r"(-\s*)?(\d+(?:[.,]\d+)?)(?![\d.,]*(?:[A-Za-z(^_/]|\s*[+\-*/^·]))"
+)
+_REVERSED_RELATION = re.compile(
+    r"(?<![\w.,\\])(-\s*)?(\d+(?:[.,]\d+)?)\s*(<=|>=|!=|≤|≥|⩽|⩾|≠|<|>|=)\s*"
+    r"([A-Za-z](?:_\{?[A-Za-z0-9]+\}?|\^[0-9]+|[0-9])?)(?![\w(]|\s*[+\-*/^·])"
+)
+_ISOLATED_ASCII_LETTER = re.compile(r"(?<![A-Za-z])[A-Za-z]$")
+_OP_ALIASES = {"<=": "≤", "⩽": "≤", ">=": "≥", "⩾": "≥", "!=": "≠"}
+_FLIP_OP = {"<": ">", ">": "<", "≤": "≥", "≥": "≤", "=": "=", "≠": "≠"}
+_OPPOSITE = {("<", ">"), (">", "<"), ("≤", "≥"), ("≥", "≤"), ("<", "≥"), ("≥", "<"),
+             (">", "≤"), ("≤", ">"), ("=", "≠"), ("≠", "=")}
+
+
+def _is_binary_rhs_prefix(prefix: str, sign_group: str | None) -> bool:
+    """True when ``prefix`` ends with an arithmetic operator making the number part of a compound expression."""
+    stripped = prefix.rstrip()
+    if stripped.endswith(("+", "*", "/", "^", "·")):
+        return True
+    if stripped.endswith(("-", "−")):
+        return True
+    if sign_group is not None and stripped:
+        if stripped[-1].isdigit() or stripped[-1] == ")":
+            return True
+        if _ISOLATED_ASCII_LETTER.search(stripped):
+            return True
+        if len(sign_group) > 1 and stripped[-1].isalnum():
+            return True
+    return False
+
+
+def _relations(text: str) -> list[tuple[str, str, float]]:
+    value = _normalize_math(text).replace("−", "-")
+    for pattern, symbol in _LATEX_RELATIONS:
+        value = pattern.sub(symbol, value)
+    out = []
+    for match in _RELATION.finditer(value):
+        var = match.group(1).replace("{", "").replace("}", "").replace("_", "")
+        op = _OP_ALIASES.get(match.group(2), match.group(2))
+        number = float(match.group(4).replace(",", "."))
+        out.append((var, op, -number if match.group(3) else number))
+    for match in _REVERSED_RELATION.finditer(value):
+        if _is_binary_rhs_prefix(value[: match.start()], match.group(1)):
+            continue
+        var = match.group(4).replace("{", "").replace("}", "").replace("_", "")
+        op = _FLIP_OP[_OP_ALIASES.get(match.group(3), match.group(3))]
+        number = float(match.group(2).replace(",", "."))
+        out.append((var, op, -number if match.group(1) else number))
+    return out
+
+
+def relation_contradiction(claim: str, quotes: str) -> str | None:
+    """Flag a claim whose relation or value for a variable disagrees with its quotes.
+
+    Conservative by design: it only fires when the cited quotes state the same
+    variable, and either (a) the same value with an opposite relation, or (b) an
+    equality set for that variable that does not contain the claimed value.
+    """
+    quoted = _relations(quotes)
+    if not quoted:
+        return None
+    by_var: dict[str, list[tuple[str, float]]] = {}
+    for var, op, number in quoted:
+        by_var.setdefault(var, []).append((op, number))
+    for var, op, number in _relations(claim):
+        stated = by_var.get(var)
+        if not stated:
+            continue
+        if any(q_number == number and (op, q_op) in _OPPOSITE for q_op, q_number in stated):
+            return "relation_contradiction"
+        equalities = {q_number for q_op, q_number in stated if q_op == "="}
+        if op == "=" and equalities and number not in equalities:
+            return "value_contradiction"
     return None

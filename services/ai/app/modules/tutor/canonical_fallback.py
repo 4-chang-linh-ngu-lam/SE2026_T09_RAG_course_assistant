@@ -26,8 +26,11 @@ from starlette.concurrency import run_in_threadpool
 
 from app.common.db import Database
 from app.integrations.document_client import ActiveGrant, GrantSnapshot
+import app.modules.indexing.corpora as corpora_mod
 from app.modules.indexing.corpora import active_corpora
 from app.runtime.rag_runtime import RagRuntime
+
+_DEFAULT_ACTIVE_CORPORA = active_corpora
 
 _PAGE_QUERY_RE = re.compile(r"(?<!\w)(?:trang|page|tr\.)\s*(\d+)(?!\w)", re.IGNORECASE)
 _VERSION_RE = re.compile(
@@ -919,6 +922,35 @@ def resolve_canonical_page(
     return None
 
 
+# Units the chunker never splits: display math, inline math, LaTeX environments,
+# code fences and GFM table blocks. Evidence windows may drop them but never cut inside one.
+_ATOM_RE = re.compile(
+    r"\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\begin\{([A-Za-z*]+)\}[\s\S]+?\\end\{\1\}|"
+    r"(?<!\\)(?P<_bs>(?:\\\\)*)\$(?!\$)(?:\\[^\n]|[^$\\\n])+?\$|"
+    r"```[\s\S]*?```|(?:^[ \t]*\|.*\|[ \t]*(?:\n|$)){2,}",
+    re.MULTILINE,
+)
+_MIN_ATOM_SAFE_CHARS = 40
+
+
+def _atom_safe_bounds(text: str, start: int, end: int) -> tuple[int, int] | None:
+    """Shrink ``[start, end)`` so it never begins or ends inside an atomic unit."""
+    for match in _ATOM_RE.finditer(text):
+        a = match.start() + len(match.group("_bs") or "")
+        b = match.end()
+        if a >= end:
+            break
+        if a < start < b:
+            start = b
+        if a < end < b:
+            end = a
+    while start < end and text[start].isspace():
+        start += 1
+    while end > start and text[end - 1].isspace():
+        end -= 1
+    return (start, end) if end - start >= _MIN_ATOM_SAFE_CHARS else None
+
+
 def _best_window_slice(text: str, query_terms: set[str], cap: int) -> tuple[int, int] | None:
     if not query_terms or len(text) <= cap:
         return None
@@ -954,7 +986,16 @@ def _best_window_slice(text: str, query_terms: set[str], cap: int) -> tuple[int,
         start += 1
     while end > start and text[end - 1].isspace():
         end -= 1
-    return (start, end) if end > start else None
+    return _atom_safe_bounds(text, start, end) if end > start else None
+
+
+def _prefix_slice(text: str, cap: int) -> tuple[int, int] | None:
+    end = min(len(text), cap)
+    if end < len(text):
+        space = text.rfind(" ", max(cap // 3, end - 40), end)
+        if space > 0:
+            end = space
+    return _atom_safe_bounds(text, 0, end)
 
 
 def _candidate_records(record: dict, q_terms: set[str]):
@@ -969,8 +1010,11 @@ def _candidate_records(record: dict, q_terms: set[str]):
                     yield slice_record(record, focused[0], focused[1])
                 except ValueError:
                     pass
+            prefix = _prefix_slice(text, cap)
+            if prefix is None:
+                continue
             try:
-                yield slice_record(record, 0, cap)
+                yield slice_record(record, prefix[0], prefix[1])
             except ValueError:
                 continue
 
@@ -1024,6 +1068,8 @@ async def ensure_canonical_cache(
     document: object,
     snapshot: GrantSnapshot,
     correlation_id: str,
+    *,
+    corpora_out: dict[str, list] | None = None,
 ) -> dict[UUID, list[dict]]:
     """Fetch canonical JSON from Document service for active grants lacking a local index.
 
@@ -1057,10 +1103,15 @@ async def ensure_canonical_cache(
     )
 
     def find_indexed_versions() -> set[UUID]:
-        return {
-            grant.document_version_id
-            for grant, _ in active_corpora(database, runtime, pending_scope)
-        }
+        active_fn = (
+            active_corpora
+            if active_corpora is not _DEFAULT_ACTIVE_CORPORA
+            else corpora_mod.active_corpora
+        )
+        found = list(active_fn(database, runtime, pending_scope))
+        if corpora_out is not None and len(pending_scope.grants) == len(snapshot.grants):
+            corpora_out["items"] = found
+        return {grant.document_version_id for grant, _ in found}
 
     indexed_versions = await run_in_threadpool(find_indexed_versions)
     pending_grants: list[ActiveGrant] = []

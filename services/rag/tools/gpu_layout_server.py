@@ -105,6 +105,7 @@ class _ManagedPaddleLayoutBackend:
                         "bbox": b.get("coordinate"),
                         "kind": b.get("label"),
                         "layout_score": b.get("score"),
+                        "layout_order": b.get("order"),
                     }
                     for b in result.get("res", result).get("boxes", [])
                 ]

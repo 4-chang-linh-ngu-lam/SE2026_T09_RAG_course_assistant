@@ -9,8 +9,8 @@ from .tasks.qa.expand import EXPAND_QUERY
 from .tasks.qa.explain import EXPLAIN_MISTAKE
 from .tasks.qa.quick import QUICK, QUICK_JUDGED, QUICK_V2, QUICK_V2_JUDGED
 from .tasks.qa.step import STEP_CHECK, STEP_PLAN, STEP_PLAN_V2, STEP_TURN
-from .tasks.quiz.facts import FACT_EXTRACT
-from .tasks.quiz.verify import ITEM_SPECS, SOLVER
+from .tasks.quiz.facts import FACT_EXTRACT, FACT_EXTRACT_V2
+from .tasks.quiz.verify import ITEM_SPECS, ITEM_SPECS_V2, ITEM_VERIFY, SOLVER
 
 _SPECS: dict[tuple[str, str], TaskSpec] = {}
 _LATEST: dict[str, TaskSpec] = {}
@@ -40,7 +40,7 @@ def catalog() -> list[dict]:
 
 
 for _spec in (ENTAILMENT, CONDENSE, EXPAND_QUERY, QUICK, STEP_PLAN, STEP_CHECK, STEP_TURN,
-              EXPLAIN_MISTAKE, FACT_EXTRACT, SOLVER, *ITEM_SPECS.values()):
+              EXPLAIN_MISTAKE, FACT_EXTRACT, SOLVER, ITEM_VERIFY, *ITEM_SPECS.values()):
     register(_spec)
-for _alt in (QUICK_JUDGED, QUICK_V2, QUICK_V2_JUDGED, STEP_PLAN_V2):
+for _alt in (QUICK_JUDGED, QUICK_V2, QUICK_V2_JUDGED, STEP_PLAN_V2, FACT_EXTRACT_V2, *ITEM_SPECS_V2.values()):
     register(_alt, latest=False)

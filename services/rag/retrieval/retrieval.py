@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass
 from functools import lru_cache
 import hashlib
 import math
+import threading
 import time
 
 from ..chunking.chunking import validate_chunking
@@ -33,6 +34,7 @@ from ..search.retrieval_plan import (
 from ..search.text_reranking import PairBudgetError
 
 RETRIEVAL_VERSION = "idp-text-retrieval-2"
+_QUERY_VECTOR_CACHE_LOCK = threading.Lock()
 
 
 _VI_LEVEL_TONE_COMMON = frozenset({
@@ -301,9 +303,10 @@ class TextRetriever:
         return FieldedBM25([self.children[cid] for cid in self.row_ids if cid in eligible],
                            fold_accents=fold_accents)
 
-    def _query_vector(self, text, cache):
+    def _query_vector(self, text, cache, stats=None):
         key = (self.identity["profile_id"], text)
-        cached = cache.get(key)
+        with _QUERY_VECTOR_CACHE_LOCK:
+            cached = cache.get(key)
         np = self.np
         if cached is not None:
             if (not isinstance(cached, np.ndarray) or cached.shape != (self.vectors.shape[1],)
@@ -316,10 +319,23 @@ class TextRetriever:
                 or vectors.dtype != np.float32 or not np.isfinite(vectors).all()
                 or not .999 <= np.linalg.norm(vectors[0]) <= 1.001):
             raise ValueError("invalid query vector; refusing mismatched/corrupt search")
-        cache[key] = vectors[0]
-        return vectors[0]
+        if stats is not None:
+            stats["computed"] = stats.get("computed", 0) + 1
+        vec = np.array(vectors[0], copy=True)
+        vec.setflags(write=False)
+        with _QUERY_VECTOR_CACHE_LOCK:
+            existing = cache.get(key)
+            if existing is not None:
+                if (not isinstance(existing, np.ndarray) or existing.shape != (self.vectors.shape[1],)
+                        or existing.dtype != np.float32 or not np.isfinite(existing).all()
+                        or not .999 <= np.linalg.norm(existing) <= 1.001):
+                    raise ValueError("invalid cached query vector; refusing mismatched/corrupt search")
+                return existing
+            cache[key] = vec
+        return vec
 
-    def _collect(self, plan, eligible, lexical, request, depth, cache, folded=None, *, include_trace=True):
+    def _collect(self, plan, eligible, lexical, request, depth, cache, folded=None, *,
+                 include_trace=True, query_vector_stats=None):
         children = [self.children[cid] for cid in self.row_ids if cid in eligible]
         arms = []
         accent_trace = []
@@ -328,13 +344,14 @@ class TextRetriever:
             raw_query = plan["raw_queries"][qi]
             dense, lex = {}, {}
             if "dense" in self.config.arms:
+                qvec = self._query_vector(query, cache, stats=query_vector_stats)
                 if len(children) == len(self.row_ids):
                     ids = self.row_ids
-                    values = self.vectors @ self._query_vector(query, cache)
+                    values = self.vectors @ qvec
                 else:
                     ids = [c["id"] for c in children]
                     indices = [self.position[cid] for cid in ids]
-                    values = self.vectors[indices] @ self._query_vector(query, cache)
+                    values = self.vectors[indices] @ qvec
                 dense = dict(zip(ids, (float(x) for x in values)))
                 ranked = sorted(ids, key=lambda cid: (-dense[cid], cid))
                 arms.append(("dense", qi, [(cid, dense[cid]) for cid in ranked[:depth]]))
@@ -506,7 +523,7 @@ class TextRetriever:
                     rerank_trace = {"status": "applied", "count": len(head), "stats": stats}
                     if used_raw_query:
                         rerank_trace["used_raw_query"] = True
-                except (ValueError, RuntimeError) as error:
+                except Exception as error:
                     # No score-scale mixing and no silent truncation. The whole
                     # candidate set retains RRF order on a declared fallback.
                     rerank_trace = {"status": "failed_fallback_rrf" if config.fusion_method == "rrf"
@@ -523,6 +540,18 @@ class TextRetriever:
                                count=config.seed_limit, weight=config.mmr_weight)
             if direct:
                 seed_ids = list(dict.fromkeys([ranked[0]["id"], *seed_ids]))[:config.seed_limit]
+        applied_queries = {
+            t["query_index"] for t in trace.get("accent_fallback", []) if t.get("applied")
+        }
+
+        def facet_folds(facet_text):
+            if not applied_queries:
+                return False
+            qi = plan["raw_queries"].index(facet_text) if facet_text in plan["raw_queries"] else 0
+            return qi in applied_queries or (
+                0 in applied_queries and bool(_accent_fallback_probe_tokens(facet_text)[0])
+            )
+
         if config.balance_facets and ranked and plan["facets"]:
             preferred = seed_ids
             seed_ids = [ranked[0]["id"]]
@@ -530,9 +559,11 @@ class TextRetriever:
             for facet in plan["facets"]:
                 if len(seed_ids) >= config.seed_limit:
                     break
-                if facet_supported(facet, [self.children[cid] for cid in seed_ids]):
+                fold_facet = facet_folds(facet)
+                if facet_supported(facet, [self.children[cid] for cid in seed_ids], fold_accents=fold_facet):
                     continue
-                match = next((c["id"] for c in pool if facet_supported(facet, [self.children[c["id"]]])), None)
+                match = next((c["id"] for c in pool
+                              if facet_supported(facet, [self.children[c["id"]]], fold_accents=fold_facet)), None)
                 if match and match not in seed_ids:
                     seed_ids.append(match)
             seed_ids = list(dict.fromkeys(seed_ids + preferred + [c["id"] for c in ranked]))[:config.seed_limit]
@@ -571,11 +602,35 @@ class TextRetriever:
             if gate_applied:
                 pool = seed_ids + related if config.passage_pool == "seeds" else [c["id"] for c in ranked]
                 fold = any(t["query_index"] == 0 and t["applied"] for t in trace.get("accent_fallback", []))
+                deadline_exceeded = time.perf_counter() >= deadline
+                passage_reranker = None if (skip_rerank or deadline_exceeded) else self.reranker
                 context, passage_trace = passage_context(self.bundle, pool, query=query,
                     allowed_child_ids=eligible, counter=self.counter, max_tokens=config.context_tokens,
                     max_passages=config.seed_limit, fold_accents=fold, primary_seed_ids=seed_ids + related,
                     paragraph_window=config.passage_window, bigrams=config.passage_bigrams,
-                    strategy=config.passage_strategy, reranker=self.reranker)
+                    strategy=config.passage_strategy, reranker=passage_reranker)
+                if (
+                    context is None
+                    and config.passage_strategy == "cross_encoder"
+                    and passage_trace.get("fallback_reason") == "cross_encoder_pair_budget"
+                    and raw_query
+                    and raw_query != query
+                ):
+                    context, passage_trace = passage_context(self.bundle, pool, query=raw_query,
+                        allowed_child_ids=eligible, counter=self.counter, max_tokens=config.context_tokens,
+                        max_passages=config.seed_limit, fold_accents=fold, primary_seed_ids=seed_ids + related,
+                        paragraph_window=config.passage_window, bigrams=config.passage_bigrams,
+                        strategy=config.passage_strategy, reranker=passage_reranker)
+                    passage_trace["used_raw_query"] = True
+                if (
+                    context is None
+                    and config.passage_strategy == "cross_encoder"
+                    and self.reranker is not None
+                    and passage_trace.get("fallback_reason") == "reranker_unavailable"
+                ):
+                    passage_trace["fallback_reason"] = (
+                        "skipped_by_caller" if skip_rerank else "skipped_soft_deadline"
+                    )
                 passage_trace["status"] = "applied" if context is not None else "fallback_chunks"
                 if config.passage_gate != "always":
                     passage_trace.update(gate=config.passage_gate, gate_applied=True)
@@ -597,7 +652,10 @@ class TextRetriever:
             context = extend_continuations(self.bundle, context,
                 allowed_child_ids=packing_allowed if packing_allowed is not None else eligible,
                 counter=self.counter, max_tokens=config.context_tokens)
-        missing = [i for i, facet in enumerate(plan["facets"]) if not facet_supported(facet, context["items"])]
+        missing = [
+            i for i, facet in enumerate(plan["facets"])
+            if not facet_supported(facet, context["items"], fold_accents=facet_folds(facet))
+        ]
         trace.update(rerank=rerank_trace, passage_selection=passage_trace,
                      ranked=copy.deepcopy(ranked) if include_trace else [],
                      primary_seeds=seed_ids,
@@ -648,7 +706,7 @@ class TextRetriever:
             and ((self.config.accent_fallback and any(_accent_fallback_probe_tokens(q)[0] for q in plan["raw_queries"]))
                  or self.config.lexical_folded_boost > 0.0)) else None
         cache = query_vector_cache if query_vector_cache is not None else {}
-        before_cache = len(cache)
+        query_vector_stats = {"computed": 0}
         ranked = []
         context = {"context": "", "items": [], "budget_count": self.counter.count(""),
             "budget_unit": "tokens", "seed_child_ids": [], "skipped_budget_child_ids": []}
@@ -658,7 +716,8 @@ class TextRetriever:
             depth = min(200, self.config.recall_per_arm * (attempt + 1))
             begin = time.perf_counter()
             fused, stage = self._collect(plan, eligible, lexical, request, depth, cache, folded,
-                                         include_trace=include_trace)
+                                         include_trace=include_trace,
+                                         query_vector_stats=query_vector_stats)
             stage["retrieval_ms"] = (time.perf_counter() - begin) * 1000
             ranked, context, missing = self._rank_and_pack(
                 fused, plan, eligible, query=plan["queries"][0], raw_query=plan["raw_queries"][0],
@@ -666,7 +725,8 @@ class TextRetriever:
                 skip_rerank=skip_rerank, include_trace=include_trace)
             trace["passes"].append(stage)
             anchor_hit = any(any(m["arm"] == "structure" for m in c["matches"]) for c in ranked)
-            can_widen = len(eligible) > depth and any(a["count"] >= depth for a in stage["arms"])
+            next_depth = min(200, self.config.recall_per_arm * (attempt + 2))
+            can_widen = next_depth > depth and len(eligible) > depth and any(a["count"] >= depth for a in stage["arms"])
             anchor_retry = bool(plan["anchors"] and not anchor_hit and "structure" not in self.config.arms)
             needs_recovery = can_widen and (bool(missing) or anchor_retry or not ranked)
             if not needs_recovery or time.perf_counter() >= deadline:
@@ -692,7 +752,7 @@ class TextRetriever:
         if time.perf_counter() >= deadline:
             flags.append("soft_deadline_exceeded")
         trace["total_ms"] = (time.perf_counter() - started) * 1000
-        trace["query_embeddings_computed"] = len(cache) - before_cache
+        trace["query_embeddings_computed"] = query_vector_stats["computed"]
         return {"version": RETRIEVAL_VERSION, "status": "retrieved_unverified" if context["items"] else "no_context",
             "ranked_child_ids": [c["id"] for c in ranked], "context": context, "flags": flags,
             "trace": trace, "grants_authorization": False, "certifies_answerability": False}

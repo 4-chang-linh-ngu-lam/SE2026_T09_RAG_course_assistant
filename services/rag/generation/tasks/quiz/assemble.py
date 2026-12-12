@@ -89,9 +89,15 @@ def near_duplicates(candidates, existing=(), *, threshold: float = 0.8, embed=No
     vectors = {}
     if embed is not None:
         all_items = pool + list(candidates)
-        for (item_id, _), vector in zip(all_items, embed([t for _, t in all_items])):
-            norm = sum(v * v for v in vector) ** 0.5 or 1.0
-            vectors[item_id] = [v / norm for v in vector]
+        if all_items:
+            try:
+                encoded = embed([t for _, t in all_items])
+            except ValueError:
+                embed = None
+            else:
+                for (item_id, _), vector in zip(all_items, encoded):
+                    norm = sum(v * v for v in vector) ** 0.5 or 1.0
+                    vectors[item_id] = [v / norm for v in vector]
     for item_id, text in candidates:
         for other_id, other_text in pool:
             if embed is not None:

@@ -175,6 +175,7 @@ def _paragraph_windows(blocks, counter, max_tokens):
             # Never join text across held (unverified) source between them:
             # a statement with a missing middle must not read as complete.
             or block.get("after_held")
+            or current[-1].get("before_held")
             or block.get("type") in _WINDOW_START
             or current[-1].get("type") == "Table"
             or used + size > max_tokens
@@ -301,14 +302,18 @@ def build_chunks(canonical, *, max_tokens=256, trusted_parsers=(), block_scoped_
                     )
             if not references:
                 raise ValueError("chunk lost source attribution")
-            first, last = references[0], references[-1]
-            first_block = next(b for _, _, b in spans if b["block_id"] == first["block_id"])
-            last_block = next(b for _, _, b in spans if b["block_id"] == last["block_id"])
-            # Held source sits right before/after this chunk's text: the
-            # generator must not treat the passage as complete there.
-            held_gap_before = bool(first_block.get("after_held")) and first["start"] == 0
-            held_gap_after = (
-                bool(last_block.get("before_held")) and last["end"] == len(last_block["text"])
+            by_block_id = {b["block_id"]: b for _, _, b in spans}
+            # Held source sits right before/after any block boundary at the edge
+            # or middle of this chunk's text: the generator must not treat it
+            # as complete across the gap.
+            held_gap_before = any(
+                bool(by_block_id[ref["block_id"]].get("after_held")) and ref["start"] == 0
+                for ref in references
+            )
+            held_gap_after = any(
+                bool(by_block_id[ref["block_id"]].get("before_held"))
+                and ref["end"] == len(by_block_id[ref["block_id"]]["text"])
+                for ref in references
             )
             section_path = child["section_path"]
             if paragraph_windows and not section_path:

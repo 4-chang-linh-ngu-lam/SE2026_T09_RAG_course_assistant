@@ -3,32 +3,22 @@
 from __future__ import annotations
 
 import statistics
-from collections.abc import Callable
 from pathlib import Path
+from typing import Callable
+
+from PIL import Image
 
 from idp.backends.layout import detect_missed_ink_regions, normalize_layout_kind
 from idp.backends.native.pdf import make_block, make_page
-from idp.backends.text_ocr import OCRProviderUnavailable, lines_to_blocks, ocr_labels
-from idp.backends.vision_ocr import SOURCE as VL_SOURCE
-from idp.backends.vision_ocr import _unwrap_latex
+from idp.backends.text_ocr import LOW_CONFIDENCE, lines_to_blocks, ocr_labels
+from idp.backends.vision_ocr import SOURCE as VL_SOURCE, _unwrap_latex
 from idp.evidence.cross_read import dual_read_page, table_agreement
-from idp.evidence.recovery import RecoveryOptions, recover_text_regions
 from idp.evidence.vl_fusion import vl_reread_page
+from idp.evidence.recovery import RecoveryOptions, recover_text_regions
 from idp.pipeline.native_escalation import apply_budget_skipped_flags
 from idp.pipeline.page_router import PageDecision
-from idp.pipeline.region_router import (
-    RegionAction,
-    RegionRouter,
-    RegionTask,
-    _area,
-    _intersect_area,
-)
-from idp.pipeline.reporting import (
-    add_block_flag,
-    add_page_flag,
-    page_has_extractable_content,
-    scale_box,
-)
+from idp.pipeline.region_router import RegionAction, RegionRouter, RegionTask, _area, _intersect_area
+from idp.pipeline.reporting import add_block_flag, add_page_flag, page_has_extractable_content, scale_box
 from idp.pipeline.scheduler import AdaptiveScheduler
 from idp.processing.figure import (
     assign_section_paths,
@@ -40,21 +30,11 @@ from idp.processing.figure import (
     section_level,
 )
 from idp.processing.formula import normalize_latex, normalize_text, validate_latex
-from idp.processing.preprocess import (
-    analyze_page,
-    preprocess_image,
-    write_preprocess_metadata,
-)
+from idp.processing.preprocess import analyze_page, preprocess_image, write_preprocess_metadata
 from idp.processing.reading_order import order_page_blocks, sort_page_headers
 from idp.processing.render import PageRenderCache
-from idp.processing.table import (
-    GridTableReader,
-    RuledTableDetector,
-    parse_table_html,
-    table_html,
-)
+from idp.processing.table import GridTableReader, RuledTableDetector, parse_table_html, table_html
 from idp.validation.calibration import build_confidence_meta
-from PIL import Image
 
 
 def _median_line_confidence(lines: list[dict]) -> float:
@@ -171,6 +151,11 @@ def run_scan_page_with_retry(
         or (bool(analysis.get("blurry")) and med_conf < config.router.early_exit_ocr_confidence)
     )
     if can_retry_dpi and should_retry:
+        original_entry = (
+            getattr(render_cache, "_rendered", {}).get(pid)
+            if hasattr(render_cache, "_rendered")
+            else None
+        )
         retry_max_pixels = min(
             12_000_000,
             max(
@@ -205,6 +190,24 @@ def run_scan_page_with_retry(
             active_path = retry_active
             lines = retry_lines
             write_preprocess_metadata(analysis, out_dir / "pages" / f"p{pid:04d}.preprocess.json")
+        else:
+            if hasattr(render_cache, "_rendered"):
+                lock = getattr(render_cache, "_lock", None)
+                if lock is not None:
+                    with lock:
+                        if original_entry is not None:
+                            render_cache._rendered[pid] = original_entry
+                        else:
+                            render_cache._rendered.pop(pid, None)
+                else:
+                    if original_entry is not None:
+                        render_cache._rendered[pid] = original_entry
+                    else:
+                        render_cache._rendered.pop(pid, None)
+                if hasattr(render_cache, "evict_pages"):
+                    render_cache.evict_pages([pid])
+            elif hasattr(render_cache, "register_external_image"):
+                render_cache.register_external_image(pid, active_path, dpi=rendered.dpi)
 
     page = process_ocr_page(
         pid,
@@ -497,7 +500,7 @@ def execute_ocr_region_tasks(
                     image_path,
                     vl_reader,
                     page_regions=vl_regions,
-                    replace_all_text=(config.router.vlm_mode == "full" and not any(t.budget_skipped for t in tasks)),
+                    replace_all_text=False,
                     gpu_queue=scheduler.gpu_queue,
                 )
             except Exception as exc:
@@ -552,8 +555,6 @@ def execute_figure_task(
     labels = []
     try:
         labels = ocr_labels(crop_path, fig_dir, lang=lang, timeout=min(15.0, region_timeout_seconds))
-    except OCRProviderUnavailable:
-        raise
     except Exception:
         labels = []
     bid = f"p{pid:04d}_{task.region_id}"
@@ -571,6 +572,10 @@ def execute_figure_task(
     blk["visual_labels"] = [{"text": l["text"], "bbox": l.get("bbox")} for l in labels if l.get("text")]
     blk["figure_kind"] = "content"
     page["blocks"].append(blk)
+
+
+VLM_TABLE_ATTEMPTS = 2
+VLM_TABLE_RETRY_CODES = {"INCOMPLETE", "TABLE_FORMAT"}
 
 
 def execute_ruled_table_task(
@@ -604,8 +609,6 @@ def execute_ruled_table_task(
         try:
             inc_ocr_calls(telemetry, 1)
             reading = reader(crop_path, timeout)
-        except OCRProviderUnavailable:
-            raise
         except Exception:
             cpu_failed = True
 
@@ -631,25 +634,35 @@ def execute_ruled_table_task(
             float(timeout),
             min(float(getattr(vl_reader, "timeout", 120.0) or 120.0), 90.0),
         )
-        try:
-            vlm_res = scheduler.gpu_queue.submit_call(
-                vl_reader.read_region_structured,
-                crop_img,
-                "Table",
-                timeout=vlm_timeout,
-            )
-            parsed = parse_table_html(vlm_res.get("table_html") or "")
-            if parsed.get("rectangular"):
-                reading = {
-                    "table_html": table_html(parsed["cells"]),
-                    "cells": parsed["cells"],
-                    "ocr_confidence": None,
-                    "score_kind": "vlm_unscored",
-                    "source": VL_SOURCE,
-                }
-                cpu_failed = False
-        except Exception as exc:
-            vlm_error = f"{type(exc).__name__}: {exc}"[:200]
+        # Batched serving occasionally returns a truncated/looping table for a crop
+        # it reads cleanly on its own, so a transient failure gets one retry.
+        for attempt in range(VLM_TABLE_ATTEMPTS):
+            try:
+                vlm_res = scheduler.gpu_queue.submit_call(
+                    vl_reader.read_region_structured,
+                    crop_img,
+                    "Table",
+                    timeout=vlm_timeout,
+                )
+                parsed = parse_table_html(vlm_res.get("table_html") or "")
+                if parsed.get("rectangular"):
+                    reading = {
+                        "table_html": table_html(parsed["cells"]),
+                        "cells": parsed["cells"],
+                        "ocr_confidence": None,
+                        "score_kind": "vlm_unscored",
+                        "source": VL_SOURCE,
+                    }
+                    cpu_failed = False
+                    vlm_error = None
+                    break
+                vlm_error = "ValueError: VLM table is not rectangular"
+            except Exception as exc:
+                vlm_error = f"{type(exc).__name__}: {exc}"[:200]
+                if getattr(exc, "code", None) not in VLM_TABLE_RETRY_CODES:
+                    break
+        if vlm_error and attempt:
+            vlm_error = f"{vlm_error} (after {attempt + 1} attempts)"
 
     bid = target_block["block_id"] if target_block else f"p{pid:04d}_{task.region_id}"
     blk = target_block or make_block(bid, "Table", list(task.bbox), "", "")
@@ -680,8 +693,11 @@ def execute_ruled_table_task(
         blk["structured_provenance"] = {
             "version": "adaptive-table-1",
             "producer": {"name": blk["source"]},
+            **({"vlm_error": vlm_error} if vlm_error else {}),
         }
         blk.pop("table_metrics", None)
+        if blk["confidence"] is not None and blk["confidence"] < LOW_CONFIDENCE:
+            add_block_flag(blk, "LOW_CONFIDENCE", confidence=blk["confidence"])
         agr = table_agreement(reading.get("cells") or [])
         if agr:
             blk["text"] = agr["text"]
@@ -771,6 +787,7 @@ def vlm_structured_ocr_tasks(
                 None, source=VL_SOURCE, score_kind="vlm_unscored"
             )
             blk["block_crop_path"] = str(crop_path)
+            replaced_block_ids.update(task.source_block_ids)
             page["blocks"].append(blk)
         elif task.action == RegionAction.VLM_TEXT and res.get("text"):
             norm, _ = normalize_text(str(res["text"]), profile_name)

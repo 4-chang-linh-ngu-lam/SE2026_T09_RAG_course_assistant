@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email
+import email.parser
 import html
 import re
 from email import policy
@@ -19,7 +20,10 @@ from idp.processing.table import rows_to_html
 def decode_txt(path: Path) -> tuple[str, str | None]:
     raw = path.read_bytes()
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return raw.decode("utf-16"), "utf-16"
+        try:
+            return raw.decode("utf-16"), "utf-16"
+        except UnicodeDecodeError as exc:
+            raise InputError("CORRUPT_FILE", f"invalid UTF-16 text: {exc}") from exc
     for enc in ("utf-8-sig", "utf-8", "cp1258", "cp1252", "latin-1"):
         try:
             return raw.decode(enc), enc
@@ -56,7 +60,7 @@ def _copy_asset(assets: Path, source_dir: Path, src: str, prefix: str) -> str | 
 def _md_plain(text: str) -> str:
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", text or "")
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"[*_`~]+", "", text)
+    text = re.sub(r"(?<![\w\\])[*_`~]+|[*_`~]+(?!\w)", "", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -104,9 +108,20 @@ def md_pages(path: Path, assets: Path, profile: str) -> list[dict]:
             while idx < len(lines) and not lines[idx].strip().startswith("```"):
                 code.append(lines[idx])
                 idx += 1
-            idx += 1
+            if idx < len(lines):
+                idx += 1
             body = "\n".join(code)
-            add("Text", body, "```\n" + body + "\n```")
+            if body.strip():
+                blocks.append(
+                    make_block(
+                        f"p0001_b{len(blocks):03d}",
+                        "Text",
+                        None,
+                        body,
+                        stripped + "\n" + body + "\n```",
+                        section_path=list(section_path),
+                    )
+                )
             continue
         heading = re.match(r"^(#{1,6})\s+(.*)$", stripped)
         if heading:
@@ -149,11 +164,35 @@ def md_pages(path: Path, assets: Path, profile: str) -> list[dict]:
             continue
         image = re.match(r"!\[([^\]]*)\]\(([^)]+)\)", stripped)
         if image:
-            alt, src = image.group(1), image.group(2).strip()
-            local = _copy_asset(assets, path.parent, src, f"md_{len(blocks):03d}")
-            flags = [] if local else [{"code": "IMAGE_REMOTE_OR_MISSING", "severity": "warning"}]
-            add("Picture", alt, stripped, asset_paths=[local] if local else [], review_flags=flags, section_path=list(section_path))
+            rest = stripped
+            while image:
+                alt, src = image.group(1), image.group(2).strip()
+                local = _copy_asset(assets, path.parent, src, f"md_{len(blocks):03d}")
+                flags = [] if local else [{"code": "IMAGE_REMOTE_OR_MISSING", "severity": "warning"}]
+                add(
+                    "Picture",
+                    alt,
+                    image.group(0),
+                    asset_paths=[local] if local else [],
+                    review_flags=flags,
+                    section_path=list(section_path),
+                )
+                rest = rest[image.end() :].strip()
+                image = re.match(r"!\[([^\]]*)\]\(([^)]+)\)", rest) if rest else None
             idx += 1
+            if rest:
+                paragraphs = [rest]
+                while (
+                    idx < len(lines)
+                    and lines[idx].strip()
+                    and not lines[idx].strip().startswith(("#", "|", "```", "!["))
+                ):
+                    paragraphs.append(lines[idx].strip())
+                    idx += 1
+                body = " ".join(paragraphs)
+                plain = _md_plain(body)
+                if plain:
+                    add("Text", plain, body, section_path=list(section_path))
             continue
         if stripped:
             paragraphs = [stripped]
@@ -184,10 +223,27 @@ class _HtmlCollector(HTMLParser):
         self.section_path: list[str] = []
         self.current: dict | None = None
         self.skip = 0
+        self._in_table = False
+        self._table_stack: list[tuple[list[list[str]], list[str] | None, list[str] | None]] = []
         self.table_rows: list[list[str]] = []
         self.table_row: list[str] | None = None
         self.table_cell: list[str] | None = None
         self.loose_text: list[str] = []
+
+    def _close_current(self) -> None:
+        if self.current is None:
+            return
+        body = " ".join(" ".join(self.current["parts"]).split())
+        if self.current["type"] == "SectionHeader":
+            norm_body = normalize_text(body, self.profile)[0]
+            if norm_body.strip():
+                level = self.current["level"]
+                self.section_path[:] = self.section_path[: level - 1]
+                self.section_path.append(norm_body)
+                self._add("SectionHeader", norm_body, "#" * level + " " + norm_body, section_path=list(self.section_path))
+        else:
+            self._add("Text", body, section_path=list(self.section_path))
+        self.current = None
 
     def _flush_loose(self):
         if not self.loose_text:
@@ -218,14 +274,26 @@ class _HtmlCollector(HTMLParser):
         if self.skip:
             return
         if tag == "table":
+            self._close_current()
+            self._flush_loose()
+            if self._in_table:
+                self._table_stack.append((self.table_rows, self.table_row, self.table_cell))
+            self._in_table = True
             self.table_rows = []
             self.table_row = None
             self.table_cell = None
             return
-        if self.table_rows is not None and tag == "tr":
+        if self._in_table and tag == "tr":
+            if self.table_cell is not None and self.table_row is not None:
+                self.table_row.append(" ".join(self.table_cell).strip())
+                self.table_cell = None
+            if self.table_row:
+                self.table_rows.append(self.table_row)
             self.table_row = []
             return
         if self.table_row is not None and tag in {"td", "th"}:
+            if self.table_cell is not None:
+                self.table_row.append(" ".join(self.table_cell).strip())
             self.table_cell = []
             return
         if tag == "img":
@@ -240,11 +308,15 @@ class _HtmlCollector(HTMLParser):
                 review_flags=[] if local else [{"code": "IMAGE_REMOTE_OR_MISSING", "severity": "warning"}],
             )
             return
-        if self.current is not None or self.table_cell is not None:
+        if self.table_cell is not None:
             return
         if tag in self.HEADINGS:
-            self.current = {"type": "SectionHeader", "level": self.HEADINGS[tag], "parts": []}
+            self._close_current()
+            self._flush_loose()
+            self.current = {"type": "SectionHeader", "tag": tag, "level": self.HEADINGS[tag], "parts": []}
         elif tag in {"p", "li", "pre", "blockquote", "figcaption"}:
+            self._close_current()
+            self._flush_loose()
             self.current = {"type": "Text", "tag": tag, "parts": []}
 
     def handle_data(self, data):
@@ -266,17 +338,35 @@ class _HtmlCollector(HTMLParser):
         if self.skip:
             return
         if tag == "table":
+            self._flush_loose()
+            if self.table_cell is not None and self.table_row is not None:
+                self.table_row.append(" ".join(self.table_cell).strip())
+                self.table_cell = None
+            if self.table_row:
+                self.table_rows.append(self.table_row)
+            self.table_row = None
             if self.table_rows:
                 table_html = rows_to_html(self.table_rows)
-                text = " ".join(" ".join(r) for r in self.table_rows)
-                block = make_block(
-                    f"p0001_b{len(self.blocks):03d}", "Table", None, text, table_html, section_path=list(self.section_path)
-                )
-                block["table_html"] = table_html
-                self.blocks.append(block)
-            self.table_rows = []
+                if table_html:
+                    text = " ".join(" ".join(r) for r in self.table_rows)
+                    block = make_block(
+                        f"p0001_b{len(self.blocks):03d}", "Table", None, text, table_html, section_path=list(self.section_path)
+                    )
+                    block["table_html"] = table_html
+                    self.blocks.append(block)
+            if self._table_stack:
+                self.table_rows, self.table_row, self.table_cell = self._table_stack.pop()
+                self._in_table = True
+            else:
+                self.table_rows = []
+                self.table_row = None
+                self.table_cell = None
+                self._in_table = False
             return
         if tag == "tr" and self.table_row is not None:
+            if self.table_cell is not None:
+                self.table_row.append(" ".join(self.table_cell).strip())
+                self.table_cell = None
             if self.table_row:
                 self.table_rows.append(self.table_row)
             self.table_row = None
@@ -288,16 +378,8 @@ class _HtmlCollector(HTMLParser):
             return
         if self.current is None:
             return
-        if tag in self.HEADINGS or tag in {"p", "li", "pre", "blockquote", "figcaption"}:
-            body = " ".join(" ".join(self.current["parts"]).split())
-            if self.current["type"] == "SectionHeader":
-                level = self.current["level"]
-                self.section_path[:] = self.section_path[: level - 1]
-                self.section_path.append(body)
-                self._add("SectionHeader", body, "#" * level + " " + body, section_path=list(self.section_path))
-            else:
-                self._add("Text", body, section_path=list(self.section_path))
-            self.current = None
+        if tag == self.current.get("tag") or tag in {"ul", "ol", "div", "body", "html"}:
+            self._close_current()
 
 
 def html_pages(path: Path, assets: Path, profile: str) -> list[dict]:
@@ -305,8 +387,17 @@ def html_pages(path: Path, assets: Path, profile: str) -> list[dict]:
     parser = _HtmlCollector(assets, path.parent, profile)
     parser.feed(raw)
     parser.close()
+    parser._close_current()
     parser._flush_loose()
     return [make_page(1, parser.blocks, None, page_number=1)]
+
+
+def _decode_payload_bytes(payload: bytes, charset: str | None) -> str:
+    enc = charset or "utf-8"
+    try:
+        return payload.decode(enc, "replace")
+    except LookupError:
+        return payload.decode("utf-8", "replace")
 
 
 def email_pages(path: Path, assets: Path, profile: str) -> list[dict]:
@@ -330,20 +421,30 @@ def email_pages(path: Path, assets: Path, profile: str) -> list[dict]:
                 continue
             if part.get_content_type() == "text/plain" and not body_text:
                 try:
-                    body_text = part.get_content()
+                    body_text = part.get_content() or ""
                 except Exception:
-                    body_text = part.get_payload(decode=True).decode("utf-8", "replace")
+                    payload = part.get_payload(decode=True)
+                    if payload is None:
+                        continue
+                    body_text = _decode_payload_bytes(payload, part.get_content_charset())
             elif part.get_content_type() == "text/html" and not body_text:
                 try:
-                    body_text = _strip_html(part.get_content())
+                    body_text = _strip_html(part.get_content() or "")
                 except Exception:
-                    body_text = ""
+                    payload = part.get_payload(decode=True)
+                    if payload is None:
+                        continue
+                    body_text = _strip_html(_decode_payload_bytes(payload, part.get_content_charset()))
     else:
         try:
-            body_text = message.get_content()
+            body_text = message.get_content() or ""
         except Exception:
-            body_text = message.get_payload(decode=True).decode("utf-8", "replace")
-        if message.get_content_type() == "text/html":
+            payload = message.get_payload(decode=True)
+            if payload is None:
+                body_text = ""
+            else:
+                body_text = _decode_payload_bytes(payload, message.get_content_charset())
+        if message.get_content_type() == "text/html" and body_text:
             body_text = _strip_html(body_text)
     if body_text.strip():
         blocks.append(make_block(

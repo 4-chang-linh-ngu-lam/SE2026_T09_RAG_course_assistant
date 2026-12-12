@@ -21,13 +21,52 @@ WINDOW_OVERLAP_CHARS = 32
 # PDF and OCR text wraps lines inside sentences, so a single line break does
 # not end a sentence; punctuation or a blank line does. Each wrapped line is
 # still offered as a clause-level candidate.
-_SENTENCE_END = re.compile(r"[.!?;](?=\s)|\n[ \t]*\n+")
+_SENTENCE_END = re.compile(r"[.!?;](?=\s)|\r?\n(?:[ \t]*\r?\n)+")
 _CLAUSE_END = re.compile(r"[,:(—–](?=\s)|\n")
 _WORD = re.compile(r"\S+")
+_BLANK_LINE = re.compile(r"\r?\n[ \t]*\r?\n")
+_MATH_ENVIRONMENTS = (
+    "equation",
+    "align",
+    "alignat",
+    "gather",
+    "multline",
+    "flalign",
+    "eqnarray",
+    "displaymath",
+    "math",
+    "split",
+    "cases",
+)
+_MATH_OPENER = re.compile(
+    r"\$\$"
+    r"|\$"
+    r"|\\\("
+    r"|\\\["
+    r"|\\begin\{(?P<env>" + "|".join(_MATH_ENVIRONMENTS) + r")(?P<star>\*?)\}"
+    r"|`[^`\n]+`"
+)
 
 
 class SourceBoundSchemaError(ValueError):
     """The supplied evidence cannot be represented under this schema budget."""
+
+
+# Projection markers for unusable content (idp/canonical/projection.py) carry no
+# document text: they are hard sentence boundaries and never quotable.
+_UNAVAILABLE = re.compile("\u27e6Phần tài liệu chưa dùng được: [^\u27e6\u27e7]*\u27e7")
+
+
+def _mask_unavailable(text: str) -> str:
+    """Same-length text with each marker turned into a blank-line boundary."""
+    if "\u27e6" not in text:
+        return text
+    return _UNAVAILABLE.sub(lambda m: "\n\n" + " " * (len(m.group(0)) - 2), text)
+
+
+def unavailable_parts(text: str) -> list[str]:
+    """The projection markers inside ``text``, in order."""
+    return [m.group(0) for m in _UNAVAILABLE.finditer(text)] if "\u27e6" in text else []
 
 
 def _trim_bounds(text: str, start: int, end: int) -> tuple[int, int]:
@@ -39,6 +78,96 @@ def _trim_bounds(text: str, start: int, end: int) -> tuple[int, int]:
     return start, end
 
 
+def _unescaped(text: str, pos: int) -> bool:
+    backslashes = 0
+    k = pos - 1
+    while k >= 0 and text[k] == "\\":
+        backslashes += 1
+        k -= 1
+    return backslashes % 2 == 0
+
+
+def _math_spans(text: str) -> list[tuple[int, int]]:
+    """Return disjoint math spans ($$...$$, $...$, \\(...\\), \\[...\\], \\begin{env}...\\end{env})."""
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        match = _MATH_OPENER.search(text, pos)
+        if not match:
+            break
+        start = match.start()
+        token = match.group(0)
+        if token.startswith("`"):
+            pos = match.end() if _unescaped(text, start) else start + 1
+            continue
+        if token == "$$":
+            if not _unescaped(text, start) or (match.end() < length and text[match.end()] == "$"):
+                pos = start + 1 if match.end() < length and text[match.end()] == "$" else match.end()
+                continue
+            blank = _BLANK_LINE.search(text, match.end())
+            limit = blank.start() if blank else length
+            k = text.find("$$", match.end(), limit)
+            while k != -1:
+                if _unescaped(text, k):
+                    spans.append((start, k + 2))
+                    pos = k + 2
+                    break
+                k = text.find("$$", k + 1, limit)
+            else:
+                pos = match.end()
+            continue
+        if token == "$":
+            if not _unescaped(text, start):
+                pos = match.end()
+                continue
+            nl = text.find("\n", match.end())
+            limit = nl if nl != -1 else length
+            k = text.find("$", match.end(), limit)
+            while k != -1:
+                if k > match.end() and _unescaped(text, k):
+                    spans.append((start, k + 1))
+                    pos = k + 1
+                    break
+                k = text.find("$", k + 1, limit)
+            else:
+                pos = match.end()
+            continue
+        if token in {r"\(", r"\["}:
+            if not _unescaped(text, start):
+                pos = match.end()
+                continue
+            closing = r"\)" if token == r"\(" else r"\]"
+            blank = _BLANK_LINE.search(text, match.end())
+            limit = blank.start() if blank else length
+            k = text.find(closing, match.end(), limit)
+            while k != -1:
+                if _unescaped(text, k):
+                    spans.append((start, k + 2))
+                    pos = k + 2
+                    break
+                k = text.find(closing, k + 2, limit)
+            else:
+                pos = match.end()
+            continue
+        if not _unescaped(text, start):
+            pos = match.end()
+            continue
+        closing = f"\\end{{{match.group('env')}{match.group('star')}}}"
+        blank = _BLANK_LINE.search(text, match.end())
+        limit = blank.start() if blank else length
+        k = text.find(closing, match.end(), limit)
+        while k != -1:
+            if _unescaped(text, k):
+                spans.append((start, k + len(closing)))
+                pos = k + len(closing)
+                break
+            k = text.find(closing, k + len(closing), limit)
+        else:
+            pos = match.end()
+    return spans
+
+
 def _ranges(
     text: str,
     start: int,
@@ -46,21 +175,50 @@ def _ranges(
     delimiter: re.Pattern[str],
     *,
     skip_paren_semicolon: bool = False,
+    math_spans: list[tuple[int, int]] | None = None,
 ):
+    spans = _math_spans(text) if math_spans is None else math_spans
+    span_idx = 0
+    while span_idx < len(spans) and spans[span_idx][1] <= start:
+        span_idx += 1
+
+    def _update_depth(cur_depth: int, from_pos: int, to_pos: int) -> tuple[int, int]:
+        idx = span_idx
+        p = from_pos
+        while p < to_pos:
+            while idx < len(spans) and spans[idx][1] <= p:
+                idx += 1
+            if idx < len(spans) and spans[idx][0] <= p:
+                p = min(to_pos, spans[idx][1])
+                continue
+            stop = min(to_pos, spans[idx][0]) if idx < len(spans) else to_pos
+            for ch in text[p:stop]:
+                if ch == "(":
+                    cur_depth += 1
+                elif ch == ")" and cur_depth > 0:
+                    cur_depth -= 1
+            p = stop
+        return cur_depth, idx
+
     cursor = start
     depth = 0
     scan_pos = start
     for match in delimiter.finditer(text, start, end):
+        m_start = match.start()
         if skip_paren_semicolon:
-            for ch in text[scan_pos:match.start()]:
-                if ch == "(":
-                    depth += 1
-                elif ch == ")" and depth > 0:
-                    depth -= 1
-            scan_pos = match.start()
-            if match.group(0) == ";" and depth > 0:
-                continue
+            depth, span_idx = _update_depth(depth, scan_pos, m_start)
+            scan_pos = m_start
+        while span_idx < len(spans) and spans[span_idx][1] <= m_start:
+            span_idx += 1
+        if span_idx < len(spans) and spans[span_idx][0] <= m_start:
+            continue
+        if skip_paren_semicolon and match.group(0) == ";" and depth > 0:
+            continue
         boundary = match.end()
+        if skip_paren_semicolon:
+            if "\n" in match.group(0):
+                depth = 0
+            scan_pos = boundary
         if cursor < boundary:
             yield cursor, boundary
         cursor = boundary
@@ -69,8 +227,9 @@ def _ranges(
 
 
 def _sentence_and_clause_ranges(text: str):
+    math_spans = _math_spans(text)
     for raw_start, raw_end in _ranges(
-        text, 0, len(text), _SENTENCE_END, skip_paren_semicolon=True
+        text, 0, len(text), _SENTENCE_END, skip_paren_semicolon=True, math_spans=math_spans
     ):
         start, end = _trim_bounds(text, raw_start, raw_end)
         if start >= end:
@@ -78,7 +237,7 @@ def _sentence_and_clause_ranges(text: str):
         yield start, end
         # Keep sentence-level candidates when they fit and also offer exact
         # clause candidates. Long sentences receive full-coverage windows.
-        for clause_start, clause_end in _ranges(text, start, end, _CLAUSE_END):
+        for clause_start, clause_end in _ranges(text, start, end, _CLAUSE_END, math_spans=math_spans):
             clause_start, clause_end = _trim_bounds(text, clause_start, clause_end)
             if clause_start < clause_end:
                 yield clause_start, clause_end
@@ -132,6 +291,13 @@ def _record_text(item: Mapping) -> tuple[str, str]:
 
 
 def _snippets_with_ranges(text: str) -> list[tuple[str, int, int]]:
+    masked = _mask_unavailable(text)
+    if masked is text:
+        return _snippet_ranges(text)
+    return [(text[a:b], a, b) for quote, a, b in _snippet_ranges(masked) if text[a:b] == quote]
+
+
+def _snippet_ranges(text: str) -> list[tuple[str, int, int]]:
     snippets: list[tuple[str, int, int]] = []
     seen: set[str] = set()
     for segment_start, segment_end in _sentence_and_clause_ranges(text):
@@ -168,10 +334,18 @@ def non_overlapping_sentence_units(text: str) -> list[tuple[str, int, int]]:
     Long sentences (> MAX_QUOTE_CHARS) use the exact same _window_slices as _snippets_with_ranges.
     Sub-clause splits are omitted to prevent duplicated text in sentence-ID prompts.
     """
+    masked = _mask_unavailable(text)
+    if masked is text:
+        return _sentence_units(text)
+    return [(text[a:b], a, b) for quote, a, b in _sentence_units(masked) if text[a:b] == quote]
+
+
+def _sentence_units(text: str) -> list[tuple[str, int, int]]:
     units: list[tuple[str, int, int]] = []
     seen: set[str] = set()
+    math_spans = _math_spans(text)
     for raw_start, raw_end in _ranges(
-        text, 0, len(text), _SENTENCE_END, skip_paren_semicolon=True
+        text, 0, len(text), _SENTENCE_END, skip_paren_semicolon=True, math_spans=math_spans
     ):
         start, end = _trim_bounds(text, raw_start, raw_end)
         if start >= end:

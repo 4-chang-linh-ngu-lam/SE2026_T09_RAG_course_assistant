@@ -166,3 +166,67 @@ def test_guessed_group_is_not_forced_into_one_chunk():
     assert len(guessed) > 1 and all(c["question_id"] == "g" for c in guessed)
     doc["question_groups"][0]["status"] = "grouped_source"
     assert len(build_chunks(doc, max_tokens=32)) == 1
+
+
+def _boxed(block_id, text, box, block_type="Text"):
+    return {**_ocr(block_id, text, box[1]), "bbox": list(box), "block_type": block_type}
+
+
+def test_worked_solution_labels_do_not_extend_the_example_question():
+    from idp.canonical.questions import solution_label
+
+    for label in ("Giải", "Giải.", "Lời giải:", "Giải. (Hình 5)", "Giải -"):
+        assert solution_label(label), label
+    for stem in ("Giải phương trình:", "Giải tam giác là tính các cạnh", "Giải bất phương trình x > 1"):
+        assert not solution_label(stem), stem
+    page = {"page_id": 1, "page_size": [400, 400], "blocks": [
+        _ocr("q", "1. Xét dấu của mỗi tam thức bậc hai sau:", 0),
+        _ocr("a", "a) f(x) = -2x^2 + 4x - 5;", 20),
+        _ocr("b", "b) f(x) = -x^2 + 6x - 9.", 40),
+        _ocr("g", "Giải", 60),
+        _ocr("sa", "a) f(x) có a = -2 < 0 nên f(x) < 0 với mọi x.", 80),
+        _ocr("sb", "b) f(x) có nghiệm kép x = 3.", 100),
+        _ocr("q2", "2. Tìm x để f(x) > 0.", 120),
+        _ocr("q2a", "a) f(x) = x^2 - 1;", 140),
+        _ocr("q2b", "b) f(x) = x^2 + 1.", 160),
+    ], "review": []}
+    result = analyze_questions([page])
+    first, second = result["groups"]
+    assert [o["label"] for o in first["options"]] == ["a", "b"]
+    assert first["status"] == "grouped_source" and first["boundary"] == "solution_boundary"
+    assert [o["label"] for o in second["options"]] == ["a", "b"]
+    assert not [f for f in page["review"] if f["code"] == "QUESTION_ORPHAN_OPTIONS"]
+
+
+def test_note_labels_are_textbook_boundaries():
+    for label in ("Nhận xét", "Nhận xét: Tùy theo nội dung", "Chú ý: Nếu B ⊂ A", "Ví dụ 3"):
+        assert textbook_boundary(label), label
+    assert not textbook_boundary("Nhận xét tính đúng sai của mệnh đề")
+
+
+def test_same_row_options_in_label_order_are_not_spatially_suspect():
+    page = {"page_id": 1, "page_size": [400, 400], "blocks": [
+        _boxed("q", "3. Cho tam giác ABC có AB = 100. Tính:", (20, 10, 380, 20)),
+        _boxed("a", "a) Độ dài các cạnh AC, BC;", (30, 25, 150, 35)),
+        _boxed("b", "b) Diện tích tam giác ABC.", (200, 25, 330, 35)),
+    ], "review": []}
+    group, = analyze_questions([page])["groups"]
+    assert "spatial_option_order_unverified" not in group["review_reasons"]
+
+    # b) above-right of a) is a column jump the source cannot confirm.
+    page["blocks"][2]["bbox"] = [200, 5, 330, 15]
+    group, = analyze_questions([page])["groups"]
+    assert "spatial_option_order_unverified" in group["review_reasons"]
+
+
+def test_short_labels_inside_a_figure_stay_out_of_question_groups():
+    page = {"page_id": 1, "page_size": [400, 400], "blocks": [
+        _boxed("q", "1. Quan sát đồ thị hàm số:", (20, 10, 380, 20)),
+        _boxed("fig", "", (40, 25, 300, 200), "Picture"),
+        _boxed("lbl", "b", (100, 100, 110, 110)),
+        _boxed("a", "a) Tìm khoảng đồng biến;", (20, 210, 200, 220)),
+        _boxed("b", "b) Tìm khoảng nghịch biến.", (20, 225, 200, 235)),
+    ], "review": []}
+    group, = analyze_questions([page])["groups"]
+    assert [o["label"] for o in group["options"]] == ["a", "b"]
+    assert {"page": 1, "block_id": "lbl"} not in group["source_blocks"]

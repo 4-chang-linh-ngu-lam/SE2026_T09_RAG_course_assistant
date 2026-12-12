@@ -3,6 +3,7 @@ import inspect
 import math
 import re
 import time
+from collections.abc import Callable
 from threading import Event
 from typing import Literal
 from uuid import UUID
@@ -10,8 +11,10 @@ from uuid import UUID
 from rag.citations.source_quotes import SourceBoundSchemaError, non_overlapping_sentence_units
 from rag.generation.contracts.citations import quote_enums, resolve
 from rag.generation.contracts.errors import ContractError, norm_key
-from rag.generation.pipeline import GenerationCancelled
+from rag.generation.pipeline import GenerationCancelled, GenerationUnavailable
 from rag.generation.policy.config import TutorConfig
+from rag.generation.runtime.deadline import deadline_scope
+from rag.generation.runtime.scheduler import SchedulerBusy
 from rag.generation.tasks.qa.condense import condense, route, should_condense
 from rag.generation.tasks.qa.expand import expand_query
 from rag.generation.tasks.qa.quick import answer_quick, refusal
@@ -26,6 +29,7 @@ from rag.generation.tasks.qa.step import (
     start_session_v2,
 )
 from rag.search.retrieval_plan import SearchRequest, make_plan
+from rag.search.text_reranking import PairBudgetError
 
 from app.common.api import Services
 from app.common.db import Database
@@ -177,10 +181,24 @@ def _classify_direct_intent(question: str) -> tuple[str, bool] | None:
 
 
 def _budget_timeout(deadline: float, cap: float = 10.0) -> float | None:
+    """Slot wait for an *optional* step, or ``None`` when the turn cannot afford it.
+
+    Callers must check for ``None`` and skip the step; never pass the result
+    straight to a model call (``None`` would mean an unbounded slot wait).
+    """
     remaining = deadline - time.monotonic()
     if remaining <= 1.5:
         return None
     return max(1.0, min(cap, remaining))
+
+
+def _wait_timeout(deadline: float, cap: float = 10.0) -> float:
+    """Slot wait for a *required* model call; always finite.
+
+    The pipeline also enforces the absolute turn deadline (``deadline_scope``),
+    so inference, retries and judges stop when the turn budget is spent.
+    """
+    return max(0.0, min(cap, deadline - time.monotonic()))
 
 
 def _attach_trace_arms(items: list[dict], response: dict) -> list[dict]:
@@ -403,11 +421,12 @@ def _retrieve_records(
     context_hint: str = "",
     query_vector_cache: dict | None = None,
     canonical_records: dict[UUID, list[dict]] | None = None,
+    corpora: Callable[[], list] | None = None,
 ) -> list[dict]:
     ranked = []
     indexed_sources: set[str] = set()
     vector_cache = query_vector_cache if query_vector_cache is not None else {}
-    active = list(active_corpora(database, runtime, scope))
+    active = corpora() if corpora is not None else list(active_corpora(database, runtime, scope))
     reranker = runtime.reranker() if len(active) > 1 else None
     if active:
         identity = getattr(active[0][1], "identity", None)
@@ -521,23 +540,82 @@ def _retrieve_records(
             indexed_sources=indexed_sources,
         )
         if reranker is not None and len(candidates) > 1:
-            try:
-                scores, _ = reranker.score(
-                    question,
-                    [rec.get("search_text") or rec.get("text") or "" for rec in candidates],
-                )
-                if len(scores) == len(candidates) and all(
-                    math.isfinite(float(score)) for score in scores
-                ):
-                    ordered = sorted(
-                        range(len(candidates)),
-                        key=lambda idx: (-float(scores[idx]), idx),
-                    )
-                    return [candidates[idx] for idx in ordered[:10]]
-            except (ValueError, RuntimeError):
-                pass
+            retrievers = {grant.source_id: retriever for grant, retriever in active}
+            reranked = _rerank_candidates(reranker, question, candidates, retrievers)
+            if reranked is not None:
+                return reranked[:10]
         return candidates[:10]
     return ranked[0][:12] if ranked else []
+
+
+def _rerank_texts(record: dict, retrievers: dict) -> list[str]:
+    """Texts to score for one fused record: its children (each fits the pair budget)."""
+    retriever = retrievers.get(record.get("source_id"))
+    child_ids = record.get("child_ids") or ()
+    if retriever is not None and child_ids:
+        texts = [
+            retriever.children[cid]["search_text"]
+            for cid in child_ids
+            if cid in retriever.children and retriever.children[cid].get("search_text", "").strip()
+        ]
+        if texts:
+            return texts
+    text = record.get("search_text") or record.get("text") or ""
+    return [text] if text.strip() else []
+
+
+def _score_groups(reranker, question: str, groups: list[list[str]]) -> list[float | None]:
+    """Max cross-encoder score per group; ``None`` for a group that cannot be scored."""
+    flat = [text for group in groups for text in group]
+    if not flat:
+        return [None] * len(groups)
+    try:
+        scores, _ = reranker.score(question, flat)
+        values = [float(x) for x in scores]
+        if len(values) != len(flat):
+            raise ValueError("reranker output length")
+        out, cursor = [], 0
+        for group in groups:
+            chunk = values[cursor:cursor + len(group)]
+            cursor += len(group)
+            out.append(max(chunk) if chunk and all(math.isfinite(v) for v in chunk) else None)
+        return out
+    except PairBudgetError:
+        pass  # One over-budget text must not cancel the reranking of every other candidate.
+    out: list[float | None] = []
+    for group in groups:
+        if not group:
+            out.append(None)
+            continue
+        try:
+            scores, _ = reranker.score(question, group)
+            values = [float(x) for x in scores]
+            out.append(max(values) if values and all(math.isfinite(v) for v in values) else None)
+        except (ValueError, RuntimeError):
+            out.append(None)
+    return out
+
+
+def _rerank_candidates(reranker, question: str, candidates: list[dict], retrievers: dict):
+    """Order fused candidates by cross-encoder score; unscorable ones keep their RRF slot.
+
+    Returns ``None`` (caller keeps RRF order) when the reranker fails at runtime
+    or fewer than two candidates could be scored.
+    """
+    try:
+        scores = _score_groups(
+            reranker, question, [_rerank_texts(rec, retrievers) for rec in candidates]
+        )
+    except (ValueError, RuntimeError):
+        return None
+    scored = [idx for idx, score in enumerate(scores) if score is not None]
+    if len(scored) < 2:
+        return None
+    by_score = iter(sorted(scored, key=lambda idx: (-scores[idx], idx)))
+    return [
+        candidates[idx] if scores[idx] is None else candidates[next(by_score)]
+        for idx in range(len(candidates))
+    ]
 
 
 def _retrieve(
@@ -549,6 +627,7 @@ def _retrieve(
     *,
     context_hint: str = "",
     canonical_records: dict[UUID, list[dict]] | None = None,
+    corpora: Callable[[], list] | None = None,
 ) -> list[dict]:
     return fit_quotable_evidence(
         _retrieve_records(
@@ -559,6 +638,7 @@ def _retrieve(
             cancelled,
             context_hint=context_hint,
             canonical_records=canonical_records,
+            corpora=corpora,
         ),
         question=question,
     )
@@ -573,6 +653,7 @@ def _retrieve_multi(
     *,
     context_hint: str = "",
     canonical_records: dict[UUID, list[dict]] | None = None,
+    corpora: Callable[[], list] | None = None,
 ) -> list[dict]:
     batches: list[list[dict]] = []
     vector_cache: dict = {}
@@ -588,6 +669,7 @@ def _retrieve_multi(
             context_hint=context_hint,
             query_vector_cache=vector_cache,
             canonical_records=canonical_records,
+            corpora=corpora,
         )
         if found:
             batches.append(found)
@@ -682,6 +764,29 @@ def generate_turn(
     scope: GrantSnapshot,
     cancelled: Event,
     history: list[dict[str, str]] | None = None,
+    **kwargs,
+) -> TurnResult:
+    """One tutor turn under one absolute deadline (``AI_TURN_DEADLINE_SECONDS``).
+
+    Every model call made on this thread, judges and retries included, is
+    bounded by the same deadline through ``deadline_scope``.
+    """
+    runtime = kwargs["runtime"]
+    seconds = float(getattr(runtime.settings, "ai_turn_deadline_seconds", 25.0))
+    deadline = time.monotonic() + seconds
+    with deadline_scope(deadline):
+        return _generate_turn(
+            question, mode, session, scope, cancelled, history, deadline=deadline, **kwargs
+        )
+
+
+def _generate_turn(
+    question: str,
+    mode: TutorMode,
+    session: StepSession | None,
+    scope: GrantSnapshot,
+    cancelled: Event,
+    history: list[dict[str, str]] | None = None,
     *,
     runtime: RagRuntime,
     database: Database,
@@ -689,12 +794,19 @@ def generate_turn(
     grade: int,
     operation: Operation,
     canonical_records: dict[UUID, list[dict]] | None = None,
+    corpora_list: list | None = None,
+    reauthorize: Callable[[], GrantSnapshot] | None = None,
+    deadline: float,
 ) -> TurnResult:
     use_sentence_ids = bool(getattr(runtime.settings, "ai_sentence_id_citations", True))
     step_v2_enabled = bool(getattr(runtime.settings, "ai_step_v2_enabled", True))
     soft_landing_enabled = bool(getattr(runtime.settings, "ai_soft_landing_enabled", True))
-    turn_deadline_seconds = float(getattr(runtime.settings, "ai_turn_deadline_seconds", 25.0))
-    deadline = time.monotonic() + turn_deadline_seconds
+
+    def gate_before_model(sends_evidence: bool) -> None:
+        # B6/QAS-04: re-verify access right before source text reaches the model,
+        # so a grant revoked after retrieval never lands in a prompt.
+        if sends_evidence and reauthorize is not None:
+            reauthorize()
 
     active_session = (
         session if session is not None and session.state not in ("SOLVED", "REVEALED") else None
@@ -715,11 +827,12 @@ def generate_turn(
             raise AppError(409)
         if operation == "HINT":
             if active_session.is_v2:
+                gate_before_model(bool(planned_sources))
                 try:
                     event = request_hint_v2(
                         runtime.pipeline(),
                         active_session,
-                        wait_timeout=_budget_timeout(deadline),
+                        wait_timeout=_wait_timeout(deadline),
                         cancelled=cancelled,
                     )
                 except GenerationCancelled:
@@ -735,11 +848,12 @@ def generate_turn(
             )
         if _is_hint_request_in_step(question):
             if active_session.is_v2:
+                gate_before_model(bool(planned_sources))
                 try:
                     event = request_hint_v2(
                         runtime.pipeline(),
                         active_session,
-                        wait_timeout=_budget_timeout(deadline),
+                        wait_timeout=_wait_timeout(deadline),
                         cancelled=cancelled,
                     )
                 except GenerationCancelled:
@@ -751,13 +865,14 @@ def generate_turn(
             clarify_from_check = True
         else:
             citations = active_session.plan["steps"][active_session.step_index]["evidence"]
+            gate_before_model(bool(planned_sources))
             try:
                 if active_session.is_v2:
                     event = check_step_v2(
                         runtime.pipeline(),
                         active_session,
                         question,
-                        wait_timeout=_budget_timeout(deadline),
+                        wait_timeout=_wait_timeout(deadline),
                         cancelled=cancelled,
                     )
                 else:
@@ -765,7 +880,7 @@ def generate_turn(
                         runtime.pipeline(),
                         active_session,
                         question,
-                        wait_timeout=_budget_timeout(deadline),
+                        wait_timeout=_wait_timeout(deadline),
                         cancelled=cancelled,
                     )
             except GenerationCancelled:
@@ -796,14 +911,19 @@ def generate_turn(
             condensed = condense(pipeline, question, history, wait_timeout=tmo, cancelled=cancelled)
         except GenerationCancelled:
             raise AppError(409) from None
+        except (GenerationUnavailable, SchedulerBusy):
+            condensed = None
         if cancelled.is_set():
             raise AppError(409)
-        standalone = condensed["standalone_question"]
-        intent = condensed["intent"]
-        needs_retrieval = bool(condensed["needs_retrieval"])
-        extra_provenance = list(condensed.get("provenance", []))
-        if condensed.get("condensed"):
-            context_hint = standalone
+        if condensed is not None:
+            standalone = condensed["standalone_question"]
+            intent = condensed["intent"]
+            needs_retrieval = bool(condensed["needs_retrieval"])
+            extra_provenance = list(condensed.get("provenance", []))
+            if condensed.get("condensed"):
+                context_hint = standalone
+        elif direct is not None:
+            intent, needs_retrieval = direct
     elif direct is not None:
         intent, needs_retrieval = direct
 
@@ -865,6 +985,13 @@ def generate_turn(
     )
     session_to_keep = preserved_session or active_session
     should_search = needs_retrieval or not config.allow_general_knowledge
+    corpora_cache: list = [list(corpora_list)] if corpora_list is not None else []
+
+    def turn_corpora() -> list:
+        # One corpus lookup (DB pointer, compatibility check, retriever load) per turn.
+        if not corpora_cache:
+            corpora_cache.append(list(active_corpora(database, runtime, scope)))
+        return corpora_cache[0]
     evidence = (
         _retrieve(
             database,
@@ -874,6 +1001,7 @@ def generate_turn(
             cancelled,
             context_hint=context_hint,
             canonical_records=canonical_records,
+            corpora=turn_corpora,
         )
         if should_search
         else []
@@ -897,6 +1025,8 @@ def generate_turn(
             )
         except GenerationCancelled:
             raise AppError(409) from None
+        except (GenerationUnavailable, SchedulerBusy):
+            expanded = {"queries": [], "provenance": []}
         if cancelled.is_set():
             raise AppError(409)
         extra_provenance.extend(expanded.get("provenance", []))
@@ -909,6 +1039,7 @@ def generate_turn(
                 cancelled,
                 context_hint=context_hint,
                 canonical_records=canonical_records,
+                corpora=turn_corpora,
             )
     if not evidence and not config.allow_general_knowledge:
         return TurnResult(
@@ -920,12 +1051,20 @@ def generate_turn(
         raise AppError(409)
 
     def _finish_quick(
-        quick_res: dict, quick_ev: list[dict], prov: list[dict], kept_session: StepSession | None
+        quick_res: dict,
+        quick_ev: list[dict],
+        prov: list[dict],
+        kept_session: StepSession | None,
+        *,
+        guidance_only: bool = False,
     ) -> TurnResult:
         final_res = quick_res
         used_soft_landing = False
+        flags = set(final_res.get("flags") or ())
         if (
             soft_landing_enabled
+            and not guidance_only
+            and "claim_dropped_guidance_only" not in flags
             and final_res.get("status") == "insufficient_evidence"
             and not final_res.get("claims")
             and final_res.get("refusal_reason") in (None, "no_evidence", "generation_not_complete", "schema_violation")
@@ -947,6 +1086,7 @@ def generate_turn(
         quick_ev: list[dict], *, guidance_only: bool
     ) -> tuple[dict, list[dict]]:
         prov: list[dict] = []
+        gate_before_model(bool(quick_ev))
         try:
             q_res = answer_quick(
                 pipeline,
@@ -958,7 +1098,7 @@ def generate_turn(
                 judge=runtime.settings.ai_qa_judge_enabled,
                 use_sentence_ids=use_sentence_ids,
                 guidance_only=guidance_only,
-                wait_timeout=_budget_timeout(deadline),
+                wait_timeout=_wait_timeout(deadline),
                 cancelled=cancelled,
             )
         except GenerationCancelled:
@@ -975,6 +1115,7 @@ def generate_turn(
             retry_ev = quick_ev[:5] if (refusal_code == "schema_violation" and len(quick_ev) > 5) else quick_ev
             retry_claims = 2 if refusal_code == "generation_not_complete" else None
             if retry_claims is not None or retry_ev is not quick_ev:
+                gate_before_model(bool(retry_ev))
                 try:
                     retried = answer_quick(
                         pipeline,
@@ -992,21 +1133,27 @@ def generate_turn(
                     )
                 except GenerationCancelled:
                     raise AppError(409) from None
+                except (GenerationUnavailable, SchedulerBusy):
+                    retried = None
                 if cancelled.is_set():
                     raise AppError(409)
-                prov.extend(retried.get("provenance", []))
-                if retried.get("status") != "insufficient_evidence":
-                    q_res = retried
+                if retried is not None:
+                    prov.extend(retried.get("provenance", []))
+                    if retried.get("status") != "insufficient_evidence":
+                        q_res = retried
         return q_res, prov
 
     if effective_mode == TutorMode.QUICK_QA:
         result, quick_prov = _run_quick_with_recovery(evidence, guidance_only=force_guidance_only)
         extra_provenance.extend(quick_prov)
         best_ev = evidence
-        needs_rescue = (
-            result.get("status") == "insufficient_evidence"
-            and result.get("refusal_reason") in (None, "no_evidence")
-        ) or (result.get("status") == "partially_answered" and bool(result.get("missing_parts")))
+        needs_rescue = "claim_dropped_guidance_only" not in (result.get("flags") or ()) and (
+            (
+                result.get("status") == "insufficient_evidence"
+                and result.get("refusal_reason") in (None, "no_evidence")
+            )
+            or (result.get("status") == "partially_answered" and bool(result.get("missing_parts")))
+        )
         if (
             needs_rescue
             and not expanded_tried
@@ -1036,6 +1183,8 @@ def generate_turn(
                 )
             except GenerationCancelled:
                 raise AppError(409) from None
+            except (GenerationUnavailable, SchedulerBusy):
+                expanded = {"queries": [], "provenance": []}
             if cancelled.is_set():
                 raise AppError(409)
             extra_provenance.extend(expanded.get("provenance", []))
@@ -1048,29 +1197,36 @@ def generate_turn(
                     cancelled,
                     context_hint=context_hint,
                     canonical_records=canonical_records,
+                    corpora=turn_corpora,
                 )
                 if _evidence_keys(rescued) - _evidence_keys(evidence):
-                    retried, retry_prov = _run_quick_with_recovery(
-                        rescued, guidance_only=force_guidance_only
-                    )
+                    try:
+                        retried, retry_prov = _run_quick_with_recovery(
+                            rescued, guidance_only=force_guidance_only
+                        )
+                    except (GenerationUnavailable, SchedulerBusy):
+                        retried, retry_prov = None, []
                     extra_provenance.extend(retry_prov)
-                    adopt_retried = (
-                        result.get("status") == "insufficient_evidence"
-                        and retried.get("status") != "insufficient_evidence"
-                    ) or (
-                        result.get("status") == "partially_answered"
-                        and (
-                            retried.get("status") == "answered"
-                            or (
-                                retried.get("status") == "partially_answered"
-                                and len(retried.get("claims", [])) > len(result.get("claims", []))
+                    if retried is not None:
+                        adopt_retried = (
+                            result.get("status") == "insufficient_evidence"
+                            and retried.get("status") != "insufficient_evidence"
+                        ) or (
+                            result.get("status") == "partially_answered"
+                            and (
+                                retried.get("status") == "answered"
+                                or (
+                                    retried.get("status") == "partially_answered"
+                                    and len(retried.get("claims", [])) > len(result.get("claims", []))
+                                )
                             )
                         )
-                    )
-                    if adopt_retried:
-                        result = retried
-                        best_ev = rescued
-        return _finish_quick(result, best_ev, extra_provenance, session_to_keep)
+                        if adopt_retried:
+                            result = retried
+                            best_ev = rescued
+        return _finish_quick(
+            result, best_ev, extra_provenance, session_to_keep, guidance_only=force_guidance_only
+        )
 
     problem_text = _truncate_problem(standalone, 600)
     start_fn = start_session_v2 if step_v2_enabled else start_session
@@ -1080,11 +1236,12 @@ def generate_turn(
         "config": config,
         "grade": grade,
         "context_hint": generation_context_hint,
-        "wait_timeout": _budget_timeout(deadline),
+        "wait_timeout": _wait_timeout(deadline),
         "cancelled": cancelled,
     }
     if step_v2_enabled:
         start_kwargs["use_sentence_ids"] = use_sentence_ids
+    gate_before_model(bool(evidence))
     try:
         result = start_fn(pipeline, **start_kwargs)
     except GenerationCancelled:
@@ -1111,6 +1268,8 @@ def generate_turn(
             )
         except GenerationCancelled:
             raise AppError(409) from None
+        except (GenerationUnavailable, SchedulerBusy):
+            expanded = {"queries": [], "provenance": []}
         if cancelled.is_set():
             raise AppError(409)
         extra_provenance.extend(expanded.get("provenance", []))
@@ -1123,22 +1282,27 @@ def generate_turn(
                 cancelled,
                 context_hint=context_hint,
                 canonical_records=canonical_records,
+                corpora=turn_corpora,
             )
             if _evidence_keys(rescued) - _evidence_keys(evidence):
-                retry_kwargs = {**start_kwargs, "evidence": rescued, "wait_timeout": _budget_timeout(deadline)}
+                retry_kwargs = {**start_kwargs, "evidence": rescued, "wait_timeout": _wait_timeout(deadline)}
+                gate_before_model(bool(rescued))
                 try:
                     retried = start_fn(pipeline, **retry_kwargs)
                 except GenerationCancelled:
                     raise AppError(409) from None
+                except (GenerationUnavailable, SchedulerBusy):
+                    retried = None
                 if cancelled.is_set():
                     raise AppError(409)
-                extra_provenance.extend(result["provenance"])
-                if retried["session"] is not None:
-                    result = retried
-                    planned = retried["session"]
-                    evidence = rescued
-                else:
-                    extra_provenance.extend(retried["provenance"])
+                if retried is not None:
+                    if retried["session"] is not None:
+                        extra_provenance.extend(result.get("provenance", []))
+                        result = retried
+                        planned = retried["session"]
+                        evidence = rescued
+                    else:
+                        extra_provenance.extend(retried.get("provenance", []))
     if planned is None:
         extra_provenance.extend(result.get("provenance", []))
         if (
@@ -1146,20 +1310,15 @@ def generate_turn(
             and result.get("error_code") in _STEP_FALLBACK_ERRORS
             and _budget_timeout(deadline) is not None
         ):
-            fb_res, fb_prov = _run_quick_with_recovery(evidence, guidance_only=True)
+            try:
+                fb_res, fb_prov = _run_quick_with_recovery(evidence, guidance_only=True)
+            except (GenerationUnavailable, SchedulerBusy):
+                fb_res, fb_prov = None, []
             extra_provenance.extend(fb_prov)
-            if fb_res.get("status") != "insufficient_evidence":
-                return _finish_quick(fb_res, evidence, extra_provenance, active_session)
-            if soft_landing_enabled:
-                pointer = _build_soft_landing_pointer(standalone, evidence, intent=intent)
-                if pointer is not None:
-                    rendered_ptr = _render(pointer)
-                    rendered_ptr["_soft_landing"] = True
-                    return TurnResult(
-                        _attach_preserved_step(rendered_ptr, active_session),
-                        extra_provenance,
-                        step_session=active_session,
-                    )
+            if fb_res is not None and fb_res.get("status") != "insufficient_evidence":
+                return _finish_quick(
+                    fb_res, evidence, extra_provenance, active_session, guidance_only=True
+                )
         return TurnResult(
             _attach_preserved_step(
                 _render(refusal(result.get("error_code") or "no_evidence")),

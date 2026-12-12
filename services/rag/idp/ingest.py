@@ -61,7 +61,11 @@ def ingest_file(
 ) -> dict:
     """Ingest any supported document into Canonical v2 JSON using Adaptive Hybrid IDP."""
     if config is None:
-        render_cfg = RenderConfig(base_dpi=dpi) if dpi is not None else RenderConfig()
+        if dpi is not None:
+            retry_dpi = min(600, max(360, dpi)) if type(dpi) is int else 360
+            render_cfg = RenderConfig(base_dpi=dpi, retry_dpi=retry_dpi)
+        else:
+            render_cfg = RenderConfig()
         router_cfg = RouterConfig(
             vlm_mode=vlm_mode,
             enable_region_recovery=bool(region_recovery),

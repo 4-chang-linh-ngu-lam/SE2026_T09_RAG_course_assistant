@@ -8,9 +8,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Mapping
-from decimal import Decimal
-from typing import Any, ClassVar, Protocol, Self
+from typing import Any
 from urllib.parse import urlsplit
 
 try:
@@ -18,28 +16,11 @@ try:
 except ImportError:
     httpx = None  # type: ignore[assignment]
 
+from .runtime.deadline import current_deadline, remaining
+
 
 _TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
 _RETRY_BACKOFF_SECONDS = (1.0, 2.5, 5.0)
-
-
-class OpenRouterBudgetGuard(Protocol):
-    """Narrow callback contract to reserve and settle one external inference attempt."""
-
-    def reserve(
-        self,
-        *,
-        max_prompt_tokens: int,
-        max_completion_tokens: int,
-        model: str,
-        provider: str,
-    ) -> str: ...
-
-    def settle(self, reservation_id: str, usage: Mapping, *, provider: str | None) -> None: ...
-
-    def reject(self, reservation_id: str, *, status_code: int) -> None: ...
-
-    def mark_unknown(self, reservation_id: str, *, reason: str) -> None: ...
 
 
 def _retry_delay_seconds(resp, attempt: int) -> float:
@@ -397,10 +378,7 @@ def _inject_schema_prompt(
 class _ApproxTokenCounter:
     """Character-based token counter matching count_messages for external API models."""
 
-    identity: ClassVar[dict[str, str]] = {
-        "unit": "approx_tokens",
-        "adapter": "openai-compatible-generator-1",
-    }
+    identity = {"unit": "approx_tokens", "adapter": "openai-compatible-generator-1"}
 
     def count(self, text: str) -> int:
         if not text:
@@ -423,10 +401,6 @@ class OpenAICompatibleGenerator:
         timeout: float = 60.0,
         disable_reasoning: bool | None = None,
         openrouter_provider: str | None = None,
-        openrouter_max_price: Mapping[str, float] | None = None,
-        external_provider: str | None = None,
-        external_max_price: Mapping[str, float] | None = None,
-        budget_guard: OpenRouterBudgetGuard | None = None,
     ) -> None:
         clean_base = str(base_url).strip().rstrip("/")
         if not clean_base.startswith(("https://", "http://")):
@@ -441,51 +415,6 @@ class OpenAICompatibleGenerator:
             clean_provider: str | None = openrouter_provider.strip()
         else:
             clean_provider = None
-        clean_max_price: dict[str, float] | None = None
-        if openrouter_max_price is not None:
-            if not is_openrouter or clean_provider is None:
-                raise ValueError("OpenRouter max_price requires pinned OpenRouter provider routing")
-            prompt_price = openrouter_max_price.get("prompt")
-            completion_price = openrouter_max_price.get("completion")
-            if any(
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                or value <= 0
-                for value in (prompt_price, completion_price)
-            ):
-                raise ValueError("OpenRouter max_price requires finite positive prompt/completion prices")
-            clean_max_price = {
-                "prompt": float(prompt_price),
-                "completion": float(completion_price),
-            }
-        clean_external_provider = None
-        clean_external_max_price = None
-        if external_provider is not None:
-            if not isinstance(external_provider, str) or not external_provider.strip() or is_openrouter:
-                raise ValueError("External provider name is invalid for this endpoint")
-            clean_external_provider = external_provider.strip()
-        if external_max_price is not None:
-            if is_openrouter or clean_external_provider is None:
-                raise ValueError("External provider max prices require a named non-OpenRouter provider")
-            prompt_price = external_max_price.get("prompt")
-            completion_price = external_max_price.get("completion")
-            if any(
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                or value <= 0
-                for value in (prompt_price, completion_price)
-            ):
-                raise ValueError("External provider prices must be finite and positive")
-            clean_external_max_price = {
-                "prompt": float(prompt_price),
-                "completion": float(completion_price),
-            }
-        budget_provider = clean_provider if is_openrouter else clean_external_provider
-        budget_prices = clean_max_price if is_openrouter else clean_external_max_price
-        if budget_guard is not None and (budget_provider is None or budget_prices is None):
-            raise ValueError("External AI budget enforcement requires a pinned provider and price ceiling")
         if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("api_key is required")
         if not isinstance(model, str) or not model.strip():
@@ -516,12 +445,6 @@ class OpenAICompatibleGenerator:
         self._api_key = api_key.strip()
         self.model = model.strip()
         self.openrouter_provider = clean_provider
-        self.openrouter_max_price = clean_max_price
-        self.external_provider = clean_external_provider
-        self.external_max_price = clean_external_max_price
-        self.budget_provider = budget_provider
-        self.budget_prices = budget_prices
-        self.budget_guard = budget_guard
         self.context_tokens = context_tokens
         self.max_new_tokens = max_new_tokens
         self.output_ceiling = output_ceiling
@@ -554,14 +477,8 @@ class OpenAICompatibleGenerator:
         }
         if self.openrouter_provider is not None:
             self.identity["openrouter_provider"] = self.openrouter_provider
-        if self.openrouter_max_price is not None:
-            self.identity["openrouter_max_price"] = self.openrouter_max_price
-        if self.external_provider is not None:
-            self.identity["external_provider"] = self.external_provider
-        if self.external_max_price is not None:
-            self.identity["external_max_price"] = self.external_max_price
 
-    def __enter__(self) -> Self:
+    def __enter__(self) -> OpenAICompatibleGenerator:
         return self
 
     def __exit__(self, *_args) -> None:
@@ -608,7 +525,20 @@ class OpenAICompatibleGenerator:
         profile: dict[str, Any] | Any = None,
         max_new_tokens: int | None = None,
         seed: int | None = None,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
+        """One completion. ``timeout`` caps the whole call, retries and backoff included."""
+        call_deadline = None
+        if timeout is not None:
+            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0:
+                raise ValueError("invalid timeout")
+            call_deadline = time.monotonic() + float(timeout)
+        scope_left = remaining(current_deadline())
+        if scope_left is not None:
+            if scope_left <= 0:
+                raise TimeoutError("generation deadline exhausted")
+            scope_deadline = time.monotonic() + scope_left
+            call_deadline = scope_deadline if call_deadline is None else min(call_deadline, scope_deadline)
         budget = self.max_new_tokens if max_new_tokens is None else max_new_tokens
         if type(budget) is not int or not 1 <= budget <= self.output_ceiling:
             raise ValueError("invalid max_new_tokens")
@@ -649,15 +579,7 @@ class OpenAICompatibleGenerator:
             "stream": False,
         }
         if self.openrouter_provider is not None:
-            provider_policy = {
-                "only": [self.openrouter_provider],
-                "allow_fallbacks": False,
-            }
-            if self.openrouter_max_price is not None:
-                provider_policy["max_price"] = self.openrouter_max_price
-            payload["provider"] = provider_policy
-        if self.budget_guard is not None and self.openrouter_provider is not None:
-            payload["usage"] = {"include": True}
+            payload["provider"] = {"only": [self.openrouter_provider], "allow_fallbacks": False}
         if self.disable_reasoning:
             payload["reasoning"] = {"enabled": False}
         if top_p is not None and 0 < top_p <= 1:
@@ -684,87 +606,54 @@ class OpenAICompatibleGenerator:
         using_default_opener = self.opener is self._default_opener
         if closed and using_default_opener:
             raise OSError("generator client is closed")
-        if self.budget_guard is not None and (
-            not using_default_opener or client is None or httpx is None
-        ):
-                raise OSError("budgeted external AI calls require the guarded HTTP transport")
         if using_default_opener and client is not None and httpx is not None:
             raw: bytes | None = None
-            reservation_id: str | None = None
+            last_status: int | None = None
             for attempt in range(len(_RETRY_BACKOFF_SECONDS) + 1):
-                if self.budget_guard is not None:
-                    reservation_id = self.budget_guard.reserve(
-                        max_prompt_tokens=self.context_tokens,
-                        max_completion_tokens=effective_budget,
-                        model=self.model,
-                        provider=self.budget_provider,
-                    )
                 delay: float | None = None
+                request_timeout = self.timeout
+                if call_deadline is not None:
+                    request_timeout = min(self.timeout, call_deadline - time.monotonic())
+                    if request_timeout <= 0:
+                        raise TimeoutError("generation deadline exhausted")
+                attempt_deadline = call_deadline if call_deadline is not None else (time.monotonic() + request_timeout)
                 try:
                     with client.stream(
                         "POST",
                         f"{self.base_url}/chat/completions",
                         content=data,
                         headers=headers,
+                        timeout=request_timeout,
                     ) as resp:
                         if 300 <= resp.status_code < 400:
-                            if self.budget_guard is not None and reservation_id is not None:
-                                self.budget_guard.mark_unknown(
-                                    reservation_id, reason="redirect_response"
-                                )
                             raise OSError(f"redirect blocked ({resp.status_code})")
-                        if (
-                            self.budget_guard is not None
-                            and resp.status_code in {400, 401, 402, 403, 404, 422}
-                        ):
-                            if reservation_id is not None:
-                                self.budget_guard.reject(
-                                    reservation_id, status_code=resp.status_code
-                                )
-                            raise OSError(f"HTTP {resp.status_code}")
-                        elif (
-                            self.budget_guard is not None
-                            and resp.status_code in _TRANSIENT_HTTP_STATUSES
-                        ):
-                            if reservation_id is not None:
-                                self.budget_guard.mark_unknown(
-                                    reservation_id, reason=f"http_{resp.status_code}"
-                                )
-                            raise OSError(f"HTTP {resp.status_code}; usage requires reconciliation")
-                        elif resp.status_code in _TRANSIENT_HTTP_STATUSES and self.budget_guard is None and attempt < len(
+                        if resp.status_code in _TRANSIENT_HTTP_STATUSES and attempt < len(
                             _RETRY_BACKOFF_SECONDS
                         ):
+                            last_status = resp.status_code
                             delay = _retry_delay_seconds(resp, attempt)
                         elif resp.status_code >= 400:
-                            if self.budget_guard is not None and reservation_id is not None:
-                                self.budget_guard.mark_unknown(
-                                    reservation_id, reason=f"http_{resp.status_code}"
-                                )
                             raise OSError(f"HTTP {resp.status_code}")
                         else:
                             chunks = bytearray()
                             for chunk in resp.iter_bytes():
+                                if time.monotonic() >= attempt_deadline:
+                                    raise TimeoutError("generation deadline exhausted")
                                 chunks.extend(chunk)
                                 if len(chunks) > 2_000_000:
-                                    if self.budget_guard is not None and reservation_id is not None:
-                                        self.budget_guard.mark_unknown(
-                                            reservation_id, reason="response_size_limit"
-                                        )
                                     raise ValueError("generation response byte limit")
                             raw = bytes(chunks)
                             break
                 except httpx.TimeoutException as exc:
-                    if self.budget_guard is not None and reservation_id is not None:
-                        self.budget_guard.mark_unknown(reservation_id, reason="request_timeout")
                     raise TimeoutError(str(exc)) from exc
                 except (httpx.HTTPError, RuntimeError) as exc:
-                    if self.budget_guard is not None and reservation_id is not None:
-                        self.budget_guard.mark_unknown(reservation_id, reason="transport_error")
                     raise OSError(str(exc)) from exc
                 if delay is not None:
+                    if call_deadline is not None and time.monotonic() + delay >= call_deadline:
+                        raise TimeoutError("generation deadline exhausted")
                     time.sleep(delay)
             if raw is None:
-                raise OSError("HTTP 429")
+                raise OSError(f"HTTP {last_status or 429}")
         else:
             request = urllib.request.Request(
                 f"{self.base_url}/chat/completions",
@@ -772,48 +661,22 @@ class OpenAICompatibleGenerator:
                 headers=headers,
                 method="POST",
             )
-            with self.opener.open(request, timeout=self.timeout) as response:
-                raw = response.read(2_000_001)
+            request_timeout = self.timeout
+            if call_deadline is not None:
+                request_timeout = min(self.timeout, call_deadline - time.monotonic())
+                if request_timeout <= 0:
+                    raise TimeoutError("generation deadline exhausted")
+            try:
+                with self.opener.open(request, timeout=request_timeout) as response:
+                    raw = response.read(2_000_001)
+            except urllib.error.URLError as exc:
+                if isinstance(exc.reason, TimeoutError):
+                    raise TimeoutError(str(exc.reason)) from exc
+                raise
         seconds = time.perf_counter() - started
         if len(raw) > 2_000_000:
-            if self.budget_guard is not None and reservation_id is not None:
-                self.budget_guard.mark_unknown(reservation_id, reason="response_size_limit")
             raise ValueError("generation response byte limit")
-        try:
-            body = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            if self.budget_guard is not None and reservation_id is not None:
-                self.budget_guard.mark_unknown(reservation_id, reason="invalid_json_response")
-            raise ValueError("invalid completion response") from None
-        usage = body.get("usage") if isinstance(body, dict) else None
-        response_provider = body.get("provider") if isinstance(body, dict) else None
-        if not isinstance(response_provider, str) or not response_provider:
-            response_provider = self.budget_provider
-        if self.budget_guard is not None:
-            if reservation_id is None or not isinstance(usage, dict):
-                if reservation_id is not None:
-                    self.budget_guard.mark_unknown(reservation_id, reason="usage_missing")
-                raise ValueError("External AI usage is unavailable; budget is held for reconciliation")
-            if usage.get("cost") is None and self.budget_prices is not None:
-                prompt_tokens = usage.get("prompt_tokens")
-                completion_tokens = usage.get("completion_tokens")
-                if (
-                    type(prompt_tokens) is not int
-                    or prompt_tokens < 0
-                    or type(completion_tokens) is not int
-                    or completion_tokens < 0
-                ):
-                    self.budget_guard.mark_unknown(reservation_id, reason="usage_cost_missing")
-                    raise ValueError("External AI usage cost is unavailable; budget is held for reconciliation")
-                cost = (
-                    Decimal(prompt_tokens) * Decimal(str(self.budget_prices["prompt"]))
-                    + Decimal(completion_tokens) * Decimal(str(self.budget_prices["completion"]))
-                ) / Decimal(1_000_000)
-                usage = {**usage, "cost": str(cost)}
-            if usage.get("cost") is None:
-                self.budget_guard.mark_unknown(reservation_id, reason="usage_cost_missing")
-                raise ValueError("External AI usage cost is unavailable; budget is held for reconciliation")
-            self.budget_guard.settle(reservation_id, usage, provider=response_provider)
+        body = json.loads(raw)
         choices = body.get("choices") if isinstance(body, dict) else None
         if not isinstance(choices, list) or not choices:
             raise ValueError("missing choices in completion response")
@@ -821,7 +684,7 @@ class OpenAICompatibleGenerator:
         message = first.get("message") if isinstance(first, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str):
-            raise ValueError(  # noqa: TRY004 -- keep malformed completion errors compatible with the pipeline contract
+            raise ValueError(
                 "missing message content in completion response"
                 if content is None
                 else "invalid message content type"
@@ -829,9 +692,7 @@ class OpenAICompatibleGenerator:
         return {
             "text": _normalize_response_json(content, schema),
             "finish_reason": first.get("finish_reason"),
-            "usage": usage,
-            "cost_usd": usage.get("cost") if isinstance(usage, dict) else None,
-            "provider": response_provider,
+            "usage": body.get("usage"),
             "seconds": seconds,
             "max_new_tokens": effective_budget,
         }

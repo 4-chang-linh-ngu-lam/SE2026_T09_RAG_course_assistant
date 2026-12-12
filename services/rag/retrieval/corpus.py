@@ -66,9 +66,35 @@ def _profile_encoder_identity(
     return json.dumps(encoder, ensure_ascii=False, sort_keys=True)
 
 
-def corpus_is_compatible(directory, *, encoder=None) -> bool:
-    """Whether a corpus matches both current chunking and active encoder identity."""
+@lru_cache(maxsize=256)
+def _manifest_projection_version(
+    manifest_path: str, dev: int, ino: int, mtime_ns: int, ctime_ns: int, size: int
+) -> str | None:
+    del dev, ino, mtime_ns, ctime_ns, size
+    manifest = json.loads(Path(manifest_path).read_bytes())
+    value = manifest.get("projection_version") if isinstance(manifest, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def projection_is_current(directory, projection_version: str) -> bool:
+    """Whether a corpus was built from text of ``projection_version`` (absent = stale)."""
+    if not isinstance(projection_version, str) or not projection_version:
+        return False
+    try:
+        manifest_path = (Path(directory) / "manifest.json").resolve(strict=True)
+        st = manifest_path.stat()
+        return _manifest_projection_version(
+            str(manifest_path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
+        ) == projection_version
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def corpus_is_compatible(directory, *, encoder=None, projection_version=None) -> bool:
+    """Whether a corpus matches current chunking, active encoder and (if given) projection."""
     if not chunking_is_current(directory):
+        return False
+    if projection_version is not None and not projection_is_current(directory, projection_version):
         return False
     if encoder is None:
         return True
@@ -109,10 +135,14 @@ def load_retriever(directory, *, encoder, context_counter=None, config=None, rer
         chunk_validation=chunk_validation,
     )
     manifest = loaded["manifest"]
-    if (
-        retriever.identity["profile_id"] != manifest["profile_id"]
-        or len(retriever.row_ids) != manifest["eligible_children"]
-        or len(retriever.children) != manifest["children"]
-    ):
+    try:
+        mismatch = (
+            retriever.identity["profile_id"] != manifest["profile_id"]
+            or len(retriever.row_ids) != manifest["eligible_children"]
+            or len(retriever.children) != manifest["children"]
+        )
+    except KeyError as error:
+        raise ValueError("corpus manifest differs from current index") from error
+    if mismatch:
         raise ValueError("corpus manifest differs from current index")
     return retriever, loaded["sources"], manifest

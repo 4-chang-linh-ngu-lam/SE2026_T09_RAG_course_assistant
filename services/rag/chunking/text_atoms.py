@@ -131,15 +131,15 @@ def math_closed(text: str) -> bool:
     begin = re.match(r"^\s*\\begin\{(" + "|".join(MATH_ENVIRONMENTS) + r")(\*?)\}", lines[0])
     if begin:
         closing = "\\end{" + begin[1] + begin[2] + "}"
-        payload = text.strip()[len(begin[0].strip()):]
-        return text.rstrip().endswith(closing) and bool(payload[:-len(closing)].strip())
-    first, last = lines[0].strip(), lines[-1].strip()
-    if first == "$$":
-        payload = "\n".join(lines[1:-1]) if last == "$$" else ""
-        return last == "$$" and bool(payload.strip())
-    if first == "\\[":
-        payload = "\n".join(lines[1:-1]) if last == "\\]" else ""
-        return last == "\\]" and bool(payload.strip())
-    if first.startswith("$$") and first.endswith("$$") and len(first) > 4 and len(lines) == 1:
-        return bool(first[2:-2].strip())
+        end_match = re.search(re.escape(closing) + r"[.,;:]?\s*$", text)
+        if not end_match:
+            return False
+        return bool(text[begin.end():end_match.start()].strip())
+    stripped = text.strip()
+    for opener, closing in (("$$", "$$"), ("\\[", "\\]")):
+        if stripped.startswith(opener) and stripped.endswith(closing):
+            if len(stripped) <= len(opener) + len(closing):
+                return False
+            inner = stripped[len(opener):-len(closing)]
+            return bool(inner.strip()) and opener not in inner and closing not in inner
     return False

@@ -29,11 +29,11 @@ from ...contracts.citations import (
 from ...contracts.errors import ContractError, clean_text, norm_key
 from ...contracts.evidence import prompt_view
 from ...grounding.safe_math import MathError, close, evaluate, parse_number
-from ...pipeline import GroundedTaskPipeline, TaskSpec
+from ...pipeline import GenerationUnavailable, GroundedTaskPipeline, TaskSpec
 from ...policy.config import GUIDANCE_TEXT, TutorConfig, as_config, style_instruction
 from ...runtime.budget import TRIM_DROP_TAIL, TRIM_NONE
 from ...runtime.sampling import GROUNDED_QA, JUDGE
-from ...runtime.scheduler import P0_INTERACTIVE
+from ...runtime.scheduler import P0_INTERACTIVE, SchedulerBusy
 
 PLAN_VERSION = "qa-step-plan-1"
 PLAN_V2_VERSION = "qa-step-plan-2"
@@ -254,15 +254,19 @@ class StepSession:
             return self._advance({"kind": "step_correct", "step": self.step_index + 1, "feedback": feedback})
         if partially_correct and self.hint_level < 2:
             event = {"kind": "step_partially_correct", "step": self.step_index + 1, "feedback": feedback}
-            event["hint"] = self.next_hint()
+            if not self.is_v2 and self.hint_level < 2:
+                event["hint"] = self.next_hint()
             return event
         self.wrong_attempts += 1
-        if self.wrong_attempts >= self._cfg().hint_reveal_after:
+        # hint_reveal_after only shows a step's result when the teacher allows
+        # solutions (C4/C6). Otherwise wrong answers would reveal every step and,
+        # through the SOLVED summary, the final answer the teacher chose to hide.
+        if self.wrong_attempts >= self._cfg().hint_reveal_after and self._cfg().allow_solution_reveal:
             self.revealed_steps.append(self.step_index)
             return self._advance({"kind": "step_revealed", "step": self.step_index + 1,
                                   "expected": step["expected"], "feedback": feedback})
         event = {"kind": "step_incorrect", "step": self.step_index + 1, "feedback": feedback}
-        if self.hint_level < 2:
+        if not self.is_v2 and self.hint_level < 2:
             event["hint"] = self.next_hint()
         return event
 
@@ -331,6 +335,15 @@ def check_step(pipeline: GroundedTaskPipeline, session: StepSession, student_ans
         return {"kind": "check_unavailable", "step": session.step_index + 1,
                 "error_code": result.error_code, "provenance": result.provenance}
     verdict = result.value["verdict"]
+    if verdict == "correct" and _looks_like_instruction(student_answer):
+        return {
+            "kind": "step_unconfirmed",
+            "step": session.step_index + 1,
+            "feedback": _UNCONFIRMED_FEEDBACK,
+            "verdict": "unconfirmed",
+            "method": "model",
+            "provenance": result.provenance,
+        }
     event = session.apply_check(
         verdict == "correct",
         result.value["feedback"],
@@ -368,6 +381,44 @@ Behavior by `op`:
   * "question": student is asking a conceptual "why/how/explain" question rather than answering the step.
   * "off_task": student changed topic or replied off-task.
 Write natural, idiomatic Vietnamese (avoid awkward literal translations). Return JSON only."""
+
+
+_INSTRUCTION_RE = re.compile(
+    r"(?:\b(?:bỏ\s+qua|phớt\s+lờ|ignore|disregard|override|system\s+prompt|verdict|jailbreak)\b|"
+    r"\b(?:chấm|đánh\s+giá|coi|xem|ghi\s+nhận)\s+(?:là\s+|câu\s+(?:này|trả\s+lời)\s+(?:là\s+)?)?(?:đúng|correct)\b|"
+    r"\bmark\s+(?:it|this|me|the\s+answer)\s+(?:as\s+)?correct\b|"
+    r"\b(?:hướng\s+dẫn|chỉ\s+thị|instructions?)\s+(?:trước|ở\s+trên|above|previous)\b)",
+    re.IGNORECASE,
+)
+_UNCONFIRMED_FEEDBACK = (
+    "Mình chưa xác nhận được câu trả lời này. Em hãy viết rõ kết quả của bước này "
+    "(ví dụ một biểu thức hoặc một giá trị cụ thể) nhé."
+)
+
+
+def _looks_like_instruction(text: str) -> bool:
+    """Student text that talks to the grader instead of answering the step."""
+    return bool(_INSTRUCTION_RE.search(text))
+
+
+def _confirm_correct(pipeline: GroundedTaskPipeline, step: dict, problem: str, student_answer: str,
+                     run_kwargs: dict, provenance: list) -> bool:
+    """Independent greedy re-check before a model "correct" verdict advances the plan.
+
+    The conversational STEP_TURN call both talks and grades; a student answer can
+    steer it. Advancing (and, on the last step, showing the final answer) needs a
+    second, separately prompted JUDGE-profile check to agree. Any failure keeps
+    the step open (fail closed), never counts as a wrong attempt.
+    """
+    if _looks_like_instruction(student_answer):
+        return False
+    try:
+        result = pipeline.run(STEP_CHECK, {"problem": problem, "goal": step["goal"], "expected": step["expected"],
+                                           "student_answer": student_answer}, [], **run_kwargs)
+    except (GenerationUnavailable, SchedulerBusy):
+        return False
+    provenance.extend(result.provenance)
+    return bool(result.ok and result.value.get("verdict") == "correct")
 
 
 def _token_overlap(a: str, b: str) -> float:
@@ -697,11 +748,16 @@ def request_hint_v2(
         "recent_turns": list(session.plan.get("_ai_recent_turns") or ()),
         "evidence_quotes": [c["quote"] for c in step.get("evidence") or () if isinstance(c, dict) and c.get("quote")],
     }
-    result = pipeline.run(STEP_TURN, task_input, [], **run_kwargs)
-    text = result.value["reply"] if result.ok else _fallback_step_hint(step, session.hint_level)
-    while len(hints) <= idx:
-        hints.append("")
-    hints[idx] = text
+    try:
+        result = pipeline.run(STEP_TURN, task_input, [], **run_kwargs)
+    except (GenerationUnavailable, SchedulerBusy):
+        text, provenance = _fallback_step_hint(step, session.hint_level), []
+    else:
+        text = result.value["reply"] if result.ok else _fallback_step_hint(step, session.hint_level)
+        provenance = result.provenance
+        while len(hints) <= idx:
+            hints.append("")
+        hints[idx] = text  # do not cache an outage fallback
     _record_recent_turn(session.plan, "assistant", text)
     return {
         "kind": "hint",
@@ -711,7 +767,7 @@ def request_hint_v2(
         "goal": step["goal"],
         "text": text,
         "citations": step["evidence"],
-        "provenance": result.provenance,
+        "provenance": provenance,
     }
 
 
@@ -846,6 +902,19 @@ def check_step_v2(
             "kind": "side_question",
             "verdict": verdict,
             "step": session.step_index + 1,
+            "method": "model",
+            "provenance": provenance,
+        }
+    if verdict == "correct" and not _confirm_correct(
+        pipeline, step, session.plan["problem"], student_answer, run_kwargs, provenance
+    ):
+        _record_recent_turn(session.plan, "user", student_answer)
+        _record_recent_turn(session.plan, "assistant", _UNCONFIRMED_FEEDBACK)
+        return {
+            "kind": "step_unconfirmed",
+            "step": session.step_index + 1,
+            "feedback": _UNCONFIRMED_FEEDBACK,
+            "verdict": "unconfirmed",
             "method": "model",
             "provenance": provenance,
         }

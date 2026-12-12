@@ -1,12 +1,16 @@
 import argparse
 import asyncio
+import json
 import logging.config
+import math
+import os
+import time
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import httpx
-from lumi_service_auth import cloud_run_iam_auth
-from sqlalchemy import func, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -14,22 +18,18 @@ from app.common.db import Database
 from app.common.errors import AppError
 from app.common.logging import logger, server_log_config
 from app.config import Settings
-from app.integrations.core_client import CoreClient
+from app.integrations.core_client import CoreClient, CurrentUser
 from app.integrations.document_client import (
     DocumentPort,
     HttpDocumentClient,
     LocalDevDocumentClient,
 )
 from app.integrations.learning_client import HttpLearningClient, LearningPort
-from app.modules.indexing.ingestion import process_next_ingestion_job, recover_stale_ingestion_jobs
-from app.modules.indexing.recovery import (
-    process_next_index_recovery_job,
-    recover_stale_index_recovery_jobs,
-)
-from app.modules.learning_jobs.worker import process_next_learning_job, recover_stale_learning_jobs
+from app.modules.indexing.builder import retry_next_index
+from app.modules.indexing.service import collect_unreferenced_generations
 from app.modules.quiz.models import JobStatus, QuizJob
+from app.modules.quiz.service import retry_pending_exports, run_queued_job
 from app.modules.tutor.models import Message, MessageRole, MessageStatus
-from app.runtime.openrouter_budget import create_external_ai_budget
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -83,43 +83,151 @@ async def run_worker_cycle(
     *,
     stale_after_seconds: int = 300,
     export_limit: int = 20,
-    http: httpx.AsyncClient | None = None,
 ) -> dict[str, int]:
     recovered = await run_in_threadpool(recover_stale_state, database, stale_after_seconds)
-    ingestion_recovered = await run_in_threadpool(
-        recover_stale_ingestion_jobs, database, stale_after_seconds
-    )
-    learning_jobs_recovered = await run_in_threadpool(
-        recover_stale_learning_jobs, database, stale_after_seconds
-    )
-    index_recoveries_recovered = await run_in_threadpool(
-        recover_stale_index_recovery_jobs, database, stale_after_seconds
-    )
-    ingestion_counts = {"ingestion_completed": 0, "ingestion_failed": 0, "ingestion_retried": 0}
-    if http is not None and runtime.settings.document_mode == "http":
-        ingestion_counts = await process_next_ingestion_job(
-            database, runtime, runtime.settings, http, correlation_id
-        )
-    learning_job_counts = await process_next_learning_job(
-        database, runtime, core, document, correlation_id
-    )
-    index_recovery_counts = await process_next_index_recovery_job(
-        database, runtime, document, correlation_id
-    )
 
-    export_counts = {"exports_sent": 0, "exports_blocked": 0}
+    def next_queued_job() -> QuizJob | None:
+        with database.SessionLocal() as session:
+            return session.scalar(
+                select(QuizJob)
+                .where(QuizJob.status == JobStatus.QUEUED)
+                .order_by(QuizJob.updated_at, QuizJob.id)
+                .limit(1)
+            )
+
+    jobs_completed = 0
+    jobs_failed = 0
+    job = await run_in_threadpool(next_queued_job)
+    if job is not None:
+        teacher = CurrentUser(
+            id=job.requested_by,
+            school_id=job.school_id,
+            roles=("LECTURER",),
+            status="ACTIVE",
+        )
+        try:
+            await run_queued_job(
+                runtime,
+                database,
+                core,
+                document,
+                teacher,
+                job.class_id,
+                job.id,
+                correlation_id,
+            )
+            jobs_completed += 1
+        except AppError as exc:
+            if exc.status_code != 409:
+                jobs_failed += 1
+                logger.error("worker_cycle_failed")
+        except (httpx.HTTPError, OSError, SQLAlchemyError, RuntimeError, ValueError, TypeError):
+            jobs_failed += 1
+            logger.error("worker_cycle_failed")
+
+    export_counts = await retry_pending_exports(
+        database, core, document, learning, correlation_id, limit=export_limit
+    )
+    if export_counts["exports_sent"] or export_counts["exports_blocked"]:
+        logger.info("quiz_export_retried")
+
+    await retry_next_index(database, runtime, document, correlation_id)
+    if await run_index_gc(database, runtime):
+        logger.info("index_generations_collected")
     return {
         **recovered,
-        "ingestion_recovered": ingestion_recovered,
-        "learning_jobs_recovered": learning_jobs_recovered,
-        "index_recoveries_recovered": index_recoveries_recovered,
-        **ingestion_counts,
-        **learning_job_counts,
-        **index_recovery_counts,
-        "jobs_completed": learning_job_counts["learning_jobs_completed"],
-        "jobs_failed": learning_job_counts["learning_jobs_failed"],
+        "jobs_completed": jobs_completed,
+        "jobs_failed": jobs_failed,
         **export_counts,
     }
+
+
+_GC_STATE_FILENAME = ".gc_seen.json"
+
+
+def _load_gc_seen(root: Path, seen: dict[UUID, float]) -> None:
+    try:
+        resolved = Path(root).resolve(strict=True)
+        state_path = resolved / _GC_STATE_FILENAME
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(raw, dict):
+        return
+    for key, val in raw.items():
+        try:
+            gen_id = UUID(str(key))
+        except ValueError:
+            continue
+        if (
+            isinstance(val, (int, float))
+            and not isinstance(val, bool)
+            and math.isfinite(val)
+        ):
+            seen.setdefault(gen_id, float(val))
+
+
+def _save_gc_seen(root: Path, seen: dict[UUID, float]) -> None:
+    try:
+        resolved = Path(root).resolve(strict=True)
+        if not resolved.is_dir():
+            return
+        state_path = resolved / _GC_STATE_FILENAME
+        if not seen:
+            if state_path.exists():
+                state_path.unlink()
+            return
+        payload = json.dumps(
+            {str(gen_id): ts for gen_id, ts in seen.items()},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        tmp_path = resolved / f".gc_seen.{uuid4().hex}.tmp"
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, state_path)
+    except OSError:
+        return
+
+
+def _run_gc_pass(
+    database: Database,
+    root: Path,
+    seen: dict[UUID, float],
+    *,
+    grace_seconds: float,
+    now: float,
+) -> int:
+    _load_gc_seen(root, seen)
+    removed = collect_unreferenced_generations(
+        database,
+        root,
+        seen,
+        grace_seconds=grace_seconds,
+        now=now,
+    )
+    _save_gc_seen(root, seen)
+    return removed
+
+
+async def run_index_gc(database: Database, runtime: RagRuntime, *, now: float | None = None) -> int:
+    """Remove unreferenced corpus generations at most once per GC interval."""
+    settings = runtime.settings
+    root = getattr(settings, "ai_index_root", None)
+    if root is None or not hasattr(database, "SessionLocal"):
+        return 0
+    now = time.time() if now is None else now
+    last = getattr(runtime, "index_gc_last_run", None)
+    if last is not None and now - last < settings.ai_index_gc_interval_seconds:
+        return 0
+    runtime.index_gc_last_run = now
+    return await run_in_threadpool(
+        _run_gc_pass,
+        database,
+        root,
+        runtime.index_gc_seen,
+        grace_seconds=settings.ai_index_gc_grace_seconds,
+        now=now,
+    )
 
 
 async def run_worker(settings: Settings | None = None, *, once: bool = False) -> None:
@@ -127,17 +235,10 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
     if config.ai_environment != "local_dev" and config.document_mode == "local_dev":
         raise ValueError("DOCUMENT_MODE=local_dev requires AI_ENVIRONMENT=local_dev")
     database = Database(config)
-    runtime = RagRuntime(
-        config, openrouter_budget=create_external_ai_budget(config, database=database)
-    )
+    runtime = RagRuntime(config)
     try:
         async with httpx.AsyncClient(
-            timeout=config.ai_dependency_timeout_seconds,
-            trust_env=False,
-            auth=cloud_run_iam_auth(
-                config.cloud_run_iam_auth_enabled,
-                [config.core_api_url, config.document_api_url, config.learning_api_url],
-            ),
+            timeout=config.ai_dependency_timeout_seconds, trust_env=False
         ) as http:
             core = CoreClient(http, config)
             document: DocumentPort = (
@@ -154,9 +255,8 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
                         core,
                         document,
                         learning,
-                        str(uuid4()),
+                        uuid4().hex,
                         stale_after_seconds=config.ai_stale_operation_seconds,
-                        http=http,
                     )
                     logger.info("worker_cycle_completed")
                 except asyncio.CancelledError:

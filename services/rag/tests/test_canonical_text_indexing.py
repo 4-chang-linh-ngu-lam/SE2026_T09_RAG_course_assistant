@@ -245,7 +245,8 @@ def test_canonical_tutor_coverage_and_review_approved_blocks():
     assert cov["held_blocks"] == 2
     assert cov["usable_ratio"] == 0.0
     assert cov["held_block_types"] == {"Equation": 1, "Table": 1}
-    assert canonical_to_markdown(held_only)[0] == ""
+    # ISS-06: held content leaves a non-quotable marker instead of vanishing.
+    assert canonical_to_markdown(held_only)[0] == "⟦Phần tài liệu chưa dùng được: công thức, bảng⟧"
 
     held_only["pages"][0]["blocks"][0]["review_approved"] = True
     cov_after = canonical_tutor_coverage(held_only)

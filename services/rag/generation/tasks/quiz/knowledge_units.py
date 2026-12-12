@@ -9,12 +9,50 @@ are never used as knowledge (§5.7).
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 import hashlib
+import re
+import unicodedata
 from dataclasses import dataclass
 
 from ...contracts.evidence import concat_records, sentence_cut, slice_record
+from ....search.retrieval_lexical import FieldedBM25, accent_fold
+from ....search.retrieval_plan import terms
 
 KU_VERSION = "quiz-ku-1"
+
+_TOC_DOTS_RE = re.compile(r"(?:\.\s*){5,}|(?:\.\s*){4,}\s*\d{1,4}\b")
+_LEADING_SECTION_INDEX_RE = re.compile(
+    r"^(?:(?:[ivxlcdm]+|\d+(?:\.\d+)*|[a-z])\s*[.)\-:]\s+)",
+    re.IGNORECASE,
+)
+_EXERCISE_HEADING_EXACT = frozenset(
+    {
+        "bài tập",
+        "luyện tập",
+        "câu hỏi ôn tập",
+        "bài tập vận dụng",
+        "bài tập cuối chương",
+        "câu hỏi và bài tập",
+        "bài tập tự luyện",
+        "bài tập củng cố",
+        "ôn tập chương",
+        "thực hành - bài tập",
+        "exercises",
+        "practice exercises",
+    }
+)
+_EXERCISE_HEADING_RE = re.compile(
+    r"^(?:bài tập|luyện tập|câu hỏi(?: và bài tập| ôn tập)?)"
+    r"(?:\s+(?:cuối chương|vận dụng|tự luyện|củng cố|ôn tập|\d+))?$"
+)
+_GENERIC_SECTION_FOLDED = frozenset({"noi dung tai lieu"})
+_TOPIC_BOILERPLATE_RE = re.compile(
+    r"\b(?:on\s+tap|tong\s+hop|kiem\s+tra|de\s+thi|giua\s+ky|cuoi\s+ky|"
+    r"giua\s+ki|cuoi\s+ki|hoc\s+ky|hoc\s+ki|chu\s+de|noi\s+dung|"
+    r"\d+\s*phut|trac\s+nghiem|tu\s+luan)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -132,3 +170,117 @@ def section_matches(unit: KnowledgeUnit, section) -> bool:
         return section.casefold().strip() in path
     wanted = [str(s).casefold().strip() for s in section]
     return path[:len(wanted)] == wanted
+
+
+def is_exercise_record(record: dict) -> bool:
+    """Return True for explicit exercise/activity records or exercise-only section headings."""
+    if record.get("unit_kind") in {"exercise", "activity"}:
+        return True
+    path = record.get("section_path") or ()
+    if not path:
+        return False
+    leaf = " ".join(unicodedata.normalize("NFC", str(path[-1])).casefold().split())
+    if not leaf:
+        return False
+    cleaned = _LEADING_SECTION_INDEX_RE.sub("", leaf).strip()
+    return cleaned in _EXERCISE_HEADING_EXACT or bool(_EXERCISE_HEADING_RE.fullmatch(cleaned))
+
+
+def _is_toc_unit(unit: KnowledgeUnit) -> bool:
+    folded_text = unicodedata.normalize("NFC", unit.text).casefold()
+    if "mục lục" in folded_text or len(_TOC_DOTS_RE.findall(unit.text)) >= 2:
+        return True
+    return any("mục lục" in unicodedata.normalize("NFC", seg).casefold() for seg in unit.section_path)
+
+
+def _norm_folded(text: str) -> str:
+    return " ".join(accent_fold(unicodedata.normalize("NFC", text)).split())
+
+
+def resolve_topic_units(
+    units: Sequence[KnowledgeUnit],
+    topic: str | Sequence[str],
+    *,
+    max_units: int | None = None,
+    allow_broad_fallback: bool = True,
+) -> list[KnowledgeUnit]:
+    """Resolve a matrix section label or free-text teacher topic to ordered non-exercise units.
+
+    Tiers:
+    1. Exact ``section_matches`` (case-insensitive label or path prefix).
+    2. Accent-folded substring / content-token match against ``section_path``.
+    3. Lexical ``FieldedBM25`` (exact + accent-folded) over unit text & headings.
+    4. Graceful fallback to all non-exercise non-TOC units when topic is broad/unmatched.
+    """
+    if max_units is not None and (type(max_units) is not int or max_units < 1):
+        raise ValueError("invalid max_units")
+    non_ex = [u for u in units if not u.exercise]
+    if not non_ex:
+        return []
+
+    def _cap(items: list[KnowledgeUnit]) -> list[KnowledgeUnit]:
+        return items[:max_units] if max_units is not None else items
+
+    if not isinstance(topic, str):
+        exact = [u for u in non_ex if section_matches(u, topic)]
+        if exact:
+            return _cap(exact)
+        topic_text = " ".join(str(part).strip() for part in topic if str(part).strip())
+    else:
+        topic_text = topic.strip()
+        if topic_text:
+            exact = [u for u in non_ex if section_matches(u, topic_text)]
+            if exact:
+                return _cap(exact)
+
+    non_toc = [u for u in non_ex if not _is_toc_unit(u)]
+    fallback_pool = non_toc or non_ex
+    if not topic_text:
+        return _cap(fallback_pool)
+
+    # Tier 2: accent-folded heading match.
+    topic_fold = _norm_folded(topic_text)
+    topic_tokens = {accent_fold(t) for t in terms(topic_text) if len(t) >= 2}
+    tier2: list[KnowledgeUnit] = []
+    for unit in non_ex:
+        for seg in unit.section_path:
+            seg_fold = _norm_folded(str(seg))
+            if not seg_fold or seg_fold in _GENERIC_SECTION_FOLDED:
+                continue
+            seg_tokens = {accent_fold(t) for t in terms(str(seg)) if len(t) >= 2}
+            if (
+                topic_fold in seg_fold
+                or (len(seg_fold) >= 4 and seg_fold in topic_fold)
+                or (len(topic_tokens) >= 2 and topic_tokens <= seg_tokens)
+            ):
+                tier2.append(unit)
+                break
+    if tier2:
+        return _cap(tier2)
+
+    # Tier 3: FieldedBM25 over non-TOC units (falling back to all non-exercise units).
+    folded_topic = _norm_folded(topic_text)
+    stripped_topic = " ".join(_TOPIC_BOILERPLATE_RE.sub(" ", folded_topic).split())
+    bm25_docs = [
+        {"id": str(idx), "text": u.text, "section_path": list(u.section_path)}
+        for idx, u in enumerate(fallback_pool)
+    ]
+    if bm25_docs and stripped_topic:
+        exact_rank = FieldedBM25(bm25_docs, fold_accents=False)
+        folded_rank = FieldedBM25(bm25_docs, fold_accents=True)
+        scores: dict[int, float] = {}
+        for query_variant in dict.fromkeys((topic_text, stripped_topic)):
+            for doc_id, score in exact_rank.rank(query_variant):
+                if score > 0:
+                    idx = int(doc_id)
+                    scores[idx] = scores.get(idx, 0.0) + score
+            for doc_id, score in folded_rank.rank(query_variant):
+                if score > 0:
+                    idx = int(doc_id)
+                    scores[idx] = scores.get(idx, 0.0) + score
+        if scores:
+            ranked_indices = sorted(scores, key=lambda idx: (-scores[idx], idx))
+            return _cap([fallback_pool[idx] for idx in ranked_indices])
+
+    # Tier 4: graceful fallback for broad review topics.
+    return _cap(fallback_pool) if allow_broad_fallback else []

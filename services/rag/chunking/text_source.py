@@ -37,10 +37,15 @@ def is_display_line(line: str) -> bool:
     return False
 
 
+def _strip_eol(line: str) -> str:
+    parts = line.splitlines()
+    return parts[0] if parts else ""
+
+
 def _delimiter_row(line: str) -> bool:
     # A pipe is required: a bare dash line is a setext underline or thematic break.
-    return ("|" in line and "-" in line
-            and bool(re.fullmatch(r"[ \t|:\-]+\r?\n?", line)))
+    body = _strip_eol(line)
+    return "|" in body and "-" in body and bool(re.fullmatch(r"[ \t|:\-]+", body))
 
 
 def parse_text(text: str, *, format: str = "markdown") -> list[dict]:
@@ -69,7 +74,7 @@ def parse_text(text: str, *, format: str = "markdown") -> list[dict]:
             title = re.sub(r"[ \t]+#+[ \t]*$", "", match[2]).strip()
             return 1, len(match[1]), title
         if index + 1 < len(lines) and lines[index].strip():
-            underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*\r?\n?", lines[index + 1])
+            underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", _strip_eol(lines[index + 1]))
             # A list item (including a bare bullet) followed by dashes remains
             # a list/thematic break, not a setext heading. Do not manufacture a
             # section from punctuation inside textbook exercises.
@@ -116,10 +121,10 @@ def parse_text(text: str, *, format: str = "markdown") -> list[dict]:
             fence = _FENCE.match(lines[i])
             if fence:
                 close_re = re.compile(
-                    r" {0,3}" + re.escape(fence[1][0]) + "{" + str(len(fence[1])) + r",}[ \t]*\r?\n?"
+                    r" {0,3}" + re.escape(fence[1][0]) + "{" + str(len(fence[1])) + r",}[ \t]*"
                 )
                 j = i + 1
-                while j < len(lines) and not close_re.fullmatch(lines[j]):
+                while j < len(lines) and not close_re.fullmatch(_strip_eol(lines[j])):
                     j += 1
                 if j < len(lines):
                     add(i, j + 1, "code", closed=True)
@@ -137,8 +142,8 @@ def parse_text(text: str, *, format: str = "markdown") -> list[dict]:
                 continue
             if lines[i].strip() in {"$$", r"\["}:
                 closing = "$$" if lines[i].strip() == "$$" else r"\]"
-                j = math_end(i + 1, lambda line: line.strip() == closing)
-                closed = j < len(lines) and lines[j].strip() == closing
+                j = math_end(i + 1, lambda line, c=closing: line.rstrip().endswith(c))
+                closed = j < len(lines) and lines[j].rstrip().endswith(closing)
                 add(i, j + 1 if closed else j, "math", closed=closed)
                 i = j + 1 if closed else j
                 continue
@@ -160,7 +165,8 @@ def parse_text(text: str, *, format: str = "markdown") -> list[dict]:
             # Preserve a table as an opaque source block; table policy is deferred.
             if table_start(i):
                 j = i + 2
-                while j < len(lines) and "|" in lines[j] and lines[j].strip():
+                while (j < len(lines) and "|" in lines[j] and lines[j].strip()
+                       and not block_start(j) and not heading(j) and not is_display_line(lines[j])):
                     j += 1
                 add(i, j, "table")
                 i = j

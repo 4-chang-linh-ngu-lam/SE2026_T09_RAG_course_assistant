@@ -8,8 +8,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import re
+import unicodedata
 
-from ..chunking.boundary_cost import abbreviation_match, sentence_end_matches
+from ..chunking.boundary_cost import abbreviation_match, quoted_spans, sentence_end_matches
 from ..chunking.chunking import protected_spans
 from ..chunking.chunk_views import eligible_with_context, materialize, source_spans
 from .neighbor_context import partition
@@ -21,6 +22,13 @@ MAX_SENTENCE_CANDIDATES = 16
 _NOTE = re.compile(r"^\s*\(\d+\)\s+")
 _STRUCTURED = re.compile(r"^\s*(?:#{1,6}\s|```|~~~|\|.*\||[-+*•]\s|\d+[.)]\s|>|\$\$|\\\[)")
 _TERMINAL = re.compile(r"[.!?。！？][\"'’”»\)\]]*$")
+_CLOSING = "\"'’”»)]"
+_ENUMERATOR = re.compile(
+    r"[ \t>]*(?:(?:bài tập|bài|câu hỏi|câu|ví dụ|hoạt động|luyện tập|vận dụng|hình|bảng|"
+    r"exercise|problem|question|example|activity|figure|table)\s+)?"
+    r"(?:\d{1,4}(?:\.\d{1,4})*|[A-Za-z]|[ivxlcdmIVXLCDM]{1,6})\.",
+    re.I,
+)
 
 
 def _render(records):
@@ -30,16 +38,27 @@ def _render(records):
 def _sentence_ends(text, *, include_final=True):
     """Complete sentence endpoints; trailing paragraph whitespace is excluded."""
     result = []
+    segment_start = 0
     for match in sentence_end_matches(text):
+        head_start = max(segment_start, text.rfind("\n", 0, match.start()) + 1)
+        if _ENUMERATOR.fullmatch(unicodedata.normalize("NFC", text[head_start:match.start() + 1])):
+            continue
         point = match.start() + len(match.group(0).rstrip())
-        preceding = text[max(0, match.start() - 18):match.start() + 1].rstrip()
-        if abbreviation_match(preceding):
+        preceding = text[max(0, match.start() - 18):match.start() + 1].rstrip(_CLOSING)
+        if abbreviation_match(unicodedata.normalize("NFC", preceding)):
             continue
         result.append(point)
-    if include_final and text.rstrip() and _TERMINAL.search(text.rstrip()):
-        point = len(text.rstrip())
-        preceding = text[max(0, point - 18):point]
-        if not abbreviation_match(preceding):
+        segment_start = match.end()
+    trimmed = text.rstrip()
+    if include_final and trimmed and _TERMINAL.search(trimmed):
+        point = len(trimmed)
+        base = trimmed.rstrip(_CLOSING)
+        head_start = max(segment_start, base.rfind("\n", 0, len(base)) + 1)
+        preceding = base[max(0, len(base) - 18):]
+        if (
+            not _ENUMERATOR.fullmatch(unicodedata.normalize("NFC", base[head_start:]))
+            and not abbreviation_match(unicodedata.normalize("NFC", preceding))
+        ):
             result.append(point)
     return sorted(set(result))
 
@@ -235,7 +254,7 @@ def extend_continuations(bundle: dict, context: dict, *, allowed_child_ids: set,
         # is not a sentence end.
         atoms = [(a["start"], a["end"]) for a in parent.get("content_atoms", [])
                  if isinstance(a, dict) and type(a.get("start")) is int and type(a.get("end")) is int]
-        atoms += protected_spans(parent["text"])
+        atoms += protected_spans(parent["text"]) + quoted_spans(parent["text"])
         proposed_ends = [point for point in proposed_ends if not any(a < point < b for a, b in atoms)]
         candidate_limit_capped = len(proposed_ends) > MAX_SENTENCE_CANDIDATES
         if candidate_limit_capped:

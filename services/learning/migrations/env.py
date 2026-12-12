@@ -1,48 +1,63 @@
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import create_engine, pool, text
 
-import learning_service.models  # noqa: F401
-from learning_service.config import settings
-from learning_service.db import Base
-
-config = context.config
-target_metadata = Base.metadata
+from app.common.db import MIGRATION_LOCK, SCHEMA, database_connect_args
+from app.config import Settings
+from app.model_registry import load_metadata
 
 
-def run_migrations_offline():
-    if settings.database_url is None:
-        raise RuntimeError("LEARNING_DATABASE_URL is required for migrations")
-    context.configure(
-        url=settings.database_url.get_secret_value(),
-        target_metadata=target_metadata,
-        literal_binds=True,
-        dialect_opts={"paramstyle": "named"},
-        include_schemas=True,
-    )
+def include_name(name, type_, parent_names):
+    if type_ == "schema":
+        return name == SCHEMA
+    if type_ == "table":
+        return parent_names["schema_name"] == SCHEMA
+    return True
+
+
+options = {
+    "target_metadata": load_metadata(),
+    "version_table_schema": SCHEMA,
+    "include_schemas": True,
+    "include_name": include_name,
+    "compare_type": True,
+}
+
+settings = Settings()
+if settings.learning_database_url is None:
+    raise RuntimeError("LEARNING_DATABASE_URL is required for migrations")
+url = settings.learning_database_url.get_secret_value()
+
+
+def run_offline() -> None:
+    context.configure(url=url, literal_binds=True, **options)
     with context.begin_transaction():
+        if context.get_starting_revision_argument() in (None, "base"):
+            context.execute("CREATE SCHEMA IF NOT EXISTS learning")
         context.run_migrations()
 
 
-def run_migrations_online():
-    if settings.database_url is None:
-        raise RuntimeError("LEARNING_DATABASE_URL is required for migrations")
-    config.set_main_option("sqlalchemy.url", settings.database_url.get_secret_value())
-    connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
+def run_online() -> None:
+    engine = create_engine(
+        url,
         poolclass=pool.NullPool,
+        hide_parameters=True,
+        connect_args=database_connect_args(settings),
     )
-    with connectable.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            include_schemas=True,
-        )
-        with context.begin_transaction():
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATION_LOCK})
+            exists = connection.scalar(
+                text("SELECT 1 FROM pg_namespace WHERE nspname = 'learning'")
+            )
+            if not exists:
+                connection.execute(text("CREATE SCHEMA IF NOT EXISTS learning"))
+            context.configure(connection=connection, **options)
             context.run_migrations()
+    finally:
+        engine.dispose()
 
 
 if context.is_offline_mode():
-    run_migrations_offline()
+    run_offline()
 else:
-    run_migrations_online()
+    run_online()

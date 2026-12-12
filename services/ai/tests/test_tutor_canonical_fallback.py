@@ -61,7 +61,13 @@ def test_held_excluded_and_running_header_blocks_are_not_evidence():
         ]
     )
     records = parse_canonical_records(_grant("s"), artifact)
-    assert [r["text"] for r in records] == ["Mệnh đề là một câu khẳng định đúng hoặc sai."]
+    # The held block's text never becomes evidence; a non-quotable marker says it exists (ISS-06).
+    expected = (
+        "⟦Phần tài liệu chưa dùng được: đoạn văn⟧\n\n"
+        "Mệnh đề là một câu khẳng định đúng hoặc sai."
+    )
+    assert [r["text"] for r in records] == [expected]
+    assert all("Nội dung đọc sai" not in r["text"] for r in records)
 
 
 def test_ranking_matches_whole_terms_not_substrings():

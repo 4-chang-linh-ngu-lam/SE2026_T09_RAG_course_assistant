@@ -1,58 +1,51 @@
 from alembic import context
-from sqlalchemy import engine_from_config, pool, text
+from sqlalchemy import create_engine, pool, text
+from sqlalchemy.engine import Connection
 
-from document_service.config import settings
-from document_service.migration_config import migration_comparison_options
+from app.common.config import get_settings
+from app.model_registry import Base
 
 config = context.config
-comparison_options = migration_comparison_options()
+schema = "document"
+target_metadata = Base.metadata
 
 
-def _database_url() -> str:
-    configured = config.get_main_option("sqlalchemy.url")
-    if configured:
-        return configured
-    if settings.database_url is None:
-        raise RuntimeError("DOCUMENT_DATABASE_URL is required for migrations")
-    return settings.database_url.get_secret_value()
+def include_name(name, type_, parent_names):
+    return type_ != "schema" or name == schema
 
 
-def run_migrations_offline() -> None:
+def run_migrations_offline(url: str) -> None:
     context.configure(
-        url=_database_url(),
-        literal_binds=True,
-        **comparison_options,
+        url=url, target_metadata=target_metadata, literal_binds=True, version_table_schema=schema
     )
     with context.begin_transaction():
         context.execute("CREATE SCHEMA IF NOT EXISTS document")
         context.run_migrations()
 
 
-def run_migrations_online() -> None:
-    section = config.get_section(config.config_ini_section) or {}
-    section["sqlalchemy.url"] = _database_url()
-    connectable = engine_from_config(
-        section,
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-        connect_args={
-            "options": "-c timezone=UTC",
-            "connect_timeout": settings.database_connect_timeout_seconds,
-        },
+def run_migrations_online(connection: Connection) -> None:
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        version_table_schema=schema,
+        include_schemas=True,
+        include_name=include_name,
     )
-    with connectable.connect() as connection, connection.begin():
+    with context.begin_transaction():
         connection.execute(text("CREATE SCHEMA IF NOT EXISTS document"))
-        connection.execute(text("SET LOCAL search_path TO public"))
-        context.configure(
-            connection=connection,
-            **comparison_options,
-        )
-        with context.begin_transaction():
-            context.run_migrations()
-    connectable.dispose()
+        context.run_migrations()
 
 
 if context.is_offline_mode():
-    run_migrations_offline()
+    run_migrations_offline(config.attributes.get("database_url") or get_settings().database_url)
+elif (connection := config.attributes.get("connection")) is not None:
+    run_migrations_online(connection)
 else:
-    run_migrations_online()
+    engine = create_engine(
+        get_settings().database_url, poolclass=pool.NullPool, hide_parameters=True
+    )
+    try:
+        with engine.connect() as connection:
+            run_migrations_online(connection)
+    finally:
+        engine.dispose()

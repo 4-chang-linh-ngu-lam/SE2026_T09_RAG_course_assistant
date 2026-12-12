@@ -101,7 +101,8 @@ class ModelOriginPolicy:
 
 
 def require_serving_origin(base_url: str, *, allowed_hosts: Iterable[str] = ()) -> None:
-    ModelOriginPolicy(allowed_hosts).validate(base_url)
+    hosts = tuple(allowed_hosts)
+    ModelOriginPolicy(hosts, allow_https_for_allowed_hosts=bool(hosts)).validate(base_url)
 
 
 def build_serving_headers(
@@ -196,8 +197,13 @@ def _get_pooled_conn(
     if conn is not None:
         conn.timeout = timeout
         if conn.sock is not None:
-            conn.sock.settimeout(timeout)
-        return conn, True
+            try:
+                conn.sock.settimeout(timeout)
+            except OSError:
+                _drop_pooled_conn(scheme, host, port)
+                conn = None
+        if conn is not None:
+            return conn, True
     cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
     conn = cls(host, port, timeout=timeout)
     pool[key] = conn
@@ -269,6 +275,9 @@ def post_json_keepalive(
             _drop_pooled_conn(scheme, host, port)
             raise
 
+        if len(raw) > max_bytes:
+            _drop_pooled_conn(scheme, host, port)
+            raise LocalRegionError("RESPONSE_BYTES", "remote serving response exceeded byte limit")
         if 300 <= status < 400:
             _drop_pooled_conn(scheme, host, port)
             raise LocalRegionError("ORIGIN", "local region reader does not follow redirects")

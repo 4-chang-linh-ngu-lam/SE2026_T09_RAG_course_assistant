@@ -539,6 +539,7 @@ def test_multi_doc_retrieve_records_shares_query_cache_and_reranks_once_globally
 ):
     import threading
 
+    from rag.indexing.canonical_text import PROJECTION_VERSION
     from rag.indexing.rag_corpus import TextDocument, build_corpus
 
     from app.modules.tutor.generation import _retrieve_records
@@ -580,6 +581,7 @@ def test_multi_doc_retrieve_records_shares_query_cache_and_reranks_once_globally
         dir1,
         encoder=encoder,
         max_tokens=64,
+        source_projection=PROJECTION_VERSION,
     )
     build_corpus(
         [
@@ -590,6 +592,7 @@ def test_multi_doc_retrieve_records_shares_query_cache_and_reranks_once_globally
         dir2,
         encoder=encoder,
         max_tokens=64,
+        source_projection=PROJECTION_VERSION,
     )
 
     with sqlite_db.SessionLocal.begin() as session:
@@ -679,6 +682,7 @@ def test_background_executor_saturation_does_not_block_interactive_executor():
 def test_retriever_cache_hit_does_not_block_while_other_generation_loads(tmp_path, monkeypatch):
     import threading
 
+    from rag.indexing.canonical_text import PROJECTION_VERSION
     from rag.indexing.rag_corpus import TextDocument, build_corpus
 
     import app.runtime.rag_runtime as rt_mod
@@ -692,12 +696,14 @@ def test_retriever_cache_hit_does_not_block_while_other_generation_loads(tmp_pat
         dir1,
         encoder=encoder,
         max_tokens=64,
+        source_projection=PROJECTION_VERSION,
     )
     build_corpus(
         [TextDocument("s2", "# C2\n\nNội dung tài liệu hai.\n")],
         dir2,
         encoder=encoder,
         max_tokens=64,
+        source_projection=PROJECTION_VERSION,
     )
 
     runtime = RagRuntime(_base_settings(ai_database_url=None, ai_index_root=root))

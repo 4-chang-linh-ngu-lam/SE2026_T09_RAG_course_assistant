@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 from idp.processing.render import sha256_file
 
 REGISTRY_VERSION = 2
+_WAL_LOCK = threading.Lock()
 
 
 def _utc_now() -> str:
@@ -36,13 +39,14 @@ class DocumentRegistry:
         self._init()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path)
+        connection = sqlite3.connect(self.path, timeout=30.0)
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA journal_mode=WAL")
+        with _WAL_LOCK:
+            connection.execute("PRAGMA journal_mode=WAL")
         return connection
 
     def _init(self) -> None:
-        with self._connect() as connection:
+        with contextlib.closing(self._connect()) as connection, connection:
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS documents (
@@ -86,7 +90,7 @@ class DocumentRegistry:
             pipeline_version=pipeline_version,
             scope=scope,
         )
-        with self._connect() as connection:
+        with contextlib.closing(self._connect()) as connection, connection:
             row = connection.execute(
                 "SELECT * FROM documents WHERE fingerprint=?", (fingerprint,)
             ).fetchone()
@@ -152,7 +156,7 @@ class DocumentRegistry:
                 canonical_sha256 = sha256_file(canonical_path)
             except OSError:
                 canonical_sha256 = None
-        with self._connect() as connection:
+        with contextlib.closing(self._connect()) as connection, connection:
             connection.execute(
                 """
                 INSERT INTO documents (
@@ -177,7 +181,7 @@ class DocumentRegistry:
         return self.lookup(source_sha256, parser_name, parser_version, pipeline_version, scope) or {}
 
     def versions(self, doc_id: str) -> list[dict]:
-        with self._connect() as connection:
+        with contextlib.closing(self._connect()) as connection, connection:
             rows = connection.execute(
                 "SELECT * FROM documents WHERE doc_id=? ORDER BY updated_at DESC",
                 (doc_id,),

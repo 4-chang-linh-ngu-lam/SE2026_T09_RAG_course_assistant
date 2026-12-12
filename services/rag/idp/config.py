@@ -145,6 +145,8 @@ class RouterConfig:
     min_ocr_confidence: float = 0.60
     early_exit_ocr_confidence: float = 0.85
     vlm_text_escalation_threshold: float = 0.78
+    # Layout boxes scored below this are treated as uncertain hints (row merge, not engine choice).
+    layout_weak_score: float = 0.5
     vlm_mode: str = "selective"  # "selective" | "full" | "off"
     enable_glyph_math_reconstruction: bool = True
     enable_region_recovery: bool = True
@@ -166,6 +168,7 @@ class RouterConfig:
             self.min_ocr_confidence,
             self.early_exit_ocr_confidence,
             self.vlm_text_escalation_threshold,
+            self.layout_weak_score,
         )
         if any(not math.isfinite(x) or not 0.0 <= x <= 1.0 for x in floats):
             raise ValueError("router probability/ratio thresholds must lie in [0, 1]")

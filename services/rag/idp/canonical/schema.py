@@ -15,6 +15,7 @@ from idp.processing.table import parse_table_html
 from idp.validation.calibration import build_confidence_meta
 from idp.validation.quality_gate import (
     CANONICAL_VERSION,
+    LOW_CONFIDENCE,
     RECOVERY_GAP_CODES,
     STRUCTURED_GAP_CODES,
 )
@@ -31,10 +32,21 @@ def block_payload(block: dict, page: dict | None = None, *, calibrator=None) -> 
         except ValueError:
             pass
     confidence_meta = block.get("confidence_meta")
-    if not isinstance(confidence_meta, dict):
+    if not isinstance(confidence_meta, dict) or (
+        calibrator is not None
+        and getattr(calibrator, "verified", False)
+        and block.get("confidence") is not None
+        and not confidence_meta.get("is_calibrated")
+    ):
+        score_kind = (
+            confidence_meta.get("score_kind")
+            if isinstance(confidence_meta, dict)
+            else None
+        )
         confidence_meta = build_confidence_meta(
             block.get("confidence"),
             source=block.get("source"),
+            score_kind=score_kind,
             calibrator=calibrator,
         )
     payload = {
@@ -336,15 +348,39 @@ def _add_cross_reads(page: dict, blocks: list[dict]) -> int:
     return added
 
 
+def _flag_low_confidence(block: dict) -> None:
+    """Producer-independent guard: a score below the gate floor always carries a flag."""
+    confidence = block.get("confidence")
+    if (
+        isinstance(confidence, (int, float))
+        and not isinstance(confidence, bool)
+        and math.isfinite(confidence)
+        and confidence < LOW_CONFIDENCE
+        and not {f.get("code") for f in block.get("review_flags") or []} & {"LOW_CONFIDENCE", "LOW_LAYOUT_CONFIDENCE"}
+    ):
+        _own_flag(block, "LOW_CONFIDENCE", confidence=confidence)
+
+
 def canonical_blocks(page: dict, *, calibrator_registry=None, profile: str | None = None) -> list[dict]:
     blocks = []
     for block in page.get("blocks") or []:
+        score_kind = (
+            block["confidence_meta"].get("score_kind")
+            if isinstance(block.get("confidence_meta"), dict)
+            else None
+        )
         calibrator = (
-            calibrator_registry.get(source=block.get("source"), profile=profile)
+            calibrator_registry.get(
+                source=block.get("source"),
+                score_kind=score_kind,
+                profile=profile,
+            )
             if calibrator_registry is not None
             else None
         )
-        blocks.append(block_payload(block, page, calibrator=calibrator))
+        payload = block_payload(block, page, calibrator=calibrator)
+        _flag_low_confidence(payload)
+        blocks.append(payload)
     _add_region_gaps(page, blocks)
     _add_cross_reads(page, blocks)
     return blocks

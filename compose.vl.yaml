@@ -1,0 +1,56 @@
+# Opt-in PaddleOCR-VL 1.6 reader for scanned pages. Needs an NVIDIA GPU and
+# the GGUF model + projector in VL_OCR_MODEL_DIR.
+#
+#   docker compose -f compose.yaml -f compose.full.yaml -f compose.vl.yaml up -d
+#
+# The document worker shares the vl-ocr network namespace. IDP accepts only
+# loopback reader origins, so llama-server listens on 127.0.0.1 and nothing
+# else on the Compose network can reach it.
+services:
+  vl-ocr:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda12-b12602
+    command:
+      - -m
+      - /models/PaddleOCR-VL-1.6-GGUF.gguf
+      - --mmproj
+      - /models/PaddleOCR-VL-1.6-GGUF-mmproj.gguf
+      - --alias
+      - paddleocr-vl-1.6
+      - --host
+      - 127.0.0.1
+      - --port
+      - "8111"
+      - -np
+      - "${IDP_VL_OCR_PARALLEL:-4}"
+      - -c
+      - "16384"
+      - -ngl
+      - "99"
+    volumes:
+      - ${VL_OCR_MODEL_DIR:?set VL_OCR_MODEL_DIR to the PaddleOCR-VL GGUF folder}:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8111/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  document-worker:
+    network_mode: "service:vl-ocr"
+    environment:
+      IDP_VL_OCR_URL: http://127.0.0.1:8111
+      IDP_VL_OCR_REVISION: ${IDP_VL_OCR_REVISION:?set IDP_VL_OCR_REVISION to the served weights identity}
+      IDP_VL_OCR_PARALLEL: ${IDP_VL_OCR_PARALLEL:-4}
+      # A 100-page scan takes minutes per document with VL; keep one lease.
+      DOCUMENT_WORKER_LEASE_SECONDS: ${DOCUMENT_WORKER_LEASE_SECONDS_VL:-7200}
+    depends_on:
+      vl-ocr:
+        condition: service_healthy

@@ -217,7 +217,21 @@ def extract_pdf_page_raw(
                         continue
                     try:
                         detected = pdfplumber_tables(plumber_page)
-                        raw_tables = usable_tables(detected, plumber_page.width, plumber_page.height)
+                        cropbox = getattr(page, "cropbox", None)
+                        dx = float(cropbox.x0) if cropbox is not None else 0.0
+                        dy = float(cropbox.y0) if cropbox is not None else 0.0
+                        pw, ph = float(page.rect.width), float(page.rect.height)
+                        aligned = []
+                        for tbl in detected:
+                            bx0, by0, bx1, by1 = tbl["bbox"]
+                            nx0 = max(0.0, min(pw, float(bx0) - dx))
+                            ny0 = max(0.0, min(ph, float(by0) - dy))
+                            nx1 = max(0.0, min(pw, float(bx1) - dx))
+                            ny1 = max(0.0, min(ph, float(by1) - dy))
+                            if nx1 > nx0 and ny1 > ny0:
+                                aligned.append({**tbl, "bbox": [nx0, ny0, nx1, ny1]})
+                        detected = aligned
+                        raw_tables = usable_tables(detected, pw, ph)
                     except Exception as exc:
                         attempts.append({"engine": engine, "error": repr(exc)[:300]})
                         continue

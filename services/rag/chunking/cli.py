@@ -56,7 +56,10 @@ def main(argv=None):
                         boundary_policy=policy if args.split_strategy == "cost" else None)
     args.out.mkdir(parents=True, exist_ok=True)
     document_json = json.dumps({k: v for k, v in result.items() if k not in {"children", "report"}}, ensure_ascii=False, indent=2)
-    chunks_json = "\n".join(json.dumps(c, ensure_ascii=False) for c in result["children"])
+    chunks_json = "\n".join(
+        json.dumps(c, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+        for c in result["children"]
+    )
     atomic_write_text(args.out / "document.json", document_json)
     atomic_write_text(args.out / "chunks.jsonl", chunks_json)
     # A report is a completion marker only after BOTH payloads were published.

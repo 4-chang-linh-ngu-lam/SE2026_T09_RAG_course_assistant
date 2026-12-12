@@ -12,6 +12,35 @@ PREPROCESS_VERSION = "idp-preprocess-3"
 DESKEW_SEARCH_LIMIT = 4.0
 
 
+def cv2_imread(path: str | Path, flags: int = cv2.IMREAD_COLOR) -> np.ndarray | None:
+    """Read an image via NumPy + cv2.imdecode so Unicode Windows paths work."""
+    target = Path(path)
+    if not target.is_file():
+        return None
+    try:
+        buf = np.fromfile(str(target), dtype=np.uint8)
+    except OSError:
+        return None
+    if buf.size == 0:
+        return None
+    return cv2.imdecode(buf, flags)
+
+
+def cv2_imwrite(path: str | Path, image: np.ndarray) -> bool:
+    """Write an image via cv2.imencode + ndarray.tofile for Unicode Windows paths."""
+    target = Path(path)
+    ext = target.suffix or ".png"
+    ok, encoded = cv2.imencode(ext, image)
+    if not ok:
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        encoded.tofile(str(target))
+    except OSError:
+        return False
+    return True
+
+
 def _skew_angle(gray: np.ndarray) -> float:
     """Return the corrective OpenCV rotation, not the observed ink tilt."""
     h, w = gray.shape
@@ -40,7 +69,7 @@ def analyze_page(image_or_path: str | Path | np.ndarray) -> dict:
     if isinstance(image_or_path, np.ndarray):
         image = image_or_path
     else:
-        image = cv2.imread(str(image_or_path))
+        image = cv2_imread(image_or_path)
     if image is None:
         return {"error": "cannot_read_image"}
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
@@ -100,7 +129,7 @@ def preprocess_image(
     analysis: dict,
 ) -> str:
     """Apply only corrections that were actually detected (deskew / LAB CLAHE)."""
-    image = cv2.imread(str(image_path))
+    image = cv2_imread(image_path)
     if image is None:
         raise FileNotFoundError(image_path)
     if analysis.get("needs_deskew"):
@@ -123,5 +152,6 @@ def preprocess_image(
         )
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(out_path), image)
+    if not cv2_imwrite(out_path, image):
+        raise OSError(f"cannot write preprocessed image: {out_path}")
     return str(out_path)

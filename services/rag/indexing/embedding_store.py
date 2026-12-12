@@ -95,7 +95,7 @@ def load_generation(directory, *, expected_profile_id=None, expected_rows=None):
     payloads = {name: (directory / name).read_bytes() for name in names}
     if any(_sha(payloads[name]) != digest for name, digest in manifest["payload_sha256"].items()):
         raise ValueError("embedding payload checksum mismatch")
-    rows = [json.loads(line) for line in payloads["rows.jsonl"].decode().splitlines()]
+    rows = [json.loads(line) for line in payloads["rows.jsonl"].decode("utf-8").split("\n") if line]
     profile = json.loads(payloads["profile.json"])
     vectors = np.load(io.BytesIO(payloads["vectors.npy"]), allow_pickle=False)
     _validate(rows, vectors, profile)

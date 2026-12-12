@@ -83,7 +83,7 @@ def expand_context(bundle: dict, ranked_child_ids: list[str], *, allowed_child_i
             "context_path": list(parent.get("context_path", parent["section_path"])),
             "parent_id": parent["id"], "parent_start": 0, "parent_end": len(parent["text"]),
             "search_text": contextualize(parent.get("context_path", parent["section_path"]), parent["text"]),
-            "source_spans": parent["source_spans"], "child_ids": list(parent["child_ids"])}
+            "source_spans": [dict(s) for s in parent["source_spans"]], "child_ids": list(parent["child_ids"])}
         warnings = sorted({w for s in siblings for w in children.get(s, {}).get("quality_warnings", [])})
         if warnings:
             parent_record["source_quality_warnings"] = warnings
@@ -95,7 +95,8 @@ def expand_context(bundle: dict, ranked_child_ids: list[str], *, allowed_child_i
             "section_path": list(child["section_path"]), "text": child["text"],
             "context_path": list(child.get("context_path", child["section_path"])),
             "parent_id": child["parent_id"], "parent_start": child["parent_start"], "parent_end": child["parent_end"],
-            "search_text": child["search_text"], "source_spans": child["source_spans"], "child_ids": [cid]}
+            "search_text": contextualize(child.get("context_path", child["section_path"]), child["text"]),
+            "source_spans": [dict(s) for s in child["source_spans"]], "child_ids": [cid]}
         if child.get("quality_warnings"):
             child_record["source_quality_warnings"] = list(child["quality_warnings"])
         if fits(child_record):
