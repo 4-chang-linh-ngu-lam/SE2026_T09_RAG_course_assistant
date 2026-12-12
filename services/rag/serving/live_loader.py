@@ -171,6 +171,46 @@ def build_resilient_generator(
     )
 
 
+def build_reranker():
+    """Build an optional Cross-Encoder Reranker from environment variables.
+
+    Supports either local ONNX (``RAG_RERANKER_ONNX_MODEL`` + ``RAG_RERANKER_TOKENIZER``)
+    or an HTTP reranking endpoint (``RAG_RERANKER_URL``, e.g. NIM bge-reranker-v2-m3,
+    Jina, Cohere, or a local TEI container). Returns ``None`` when disabled or unconfigured.
+    """
+    enabled = os.environ.get("RAG_ENABLE_RERANKER", "auto").strip().lower()
+    if enabled in {"0", "false", "no"}:
+        return None
+    onnx_model = os.environ.get("RAG_RERANKER_ONNX_MODEL", "").strip()
+    onnx_tok = os.environ.get("RAG_RERANKER_TOKENIZER", "").strip()
+    if onnx_model and onnx_tok:
+        from ..retrieval.reranker import OnnxCrossEncoderReranker
+
+        return OnnxCrossEncoderReranker(
+            model_path=onnx_model,
+            tokenizer_path=onnx_tok,
+            max_length=int(os.environ.get("RAG_RERANKER_MAX_LENGTH", "512")),
+            max_pairs=int(os.environ.get("RAG_RERANKER_MAX_PAIRS", "64")),
+        )
+    url = os.environ.get("RAG_RERANKER_URL", "").strip()
+    if not url and enabled in {"1", "true", "yes"}:
+        from ..retrieval.reranker import DEFAULT_NIM_RERANK_URL
+
+        url = DEFAULT_NIM_RERANK_URL
+    if not url:
+        return None
+    from ..retrieval.reranker import DEFAULT_RERANK_MODEL, HttpCrossEncoderReranker
+
+    return HttpCrossEncoderReranker(
+        url=url,
+        model=os.environ.get("RAG_RERANKER_MODEL", DEFAULT_RERANK_MODEL).strip() or DEFAULT_RERANK_MODEL,
+        api_key=runtime_secret("RAG_RERANKER_API_KEY") or runtime_secret("LLM_API_KEY") or runtime_secret("NVIDIA_API_KEY"),
+        api_format=os.environ.get("RAG_RERANKER_FORMAT", "nim").strip().lower() or "nim",
+        timeout_s=float(os.environ.get("RAG_RERANKER_TIMEOUT_SECONDS", "8.0")),
+        max_pairs=int(os.environ.get("RAG_RERANKER_MAX_PAIRS", "64")),
+    )
+
+
 @dataclass(frozen=True)
 class _CorpusSnapshot:
     fingerprint: str
@@ -195,11 +235,16 @@ class PublishedCorpusCache:
         generator,
         work_root: str | Path,
         qdrant_index=None,
+        reranker=None,
         refresh_interval_seconds: float = 5.0,
         enable_math_tool: bool = True,
         enable_visual_evidence: bool = False,
         enable_premise_verifier: bool = False,
         enable_multihop_planner: bool = True,
+        planner_always_plan: bool = False,
+        enable_conversation_rewriter: bool = True,
+        selective_thinking: bool = False,
+        thinking_max_tokens: int = 4096,
     ):
         self.documents = documents
         self.indexing = indexing
@@ -207,12 +252,17 @@ class PublishedCorpusCache:
         self.encoder = encoder
         self.generator = generator
         self.qdrant_index = qdrant_index
+        self.reranker = reranker
         self.cache_root = Path(work_root) / "serving_cache"
         self.refresh_interval_seconds = max(0.0, float(refresh_interval_seconds))
         self.enable_math_tool = enable_math_tool
         self.enable_visual_evidence = enable_visual_evidence
         self.enable_premise_verifier = enable_premise_verifier
         self.enable_multihop_planner = enable_multihop_planner
+        self.planner_always_plan = planner_always_plan
+        self.enable_conversation_rewriter = enable_conversation_rewriter
+        self.selective_thinking = selective_thinking
+        self.thinking_max_tokens = thinking_max_tokens
         self._lock = threading.RLock()
         self._snapshot: _CorpusSnapshot | None = None
         self._last_checked: float = 0.0
@@ -364,6 +414,7 @@ class PublishedCorpusCache:
             chunk_counter=input_counter(self.encoder),
             context_counter=getattr(self.generator, "counter", None),
             config=educational_structured_config(),
+            reranker=self.reranker,
             dense_backend=dense_backend,
         )
         verifier = None
@@ -375,15 +426,25 @@ class PublishedCorpusCache:
         if self.enable_multihop_planner:
             from ..retrieval.multihop import GeneratorMultiHopPlanner
 
-            planner = GeneratorMultiHopPlanner(self.generator)
+            planner = GeneratorMultiHopPlanner(
+                self.generator, always_plan=self.planner_always_plan
+            )
+        conv_rewriter = None
+        if self.enable_conversation_rewriter:
+            from ..retrieval.conversation_state import ModelConversationQueryRewriter
+
+            conv_rewriter = ModelConversationQueryRewriter(self.generator)
         pipeline = RagPipeline(
             retriever,
             generator=self.generator,
             answer_policy="edu_tutor",
             verifier=verifier,
             multihop_planner=planner,
+            conversation_query_rewriter=conv_rewriter,
             enable_math_tool=self.enable_math_tool,
             enable_visual_evidence=self.enable_visual_evidence,
+            selective_thinking=self.selective_thinking,
+            thinking_max_tokens=self.thinking_max_tokens,
         )
         return _CorpusSnapshot(
             fingerprint=fingerprint,
@@ -700,6 +761,7 @@ def build_live_query_service(
         generator=resilient,
         work_root=runtime.work_root,
         qdrant_index=getattr(runtime, "qdrant_index", None),
+        reranker=build_reranker(),
         refresh_interval_seconds=float(
             os.environ.get("RAG_CORPUS_REFRESH_SECONDS", "5.0")
         ),
@@ -717,6 +779,19 @@ def build_live_query_service(
             "RAG_ENABLE_MULTIHOP_PLANNER", "true"
         ).lower()
         not in {"0", "false", "no"},
+        planner_always_plan=os.environ.get(
+            "RAG_PLANNER_ALWAYS_PLAN", "true"
+        ).lower()
+        not in {"0", "false", "no"},
+        enable_conversation_rewriter=os.environ.get(
+            "RAG_ENABLE_CONVERSATION_REWRITER", "true"
+        ).lower()
+        not in {"0", "false", "no"},
+        selective_thinking=os.environ.get(
+            "RAG_SELECTIVE_THINKING", "false"
+        ).lower()
+        in {"1", "true", "yes"},
+        thinking_max_tokens=int(os.environ.get("RAG_THINKING_MAX_TOKENS", "4096")),
     )
     allow_all_local = (
         os.environ.get("RAG_LOCAL_ALLOW_ALL_PUBLISHED", "false").lower()

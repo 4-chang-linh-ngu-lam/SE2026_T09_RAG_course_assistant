@@ -30,12 +30,31 @@ _CHAPTER_ANCHOR = re.compile(
 )
 
 
+_SUMMARY_STOPWORDS = frozenset({
+    "tom", "tat", "tong", "hop", "quan", "kien", "thuc", "trong", "tam",
+    "noi", "dung", "chinh", "chu", "de", "cac", "muc", "toan", "khoa",
+    "bo", "tai", "lieu", "chuong", "trinh", "bai", "hoc", "cua", "ve",
+    "la", "gi", "hay", "cho", "em", "toi", "minh", "biet", "liet", "ke",
+    "nhung", "diem", "nay", "do", "trong", "va", "voi", "theo", "khai",
+    "quat", "nhin", "chung", "summarize", "summary", "overview", "main",
+    "topics", "key", "points", "all", "documents", "chapters", "lessons",
+    "of", "the", "in", "and", "for", "about", "what", "are",
+})
+
+
 def _fold(text: str) -> str:
     folded = "".join(
         ch for ch in unicodedata.normalize("NFD", text.casefold())
         if unicodedata.category(ch) != "Mn"
     )
     return folded.replace("đ", "d")
+
+
+def _topic_tokens(query_folded: str) -> set[str]:
+    return {
+        tok for tok in re.findall(r"[a-z0-9]+", query_folded)
+        if len(tok) >= 2 and tok not in _SUMMARY_STOPWORDS and not tok.isdigit()
+    }
 
 
 def is_global_summary_query(query: str) -> bool:
@@ -45,14 +64,18 @@ def is_global_summary_query(query: str) -> bool:
     return bool(_GLOBAL_SUMMARY_CUE.search(_fold(query)))
 
 
-def _section_matches_anchor(section_path, query_folded: str, query_anchors: set) -> bool:
+def _section_matches_anchor(child: dict, query_folded: str, query_anchors: set) -> bool:
+    section_path = child.get("section_path", ())
     path_text = " > ".join(section_path) if isinstance(section_path, (list, tuple)) else str(section_path or "")
-    path_folded = _fold(path_text)
-    if query_anchors and query_anchors & extract_anchors(path_text):
+    lead_text = str(child.get("text", ""))[:240]
+    source_id = str(child.get("source_id", ""))
+    combined_raw = f"{path_text} {source_id} {lead_text}"
+    combined_folded = _fold(combined_raw)
+    if query_anchors and query_anchors & extract_anchors(combined_raw):
         return True
     for match in _CHAPTER_ANCHOR.finditer(query_folded):
         token = match.group(0)
-        if token in path_folded:
+        if token in combined_folded:
             return True
     return False
 
@@ -118,13 +141,41 @@ def build_global_section_context(
             continue
         seen_sections.add(sec_key)
         matched = (
-            _section_matches_anchor(child.get("section_path", ()), query_folded, query_anchors)
+            _section_matches_anchor(child, query_folded, query_anchors)
             if has_chapter_filter else False
         )
         sections.append((sec_key, child, matched))
 
     matched_sections = [row for row in sections if row[2]]
-    ordered = _round_robin_by_source(matched_sections if matched_sections else sections)
+    topic_filtered = False
+    if matched_sections:
+        ordered = _round_robin_by_source(matched_sections)
+    else:
+        q_topics = _topic_tokens(query_folded)
+        if q_topics:
+            scored: list[tuple[int, int, tuple[str, str], dict, bool]] = []
+            for idx, cid in enumerate(row_ids):
+                if cid not in eligible_ids:
+                    continue
+                child = children[cid]
+                path_str = " ".join(child.get("section_path", ())) if isinstance(child.get("section_path"), (list, tuple)) else str(child.get("section_path", ""))
+                path_toks = set(re.findall(r"[a-z0-9]+", _fold(path_str)))
+                body_toks = set(re.findall(r"[a-z0-9]+", _fold(str(child.get("text", "")))))
+                score = 2 * len(q_topics & path_toks) + len(q_topics & body_toks)
+                if score > 0:
+                    sec_key = (str(child.get("source_id", "")), str(child.get("section_id", cid)))
+                    scored.append((score, idx, sec_key, child, True))
+            if scored:
+                scored.sort(key=lambda r: (-r[0], r[1]))
+                top_rows = [(sec_key, child, True) for _sc, _idx, sec_key, child, _m in scored[:max_sections]]
+                seen_cids = {child["id"] for _, child, _ in top_rows}
+                rest = [row for row in _round_robin_by_source(sections) if row[1]["id"] not in seen_cids]
+                ordered = top_rows + rest
+                topic_filtered = True
+            else:
+                ordered = _round_robin_by_source(sections)
+        else:
+            ordered = _round_robin_by_source(sections)
     total_docs = len({row[0][0] for row in ordered})
 
     selected_items = []
@@ -167,6 +218,7 @@ def build_global_section_context(
         "documents_covered": covered_docs,
         "documents_total": total_docs,
         "chapter_filtered": bool(matched_sections),
+        "topic_filtered": topic_filtered,
         "grants_authorization": False,
     }
 

@@ -63,7 +63,9 @@ def anchors(text):
 
 _SIMPLE_CONVERSATION = {
     "xin chào", "chào", "chào bạn", "hello", "hi", "hey",
-    "cảm ơn", "cảm ơn bạn", "thanks", "thank you",
+    "cảm ơn", "cảm ơn bạn", "cảm ơn nhé", "cảm ơn rất nhiều", "cảm ơn bạn rất nhiều",
+    "cảm ơn bạn rất nhiều nhé", "thanks", "thank you",
+    "tạm biệt", "tạm biệt nhé", "tạm biệt bạn", "bye", "goodbye",
     "bạn khỏe không", "bạn là ai", "bạn tên gì", "bạn là gì",
     "bạn có thể giúp gì", "giúp gì được bạn", "bạn có thể làm gì",
 }
@@ -108,6 +110,44 @@ class SearchRequest:
     focus_source_ids: frozenset[str] = frozenset()
 
 
+_VN_SHORTHAND = {
+    "ct": "công thức",
+    "cthh": "công thức hóa học",
+    "ctct": "công thức cấu tạo",
+    "pt": "phương trình",
+    "pthh": "phương trình hóa học",
+    "bpt": "bất phương trình",
+    "hpt": "hệ phương trình",
+    "ntn": "như thế nào",
+    "vd": "ví dụ",
+    "kn": "khái niệm",
+    "dn": "định nghĩa",
+    "tc": "tính chất",
+    "tchh": "tính chất hóa học",
+    "tcvl": "tính chất vật lí",
+    "kl": "khối lượng",
+    "tt": "thể tích",
+    "hs": "hàm số",
+    "bdt": "bất đẳng thức",
+    "dt": "diện tích",
+    "cv": "chu vi",
+    "ko": "không",
+    "dc": "được",
+    "đc": "được",
+}
+_VN_SHORTHAND_RE = re.compile(
+    r"\b(" + "|".join(re.escape(k) for k in sorted(_VN_SHORTHAND, key=len, reverse=True)) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def expand_vietnamese_shorthand(query: str) -> str:
+    """Expand common Vietnamese student abbreviations for retrieval recall without altering the user query."""
+    if not isinstance(query, str) or not query.strip():
+        return query
+    return _VN_SHORTHAND_RE.sub(lambda m: _VN_SHORTHAND[m.group(1).casefold()], query)
+
+
 def make_plan(request, *, decompose_comparisons=True):
     if not isinstance(request, SearchRequest):
         raise ValueError("SearchRequest required")
@@ -129,7 +169,9 @@ def make_plan(request, *, decompose_comparisons=True):
     match = _COMPARE.fullmatch(query) if decompose_comparisons and not facets else None
     if match and all(1 <= len(x.strip()) <= 120 for x in match.groups()):
         facets, basis = [x.strip() for x in match.groups()], "simple_explicit_comparison"
-    queries = list(dict.fromkeys([query] + facets))
+    expanded = expand_vietnamese_shorthand(query)
+    base_queries = [query, expanded] if expanded != query else [query]
+    queries = list(dict.fromkeys(base_queries + facets))
     use_context = should_use_context_hint(query, request.context_hint)
     if use_context:
         queries = [f"{request.context_hint.strip()}\n{x}" for x in queries]

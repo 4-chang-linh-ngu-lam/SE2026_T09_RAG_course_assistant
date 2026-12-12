@@ -790,7 +790,8 @@ class ModelConversationQueryWriter:
             return copy.deepcopy(self._cache[1])
         original = {"query": query, "changed": False, "anchor": "", "reason": "standalone_query"}
         if not query or len(query) > 512 or not (
-            state.summary or state.last_query or state.entities or state.retrieved_snippets
+            state.summary or state.last_query or state.entities
+            or state.retrieved_snippets or state.recent_turns
         ):
             self._cache = ((query, state.turn_count), original)
             return original
@@ -800,6 +801,10 @@ class ModelConversationQueryWriter:
                 "last_query": state.last_query,
                 "answer_summary": state.summary,
                 "entities": list(state.entities[:4]),
+                "recent_turns": [
+                    {"user": str(u)[:160], "assistant": str(a)[:180]}
+                    for u, a in state.recent_turns[-3:]
+                ],
             },
         }
         schema = {"type": "object", "additionalProperties": False,
@@ -884,9 +889,9 @@ class ConversationAwareMultiHopPlanner:
     :class:`RagPipeline`.
     """
 
-    def __init__(self, state_writer: ConversationStateQueryWriter, planner=None):
-        if not isinstance(state_writer, ConversationStateQueryWriter):
-            raise ValueError("state_writer must be ConversationStateQueryWriter")
+    def __init__(self, state_writer: ConversationStateQueryWriter | ModelConversationQueryWriter, planner=None):
+        if not isinstance(state_writer, (ConversationStateQueryWriter, ModelConversationQueryWriter)):
+            raise ValueError("state_writer must be ConversationStateQueryWriter or ModelConversationQueryWriter")
         if planner is not None and not callable(getattr(planner, "plan", None)):
             raise ValueError("planner must expose plan")
         self.state_writer = state_writer

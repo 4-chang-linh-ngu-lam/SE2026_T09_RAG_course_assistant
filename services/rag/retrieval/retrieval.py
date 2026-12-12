@@ -226,7 +226,21 @@ class TextRetriever:
 
     def _query_vector(self, text, cache):
         if text not in cache:
-            vectors, _ = self.encoder.encode([text], role="query", batch_size=1)
+            q_text = text
+            max_toks = getattr(self.encoder, "max_tokens", None)
+            enc_counter = getattr(self.encoder, "counter", None)
+            if isinstance(max_toks, int) and max_toks > 16 and enc_counter is not None:
+                # Bound query text safely below encoder max_tokens (reserving margin for prefixes/special tokens)
+                # so long user queries or multi-turn hints never crash dense encoding.
+                safe_limit = max_toks - 16
+                if enc_counter.count(q_text) > safe_limit:
+                    words = q_text.split()
+                    while len(words) > 1 and enc_counter.count(" ".join(words)) > safe_limit:
+                        words = words[: max(1, int(len(words) * 0.8))]
+                    q_text = " ".join(words)
+                    if enc_counter.count(q_text) > safe_limit:
+                        q_text = q_text[: safe_limit * 2]
+            vectors, _ = self.encoder.encode([q_text], role="query", batch_size=1)
             np = self.np
             if (not isinstance(vectors, np.ndarray) or vectors.shape != (1, self._vector_dim)
                     or vectors.dtype != np.float32 or not np.isfinite(vectors).all()

@@ -579,3 +579,450 @@ def test_edu_tutor_schema_retry_and_cove_premise_verifier_and_multiturn_fast_fol
     dec = composed.plan_follow_up(SearchRequest("Nó có đơn vị gì?"), [])
     assert dec.mode == "direct"
     assert follow_up_called["n"] == 0
+
+
+def test_multiturn_always_passes_recent_turns_and_focus_without_regex_and_fails_closed_on_revoke():
+    """Implicit follow-ups with ZERO pronouns/keywords still receive bounded recent_turns
+    in the LLM messages array and soft focus_source_ids, while revoking a prior source
+    fail-closed wipes all history from messages and focus_source_ids."""
+    from services.rag.pipeline import RagPipeline
+    from services.rag.retrieval.conversation_state import ConversationStateManager
+    from services.rag.search.retrieval_plan import SearchRequest
+
+    captured_messages = []
+    captured_requests = []
+
+    class _CapturingRetriever(_FakeGlobalRetriever):
+        def __init__(self, ctx):
+            super().__init__(ctx)
+            self.current_ctx = ctx
+            self.children = {
+                "c1": {"id": "c1", "source_id": "s1", "retrieval_eligible": True},
+                "c2": {"id": "c2", "source_id": "s2", "retrieval_eligible": True},
+            }
+
+        def retrieve(self, request, *, authorize):
+            captured_requests.append(request)
+            authorize()
+            return {"context": self.current_ctx, "trace": {}}
+
+    class _CapturingEduGen:
+        def __init__(self):
+            self.counter = _CharCounter()
+            self.identity = {"version": "cap-edu-1"}
+            self.context_tokens = 8192
+            self.max_new_tokens = 256
+
+        def count_messages(self, messages):
+            return self.counter.count_messages(messages)
+
+        def generate(self, messages, schema=None):
+            captured_messages.append(messages)
+            return {
+                "finish_reason": "stop",
+                "text": json.dumps({
+                    "status": "answered",
+                    "correction_note": "",
+                    "claims": [{"text": "Chính sách nghỉ phép áp dụng 12 ngày.", "evidence": [{"id": "S1"}]}],
+                    "general_knowledge_note": "",
+                    "clarification_question": "",
+                    "media_refs": [],
+                }),
+            }
+
+    ctx = {
+        "version": "t-ctx-1", "mode": "direct",
+        "context": "[c1]\nChính sách nghỉ phép năm 2024 và 2025 áp dụng 12 ngày.",
+        "items": [{
+            "id": "c1", "source_id": "s1", "section_id": "sec1", "section_path": ["Quy định"],
+            "text": "Chính sách nghỉ phép năm 2024 và 2025 áp dụng 12 ngày.", "child_ids": ["c1"],
+            "source_spans": [{"source_start": 0, "source_end": 55}],
+        }],
+        "budget_count": 48, "budget_unit": "tokens", "seed_child_ids": ["c1"],
+        "skipped_budget_child_ids": [], "added_context_child_ids": [], "grants_authorization": False,
+    }
+    state = ConversationStateManager()
+    pipe = RagPipeline(_CapturingRetriever(ctx), generator=_CapturingEduGen(), answer_policy="edu_tutor")
+
+    # Turn 1: single-turn (empty state -> no conversation_history in JSON payload)
+    res1 = pipe.answer(
+        SearchRequest("Chính sách nghỉ phép năm 2024 quy định bao nhiêu ngày?"),
+        authorize=lambda: {"c1", "c2"},
+        conversation_state=state,
+    )
+    assert res1["status"] == "answered"
+    assert len(captured_messages[-1]) == 2
+    payload1 = json.loads(captured_messages[-1][-1]["content"])
+    assert "conversation_history" not in payload1
+    assert captured_requests[-1].focus_source_ids == frozenset()
+
+    # Turn 2: implicit follow-up with ZERO pronouns or continuation keywords
+    res2 = pipe.answer(
+        SearchRequest("Năm 2025 áp dụng mức nào?"),
+        authorize=lambda: {"c1", "c2"},
+        conversation_state=state,
+    )
+    assert res2["status"] == "answered"
+    msgs2 = captured_messages[-1]
+    assert len(msgs2) == 2  # stays clean [system, user(JSON)] with no plain-text assistant clash
+    payload2 = json.loads(msgs2[-1]["content"])
+    assert len(payload2["conversation_history"]) == 1
+    assert "2024" in payload2["conversation_history"][0]["user"]
+    assert "12 ngày" in payload2["conversation_history"][0]["assistant"]
+    assert captured_requests[-1].focus_source_ids == frozenset({"s1"})
+
+    # Turn 3: revoke s1 -> fail-closed wipes recent_turns and focus_source_ids!
+    ctx_s2 = {
+        "version": "t-ctx-1", "mode": "direct",
+        "context": "[c2]\nTài liệu khác.",
+        "items": [{
+            "id": "c2", "source_id": "s2", "section_id": "sec2", "section_path": ["Khác"],
+            "text": "Tài liệu khác.", "child_ids": ["c2"],
+            "source_spans": [{"source_start": 0, "source_end": 14}],
+        }],
+        "budget_count": 20, "budget_unit": "tokens", "seed_child_ids": ["c2"],
+        "skipped_budget_child_ids": [], "added_context_child_ids": [], "grants_authorization": False,
+    }
+    pipe.retriever.current_ctx = ctx_s2
+    res3 = pipe.answer(
+        SearchRequest("Nội dung tài liệu khác là gì?"),
+        authorize=lambda: {"c2"},
+        conversation_state=state,
+    )
+    assert res3["status"] == "answered"
+    msgs3 = captured_messages[-1]
+    assert len(msgs3) == 2
+    payload3 = json.loads(msgs3[-1]["content"])
+    assert "conversation_history" not in payload3  # revoked s1 history MUST NOT leak
+    assert captured_requests[-1].focus_source_ids == frozenset()
+    assert res3["trace"]["conversation_state"]["invalidated_previous_state"] is True
+
+
+def test_model_conversation_rewriter_composes_with_planner_and_keeps_edu_tutor_for_multipart_followup():
+    """ModelConversationQueryRewriter receives recent_turns, composes with ConversationAwareMultiHopPlanner,
+    and single-hop conversational multi-part questions (? ... ?) stay on edu_tutor."""
+    from services.rag.pipeline import RagPipeline
+    from services.rag.retrieval.conversation_state import (
+        ConversationAwareMultiHopPlanner,
+        ConversationState,
+        ConversationStateManager,
+        ModelConversationQueryRewriter,
+    )
+    from services.rag.retrieval.multihop import MultiHopDecision
+    from services.rag.search.retrieval_plan import SearchRequest
+
+    rewrite_payloads = []
+    answer_policies_seen = []
+
+    class _RewriterAndEduGen:
+        def __init__(self):
+            self.counter = _CharCounter()
+            self.identity = {"version": "rw-edu-1"}
+            self.context_tokens = 8192
+            self.max_new_tokens = 256
+
+        def count_messages(self, messages):
+            return self.counter.count_messages(messages)
+
+        def generate(self, messages, schema=None):
+            props = (schema or {}).get("properties", {})
+            if "standalone_query" in props:
+                rewrite_payloads.append(json.loads(messages[-1]["content"]))
+                return {
+                    "finish_reason": "stop",
+                    "text": json.dumps({
+                        "rewrite_required": True,
+                        "standalone_query": "Ai là mục tiêu bán hàng và giá các sản phẩm công nghệ nano là bao nhiêu?",
+                    }),
+                }
+            answer_policies_seen.append("reasoned_synthesis" if "facts" in props else "edu_tutor")
+            return {
+                "finish_reason": "stop",
+                "text": json.dumps({
+                    "status": "answered",
+                    "correction_note": "",
+                    "claims": [{"text": "Mục tiêu là bệnh viện, giá 10 USD.", "evidence": [{"id": "S1"}]}],
+                    "general_knowledge_note": "",
+                    "clarification_question": "",
+                    "media_refs": [],
+                }),
+            }
+
+    class _NoopPlanner:
+        identity = {"version": "noop-planner-1"}
+
+        def plan(self, _req):
+            return MultiHopDecision()
+
+    ctx = {
+        "version": "t-ctx-1", "mode": "direct",
+        "context": "[c1]\nSản phẩm công nghệ nano hướng tới bệnh viện với giá 10 USD.",
+        "items": [{
+            "id": "c1", "source_id": "s1", "section_id": "sec1", "section_path": ["Nano"],
+            "text": "Sản phẩm công nghệ nano hướng tới bệnh viện với giá 10 USD.", "child_ids": ["c1"],
+            "source_spans": [{"source_start": 0, "source_end": 58}],
+        }],
+        "budget_count": 48, "budget_unit": "tokens", "seed_child_ids": ["c1"],
+        "skipped_budget_child_ids": [], "added_context_child_ids": [], "grants_authorization": False,
+    }
+    gen = _RewriterAndEduGen()
+    rewriter = ModelConversationQueryRewriter(gen)
+    state = ConversationStateManager(
+        state=ConversationState(
+            summary="Công nghệ nano ứng dụng trong y tế.",
+            last_query="Công nghệ nano ứng dụng ở đâu?",
+            retrieved_source_ids=("s1",),
+            recent_turns=(("Công nghệ nano ứng dụng ở đâu?", "Ứng dụng trong y tế."),),
+            turn_count=1,
+        )
+    )
+    # Direct composition with ConversationAwareMultiHopPlanner must succeed
+    composed = ConversationAwareMultiHopPlanner(rewriter(state), _NoopPlanner())
+    assert composed.state_writer is not None
+
+    class _Ret(_FakeGlobalRetriever):
+        def __init__(self, c):
+            super().__init__(c)
+            self.children = {"c1": {"id": "c1", "source_id": "s1", "retrieval_eligible": True}}
+
+        def retrieve(self, _req, *, authorize):
+            authorize()
+            return {"context": ctx, "trace": {}}
+
+    pipe = RagPipeline(
+        _Ret(ctx),
+        generator=gen,
+        answer_policy="edu_tutor",
+        multihop_planner=_NoopPlanner(),
+        conversation_query_rewriter=rewriter,
+    )
+    res = pipe.answer(
+        SearchRequest("Ai là mục tiêu bán hàng? Và những sản phẩm này có giá bao nhiêu?"),
+        authorize=lambda: {"c1"},
+        conversation_state=state,
+    )
+    assert res["status"] == "answered"
+    assert len(rewrite_payloads) == 1
+    assert len(rewrite_payloads[0]["conversation"]["recent_turns"]) == 1
+    assert answer_policies_seen == ["edu_tutor"]
+
+
+def test_http_cross_encoder_reranker_and_selective_thinking_forwarding(monkeypatch):
+    """Verify HttpCrossEncoderReranker (NIM + standard format, PairBudgetError, HTTPS gate)
+    and selective_thinking forwarding through ResilientGenerator only on synthesis queries."""
+    import io
+    import numpy as np
+    from services.rag.pipeline import RagPipeline
+    from services.rag.retrieval.reranker import HttpCrossEncoderReranker
+    from services.rag.retrieval.retrieval import PairBudgetError
+    from services.rag.search.retrieval_plan import SearchRequest
+    from services.rag.serving.live_loader import build_reranker
+    from services.rag.serving.resilience import ResilientGenerator
+
+    # 1. URL validation: public HTTP rejected, localhost HTTP & HTTPS allowed
+    with pytest.raises(ValueError):
+        HttpCrossEncoderReranker(url="http://example.com/rerank", api_key="k")
+    r_local = HttpCrossEncoderReranker(url="http://localhost:8080/rerank", api_format="standard", max_pairs=2)
+    with pytest.raises(PairBudgetError):
+        r_local.score("q", ["a", "b", "c"])
+
+    # 2. NIM format parsing + out-of-order index alignment
+    r_nim = HttpCrossEncoderReranker(
+        url="https://ai.api.nvidia.com/v1/retrieval/baai/bge-reranker-v2-m3/reranking",
+        api_key="test-key",
+        api_format="nim",
+    )
+
+    class _FakeResp:
+        def __init__(self, body: dict):
+            self._buf = io.BytesIO(json.dumps(body).encode("utf-8"))
+        def read(self):
+            return self._buf.read()
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(
+        r_nim._opener,
+        "open",
+        lambda req, timeout=8.0: _FakeResp({"rankings": [{"index": 1, "logit": 4.2}, {"index": 0, "logit": -1.5}]}),
+    )
+    scores, stats = r_nim.score("q", ["doc0", "doc1"])
+    assert scores.dtype == np.float32
+    assert np.allclose(scores, np.array([-1.5, 4.2], dtype=np.float32))
+    assert stats["pairs"] == 2
+
+    # 3. Standard format parsing (Jina/Cohere/TEI)
+    monkeypatch.setattr(
+        r_local._opener,
+        "open",
+        lambda req, timeout=8.0: _FakeResp({"results": [{"index": 0, "relevance_score": 0.91}, {"index": 1, "relevance_score": 0.12}]}),
+    )
+    scores2, _ = r_local.score("q", ["doc0", "doc1"])
+    assert np.allclose(scores2, np.array([0.91, 0.12], dtype=np.float32))
+
+    # 4. build_reranker env wiring
+    monkeypatch.setenv("RAG_ENABLE_RERANKER", "false")
+    assert build_reranker() is None
+    monkeypatch.setenv("RAG_ENABLE_RERANKER", "auto")
+    monkeypatch.setenv("RAG_RERANKER_URL", "http://localhost:8080/rerank")
+    monkeypatch.setenv("RAG_RERANKER_FORMAT", "standard")
+    built = build_reranker()
+    assert isinstance(built, HttpCrossEncoderReranker)
+    assert built.api_format == "standard"
+
+    # 5. Selective thinking: direct query does NOT pass enable_thinking=True;
+    #    synthesis query DOES pass enable_thinking=True, max_tokens=4096 through ResilientGenerator!
+    seen_kwargs = []
+
+    class _ThinkingCapableGen:
+        def __init__(self):
+            self.counter = _CharCounter()
+            self.identity = {"version": "think-gen-1"}
+            self.context_tokens = 8192
+            self.max_new_tokens = 512
+
+        def count_messages(self, messages):
+            return self.counter.count_messages(messages)
+
+        def generate(self, messages, schema=None, *, enable_thinking=None, max_tokens=None):
+            seen_kwargs.append({"enable_thinking": enable_thinking, "max_tokens": max_tokens})
+            props = (schema or {}).get("properties", {})
+            if "facts" in props:
+                return {
+                    "finish_reason": "stop",
+                    "text": json.dumps({
+                        "status": "answered",
+                        "facts": [
+                            {"subject": "A", "subject_type": "person", "relation": "born_in", "object": "Hà Nội", "object_type": "city", "quote": "A sinh tại Hà Nội.", "quote_source_id": "S1", "evidence": [{"id": "S1"}], "depends_on": None},
+                            {"subject": "B", "subject_type": "person", "relation": "born_in", "object": "Hà Nội", "object_type": "city", "quote": "B sinh tại Hà Nội.", "quote_source_id": "S1", "evidence": [{"id": "S1"}], "depends_on": None},
+                        ],
+                        "answer_fact_indices": [0, 1],
+                        "operation": "compare",
+                        "answer": "Có, cả A và B đều sinh tại Hà Nội.",
+                        "evidence": [{"id": "S1"}],
+                    }, ensure_ascii=False),
+                }
+            return {
+                "finish_reason": "stop",
+                "text": json.dumps({
+                    "status": "answered",
+                    "correction_note": "",
+                    "claims": [{"text": "A sinh tại Hà Nội.", "evidence": [{"id": "S1"}]}],
+                    "general_knowledge_note": "",
+                    "clarification_question": "",
+                    "media_refs": [],
+                }, ensure_ascii=False),
+            }
+
+    ctx = {
+        "version": "t-ctx-1", "mode": "direct",
+        "context": "[c1]\nA sinh tại Hà Nội. B sinh tại Hà Nội.",
+        "items": [{
+            "id": "c1", "source_id": "s1", "section_id": "sec1", "section_path": ["Tiểu sử"],
+            "text": "A sinh tại Hà Nội. B sinh tại Hà Nội.", "child_ids": ["c1"],
+            "source_spans": [{"start": 0, "end": 37, "source_start": 0, "source_end": 37}],
+        }],
+        "budget_count": 37, "budget_unit": "tokens", "seed_child_ids": ["c1"],
+        "skipped_budget_child_ids": [], "added_context_child_ids": [], "grants_authorization": False,
+    }
+
+    class _Ret(_FakeGlobalRetriever):
+        def __init__(self, c):
+            super().__init__(c)
+            self.children = {"c1": {"id": "c1", "source_id": "s1", "retrieval_eligible": True}}
+        def retrieve(self, _req, *, authorize):
+            authorize()
+            return {"context": ctx, "trace": {}}
+
+    resilient = ResilientGenerator(_ThinkingCapableGen())
+    pipe = RagPipeline(
+        _Ret(ctx),
+        generator=resilient,
+        answer_policy="edu_tutor",
+        selective_thinking=True,
+        thinking_max_tokens=4096,
+    )
+
+    # Direct query -> fast path (no thinking)
+    r1 = pipe.answer(SearchRequest("A sinh ở đâu?"), authorize=lambda: {"c1"})
+    assert r1["status"] == "answered"
+    assert seen_kwargs[-1] == {"enable_thinking": None, "max_tokens": None}
+
+    # Comparison/synthesis query -> selective thinking enabled with 4096 token cap!
+    r2 = pipe.answer(SearchRequest("So sánh nơi sinh của A và B?"), authorize=lambda: {"c1"})
+    assert r2["status"] == "answered"
+    assert seen_kwargs[-1] == {"enable_thinking": True, "max_tokens": 4096}
+    assert r2["trace"]["answer_strategy_trace"]["selective_thinking"] is True
+
+
+def test_global_summary_prioritizes_topic_matched_chunks_within_class():
+    """When a student asks to summarize a specific topic inside a multi-lesson class,
+    build_global_section_context prioritizes chunks matching that topic instead of diluting across all lessons."""
+    children = {}
+    row_ids = []
+    for i in range(1, 11):
+        cid = f"lesson_{i}_c1"
+        text = (
+            "Đô thị hóa ở Việt Nam diễn ra nhanh, tỉ lệ dân thành thị tăng mạnh ở Đông Nam Bộ."
+            if i == 7
+            else f"Nội dung tổng quát của bài học số {i} về địa hình và sông ngòi."
+        )
+        children[cid] = {
+            "id": cid,
+            "source_id": f"dia_bai_{i:02d}",
+            "section_id": f"sec_{i}",
+            "section_path": [f"Địa lí 12", f"Bài {i}"],
+            "text": text,
+            "source_spans": [{"start": 0, "end": len(text), "source_start": 0, "source_end": len(text)}],
+        }
+        row_ids.append(cid)
+
+    ctx = build_global_section_context(
+        children,
+        row_ids,
+        set(row_ids),
+        query="Tóm tắt nội dung chính về đô thị hóa ở Việt Nam",
+        counter=_CharCounter(),
+        max_tokens=200,
+    )
+    assert ctx["topic_filtered"] is True
+    assert ctx["items"][0]["id"] == "lesson_7_c1"
+
+    # Anchor inside leading chunk text / source_id (e.g. "Bài 6" not in section_path) is still matched
+    children_anchor = {
+        "c_a": {
+            "id": "c_a", "source_id": "van_bai_06", "section_id": "s1",
+            "section_path": ["Soạn văn"],
+            "text": "Bài 6: Nguyễn Trãi - Dành còn để trợ dân này gồm Bình Ngô đại cáo.",
+            "source_spans": [{"start": 0, "end": 66, "source_start": 0, "source_end": 66}],
+        },
+        "c_b": {
+            "id": "c_b", "source_id": "van_bai_01", "section_id": "s2",
+            "section_path": ["Soạn văn"],
+            "text": "Bài 1: Khả năng lớn lao của tiểu thuyết.",
+            "source_spans": [{"start": 0, "end": 40, "source_start": 0, "source_end": 40}],
+        },
+    }
+    ctx_anchor = build_global_section_context(
+        children_anchor, ["c_b", "c_a"], {"c_a", "c_b"},
+        query="Tóm tắt nội dung chính của Bài 6", counter=_CharCounter(), max_tokens=200,
+    )
+    assert ctx_anchor["chapter_filtered"] is True
+    assert [it["id"] for it in ctx_anchor["items"]] == ["c_a"]
+
+    # Vietnamese student shorthand expansion adds an extra retrieval arm without mutating original query
+    from services.rag.search.retrieval_plan import expand_vietnamese_shorthand, is_simple_conversation_query, make_plan
+    assert "công thức" in expand_vietnamese_shorthand("ct tinh nong do mol ntn")
+    assert "như thế nào" in expand_vietnamese_shorthand("ct tinh nong do mol ntn")
+    plan = make_plan(SearchRequest("ct tinh nong do mol ntn"))
+    assert len(plan["queries"]) == 2
+    assert plan["queries"][0] == "ct tinh nong do mol ntn"
+    assert "công thức" in plan["queries"][1]
+    assert is_simple_conversation_query("Tạm biệt nhé!") is True
+
+
+
+
+

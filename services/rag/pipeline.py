@@ -96,16 +96,16 @@ def _answer_version(policy):
     return EXTRACTIVE_ANSWER_VERSION if policy == "extractive" else answer_version(policy)
 
 
-def _messages_for_policy(query, evidence, context_hint, policy):
+def _messages_for_policy(query, evidence, context_hint, policy, *, recent_turns=()):
     if policy in {"extractive", "extractive_fallback"}:
         return extractive_messages_for(query, evidence, context_hint)
     if policy == "reasoned_synthesis":
-        return reasoned_synthesis_messages_for(query, evidence, context_hint)
-    # The reader itself does not consume chat messages, but the packer still
-    # needs a deterministic prompt-shaped representation for token budgeting.
+        return reasoned_synthesis_messages_for(query, evidence, context_hint, recent_turns=recent_turns)
     if policy == "vi_mrc":
-        return messages_for(query, evidence, context_hint, policy="direct_answer")
-    return messages_for(query, evidence, context_hint, policy=policy)
+        # The reader itself does not consume chat messages, but the packer still
+        # needs a deterministic prompt-shaped representation for token budgeting.
+        return messages_for(query, evidence, context_hint, policy="direct_answer", recent_turns=recent_turns)
+    return messages_for(query, evidence, context_hint, policy=policy, recent_turns=recent_turns)
 
 
 def _answer_schema_for_policy(evidence, policy):
@@ -406,7 +406,8 @@ class RagPipeline:
     def __init__(self, retriever, *, generator, answer_policy="baseline", citation_alignment="none",
                  verifier=None, on_verifier_error="keep", mrc_reader=None, mrc_recovery=None,
                  multihop_planner=None, mrc_generator_fallback=False, conversation_query_rewriter=None,
-                 enable_visual_evidence=False, max_visual_evidence=2, enable_math_tool=False):
+                 enable_visual_evidence=False, max_visual_evidence=2, enable_math_tool=False,
+                 selective_thinking=False, thinking_max_tokens=4096):
         if retriever.counter.identity != generator.counter.identity:
             raise ValueError("retrieval context must use the generator tokenizer")
         _answer_version(answer_policy)  # validates the selected offline answer contract
@@ -456,6 +457,10 @@ class RagPipeline:
             raise ValueError("invalid_max_visual_evidence")
         if type(enable_math_tool) is not bool:
             raise ValueError("invalid_enable_math_tool")
+        if type(selective_thinking) is not bool:
+            raise ValueError("invalid_selective_thinking")
+        if type(thinking_max_tokens) is not int or not 512 <= thinking_max_tokens <= 16384:
+            raise ValueError("invalid_thinking_max_tokens")
         self.retriever, self.generator = retriever, generator
         self.multihop_planner = multihop_planner
         self._conversation_query_rewriter = conversation_query_rewriter
@@ -468,6 +473,8 @@ class RagPipeline:
         self._enable_visual_evidence = enable_visual_evidence
         self._max_visual_evidence = max_visual_evidence
         self._enable_math_tool = enable_math_tool
+        self._selective_thinking = selective_thinking
+        self._thinking_max_tokens = thinking_max_tokens
         version = _rag_version(answer_policy, citation_alignment)
         self.identity = {"version": version, "answer_version": _answer_version(answer_policy),
                          "answer_policy": answer_policy,
@@ -494,6 +501,24 @@ class RagPipeline:
     @property
     def answer_policy(self):
         return self._answer_policy_binding
+
+    def _generate(self, messages, schema, *, thinking: bool = False):
+        if thinking and self._selective_thinking:
+            import inspect
+            try:
+                sig = inspect.signature(self.generator.generate)
+                params = sig.parameters
+                has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                kwargs = {}
+                if has_varkw or "enable_thinking" in params:
+                    kwargs["enable_thinking"] = True
+                if has_varkw or "max_tokens" in params:
+                    kwargs["max_tokens"] = self._thinking_max_tokens
+                if kwargs:
+                    return self.generator.generate(messages, schema, **kwargs)
+            except (TypeError, ValueError):
+                pass
+        return self.generator.generate(messages, schema)
 
     @classmethod
     def from_corpus(cls, directory, *, encoder, generator, config=None, reranker=None,
@@ -612,6 +637,7 @@ class RagPipeline:
         conversation_state_valid = None
         conversation_resolved_query = None
         conversation_resolution_trace = None
+        active_recent_turns = ()
         if conversation_state is not None:
             authorized_sources = {
                 self.retriever.children[child_id].get("source_id")
@@ -623,11 +649,13 @@ class RagPipeline:
                 authorized_sources.intersection_update(request.scope_source_ids)
             conversation_state_valid = conversation_state.restrict_sources(authorized_sources)
             state_snapshot = conversation_state.snapshot()
+            if conversation_state_valid and state_snapshot.recent_turns:
+                active_recent_turns = state_snapshot.recent_turns
             state_writer = (self._conversation_query_rewriter(conversation_state)
                             if self._conversation_query_rewriter is not None
                             else ConversationStateQueryWriter(conversation_state))
             use_state = state_writer.should_use_state(request)
-            if (conversation_state_valid and use_state and not request.focus_source_ids
+            if (conversation_state_valid and not request.focus_source_ids
                     and state_snapshot.retrieved_source_ids):
                 active_focus = frozenset(
                     sid for sid in state_snapshot.retrieved_source_ids[:2]
@@ -637,8 +665,7 @@ class RagPipeline:
                     request = replace(request, focus_source_ids=active_focus)
             conversation_resolution_trace = state_writer.resolve_trace(request)
             conversation_resolved_query = conversation_resolution_trace["query"]
-            if (not should_use_context_hint(request.query, request.context_hint)
-                    and use_state):
+            if use_state and not request.context_hint:
                 request = replace(
                     request,
                     context_hint=conversation_state.context_hint(include_snippets=False),
@@ -649,9 +676,14 @@ class RagPipeline:
             )
             planner = (ConversationAwareMultiHopPlanner(state_writer, base_planner)
                        if base_planner is not None else state_writer)
-        context_hint = request.context_hint if should_use_context_hint(
-            request.query, request.context_hint
-        ) else ""
+        context_hint = (
+            request.context_hint
+            if (
+                (conversation_state is not None and bool(request.context_hint))
+                or should_use_context_hint(request.query, request.context_hint)
+            )
+            else ""
+        )
         def current():
             value = validate_authorization(authorize, known)
             if value != initial:
@@ -825,6 +857,14 @@ class RagPipeline:
             retrieved["trace"]["multi_hop"] = merged_trace
             planner_trace = merged_trace
         evidence = evidence_items(retrieved["context"])
+        is_conversational_single_hop = bool(active_recent_turns) and (
+            not decision.is_additional
+            or (
+                conversation_resolved_query is not None
+                and decision.queries == (conversation_resolved_query,)
+                and len(retrieved_results) <= 2
+            )
+        )
         synthesis_generator_policy = (
             synthesis_required and self._answer_policy_binding not in {
                 "extractive", "extractive_fallback", "focused_quotes",
@@ -835,6 +875,7 @@ class RagPipeline:
                 and (
                     retrieved.get("context", {}).get("mode") == "global_section_overview"
                     or (self._enable_math_tool and needs_math_tool(answer_query))
+                    or is_conversational_single_hop
                 )
             )
         )
@@ -849,7 +890,8 @@ class RagPipeline:
         fitted_result = fit_evidence(
             evidence,
             build_messages=lambda records: _messages_for_policy(
-                answer_query, records, context_hint, prompt_policy
+                answer_query, records, context_hint, prompt_policy,
+                recent_turns=active_recent_turns,
             ),
             count_messages=self.generator.count_messages,
             context_tokens=self.generator.context_tokens,
@@ -997,9 +1039,10 @@ class RagPipeline:
                     else:
                         answer_strategy = ("generator:structured_synthesis" if synthesis_required
                                            else "generator:structured_evidence_answer")
-                        raw = self.generator.generate(
+                        raw = self._generate(
                             fitted_messages,
                             reasoned_synthesis_schema(fitted),
+                            thinking=True,
                         )
                         repair_info = None
                         try:
@@ -1034,9 +1077,10 @@ class RagPipeline:
                             if repair_tokens + self.generator.max_new_tokens > self.generator.context_tokens:
                                 raise
                             current()
-                            repair_raw = self.generator.generate(
+                            repair_raw = self._generate(
                                 repair_messages,
                                 reasoned_synthesis_schema(fitted),
+                                thinking=True,
                             )
                             current()
                             raw = repair_raw
@@ -1062,6 +1106,7 @@ class RagPipeline:
                             "strategy": answer_strategy,
                             "reason": ("multi_hop_or_reasoning_query" if synthesis_required
                                        else "baseline_generator_contract"),
+                            "selective_thinking": self._selective_thinking,
                             "synthesis": synthesis_trace,
                             **(repair_info or {}),
                         }
@@ -1080,7 +1125,8 @@ class RagPipeline:
                         original_fit = fit_evidence(
                             original_evidence,
                             build_messages=lambda records: _messages_for_policy(
-                                answer_query, records, context_hint, original_prompt_policy
+                                answer_query, records, context_hint, original_prompt_policy,
+                                recent_turns=active_recent_turns,
                             ),
                             count_messages=self.generator.count_messages,
                             context_tokens=self.generator.context_tokens,
@@ -1333,7 +1379,8 @@ class RagPipeline:
                                 if context_hint else math_tool_trace["hint"]
                             )
                             gen_messages = _messages_for_policy(
-                                answer_query, fitted, combined_hint, prompt_policy
+                                answer_query, fitted, combined_hint, prompt_policy,
+                                recent_turns=active_recent_turns,
                             )
                     if self._enable_visual_evidence:
                         gen_messages, visual_evidence_attached = attach_visual_evidence(
@@ -1368,22 +1415,32 @@ class RagPipeline:
                         and fitted):
                     try:
                         current()
+                        fb_policy = (
+                            "edu_tutor"
+                            if self._answer_policy_binding == "edu_tutor"
+                            else "direct_answer"
+                        )
                         fallback_messages = _messages_for_policy(
-                            answer_query, fitted, context_hint, "direct_answer"
+                            answer_query, fitted, context_hint, fb_policy,
+                            recent_turns=active_recent_turns,
                         )
                         fallback_raw = self.generator.generate(
-                            fallback_messages, answer_schema(fitted, policy="direct_answer")
+                            fallback_messages, answer_schema(fitted, policy=fb_policy)
                         )
                         current()
                         fallback_answer = validate_answer(
-                            fallback_raw, fitted, policy="direct_answer"
+                            fallback_raw, fitted, policy=fb_policy
                         )
-                        if fallback_answer.get("status") == "answered":
+                        if fallback_answer.get("status") in {"answered", "misconception_corrected"}:
                             raw = fallback_raw
                             answer = fallback_answer
                             failure = None
-                            fallback_error = "structured_synthesis_fallback_to_direct"
-                            answer_strategy = "generator:direct_answer_synthesis_fallback"
+                            fallback_error = (
+                                "structured_synthesis_fallback_to_edu_tutor"
+                                if fb_policy == "edu_tutor"
+                                else "structured_synthesis_fallback_to_direct"
+                            )
+                            answer_strategy = f"generator:{fb_policy}_synthesis_fallback"
                             answer_strategy_trace = {
                                 "strategy": answer_strategy,
                                 "reason": "structured_synthesis_validation_failed",
@@ -1523,8 +1580,15 @@ class RagPipeline:
                 subset = [item for item in fitted if item["id"] in cited_set][:12]
                 # One retry: the reviewer occasionally paraphrases its required
                 # exact quote, which fails validation deterministically at temp 0.
+                verify_query = answer_query
+                if active_recent_turns and answer_query == request.query:
+                    last_q, last_a = active_recent_turns[-1]
+                    verify_query = (
+                        f"[Ngữ cảnh lượt trước: Q: {str(last_q)[:120]} | A: {str(last_a)[:120]}] "
+                        f"{answer_query}"
+                    )
                 for attempt in range(2):
-                    verification = self._verifier.verify(answer_query, copy.deepcopy(answer),
+                    verification = self._verifier.verify(verify_query, copy.deepcopy(answer),
                                                          copy.deepcopy(subset))
                     if verification.get("state") != "verifier_error" or attempt == 1:
                         break

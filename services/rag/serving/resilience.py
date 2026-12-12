@@ -154,12 +154,25 @@ class ResilientGenerator:
             return self.counter.count_messages(messages)
         return sum(len(str(m.get("content", ""))) for m in messages)
 
-    def _call_fallback(self, messages, schema):
+    def _invoke(self, target, messages, schema, kwargs):
+        if not kwargs:
+            return target.generate(messages, schema)
+        import inspect
+        try:
+            sig = inspect.signature(target.generate)
+            params = sig.parameters
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            filtered = kwargs if has_varkw else {k: v for k, v in kwargs.items() if k in params}
+        except (TypeError, ValueError):
+            filtered = {}
+        return target.generate(messages, schema, **filtered) if filtered else target.generate(messages, schema)
+
+    def _call_fallback(self, messages, schema, kwargs=None):
         with self._stats_lock:
             self._fallback_calls += 1
-        return self.fallback.generate(messages, schema)
+        return self._invoke(self.fallback, messages, schema, kwargs or {})
 
-    def generate(self, messages, schema):
+    def generate(self, messages, schema=None, **kwargs):
         acquired = self._sem.acquire(timeout=self.acquire_timeout_seconds)
         if not acquired:
             with self._stats_lock:
@@ -171,10 +184,10 @@ class ResilientGenerator:
         try:
             if not self.breaker.allow_request():
                 if self.fallback is not None:
-                    return self._call_fallback(messages, schema)
+                    return self._call_fallback(messages, schema, kwargs)
                 raise CircuitOpenError("upstream generator circuit breaker is open")
             try:
-                res = self.primary.generate(messages, schema)
+                res = self._invoke(self.primary, messages, schema, kwargs)
                 self.breaker.record_success()
                 return res
             except Exception as primary_err:
@@ -184,7 +197,7 @@ class ResilientGenerator:
                     text_msgs, had_images = _strip_image_blocks(messages)
                     if had_images:
                         try:
-                            res = self.primary.generate(text_msgs, schema)
+                            res = self._invoke(self.primary, text_msgs, schema, kwargs)
                             self.breaker.record_success()
                             with self._stats_lock:
                                 self._vision_degradations += 1
@@ -193,7 +206,7 @@ class ResilientGenerator:
                             pass
                 self.breaker.record_failure()
                 if self.fallback is not None:
-                    return self._call_fallback(messages, schema)
+                    return self._call_fallback(messages, schema, kwargs)
                 raise primary_err
         finally:
             with self._stats_lock:
