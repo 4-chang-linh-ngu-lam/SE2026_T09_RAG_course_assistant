@@ -65,8 +65,11 @@ def test_effective_llm_slots_policy():
     assert (
         _base_settings(
             llama_mode="openai_compatible",
-            llm_api_base="https://api.example.com",
+            llm_api_base="https://openrouter.ai/api/v1",
             llm_api_key="sk-test",
+            llm_openrouter_provider="deepinfra",
+            llm_openrouter_max_prompt_price="0.25",
+            llm_openrouter_max_completion_price="1.00",
             ai_rag_workers=6,
         ).effective_llm_slots
         == 6
@@ -74,8 +77,11 @@ def test_effective_llm_slots_policy():
     assert (
         _base_settings(
             llama_mode="openai_compatible",
-            llm_api_base="https://api.example.com",
+            llm_api_base="https://openrouter.ai/api/v1",
             llm_api_key="sk-test",
+            llm_openrouter_provider="deepinfra",
+            llm_openrouter_max_prompt_price="0.25",
+            llm_openrouter_max_completion_price="1.00",
             ai_rag_workers=12,
             ai_llm_slots=10,
         ).effective_llm_slots

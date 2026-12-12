@@ -27,6 +27,10 @@ def _base_settings(**overrides) -> Settings:
         "llama_mode": "disabled",
     }
     defaults.update(overrides)
+    if defaults["llama_mode"] == "openai_compatible":
+        defaults.setdefault("llm_openrouter_provider", "deepinfra")
+        defaults.setdefault("llm_openrouter_max_prompt_price", "0.25")
+        defaults.setdefault("llm_openrouter_max_completion_price", "1.00")
     return Settings(**defaults)
 
 
@@ -35,12 +39,12 @@ def test_openai_compatible_settings_require_base_and_key():
         _base_settings(llama_mode="openai_compatible")
     settings = _base_settings(
         llama_mode="openai_compatible",
-        llm_api_base="https://api.deepseek.com",
+        llm_api_base="https://openrouter.ai/api/v1",
         llm_api_key="sk-test-secret",
-        llm_model="deepseek-chat",
+        llm_model="deepseek/deepseek-v4.1-flash",
     )
     assert settings.llama_mode == "openai_compatible"
-    assert settings.llm_model == "deepseek-chat"
+    assert settings.llm_model == "deepseek/deepseek-v4.1-flash"
 
 
 def test_openai_compatible_settings_load_key_from_secret_file(tmp_path):
@@ -65,6 +69,9 @@ def test_openai_compatible_settings_read_cloud_run_secret_file_environment(
     monkeypatch.setenv("LLAMA_MODE", "openai_compatible")
     monkeypatch.setenv("LLM_API_BASE", "https://openrouter.ai/api/v1")
     monkeypatch.setenv("LLM_API_KEY_FILE", str(key_file))
+    monkeypatch.setenv("LLM_OPENROUTER_PROVIDER", "deepinfra")
+    monkeypatch.setenv("LLM_OPENROUTER_MAX_PROMPT_PRICE", "0.25")
+    monkeypatch.setenv("LLM_OPENROUTER_MAX_COMPLETION_PRICE", "1.00")
 
     settings = Settings()
 
@@ -105,6 +112,48 @@ def test_openai_compatible_settings_reject_ambiguous_secret_sources(tmp_path):
             llm_api_key="sk-env-secret",
             llm_api_key_file=key_file,
         )
+
+
+def test_rag_runtime_selects_external_embedding_and_reranker_without_network_calls():
+    from rag.embedding.external_embedding import ExternalEmbedding
+    from rag.search.external_reranker import ExternalReranker
+
+    class Budget:
+        pass
+
+    runtime = RagRuntime(
+        _base_settings(
+            ai_index_root="indexes",
+            ai_embedding_backend="external",
+            ai_embedding_tokenizer_encoding="cl100k_base",
+            ai_embedding_external_endpoint="https://openrouter.ai/api/v1/embeddings",
+            ai_embedding_external_api_key="test-only-key",
+            ai_embedding_external_model="openai/text-embedding-3-small",
+            ai_embedding_external_provider="openai",
+            ai_embedding_external_openrouter_provider="openai",
+            ai_embedding_external_dimensions=1024,
+            ai_embedding_external_max_request_tokens=512,
+            ai_embedding_external_price_per_million="0.02",
+            ai_reranker_backend="external",
+            ai_reranker_external_endpoint="https://openrouter.ai/api/v1/rerank",
+            ai_reranker_external_api_key="test-only-key",
+            ai_reranker_external_model="cohere/rerank-5-fast",
+            ai_reranker_external_provider="cohere",
+            ai_reranker_external_openrouter_provider="cohere",
+            ai_reranker_external_max_request_tokens=2048,
+            ai_reranker_external_price_per_million="0.02",
+            ai_external_provider_approved=True,
+            ai_openrouter_billing_safety_confirmed=True,
+            ai_openrouter_local_rate_limits_enforced=True,
+            ai_openrouter_provider_rpm_limit=2,
+            ai_openrouter_provider_tpm_limit=4096,
+        ),
+        external_budget=Budget(),
+    )
+
+    assert isinstance(runtime.encoder(), ExternalEmbedding)
+    assert isinstance(runtime.reranker(), ExternalReranker)
+    assert runtime.encoder().identity["dimension"] == 1024
 
 
 @pytest.mark.parametrize(
@@ -184,16 +233,18 @@ def test_openai_compatible_generator_pipeline_roundtrip(base, model, provider):
 async def test_rag_runtime_openai_compatible_probe_and_pipeline():
     settings = _base_settings(
         llama_mode="openai_compatible",
-        llm_api_base="https://api.deepseek.com",
+        llm_api_base="https://openrouter.ai/api/v1",
         llm_api_key="sk-test-secret",
-        llm_model="deepseek-chat",
+        llm_model="deepseek/deepseek-v4.1-flash",
     )
-    runtime = RagRuntime(settings)
+    runtime = RagRuntime(settings, external_budget=object())
 
     def model_catalog(request):
-        assert request.url.path == "/models"
+        assert request.url.path == "/api/v1/models"
         assert request.headers["Authorization"] == "Bearer sk-test-secret"
-        return httpx.Response(200, json={"data": [{"id": "deepseek-chat"}]})
+        return httpx.Response(
+            200, json={"data": [{"id": "deepseek/deepseek-v4.1-flash"}]}
+        )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(model_catalog)) as client:
         assert await runtime.probe_llama(client) == "connected"
@@ -210,7 +261,7 @@ async def test_rag_runtime_openai_compatible_probe_and_pipeline():
                     await runtime.probe_llama(client)
                 assert unavailable.value.status_code == 503
     pipe = runtime.pipeline()
-    assert pipe.generator.model == "deepseek-chat"
+    assert pipe.generator.model == "deepseek/deepseek-v4.1-flash"
 
     disabled_runtime = RagRuntime(_base_settings(llama_mode="disabled"))
     with pytest.raises(AppError) as exc:

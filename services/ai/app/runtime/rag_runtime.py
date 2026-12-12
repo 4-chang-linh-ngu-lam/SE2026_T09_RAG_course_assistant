@@ -9,18 +9,22 @@ from typing import Any, Literal
 from uuid import UUID
 
 import httpx
+from rag.chunking.token_budget import TiktokenCounter
 from rag.embedding.bge_embedding import OnnxBgeM3
+from rag.embedding.external_embedding import ExternalEmbedding
 from rag.generation.openai_compatible import OpenAICompatibleGenerator
 from rag.generation.pipeline import GroundedTaskPipeline
 from rag.generation.rag_generation import LlamaGenerator
 from rag.generation.runtime.scheduler import SlotScheduler
 from rag.retrieval.corpus import load_retriever
 from rag.retrieval.retrieval import TextRetriever
+from rag.search.external_reranker import ExternalReranker
 from rag.search.text_reranking import OnnxCrossEncoder
 
 from app.common.errors import AppError
 from app.config import Settings
 from app.runtime.executor import RagExecutor
+from app.runtime.openrouter_budget import OpenRouterBudget
 
 
 class CancelRegistry:
@@ -59,8 +63,9 @@ class RagRuntime:
     MAX_CACHED_CANONICAL = 64
     MAX_CACHED_QUERY_VECTORS = 256
 
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, external_budget: OpenRouterBudget | None = None):
         self.settings = settings
+        self.external_budget = external_budget
         self.scheduler = SlotScheduler(settings.effective_llm_slots)
         self.executor = RagExecutor(settings.ai_rag_workers, settings.ai_rag_admission_seconds)
         self.background_executor = RagExecutor(
@@ -75,9 +80,9 @@ class RagRuntime:
         self.cancellations = CancelRegistry()
         self._pipeline: GroundedTaskPipeline | None = None
         self._pipeline_lock = Lock()
-        self._encoder: OnnxBgeM3 | None = None
+        self._encoder: OnnxBgeM3 | ExternalEmbedding | None = None
         self._encoder_lock = Lock()
-        self._reranker: OnnxCrossEncoder | None = None
+        self._reranker: OnnxCrossEncoder | ExternalReranker | None = None
         self._reranker_lock = Lock()
         self._retrievers: OrderedDict[UUID, TextRetriever] = OrderedDict()
         self._retriever_lock = Lock()
@@ -165,8 +170,15 @@ class RagRuntime:
             if self._pipeline is None:
                 try:
                     if settings.llama_mode == "openai_compatible":
-                        if settings.llm_api_base is None or settings.llm_api_key is None:
-                            raise ValueError("LLM_API_BASE and LLM_API_KEY are required")
+                        if (
+                            settings.llm_api_base is None
+                            or settings.llm_api_key is None
+                            or settings.llm_openrouter_provider is None
+                            or settings.llm_openrouter_max_prompt_price is None
+                            or settings.llm_openrouter_max_completion_price is None
+                            or self.external_budget is None
+                        ):
+                            raise ValueError("A budgeted OpenRouter LLM configuration is required")
                         api_context_tokens = (
                             settings.llm_context_tokens
                             if settings.llm_context_tokens is not None
@@ -181,6 +193,11 @@ class RagRuntime:
                             max_new_tokens=min(settings.llama_output_ceiling, 1024),
                             output_ceiling=settings.llama_output_ceiling,
                             timeout=settings.llama_timeout_seconds,
+                            openrouter_max_price={
+                                "prompt": float(settings.llm_openrouter_max_prompt_price),
+                                "completion": float(settings.llm_openrouter_max_completion_price),
+                            },
+                            budget_guard=self.external_budget,
                         )
                     else:
                         generator = LlamaGenerator(
@@ -202,8 +219,28 @@ class RagRuntime:
                 self._pipeline = GroundedTaskPipeline(generator, scheduler=self.scheduler)
             return self._pipeline
 
-    def reranker(self) -> OnnxCrossEncoder | None:
+    def reranker(self) -> OnnxCrossEncoder | ExternalReranker | None:
         config = self.settings
+        if config.ai_reranker_backend == "external":
+            with self._reranker_lock:
+                if self._reranker is None:
+                    if self.external_budget is None:
+                        raise AppError(503)
+                    try:
+                        self._reranker = ExternalReranker(
+                            endpoint=str(config.ai_reranker_external_endpoint),
+                            api_key=config.ai_reranker_external_api_key.get_secret_value(),
+                            model=config.ai_reranker_external_model,
+                            provider=config.ai_reranker_external_provider,
+                            max_request_tokens=config.ai_reranker_external_max_request_tokens,
+                            max_documents=config.ai_reranker_external_max_documents,
+                            price_per_million=config.ai_reranker_external_price_per_million,
+                            budget=self.external_budget,
+                            openrouter_provider=config.ai_reranker_external_openrouter_provider,
+                        )
+                    except (ImportError, OSError, ValueError, RuntimeError, AttributeError):
+                        raise AppError(503) from None
+                return self._reranker
         if not all(
             (
                 config.ai_reranker_model_path,
@@ -268,6 +305,14 @@ class RagRuntime:
 
     def has_embedding_config(self) -> bool:
         config = self.settings
+        if config.ai_embedding_backend == "external":
+            return (
+                config.ai_index_root is not None
+                and config.ai_embedding_tokenizer_encoding is not None
+                and config.ai_embedding_external_endpoint is not None
+                and config.ai_embedding_external_api_key is not None
+                and self.external_budget is not None
+            )
         return config.ai_index_root is not None and all(
             (
                 config.ai_embedding_model_path,
@@ -278,10 +323,29 @@ class RagRuntime:
             )
         )
 
-    def encoder(self) -> OnnxBgeM3:
+    def encoder(self) -> OnnxBgeM3 | ExternalEmbedding:
         config = self.settings
         with self._encoder_lock:
             if self._encoder is None:
+                if config.ai_embedding_backend == "external":
+                    if not self.has_embedding_config() or self.external_budget is None:
+                        raise AppError(503)
+                    try:
+                        self._encoder = ExternalEmbedding(
+                            endpoint=str(config.ai_embedding_external_endpoint),
+                            api_key=config.ai_embedding_external_api_key.get_secret_value(),
+                            model=config.ai_embedding_external_model,
+                            provider=config.ai_embedding_external_provider,
+                            dimensions=config.ai_embedding_external_dimensions,
+                            counter=TiktokenCounter(config.ai_embedding_tokenizer_encoding),
+                            max_request_tokens=config.ai_embedding_external_max_request_tokens,
+                            price_per_million=config.ai_embedding_external_price_per_million,
+                            budget=self.external_budget,
+                            openrouter_provider=config.ai_embedding_external_openrouter_provider,
+                        )
+                    except (ImportError, OSError, ValueError, RuntimeError, AttributeError):
+                        raise AppError(503) from None
+                    return self._encoder
                 if not all(
                     (
                         config.ai_embedding_model_path,

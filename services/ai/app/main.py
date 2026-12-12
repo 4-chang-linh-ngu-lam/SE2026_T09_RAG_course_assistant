@@ -29,6 +29,7 @@ from app.modules.indexing.router import router as indexing_router
 from app.modules.quiz.router import router as quiz_router
 from app.modules.tutor.learning_internal import router as learning_internal_router
 from app.modules.tutor.router import router as tutor_router
+from app.runtime.openrouter_budget import create_openrouter_budget
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -56,7 +57,14 @@ def create_app(
                 database.close()
                 logger.error("startup_failed")
                 raise
-        runtime = RagRuntime(config)
+        try:
+            external_budget = create_openrouter_budget(config, database=database)
+        except (OSError, ValueError, SQLAlchemyError):
+            if database is not None:
+                database.close()
+            logger.error("startup_failed")
+            raise
+        runtime = RagRuntime(config, external_budget=external_budget)
         try:
             async with httpx.AsyncClient(
                 timeout=config.ai_dependency_timeout_seconds,
