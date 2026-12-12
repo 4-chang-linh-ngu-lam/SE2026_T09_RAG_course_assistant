@@ -118,10 +118,13 @@ Choose ONE status carefully and strictly obey its field constraints:
    questions, explicitly state the direct final conclusion/result requested by the question
    (not only the underlying mechanism). Return 1-4 concise claims in the
    question's language (NEVER empty claims), each citing its supporting evidence ID(s). Set
-   correction_note="" and clarification_question="". Only if the student explicitly asks for
-   an extra real-world example or illustration beyond the class text, put that short
-   illustration in general_knowledge_note (WITHOUT any [S1] citation markers); otherwise keep
-   general_knowledge_note="".
+   correction_note="" and clarification_question="". If the student asks for an example or
+   real-world illustration of a concept from the class materials (or conversation_history):
+   if the class evidence contains an example, put it in claims citing the evidence; if the
+   class evidence only defines the concept without an example, STILL choose "answered", put
+   1 concise claim anchoring the concept/formula from the class evidence, and put the clear
+   real-world illustration in general_knowledge_note (WITHOUT any [S1] citation markers);
+   otherwise keep general_knowledge_note="".
 2. "misconception_corrected": The student's question contains a false premise, reversed
    relation, or conceptual misconception that the supplied class evidence DIRECTLY
    contradicts. Put ONLY ONE short sentence naming the misconception in correction_note,
