@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     llama_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8080")
     llm_api_base: AnyHttpUrl | None = None
     llm_api_key: SecretStr | None = None
+    llm_api_key_file: Path | None = None
     llm_model: str = Field(default="deepseek-chat", min_length=1, max_length=128)
     llm_openrouter_provider: str | None = Field(
         default=None, max_length=128, pattern=r"^[a-z0-9-]+(?:/[a-z0-9-]+)*$"
@@ -133,6 +134,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def check_modes(self) -> "Settings":
+        if self.llm_api_key_file is not None:
+            if self.llm_api_key is not None:
+                raise ValueError("Configure only one of LLM_API_KEY or LLM_API_KEY_FILE")
+            try:
+                api_key = self.llm_api_key_file.read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError):
+                raise ValueError("LLM_API_KEY_FILE must reference a readable UTF-8 secret file") from None
+            if not api_key:
+                raise ValueError("LLM_API_KEY_FILE must reference a non-empty secret file")
+            self.llm_api_key = SecretStr(api_key)
+
         if self.document_mode == "local_dev" and self.ai_environment != "local_dev":
             raise ValueError("Local Document fixtures require AI_ENVIRONMENT=local_dev")
         if self.llama_mode == "openai_compatible" and (

@@ -43,6 +43,55 @@ def test_openai_compatible_settings_require_base_and_key():
     assert settings.llm_model == "deepseek-chat"
 
 
+def test_openai_compatible_settings_load_key_from_secret_file(tmp_path):
+    key_file = tmp_path / "openrouter.key"
+    key_file.write_text("sk-mounted-secret\n", encoding="utf-8")
+
+    settings = _base_settings(
+        llama_mode="openai_compatible",
+        llm_api_base="https://openrouter.ai/api/v1",
+        llm_api_key_file=key_file,
+    )
+
+    assert settings.llm_api_key is not None
+    assert settings.llm_api_key.get_secret_value() == "sk-mounted-secret"
+
+
+@pytest.mark.parametrize("contents", ["", " \n"])
+def test_openai_compatible_settings_reject_empty_secret_file(tmp_path, contents):
+    key_file = tmp_path / "openrouter.key"
+    key_file.write_text(contents, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="non-empty secret file"):
+        _base_settings(
+            llama_mode="openai_compatible",
+            llm_api_base="https://openrouter.ai/api/v1",
+            llm_api_key_file=key_file,
+        )
+
+
+def test_openai_compatible_settings_reject_missing_secret_file(tmp_path):
+    with pytest.raises(ValueError, match="readable UTF-8 secret file"):
+        _base_settings(
+            llama_mode="openai_compatible",
+            llm_api_base="https://openrouter.ai/api/v1",
+            llm_api_key_file=tmp_path / "missing.key",
+        )
+
+
+def test_openai_compatible_settings_reject_ambiguous_secret_sources(tmp_path):
+    key_file = tmp_path / "openrouter.key"
+    key_file.write_text("sk-mounted-secret", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Configure only one"):
+        _base_settings(
+            llama_mode="openai_compatible",
+            llm_api_base="https://openrouter.ai/api/v1",
+            llm_api_key="sk-env-secret",
+            llm_api_key_file=key_file,
+        )
+
+
 @pytest.mark.parametrize(
     ("base", "model", "provider"),
     [
