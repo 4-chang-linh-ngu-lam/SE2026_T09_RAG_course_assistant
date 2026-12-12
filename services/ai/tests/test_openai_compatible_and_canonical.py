@@ -57,6 +57,21 @@ def test_openai_compatible_settings_load_key_from_secret_file(tmp_path):
     assert settings.llm_api_key.get_secret_value() == "sk-mounted-secret"
 
 
+def test_openai_compatible_settings_read_cloud_run_secret_file_environment(
+    tmp_path, monkeypatch
+):
+    key_file = tmp_path / "openrouter.key"
+    key_file.write_text("sk-cloud-run-secret\n", encoding="utf-8")
+    monkeypatch.setenv("LLAMA_MODE", "openai_compatible")
+    monkeypatch.setenv("LLM_API_BASE", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("LLM_API_KEY_FILE", str(key_file))
+
+    settings = Settings()
+
+    assert settings.llm_api_key is not None
+    assert settings.llm_api_key.get_secret_value() == "sk-cloud-run-secret"
+
+
 @pytest.mark.parametrize("contents", ["", " \n"])
 def test_openai_compatible_settings_reject_empty_secret_file(tmp_path, contents):
     key_file = tmp_path / "openrouter.key"
