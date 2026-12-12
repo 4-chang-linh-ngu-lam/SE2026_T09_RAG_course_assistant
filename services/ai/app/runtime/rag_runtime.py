@@ -3,11 +3,9 @@ from collections import OrderedDict
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from threading import Event, Lock
 from typing import Any, Literal
-from urllib.parse import quote
 from uuid import UUID
 
 import httpx
@@ -23,8 +21,6 @@ from rag.search.text_reranking import OnnxCrossEncoder
 from app.common.errors import AppError
 from app.config import Settings
 from app.runtime.executor import RagExecutor
-from app.runtime.index_storage import AIIndexStorage, IndexStorageError
-from app.runtime.openrouter_budget import OpenRouterBudget
 
 
 class CancelRegistry:
@@ -63,9 +59,8 @@ class RagRuntime:
     MAX_CACHED_CANONICAL = 64
     MAX_CACHED_QUERY_VECTORS = 256
 
-    def __init__(self, settings: Settings, *, openrouter_budget: OpenRouterBudget | None = None):
+    def __init__(self, settings: Settings):
         self.settings = settings
-        self.external_ai_budget = openrouter_budget
         self.scheduler = SlotScheduler(settings.effective_llm_slots)
         self.executor = RagExecutor(settings.ai_rag_workers, settings.ai_rag_admission_seconds)
         self.background_executor = RagExecutor(
@@ -84,13 +79,9 @@ class RagRuntime:
         self._encoder_lock = Lock()
         self._reranker: OnnxCrossEncoder | None = None
         self._reranker_lock = Lock()
-        self._external_ocr = None
-        self._external_ocr_lock = Lock()
         self._retrievers: OrderedDict[UUID, TextRetriever] = OrderedDict()
         self._retriever_lock = Lock()
         self._retriever_inflight: dict[UUID, Lock] = {}
-        self._index_storage: AIIndexStorage | None = None
-        self._index_storage_lock = Lock()
         self._query_vectors: OrderedDict[tuple[str, str], Any] = OrderedDict()
         self._query_vector_lock = Lock()
         self._canonical_records: OrderedDict[UUID, list[dict]] = OrderedDict()
@@ -168,17 +159,6 @@ class RagRuntime:
 
     def pipeline(self) -> GroundedTaskPipeline:
         settings = self.settings
-        if settings.ai_testing_controlled_generator_enabled:
-            from app.runtime.testing_generator import ControlledTestingGenerator
-
-            with self._pipeline_lock:
-                if self._pipeline is None:
-                    generator = ControlledTestingGenerator(
-                        latency_ms=settings.ai_testing_generator_latency_ms,
-                        fault_mode=settings.ai_testing_generator_fault_mode,
-                    )
-                    self._pipeline = GroundedTaskPipeline(generator, scheduler=self.scheduler)
-                return self._pipeline
         if settings.llama_mode == "disabled":
             raise AppError(503)
         with self._pipeline_lock:
@@ -187,24 +167,6 @@ class RagRuntime:
                     if settings.llama_mode == "openai_compatible":
                         if settings.llm_api_base is None or settings.llm_api_key is None:
                             raise ValueError("LLM_API_BASE and LLM_API_KEY are required")
-                        openrouter = settings.llm_api_base.host == "openrouter.ai"
-                        if self.external_ai_budget is None:
-                            raise ValueError("External AI calls require the persistent spend guard")
-                        budget_prices = (
-                            {
-                                "prompt": float(settings.llm_openrouter_max_prompt_price),
-                                "completion": float(settings.llm_openrouter_max_completion_price),
-                            }
-                            if openrouter
-                            else {
-                                "prompt": float(
-                                    settings.ai_external_max_prompt_price_per_million
-                                ),
-                                "completion": float(
-                                    settings.ai_external_max_completion_price_per_million
-                                ),
-                            }
-                        )
                         api_context_tokens = (
                             settings.llm_context_tokens
                             if settings.llm_context_tokens is not None
@@ -219,12 +181,6 @@ class RagRuntime:
                             max_new_tokens=min(settings.llama_output_ceiling, 1024),
                             output_ceiling=settings.llama_output_ceiling,
                             timeout=settings.llama_timeout_seconds,
-                            openrouter_max_price=budget_prices if openrouter else None,
-                            external_provider=(
-                                None if openrouter else settings.ai_external_provider_name
-                            ),
-                            external_max_price=budget_prices if not openrouter else None,
-                            budget_guard=self.external_ai_budget,
                         )
                     else:
                         generator = LlamaGenerator(
@@ -248,26 +204,6 @@ class RagRuntime:
 
     def reranker(self) -> OnnxCrossEncoder | None:
         config = self.settings
-        if config.ai_reranker_backend == "external":
-            from rag.search.external_reranker import ExternalReranker
-
-            with self._reranker_lock:
-                if self._reranker is None:
-                    try:
-                        self._reranker = ExternalReranker(
-                            endpoint=str(config.ai_reranker_external_endpoint),
-                            api_key=config.ai_reranker_external_api_key.get_secret_value(),
-                            model=config.ai_reranker_external_model,
-                            provider=config.ai_reranker_external_provider,
-                            openrouter_provider=config.ai_reranker_external_openrouter_provider,
-                            max_request_tokens=config.ai_reranker_external_max_request_tokens,
-                            max_documents=config.ai_reranker_external_max_documents,
-                            price_per_million=config.ai_reranker_external_price_per_million,
-                            budget=self.external_ai_budget,
-                        )
-                    except (OSError, ValueError, TypeError):
-                        raise AppError(503) from None
-                return self._reranker
         if not all(
             (
                 config.ai_reranker_model_path,
@@ -297,50 +233,11 @@ class RagRuntime:
             return self._reranker
 
     def store_retriever(self, generation_id: UUID, loaded: TextRetriever) -> None:
-        evicted = []
         with self._retriever_lock:
             self._retrievers[generation_id] = loaded
             self._retrievers.move_to_end(generation_id)
             while len(self._retrievers) > self.MAX_CACHED_RETRIEVERS:
-                evicted.append(self._retrievers.popitem(last=False)[0])
-        storage = self._index_storage
-        if storage is not None:
-            for evicted_generation in evicted:
-                storage.evict(evicted_generation)
-
-    def index_storage(self) -> AIIndexStorage:
-        if self.settings.ai_index_root is None:
-            raise AppError(503)
-        with self._index_storage_lock:
-            if self._index_storage is None:
-                try:
-                    self._index_storage = AIIndexStorage(
-                        self.settings.ai_index_root,
-                        backend=self.settings.ai_index_storage_backend,
-                        bucket_name=self.settings.ai_index_gcs_bucket_name,
-                        prefix=self.settings.ai_index_gcs_prefix,
-                    )
-                except IndexStorageError:
-                    raise AppError(503) from None
-            return self._index_storage
-
-    def published_index_directory(self, generation_id: UUID, artifact_path: str | None):
-        try:
-            return self.index_storage().resolve_generation(generation_id, artifact_path)
-        except IndexStorageError:
-            raise AppError(503) from None
-
-    def publish_index_generation(self, generation_id: UUID, local_path: Path) -> str:
-        try:
-            return self.index_storage().publish_generation(generation_id, local_path)
-        except IndexStorageError:
-            raise AppError(503) from None
-
-    def cleanup_local_index_build(self, local_path: Path) -> None:
-        if self.settings.ai_index_storage_backend == "gcs":
-            import shutil
-
-            shutil.rmtree(local_path, ignore_errors=True)
+                self._retrievers.popitem(last=False)
 
     def retriever(self, generation_id: UUID, path: Path, *, encoder) -> TextRetriever:
         """Load published corpora; callers must prefilter retrieval with current grants."""
@@ -371,8 +268,6 @@ class RagRuntime:
 
     def has_embedding_config(self) -> bool:
         config = self.settings
-        if config.ai_embedding_backend == "external":
-            return config.ai_index_root is not None and self.external_ai_budget is not None
         return config.ai_index_root is not None and all(
             (
                 config.ai_embedding_model_path,
@@ -387,31 +282,6 @@ class RagRuntime:
         config = self.settings
         with self._encoder_lock:
             if self._encoder is None:
-                if config.ai_embedding_backend == "external":
-                    from rag.chunking.token_budget import LocalTokenizer, TiktokenCounter
-                    from rag.embedding.external_embedding import ExternalEmbedding
-
-                    try:
-                        counter = (
-                            TiktokenCounter(config.ai_embedding_tokenizer_encoding)
-                            if config.ai_embedding_tokenizer_encoding is not None
-                            else LocalTokenizer(config.ai_embedding_tokenizer_path)
-                        )
-                        self._encoder = ExternalEmbedding(
-                            endpoint=str(config.ai_embedding_external_endpoint),
-                            api_key=config.ai_embedding_external_api_key.get_secret_value(),
-                            model=config.ai_embedding_external_model,
-                            provider=config.ai_embedding_external_provider,
-                            openrouter_provider=config.ai_embedding_external_openrouter_provider,
-                            dimensions=config.ai_embedding_external_dimensions,
-                            counter=counter,
-                            max_request_tokens=config.ai_embedding_external_max_request_tokens,
-                            price_per_million=config.ai_embedding_external_price_per_million,
-                            budget=self.external_ai_budget,
-                        )
-                    except (ImportError, OSError, ValueError, TypeError):
-                        raise AppError(503) from None
-                    return self._encoder
                 if not all(
                     (
                         config.ai_embedding_model_path,
@@ -441,8 +311,6 @@ class RagRuntime:
     def evict_retriever(self, generation_id: UUID) -> None:
         with self._retriever_lock:
             self._retrievers.pop(generation_id, None)
-        if self._index_storage is not None:
-            self._index_storage.evict(generation_id)
 
     def try_encoder(self) -> OnnxBgeM3 | None:
         try:
@@ -451,36 +319,6 @@ class RagRuntime:
             if exc.status_code == 503:
                 return None
             raise
-
-    def external_ocr_backend(self):
-        if self.settings.ai_ocr_backend != "external":
-            return None
-        with self._external_ocr_lock:
-            if self._external_ocr is None:
-                config = self.settings
-                if self.external_ai_budget is None:
-                    raise AppError(503)
-                try:
-                    common = {
-                        "endpoint": str(config.ai_ocr_external_endpoint),
-                        "model": config.ai_ocr_external_model,
-                        "provider": config.ai_ocr_external_provider,
-                        "languages": tuple(config.ai_ocr_external_languages),
-                        "openrouter_provider": config.ai_ocr_external_openrouter_provider,
-                        "max_image_bytes": config.ai_ocr_external_max_image_bytes,
-                        "budget": self.external_ai_budget,
-                    }
-                    from rag.idp.backends.openrouter_mistral_ocr import OpenRouterMistralOCRBackend
-
-                    if config.ai_ocr_external_api_key is None:
-                        raise ValueError("OpenRouter OCR key is unavailable")
-                    self._external_ocr = OpenRouterMistralOCRBackend(
-                        **common,
-                        api_key=config.ai_ocr_external_api_key.get_secret_value(),
-                    )
-                except (ImportError, OSError, TypeError, ValueError):
-                    raise AppError(503) from None
-            return self._external_ocr
 
     def mark_index_needs_rebuild(
         self,
@@ -535,44 +373,6 @@ class RagRuntime:
                 if base is None or key is None or not key.get_secret_value().strip():
                     raise AppError(503)
                 base_url = str(base).rstrip("/").removesuffix("/chat/completions")
-                if base.host == "openrouter.ai":
-                    model_path = quote(self.settings.llm_model, safe="/")
-                    response = await client.get(
-                        f"{base_url}/models/{model_path}/endpoints",
-                        headers={"Authorization": f"Bearer {key.get_secret_value()}"},
-                        follow_redirects=False,
-                    )
-                    if response.status_code != 200:
-                        raise AppError(503)
-                    payload = response.json()
-                    endpoints = payload.get("data", {}).get("endpoints") if isinstance(payload, dict) else None
-                    if not isinstance(endpoints, list):
-                        raise AppError(503)
-                    for endpoint in endpoints:
-                        if not isinstance(endpoint, dict) or endpoint.get("tag") != self.settings.llm_openrouter_provider:
-                            continue
-                        supported = endpoint.get("supported_parameters")
-                        pricing = endpoint.get("pricing")
-                        if not isinstance(supported, list) or not isinstance(pricing, dict):
-                            continue
-                        try:
-                            prompt_price = Decimal(str(pricing["prompt"])) * Decimal(1_000_000)
-                            completion_price = Decimal(str(pricing["completion"])) * Decimal(1_000_000)
-                        except (KeyError, TypeError, InvalidOperation):
-                            continue
-                        max_prompt = endpoint.get("max_prompt_tokens")
-                        max_completion = endpoint.get("max_completion_tokens")
-                        if (
-                            "structured_outputs" in supported
-                            and prompt_price <= self.settings.llm_openrouter_max_prompt_price
-                            and completion_price <= self.settings.llm_openrouter_max_completion_price
-                            and type(max_prompt) is int
-                            and max_prompt >= (self.settings.llm_context_tokens or 16_384)
-                            and type(max_completion) is int
-                            and max_completion >= self.settings.llama_output_ceiling
-                        ):
-                            return "connected"
-                    raise AppError(503)
                 response = await client.get(
                     f"{base_url}/models",
                     headers={"Authorization": f"Bearer {key.get_secret_value()}"},
@@ -585,10 +385,7 @@ class RagRuntime:
                     if (
                         isinstance(payload, dict)
                         and isinstance(payload.get("data"), list)
-                        and any(
-                            isinstance(model, dict) and model.get("id") == self.settings.llm_model
-                            for model in payload["data"]
-                        )
+                        and payload["data"]
                     ):
                         return "connected"
                 raise AppError(503)
@@ -610,11 +407,3 @@ class RagRuntime:
         finally:
             if self._pipeline is not None and hasattr(self._pipeline.generator, "close"):
                 self._pipeline.generator.close()
-            if self._external_ocr is not None:
-                self._external_ocr.close()
-            if self._index_storage is not None:
-                self._index_storage.clear_cache()
-            if self.settings.ai_embedding_backend == "external" and self._encoder is not None:
-                self._encoder.client.close()
-            if self.settings.ai_reranker_backend == "external" and self._reranker is not None:
-                self._reranker.client.close()

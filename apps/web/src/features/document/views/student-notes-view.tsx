@@ -5,6 +5,7 @@ import type { RouteDefinition } from '@/config/routes';
 import type { BookmarkItem, PersonalNoteItem, WorkspaceData } from '@/lib/domain';
 import { adapter } from '@/lib/data';
 import { StatePanel, Icon, Dialog, ErrorNotice, useUnsavedChanges } from '@/components/ui';
+import { formatDateTimeVi } from '@/lib/format';
 import { personalSourceHref } from '@/lib/document-preview';
 
 type Props = {
@@ -110,7 +111,10 @@ export function StudentNotesView({ data, reload }: Props) {
     startTransition(async () => {
       try {
         if (deleteTarget.kind === 'note') await adapter.document.deleteNote(deleteTarget.item.id);
-        else await adapter.document.toggleBookmark(deleteTarget.item.documentId, deleteTarget.item.classId);
+        else {
+          const bookmark = deleteTarget.item;
+          await adapter.document.toggleBookmark(bookmark.documentId, bookmark.classId, bookmark.locator, bookmark.version, bookmark.pageNumber);
+        }
         setDeleteTarget(null);
         reload();
       } catch (err) {
@@ -225,7 +229,7 @@ export function StudentNotesView({ data, reload }: Props) {
                 </div>
 
                 <footer className="note-card-footer">
-                  <span className="note-timestamp">{note.updatedAt}</span>
+                  <span className="note-timestamp">{formatDateTimeVi(note.updatedAt)}</span>
                   <div className="note-actions">
                     <button
                       type="button"
@@ -279,12 +283,12 @@ export function StudentNotesView({ data, reload }: Props) {
 
                 <div className="bookmark-card-body">
                   <p className="bookmark-summary-text">
-                    Dấu trang được lưu tại <strong>{bm.locator}</strong> vào ngày {bm.createdAt}. Bấm vào nút bên dưới để mở đúng vị trí trong tài liệu.
+                    Dấu trang được lưu tại <strong>{bm.locator}</strong> lúc {formatDateTimeVi(bm.createdAt)}. Bấm vào nút bên dưới để mở đúng vị trí trong tài liệu.
                   </p>
                 </div>
 
                 <footer className="note-card-footer">
-                  <span className="note-timestamp">Đã lưu: {bm.createdAt}</span>
+                  <span className="note-timestamp">Đã lưu: {formatDateTimeVi(bm.createdAt)}</span>
                   <div className="note-actions">
                     <Link href={readerHref} className="button small primary">
                       <Icon name="book" />

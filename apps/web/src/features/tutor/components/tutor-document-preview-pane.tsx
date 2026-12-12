@@ -4,7 +4,7 @@ import { adapter } from '@/lib/data';
 import type { ClassSourcePreview } from '@/lib/document-preview';
 import type { DocumentFormat } from '@/lib/domain';
 import { Icon, StatePanel } from '@/components/ui';
-import { MathFormula, ReaderDiagram } from '@/features/document/reader-content';
+import { MathFormula, ReaderDiagram, RichReaderText } from '@/features/document/reader-content';
 import { buildCitationReaderHref, type GroupedCitation } from '../tutor-state';
 
 export type TutorPreviewTarget = {
@@ -12,7 +12,6 @@ export type TutorPreviewTarget = {
   documentId: string;
   documentTitle: string;
   version?: number;
-  versionId?: string;
   pageNumber?: number;
   quote?: string;
   quotes?: string[];
@@ -20,14 +19,6 @@ export type TutorPreviewTarget = {
   format?: DocumentFormat;
   siblings?: GroupedCitation[];
 };
-
-function HighlightedText({ text, highlight }: { text: string; highlight?: string }) {
-  const query = highlight?.trim();
-  if (!query) return <>{text}</>;
-  const start = text.toLocaleLowerCase().indexOf(query.toLocaleLowerCase());
-  if (start < 0) return <>{text}</>;
-  return <>{text.slice(0, start)}<mark data-citation-highlight="true">{text.slice(start, start + query.length)}</mark>{text.slice(start + query.length)}</>;
-}
 
 type Props = {
   target: TutorPreviewTarget;
@@ -54,7 +45,7 @@ export function TutorDocumentPreviewPane({
   onBackToList,
   onClose,
 }: Props) {
-  const docIdentity = `${target.classId}:${target.documentId}:${target.versionId ?? target.version ?? 'serving'}`;
+  const docIdentity = `${target.classId}:${target.documentId}:${target.version ?? 'serving'}`;
   const targetSelectionKey = JSON.stringify([
     docIdentity,
     target.pageNumber ?? 1,
@@ -123,7 +114,6 @@ export function TutorDocumentPreviewPane({
         classId: target.classId,
         documentId: target.documentId,
         version: target.version,
-        versionId: target.versionId,
       })
       .then(data => {
         if (!active) return;
@@ -160,9 +150,8 @@ export function TutorDocumentPreviewPane({
 
   // Clamp currentPage when totalPages loads
   useEffect(() => {
-    const pageCount = currentData?.totalPages;
-    if (pageCount && pageCount > 0) {
-      setCurrentPage(prev => Math.max(1, Math.min(prev, pageCount)));
+    if (currentData && currentData.totalPages > 0) {
+      setCurrentPage(prev => Math.max(1, Math.min(prev, currentData.totalPages)));
     }
   }, [currentData]);
 
@@ -177,17 +166,10 @@ export function TutorDocumentPreviewPane({
     }
 
     let active = true;
-    const downloadClassDocument = adapter.document.downloadClassDocument;
-    if (!downloadClassDocument) {
-      setPdfState({
-        key: docIdentity,
-        error: 'Tải PDF xem trước chưa có endpoint Document được cấp quyền cho lớp này.',
-      });
-      return;
-    }
     setPdfState({ key: docIdentity, loading: true });
 
-    void downloadClassDocument(target.classId, target.documentId, resolvedVersion, target.versionId ?? currentData?.versionId)
+    void adapter.document
+      .downloadClassDocument(target.classId, target.documentId, resolvedVersion)
       .then(({ blob }) => {
         const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
         if (!active) {
@@ -235,18 +217,12 @@ export function TutorDocumentPreviewPane({
 
   const handleDownloadOriginal = async () => {
     if (isDownloading) return;
-    const downloadClassDocument = adapter.document.downloadClassDocument;
-    if (!downloadClassDocument) {
-      setPdfFallbackNotice('Tải tệp qua Document chưa có endpoint được cấp quyền cho lớp này.');
-      return;
-    }
     setIsDownloading(true);
     try {
-      const { blob, filename } = await downloadClassDocument(
+      const { blob, filename } = await adapter.document.downloadClassDocument(
         target.classId,
         target.documentId,
         resolvedVersion,
-        target.versionId ?? currentData?.versionId,
       );
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -346,14 +322,14 @@ export function TutorDocumentPreviewPane({
               >
                 PDF gốc
               </button>
-              {currentData?.pages.length ? <button
+              <button
                 type="button"
                 className={`tutor-preview-mode-btn ${viewMode === 'extracted' ? 'active' : ''}`}
                 aria-pressed={viewMode === 'extracted'}
                 onClick={() => handleSelectViewMode('extracted')}
               >
                 Bản trích xuất
-              </button> : null}
+              </button>
             </div>
           )}
 
@@ -552,7 +528,7 @@ export function TutorDocumentPreviewPane({
             <div className="tutor-preview-paragraphs">
               {pageObj.paragraphs.map((text, idx) => (
                 <p key={idx} className="tutor-preview-paragraph">
-                  <HighlightedText text={text} highlight={activeQuote} />
+                  <RichReaderText text={text} highlight={activeQuote} />
                 </p>
               ))}
             </div>

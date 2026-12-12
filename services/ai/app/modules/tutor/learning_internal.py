@@ -17,7 +17,7 @@ from rag.generation.tasks.qa.explain import explain_mistake
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.common.api import ERROR_RESPONSES, ApiServices, Services
-from app.common.auth import require_service_callers
+from app.common.auth import verify_internal_service_key
 from app.common.errors import AppError
 from app.integrations.document_client import ActiveGrant, GrantSnapshot, SourceID
 from app.modules.indexing.corpora import active_source_texts
@@ -27,7 +27,7 @@ from app.runtime.provenance import save_provenance
 router = APIRouter(
     prefix="/internal/v1",
     tags=["Learning"],
-    dependencies=[Depends(require_service_callers("ai:grading:submit", {"learning"}))],
+    dependencies=[Depends(verify_internal_service_key)],
     responses=ERROR_RESPONSES,
 )
 

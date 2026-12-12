@@ -7,7 +7,6 @@ from fastapi.security import HTTPAuthorizationCredentials
 from app.common.auth import bearer, get_current_user
 from app.common.db import Database
 from app.common.errors import AppError, ErrorEnvelope
-from app.config import Settings
 from app.integrations.core_client import CoreClient, CurrentUser
 from app.integrations.document_client import DocumentPort
 from app.integrations.learning_client import LearningPort
@@ -21,7 +20,6 @@ ERROR_RESPONSES = {code: {"model": ErrorEnvelope} for code in (401, 403, 404, 40
 @dataclass(frozen=True)
 class Services:
     database: Database | None
-    settings: Settings
     core: CoreClient
     document: DocumentPort
     learning: LearningPort
@@ -38,7 +36,6 @@ def services(request: Request) -> Services:
     state = request.app.state
     return Services(
         state.database,
-        state.settings,
         state.core,
         state.document,
         state.learning,

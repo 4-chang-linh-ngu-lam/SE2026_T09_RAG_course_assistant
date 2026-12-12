@@ -10,8 +10,6 @@
 !ai/migrations/**/*.py
 !ai/migrations/script.py.mako
 !rag/
-!rag/idp/
-!rag/idp/**
 !rag/chunking/
 !rag/chunking/*.py
 !rag/citations/

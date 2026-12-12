@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertDataSource, resolveDataMode } from '../config/data-mode.mjs';
@@ -11,8 +11,7 @@ import { createHttpClient } from '../src/lib/api/http';
 import { createCoreProxy } from '../src/lib/api/proxy';
 import { ApiError } from '../src/lib/api/errors';
 import { decodeMutation, decodeUser } from '../src/lib/api/decoders';
-import { isImplementedOperation } from '../src/lib/api/operations';
-import { findServiceRoute } from '../src/lib/api/service-routes';
+import { findOperation, isImplementedOperation, operationPath } from '../src/lib/api/operations';
 import { safeReturnTo } from '../src/lib/navigation';
 
 test('production rejects mock, including actual Next config', () => {
@@ -98,224 +97,16 @@ test('proxy preserves backend cookies, origin, retry/correlation metadata withou
   assert.equal(response.status, 200); assert.equal(forwarded!.get('Origin'), 'http://localhost:3000'); assert.equal(forwarded!.has('X-Service-Key'), false);
   assert.equal(response.headers.getSetCookie().length, 1); assert.equal(response.headers.get('Cache-Control'), 'no-store'); assert.equal(response.headers.get('X-Correlation-ID'), 'correlation');
 });
-test('document multipart uploads stream through the BFF without buffering the full body', async () => {
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) { controller.enqueue(new Uint8Array([1, 2, 3])); controller.close(); },
-  });
-  let initSeen: (RequestInit & { duplex?: string }) | undefined;
-  const proxy = createCoreProxy(
-    () => 'http://core:8000',
-    (async (_url, init) => { initSeen = init; return Response.json({ id: 'document' }, { status: 201 }); }) as typeof fetch,
-    () => 'https://school.example',
-    () => 'http://document:8100',
-  );
-  const response = await proxy(
-    new Request('https://school.example/api/v1/documents', {
-      method: 'POST',
-      headers: { Origin: 'https://school.example', 'Content-Type': 'multipart/form-data; boundary=test' },
-      body: stream,
-      duplex: 'half',
-    } as RequestInit & { duplex: 'half' }),
-    ['documents'],
-  );
-  assert.equal(response.status, 201);
-  assert.equal(initSeen?.body, stream);
-  assert.equal(initSeen?.duplex, 'half');
-});
 test('upstream outage produces 503, does not fall back to local data', async () => {
   const proxy = createCoreProxy(() => 'http://core:8000', (async () => { throw new TypeError('down'); }) as typeof fetch);
   const response = await proxy(new Request('http://localhost:3000/api/v1/users/me'), ['users','me']);
   assert.equal(response.status, 503); assert.equal((await response.json()).error.code, 'UPSTREAM_UNAVAILABLE');
-});
-test('Cloud Run IAM token uses its separate header and preserves the application JWT', async () => {
-  const previous = process.env.CLOUD_RUN_IAM_AUTH_ENABLED;
-  process.env.CLOUD_RUN_IAM_AUTH_ENABLED = 'true';
-  let forwarded: Headers | undefined;
-  let audience: string | undefined;
-  const proxy = createCoreProxy(
-    () => 'https://core-123456789.asia-southeast1.run.app',
-    (async (_url, init) => {
-      forwarded = new Headers(init?.headers);
-      return Response.json({ id: 'user' });
-    }) as typeof fetch,
-    () => 'https://school.example',
-    undefined,
-    async origin => { audience = origin; return 'Bearer google-id-token'; },
-  );
-  try {
-    const response = await proxy(
-      new Request('https://school.example/api/v1/users/me', {
-        headers: { Authorization: 'Bearer user-access-token' },
-      }),
-      ['users', 'me'],
-    );
-    assert.equal(response.status, 200);
-    assert.equal(forwarded?.get('Authorization'), 'Bearer user-access-token');
-    assert.equal(forwarded?.get('X-Serverless-Authorization'), 'Bearer google-id-token');
-    assert.equal(audience, 'https://core-123456789.asia-southeast1.run.app');
-  } finally {
-    if (previous === undefined) delete process.env.CLOUD_RUN_IAM_AUTH_ENABLED;
-    else process.env.CLOUD_RUN_IAM_AUTH_ENABLED = previous;
-  }
 });
 test('missing configuration, cross-origin mutation and uncontracted paths are closed', async () => {
   let calls = 0; const fetcher = (async () => { calls++; return Response.json({}); }) as typeof fetch;
   assert.equal((await createCoreProxy(() => undefined, fetcher)(new Request('http://local/api/v1/users/me'), ['users','me'])).status, 503);
   assert.equal((await createCoreProxy(() => 'http://core', fetcher)(new Request('http://local/api/v1/auth/login', { method: 'POST', headers: { Origin: 'http://evil' } }), ['auth','login'])).status, 403);
   assert.equal((await createCoreProxy(() => 'http://core', fetcher)(new Request('http://local/api/v1/internal/v1/classes/x/access'), ['internal','v1','classes','x','access'])).status, 404); assert.equal(calls, 0);
-});
-
-test('service routing keeps classroom ownership explicit and rejects internal or unknown endpoints', () => {
-  const id = '00000000-0000-4000-8000-000000000101';
-  assert.equal(findServiceRoute('GET', `/classrooms/${id}/documents`)?.service, 'document');
-  assert.equal(findServiceRoute('GET', `/classrooms/${id}/documents/${id}/versions/${id}/preview`)?.service, 'document');
-  assert.equal(findServiceRoute('GET', `/classrooms/${id}/assignments`)?.service, 'learning');
-  assert.equal(findServiceRoute('GET', `/classrooms/${id}/practice-questions`)?.service, 'learning');
-  assert.equal(findServiceRoute('GET', `/classrooms/${id}/practice-sessions/history`)?.service, 'learning');
-  assert.equal(findServiceRoute('GET', `/classrooms/${id}/active-assessment-attempts/mine`)?.service, 'learning');
-  assert.equal(findServiceRoute('GET', `/questions/${id}/versions`)?.service, 'learning');
-  assert.equal(findServiceRoute('GET', `/assignments/${id}/attempts/mine`)?.service, 'learning');
-  assert.equal(findServiceRoute('GET', `/assignments/${id}/submissions`)?.service, 'learning');
-  assert.equal(findServiceRoute('GET', `/attempts/${id}/grading`)?.service, 'learning');
-  assert.equal(findServiceRoute('GET', `/attempts/${id}/grade-history`)?.service, 'learning');
-  assert.equal(findServiceRoute('GET', `/attempts/${id}/practice-feedback`)?.service, 'learning');
-  assert.equal(findServiceRoute('POST', `/classrooms/${id}/assignments/publish`)?.service, 'learning');
-  assert.equal(findServiceRoute('POST', `/classrooms/${id}/assessments/drafts`)?.service, 'learning');
-  assert.equal(findServiceRoute('PUT', `/assessments/${id}/draft`)?.service, 'learning');
-  assert.equal(findServiceRoute('POST', `/assessments/${id}/questions/${id}/review`)?.service, 'learning');
-  assert.equal(findServiceRoute('GET', '/notifications')?.service, 'notification');
-  assert.equal(findServiceRoute('GET', `/classes/${id}/tutor/conversations`)?.service, 'ai');
-  assert.equal(findServiceRoute('POST', `/tutor/conversations/${id}/messages`)?.service, 'ai');
-  assert.equal(findServiceRoute('GET', `/tutor/conversations/${id}/messages`)?.service, 'ai');
-  assert.equal(findServiceRoute('GET', `/internal/v1/classes/${id}/tutor/conversations`), undefined);
-  assert.equal(findServiceRoute('GET', `/classrooms/${id}/posts`), undefined);
-  assert.equal(findServiceRoute('GET', '/internal/v1/versions/not-a-uuid/file'), undefined);
-  assert.equal(findServiceRoute('POST', `/documents/${id}/versions/${id}/jobs` )?.service, 'document');
-});
-
-test('BFF streams Tutor SSE to AI with user JWT and never forwards service keys', async () => {
-  const id = '00000000-0000-4000-8000-000000000101';
-  let target = '';
-  let upstreamHeaders: Headers | undefined;
-  const proxy = createCoreProxy(
-    () => 'http://core:8000',
-    (async (url, init) => {
-      target = String(url);
-      upstreamHeaders = new Headers(init?.headers);
-      return new Response('event: start\ndata: {"message_id":"test"}\n\n', {
-        headers: { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' },
-      });
-    }) as typeof fetch,
-    () => 'https://school.example',
-    service => service === 'ai' ? 'http://ai:8400' : undefined,
-  );
-  const response = await proxy(new Request(`https://school.example/api/v1/tutor/conversations/${id}/messages`, {
-    method: 'POST',
-    headers: { Origin: 'https://school.example', Authorization: 'Bearer user-jwt', Cookie: 'refresh_token=core-only', 'X-Service-Key': 'must-not-forward' },
-    body: JSON.stringify({ operation: 'ASK', text: 'Giải thích giúp em.' }),
-  }), ['tutor', 'conversations', id, 'messages']);
-
-  assert.equal(target, `http://ai:8400/api/v1/tutor/conversations/${id}/messages`);
-  assert.equal(upstreamHeaders?.get('Accept'), 'text/event-stream');
-  assert.equal(upstreamHeaders?.get('Authorization'), 'Bearer user-jwt');
-  assert.equal(upstreamHeaders?.has('Cookie'), false);
-  assert.equal(upstreamHeaders?.has('X-Service-Key'), false);
-  assert.equal(response.headers.get('Content-Type'), 'text/event-stream');
-  assert.match(await response.text(), /event: start/);
-});
-
-test('Nginx Gateway forwards only to the BFF and rejects internal and encoded path separators', async () => {
-  const config = await readFile(join(process.cwd(), '../../gateway/nginx.conf'), 'utf8');
-  const cloudRunConfig = await readFile(join(process.cwd(), '../../gateway/cloudrun.conf'), 'utf8');
-  assert.ok(config.includes('location ~* ^/(internal|_internal)(/|$)'));
-  assert.ok(config.includes('request_uri ~* "%(2f|5c|2e)"'));
-  assert.match(config, /proxy_pass\s+http:\/\/web:3000/);
-  assert.doesNotMatch(config, /proxy_pass\s+http:\/\/(core|document|learning|notification):/);
-  assert.match(config, /client_max_body_size\s+52m/);
-  assert.ok(config.includes('default $request_id;'));
-  assert.ok(cloudRunConfig.includes('http2 on;'));
-  assert.match(cloudRunConfig, /proxy_request_buffering\s+off;/);
-  assert.match(cloudRunConfig, /proxy_pass\s+http:\/\/127\.0\.0\.1:3000/);
-});
-
-test('BFF routes Document multipart bytes without text conversion and preserves safe download headers', async () => {
-  const id = '00000000-0000-4000-8000-000000000101';
-  const bytes = new Uint8Array([0, 255, 12, 128]);
-  const requestBodies: ArrayBuffer[] = [];
-  let requestIsStreamed = false;
-  let destination = '';
-  const proxy = createCoreProxy(() => 'http://core:8000', (async (url, init) => {
-    destination = String(url);
-    requestIsStreamed = init?.body instanceof ReadableStream && (init as RequestInit & { duplex?: string }).duplex === 'half';
-    requestBodies.push(await new Response(init?.body).arrayBuffer());
-    return new Response(bytes, { status: 200, headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="lesson.pdf"' } });
-  }) as typeof fetch, () => 'https://school.example', service => service === 'document' ? 'http://document:8100' : undefined);
-  const response = await proxy(new Request('https://school.example/api/v1/documents', {
-    method: 'POST', headers: { Origin: 'https://school.example', 'Content-Type': 'multipart/form-data; boundary=unit' }, body: bytes,
-  }), ['documents']);
-  assert.equal(destination, 'http://document:8100/api/v1/documents');
-  assert.equal(requestIsStreamed, true);
-  assert.deepEqual([...new Uint8Array(requestBodies[0])], [...bytes]);
-  assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="lesson.pdf"');
-});
-
-test('BFF preserves an exact 50 MB multipart body for the Document HTTP/2 upstream', async () => {
-  const fileBytes = 50_000_000;
-  const body = new Uint8Array(fileBytes);
-  body[0] = 0x25;
-  body[body.length - 1] = 0x7f;
-  const forwarded: ArrayBuffer[] = [];
-  const proxy = createCoreProxy(() => 'http://core:8000', (async (_url, init) => {
-    assert.ok(init?.body instanceof ReadableStream);
-    assert.equal((init as RequestInit & { duplex?: string }).duplex, 'half');
-    forwarded.push(await new Response(init.body).arrayBuffer());
-    return Response.json({ ok: true }, { status: 201 });
-  }) as typeof fetch, () => 'https://school.example', service => service === 'document' ? 'https://document.example.run.app' : undefined);
-  const response = await proxy(new Request('https://school.example/api/v1/documents', {
-    method: 'POST',
-    headers: { Origin: 'https://school.example', 'Content-Type': 'multipart/form-data; boundary=lumi-50mb' },
-    body,
-  }), ['documents']);
-  assert.equal(response.status, 201);
-  assert.equal(forwarded[0]?.byteLength, fileBytes);
-  const result = new Uint8Array(forwarded[0]);
-  assert.equal(result[0], 0x25);
-  assert.equal(result[result.length - 1], 0x7f);
-});
-
-test('BFF routes the exact class PDF preview and preserves only source identity headers', async () => {
-  const classId = '00000000-0000-4000-8000-000000000101';
-  const documentId = '00000000-0000-4000-8000-000000000102';
-  const versionId = '00000000-0000-4000-8000-000000000103';
-  const bytes = new Uint8Array([37, 80, 68, 70]);
-  let destination = '';
-  const proxy = createCoreProxy(() => 'http://core:8000', (async (url, init) => {
-    destination = String(url);
-    assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer user-jwt');
-    return new Response(bytes, { status: 200, headers: {
-      'Content-Type': 'application/pdf',
-      'Content-Disposition': 'inline; filename*=UTF-8\'\'lesson.pdf',
-      'X-Document-ID': documentId,
-      'X-Document-Version-ID': versionId,
-    } });
-  }) as typeof fetch, () => 'https://school.example', service => service === 'document' ? 'http://document:8100' : undefined);
-  const response = await proxy(new Request(`https://school.example/api/v1/classrooms/${classId}/documents/${documentId}/versions/${versionId}/preview`, {
-    headers: { Origin: 'https://school.example', Authorization: 'Bearer user-jwt', Cookie: 'refresh_token=core-only', 'X-Service-Key': 'must-not-forward' },
-  }), ['classrooms', classId, 'documents', documentId, 'versions', versionId, 'preview']);
-  assert.equal(destination, `http://document:8100/api/v1/classrooms/${classId}/documents/${documentId}/versions/${versionId}/preview`);
-  assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [...bytes]);
-  assert.equal(response.headers.get('X-Document-ID'), documentId);
-  assert.equal(response.headers.get('X-Document-Version-ID'), versionId);
-  assert.equal(response.headers.get('Content-Type'), 'application/pdf');
-});
-
-test('Notification public endpoints no longer fall through the legacy Core operation map', async () => {
-  let target = '';
-  const proxy = createCoreProxy(() => 'http://core:8000', (async url => { target = String(url); return Response.json({ items: [] }); }) as typeof fetch,
-    () => 'https://school.example', service => service === 'notification' ? 'http://notification:8300' : undefined);
-  const response = await proxy(new Request('https://school.example/api/v1/notifications'), ['notifications']);
-  assert.equal(response.status, 200);
-  assert.equal(target, 'http://notification:8300/api/v1/notifications');
 });
 
 test('proxy forwards only documented query parameters and Admin mutation headers', async () => {
@@ -337,6 +128,108 @@ test('proxy forwards only documented query parameters and Admin mutation headers
   assert.equal(forwarded?.get('Idempotency-Key'), '00000000-0000-4000-8000-000000000103');
   assert.equal(forwarded?.get('X-Admin-Reason'), 'ADMIN_INTERVENTION');
   assert.equal(forwarded?.has('X-Service-Key'), false);
+});
+
+const documentId = '00000000-0000-4000-8000-000000000201';
+const documentClassId = '00000000-0000-4000-8000-000000000202';
+const noteId = '00000000-0000-4000-8000-000000000203';
+const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x80, 0xff, 0x00, 0xfe]);
+const origins = { core: () => 'http://core:8000', document: () => 'http://document:8001' };
+
+test('proxy preserves every multipart byte and the original boundary', async () => {
+  const form = new FormData();
+  form.set('title', 'PDF');
+  form.set('file', new Blob([pdfBytes], { type: 'application/pdf' }), 'sample.pdf');
+  const request = new Request('http://web/api/v1/documents', { method: 'POST', headers: { Origin: 'http://web' }, body: form });
+  const type = request.headers.get('content-type');
+  assert.match(type ?? '', /^multipart\/form-data; boundary=.+/);
+  const originalBody = await request.clone().arrayBuffer();
+  const proxy = createCoreProxy(origins, async (target, init) => {
+    assert.equal(String(target), 'http://document:8001/api/v1/documents');
+    assert.equal(new Headers(init?.headers).get('content-type'), type);
+    assert.deepEqual(new Uint8Array(init?.body as ArrayBuffer), new Uint8Array(originalBody));
+    const posted = await new Response(init?.body, { headers: init?.headers }).formData();
+    assert.deepEqual(new Uint8Array(await (posted.get('file') as File).arrayBuffer()), pdfBytes);
+    return Response.json({}, { status: 201 });
+  });
+  assert.equal((await proxy(request, ['documents'])).status, 201);
+});
+
+test('proxy routes Document resources by operation and isolates invalid or missing Document configuration', async () => {
+  const hits: string[] = [];
+  const upstream: typeof fetch = async target => {
+    hits.push(String(target));
+    return Response.json({});
+  };
+  const proxy = createCoreProxy(origins, upstream);
+  const send = (handler: typeof proxy, method: string, path: string) =>
+    handler(new Request(`http://web/api/v1/${path}`, { method, headers: { Origin: 'http://web' } }), path.split('/'));
+  const cases = [
+    ['GET', 'documents/policy'], ['GET', 'documents'], ['GET', `classes/${documentClassId}/documents`],
+    ['POST', `classes/${documentClassId}/documents/grants`], ['POST', `classes/${documentClassId}/notes`],
+    ['PATCH', `notes/${noteId}`], ['GET', 'users/me/notes'],
+    ['POST', `classes/${documentClassId}/bookmarks/toggle`], ['GET', 'users/me/bookmarks'],
+  ];
+  for (const [method, path] of cases) {
+    assert.equal((await send(proxy, method, path)).status, 200);
+    assert.equal(hits.at(-1), `http://document:8001/api/v1/${path}`);
+  }
+  const posts = `classes/${documentClassId}/posts`;
+  assert.equal((await send(proxy, 'GET', posts)).status, 200);
+  assert.equal(hits.at(-1), `http://core:8000/api/v1/${posts}`);
+  for (const config of [origins.core, { core: origins.core }, { core: origins.core, document: () => 'http://document/base' }]) {
+    const isolated = createCoreProxy(config, upstream);
+    const count = hits.length;
+    const failed = await send(isolated, 'GET', 'documents/policy');
+    assert.equal(failed.status, 503);
+    assert.deepEqual((await failed.json()).error, { code: 'CONFIGURATION_ERROR', message: 'Dịch vụ tài liệu chưa sẵn sàng.' });
+    assert.equal(hits.length, count);
+    assert.equal((await send(isolated, 'GET', posts)).status, 200);
+  }
+});
+
+test('Document path templates validate every UUID and downloads preserve file headers and bytes', async () => {
+  assert.throws(() => operationPath('acceptDocumentVersion', { documentId, versionId: 'bad' }), /UUID/);
+  assert.equal(findOperation('GET', `/classes/${documentClassId}/documents/bad/reader`), undefined);
+  assert.equal(findOperation('GET', `/classes/bad/documents/${documentId}/reader`), undefined);
+  const path = `classes/${documentClassId}/documents/${documentId}/download`;
+  const headers = {
+    'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="sample.pdf"',
+    'Content-Length': String(pdfBytes.length), 'X-Correlation-ID': 'correlation', 'Retry-After': '3',
+    'X-Token-Delivery-Status': 'delivered',
+  };
+  const proxy = createCoreProxy(origins, async (target, init) => {
+    assert.equal(String(target), `http://document:8001/api/v1/${path}?version=2`);
+    assert.equal(new Headers(init?.headers).get('accept'), '*/*');
+    assert.equal(new Headers(init?.headers).has('x-service-key'), false);
+    assert.equal(new Headers(init?.headers).has('cookie'), false);
+    assert.equal(init?.body, undefined);
+    return new Response(pdfBytes, { headers: { ...headers, 'Cache-Control': 'public', 'Set-Cookie': 'untrusted=1' } });
+  });
+  const response = await proxy(new Request(`http://web/api/v1/${path}?version=2&extra=ignored`, {
+    headers: { 'X-Service-Key': 'blocked', Cookie: 'refresh=opaque' },
+  }), path.split('/'));
+  assert.equal(response.status, 200);
+  for (const [name, value] of Object.entries(headers)) assert.equal(response.headers.get(name), value);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.has('set-cookie'), false);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), pdfBytes);
+});
+
+test('HTTP transport passes FormData through untouched and accepts both grant confirmations', async () => {
+  const form = new FormData();
+  form.set('file', new Blob([pdfBytes]), 'sample.pdf');
+  const client = createHttpClient(() => 'opaque', async (target, init) => {
+    assert.equal(target, '/api/v1/documents');
+    assert.equal(new Headers(init?.headers).has('content-type'), false);
+    assert.equal(init?.body, form);
+    return Response.json({}, { status: 201 });
+  });
+  await client('createDocument', { body: form });
+  for (const status of [200, 201]) {
+    const grantClient = createHttpClient(() => 'opaque', async () => Response.json({}, { status }));
+    await grantClient('grantClassDocument', { pathParams: { classId: documentClassId } });
+  }
 });
 test('return target rejects external URLs, unknown paths and wrong roles', () => {
   assert.equal(safeReturnTo('//evil/path', ['STUDENT'], '/student'), '/student');

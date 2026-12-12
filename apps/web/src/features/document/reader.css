@@ -1026,3 +1026,40 @@ body:has(.preview-bar) .reader-shell .main-region {
     transition: none;
   }
 }
+
+.reader-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 10px;
+  padding: 4px;
+}
+
+.reader-pdf-wrap {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  height: 100%;
+  min-height: 680px;
+  display: flex;
+  flex-direction: column;
+}
+
+.reader-pdf-frame {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 680px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+.reader-citation-highlight {
+  background: #fef08a;
+  color: inherit;
+  padding: 1px 4px;
+  border-radius: 4px;
+  box-shadow: 0 0 0 2px #fde047;
+}

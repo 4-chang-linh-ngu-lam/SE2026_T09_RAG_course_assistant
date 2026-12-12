@@ -850,10 +850,7 @@ class IdentityService:
         )
         try:
             access = create_access_token(
-                user.id,
-                self.repository.get_user_roles(user.id),
-                user.session_version,
-                session_family_id=family_id,
+                user.id, self.repository.get_user_roles(user.id), user.session_version
             )
         except RuntimeError as exc:
             raise AppError(503, "Authentication unavailable") from exc

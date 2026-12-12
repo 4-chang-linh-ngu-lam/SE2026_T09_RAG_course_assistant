@@ -17,6 +17,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import create_engine, delete, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
@@ -25,13 +26,9 @@ from app.bootstrap import register_routers
 from app.common.config import settings
 from app.common.db import get_db
 from app.common.errors import AppError, register_error_handlers
-from app.common.outbox import (
-    NOTIFICATION_RECONCILIATION_HOLD,
-    OutboxEvent,
-    record_outbox_event,
-)
+from app.common.outbox import OutboxEvent, record_outbox_event
 from app.common.pagination import Pagination
-from app.common.task_dispatch import reconcile_core_outbox
+from app.common.security import create_access_token
 from app.modules.classroom.models import ClassMembership, EnrollmentMode, School
 from app.modules.classroom.schemas import (
     ClassCreateRequest,
@@ -244,28 +241,6 @@ def test_auto_roster_sync_and_mode_change_produce_notifications(system):
     assert len(_rows(system, system.users["late"].id)) == 3
 
 
-def test_core_reconciler_does_not_dispatch_held_notification(database, monkeypatch):
-    monkeypatch.setattr(settings, "core_cloud_tasks_dispatch_enabled", True)
-    with database.factory.begin() as session:
-        event = record_outbox_event(
-            session,
-            event_type="ASSIGNMENT_PUBLISHED",
-            aggregate_id=uuid4(),
-            payload_json={"synthetic": True},
-        )
-        event.last_error_code = NOTIFICATION_RECONCILIATION_HOLD
-        event.available_at = datetime.now(UTC) - timedelta(minutes=1)
-
-    dispatched = []
-    monkeypatch.setattr(
-        "app.common.task_dispatch.dispatch_core_outbox",
-        lambda event_id, *, attempt=0: dispatched.append((event_id, attempt)),
-    )
-    with database.factory() as session:
-        assert reconcile_core_outbox(session, attempt=42, limit=10) == (0, 0)
-    assert dispatched == []
-
-
 def test_producer_rollback_and_outbox_write_failure_are_atomic(system, monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("synthetic enqueue failure")
@@ -475,6 +450,87 @@ def test_transfer_notification_only_targets_transferred_student(system):
     assert rows[0].payload_json["destination_class_id"] == str(destination.id)
 
 
+def test_learning_notification_ingest_and_delivery(system, monkeypatch):
+    key = "test-learning-ingest-key"
+    monkeypatch.setattr(settings, "internal_service_secret", SecretStr(key))
+    app = FastAPI()
+    register_error_handlers(app)
+    register_routers(app)
+
+    def db():
+        with system.factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = db
+    path = "/internal/v1/notifications/learning-events"
+    student = system.users["student"]
+    common = {"school_id": str(student.school_id), "class_id": str(system.class_id)}
+    specs = (
+        ("ASSESSMENT_RESULT_RELEASED", "assessment_attempt", student.id),
+        ("APPEAL_RESOLVED", "appeal", student.id),
+        ("GRADE_PROPOSAL_PENDING", "grade_revision", None),
+    )
+    payloads = [
+        {
+            **common,
+            "source_event_id": str(uuid4()),
+            "event_type": event_type,
+            "resource_type": resource_type,
+            "resource_id": str(uuid4()),
+            "student_id": str(student_id) if student_id is not None else None,
+        }
+        for event_type, resource_type, student_id in specs
+    ]
+    with TestClient(app, headers={"X-Service-Key": key}) as client:
+        for field in ("school_id", "class_id"):
+            response = client.post(path, json={**payloads[0], field: str(uuid4())})
+            assert response.status_code == 404
+        for payload in payloads:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                requests = [pool.submit(client.post, path, json=payload) for _ in range(2)]
+                responses = [request.result() for request in requests]
+            assert sorted(response.status_code for response in responses) == [200, 202]
+            for response in responses:
+                assert response.json() == {
+                    "outbox_event_id": payload["source_event_id"],
+                    "deduped": response.status_code == 200,
+                }
+        assert (
+            client.post(path, json={**payloads[0], "resource_id": str(uuid4())}).status_code == 409
+        )
+
+    destination = system.classroom.create_class(
+        system.users["admin"],
+        ClassCreateRequest(
+            course_id=system.course_id,
+            name="Learning notification destination",
+            academic_year="2026-2027",
+            semester="1",
+            grade_level=9,
+            enrollment_mode=EnrollmentMode.MANUAL,
+            primary_lecturer_id=system.users["teacher"].id,
+        ),
+    )
+    system.classroom.transfer(system.class_id, destination.id, student.id, system.users["admin"])
+    teacher = system.users["teacher2"]
+    system.classroom.set_teachers(
+        system.class_id,
+        system.users["admin"],
+        TeachingAssignmentsRequest(primary_lecturer_id=teacher.id),
+    )
+    drain_outbox(session_factory=system.factory)
+    for payload, recipient in zip(payloads, (student, student, teacher), strict=True):
+        rows = _rows(system, event_type=payload["event_type"])
+        assert [row.recipient_id for row in rows] == [recipient.id]
+        assert rows[0].payload_json == {
+            "class_id": payload["class_id"],
+            "resource_type": payload["resource_type"],
+            "resource_id": payload["resource_id"],
+            "event_id": payload["source_event_id"],
+            "schema_version": 2,
+        }
+
+
 def test_homeroom_transfer_uses_own_school_scope(system):
     rooms = [
         system.classroom.create_homeroom(
@@ -516,7 +572,13 @@ def test_malformed_event_retries_without_leaking_and_unknown_event_is_left_for_i
     assert "INVALID_EVENT" not in caplog.text
 
 
-def test_core_does_not_mount_notification_inbox_public_api(system):
+def test_http_recipient_only_pagination_mark_read_all_and_current_account_status(
+    system, monkeypatch
+):
+    monkeypatch.setattr(settings, "secret_key", SecretStr("test-only-signing-key-" + "x" * 32))
+    for _ in range(3):
+        _post(system)
+    drain_outbox(session_factory=system.factory)
     app = FastAPI()
     register_error_handlers(app)
     register_routers(app)
@@ -526,9 +588,61 @@ def test_core_does_not_mount_notification_inbox_public_api(system):
             yield session
 
     app.dependency_overrides[get_db] = db
+    student = system.users["student"]
+    headers = {"Authorization": "Bearer " + create_access_token(student.id, student.roles, 1)}
+    other_headers = {
+        "Authorization": "Bearer "
+        + create_access_token(system.users["outsider"].id, ["STUDENT"], 1)
+    }
     with TestClient(app) as client:
-        assert client.get("/api/v1/notifications").status_code == 404
-        assert client.post("/api/v1/notifications/read-all").status_code == 404
+        first = client.get("/api/v1/notifications?limit=2", headers=headers).json()
+        assert first["unread_count"] == 3 and len(first["items"]) == 2
+        second = client.get(
+            f"/api/v1/notifications?limit=2&cursor={first['next_cursor']}", headers=headers
+        ).json()
+        assert len(second["items"]) == 1 and second["next_cursor"] is None
+        assert len({row["id"] for row in first["items"] + second["items"]}) == 3
+        notification_id = first["items"][0]["id"]
+        assert (
+            client.patch(
+                f"/api/v1/notifications/{notification_id}/read", headers=other_headers
+            ).status_code
+            == 404
+        )
+        assert (
+            client.patch(f"/api/v1/notifications/{uuid4()}/read", headers=headers).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                f"/api/v1/notifications?cursor={first['next_cursor']}", headers=other_headers
+            ).status_code
+            == 400
+        )
+        assert (
+            client.patch(
+                f"/api/v1/notifications/{notification_id}/read", headers=headers
+            ).status_code
+            == 200
+        )
+        with system.factory() as check:
+            read_at = check.get(Notification, notification_id).read_at
+        assert (
+            client.patch(
+                f"/api/v1/notifications/{notification_id}/read", headers=headers
+            ).status_code
+            == 200
+        )
+        with system.factory() as check:
+            assert check.get(Notification, notification_id).read_at == read_at
+        assert client.get("/api/v1/notifications", headers=headers).json()["unread_count"] == 2
+        assert client.post("/api/v1/notifications/read-all", headers=headers).status_code == 204
+        assert client.get("/api/v1/notifications", headers=headers).json()["unread_count"] == 0
+        assert len(_rows(system, system.users["student2"].id)) == 3
+        assert all(row.read_at is None for row in _rows(system, system.users["student2"].id))
+        with system.factory.begin() as change:
+            change.get(User, student.id).status = UserStatus.LOCKED
+        assert client.get("/api/v1/notifications", headers=headers).status_code == 401
 
 
 def test_concurrent_workers_skip_locked_and_deduplicate(system):
@@ -644,3 +758,66 @@ def test_migration_roundtrip_preserves_legacy_outbox_and_refuses_inbox_data_loss
     with pytest.raises(RuntimeError, match="preserve inbox data"):
         command.downgrade(database.config, "0010")
     assert len(_rows(database)) == 1
+
+
+def test_calendar_event_notification_and_inbox_query_filters(system, monkeypatch):
+    from app.modules.social.calendar.schemas import CalendarEventCreateRequest
+    from app.modules.social.calendar.service import CalendarService
+
+    monkeypatch.setattr(settings, "secret_key", SecretStr("test-only-signing-key-" + "x" * 32))
+    now = datetime.now(UTC)
+    CalendarService(system.session).create_event(
+        system.class_id,
+        CalendarEventCreateRequest(
+            title="Private lesson title",
+            description="Secret description",
+            starts_at=now,
+            ends_at=now + timedelta(hours=1),
+        ),
+        system.users["teacher"],
+    )
+    _post(system)
+    assert drain_outbox(session_factory=system.factory) == 2
+
+    student_cal_rows = _rows(system, system.users["student"].id, "CALENDAR_EVENT_CHANGED")
+    assert len(student_cal_rows) == 1
+    assert student_cal_rows[0].payload_json["action"] == "CREATED"
+    assert not (
+        {"title", "description", "body", "recipient_ids", "school_id"}
+        & student_cal_rows[0].payload_json.keys()
+    )
+    assert len(_rows(system, system.users["teacher"].id, "CALENDAR_EVENT_CHANGED")) == 0
+
+    app = FastAPI()
+    register_error_handlers(app)
+    register_routers(app)
+
+    def db():
+        with system.factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = db
+    student = system.users["student"]
+    headers = {"Authorization": "Bearer " + create_access_token(student.id, student.roles, 1)}
+    with TestClient(app) as client:
+        all_inbox = client.get("/api/v1/notifications", headers=headers).json()
+        assert len(all_inbox["items"]) == 2 and all_inbox["unread_count"] == 2
+        client.patch(
+            f"/api/v1/notifications/{student_cal_rows[0].id}/read", headers=headers
+        )
+        unread_only = client.get(
+            "/api/v1/notifications?unread_only=true", headers=headers
+        ).json()
+        assert unread_only["unread_count"] == 1
+        assert [row["type"] for row in unread_only["items"]] == ["SOCIAL_POST_CREATED"]
+        by_type = client.get(
+            "/api/v1/notifications?type=CALENDAR_EVENT_CHANGED", headers=headers
+        ).json()
+        assert by_type["unread_count"] == 1
+        assert [row["type"] for row in by_type["items"]] == ["CALENDAR_EVENT_CHANGED"]
+        by_class = client.get(
+            f"/api/v1/notifications?class_id={system.class_id}", headers=headers
+        ).json()
+        assert len(by_class["items"]) == 2
+        other_class = client.get(f"/api/v1/notifications?class_id={uuid4()}", headers=headers).json()
+        assert other_class["items"] == [] and other_class["unread_count"] == 1

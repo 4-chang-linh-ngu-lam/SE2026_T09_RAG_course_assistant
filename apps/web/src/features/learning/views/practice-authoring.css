@@ -518,3 +518,126 @@ dialog.practice-preview,
     transition-duration: 0.01ms;
   }
 }
+
+/* Enhanced Teacher Authoring & Activities UX */
+.teacher-activities-workspace .activities-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+}
+
+.teacher-activities-workspace .stat-card {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+}
+
+.teacher-activities-workspace .stat-card strong {
+  font-size: 22px;
+  color: var(--ink, #0f172a);
+}
+
+.teacher-activities-workspace .activity-type-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.teacher-activities-workspace .activity-type-card {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  text-align: left;
+  padding: 12px;
+  border: 1.5px solid var(--border-strong, #cbd5e1);
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface, #ffffff);
+  color: var(--ink, #0f172a);
+  cursor: pointer;
+}
+
+.teacher-activities-workspace .activity-type-card span {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted, #5b6b82);
+}
+
+.teacher-activities-workspace .activity-type-card.is-selected {
+  border-color: var(--primary, #2563eb);
+  background: var(--primary-tint, #eff6ff);
+}
+
+.practice-editor-workspace .sticky-toolbar {
+  position: sticky;
+  top: 8px;
+  z-index: 15;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+}
+
+.practice-editor-workspace .authoring-progress-wrap {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.practice-editor-workspace .authoring-progress {
+  width: min(260px, 100%);
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-subtle, #e2e8f0);
+  overflow: hidden;
+}
+
+.practice-editor-workspace .authoring-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--success, #16a34a);
+  transition: width 0.2s ease;
+}
+
+.practice-editor-workspace .authoring-ai-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 100px;
+  gap: 10px;
+}
+
+.practice-editor-workspace .proposal-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.question-fields .short-answer-fields {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: var(--radius-md, 10px);
+  background: var(--bg, #f8fafc);
+}
+
+.question-fields .authoring-inline-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.field-validation-hint {
+  margin: 4px 0 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--warning-tint, #fffbeb);
+  border: 1px solid var(--warning-border, #fde68a);
+  color: var(--warning, #92400e);
+  font-size: 13px;
+}
+
+@media (max-width: 650px) {
+  .teacher-activities-workspace .activity-type-cards,
+  .practice-editor-workspace .authoring-ai-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -225,8 +225,6 @@ def support_verifier(item, ctx) -> Verdict:
                 return Verdict(item, flags, reject="true_statement_not_entailed")
             if not statement["truth"] and verdict not in ("contradicted", None):
                 return Verdict(item, flags, reject="false_statement_not_contradicted")
-    elif kind == "short_essay":
-        return Verdict(item, flags)
     else:
         key = item["answer"]["value"] + (" " + item["answer"]["unit"] if item["answer"].get("unit") else "")
         if judge(key, item["stem"]) not in ("entailed", None):

@@ -1,11 +1,9 @@
 x-ai: &ai
   image: rag-course-ai:local
   build:
-    context: ../..
-    dockerfile: services/ai/Dockerfile
+    context: ..
+    dockerfile: ai/Dockerfile
   env_file: ${AI_ENV_FILE:-.env}
-  environment:
-    PYTHONPATH: /srv
   volumes:
     - ai_index:/var/lib/lumi-ai-index
   read_only: true

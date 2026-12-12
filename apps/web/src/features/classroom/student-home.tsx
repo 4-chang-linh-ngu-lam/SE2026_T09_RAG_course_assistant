@@ -2,6 +2,8 @@
 import Link from '@/components/available-link';
 import type { RouteDefinition } from '@/config/routes';
 import { routeHref } from '@/config/routes';
+import { dataMode } from '@/lib/data';
+import { isRouteAvailable } from '@/lib/route-availability';
 import type { WorkspaceData } from '@/lib/domain';
 import { StatePanel, Icon } from '@/components/ui';
 
@@ -86,6 +88,15 @@ export function StudentHomeFeature({ route: _route, data, reload }: Props) {
                   >
                     Vào lớp <Icon name="chevronRight" />
                   </Link>
+                  {isRouteAvailable('s.tutor', dataMode) && (
+                    <Link
+                      className="button secondary small class-card-ai-btn"
+                      href={routeHref('s.tutor', { classId: cls.id }) ?? `/student/classes/${cls.id}/tutor`}
+                    >
+                      <Icon name="sparkles" />
+                      <span>Hỏi Lumi</span>
+                    </Link>
+                  )}
                 </div>
               </article>
             ))}
@@ -181,32 +192,72 @@ export function StudentHomeFeature({ route: _route, data, reload }: Props) {
           </section>
 
           {/* Lumi Tutor Quick Assistant */}
-          <section className="home-section">
-            <article className="card lumi-assistant-card">
-              <div className="lumi-card-header">
-                <span className="lumi-badge">✨ Trợ lý Lumi</span>
-                <p className="muted text-sm">Gợi ý câu hỏi học tập nhanh cho bạn</p>
-              </div>
-              <ul className="tutor-suggestion-list">
-                {tutorSuggestions.map((item, idx) => {
-                  if (!item.classId) return null;
-                  return (
-                    <li key={idx}>
-                      <Link
-                        className="tutor-suggestion-pill"
-                        href={routeHref('s.tutor', { classId: item.classId }) ?? `/student/classes/${item.classId}/tutor`}
-                      >
-                        <Icon name="message" />
-                        <span>{item.prompt}</span>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            </article>
-          </section>
+          {isRouteAvailable('s.tutor', dataMode) && (tutorSuggestions.length > 0 || activeClasses.length > 0) && (
+            <section className="home-section">
+              <article className="card lumi-assistant-card">
+                <div className="lumi-card-header">
+                  <span className="lumi-badge">✨ Trợ lý Lumi</span>
+                  <p className="muted text-sm">Mở nhanh Trợ lý Lumi theo từng lớp học của bạn</p>
+                </div>
+                <ul className="tutor-suggestion-list">
+                  {(tutorSuggestions.length > 0
+                    ? tutorSuggestions
+                    : activeClasses.slice(0, 3).map(cls => ({
+                        classId: cls.id,
+                        prompt: `Hỏi Lumi trong lớp ${cls.name}`,
+                      }))
+                  ).map((item, idx) => {
+                    if (!item.classId) return null;
+                    return (
+                      <li key={idx}>
+                        <Link
+                          className="tutor-suggestion-pill"
+                          href={routeHref('s.tutor', { classId: item.classId }) ?? `/student/classes/${item.classId}/tutor`}
+                        >
+                          <Icon name="sparkles" />
+                          <span>{item.prompt}</span>
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </article>
+            </section>
+          )}
         </div>
       </div>)}
+      {data.pendingCapabilities?.includes('Learning') && data.pendingCapabilities?.includes('Document') && isRouteAvailable('s.tutor', dataMode) && (tutorSuggestions.length > 0 || activeClasses.length > 0) && (
+        <section className="home-section">
+          <article className="card lumi-assistant-card">
+            <div className="lumi-card-header">
+              <span className="lumi-badge">✨ Trợ lý Lumi</span>
+              <p className="muted text-sm">Mở nhanh Trợ lý Lumi theo từng lớp học của bạn</p>
+            </div>
+            <ul className="tutor-suggestion-list">
+              {(tutorSuggestions.length > 0
+                ? tutorSuggestions
+                : activeClasses.slice(0, 3).map(cls => ({
+                    classId: cls.id,
+                    prompt: `Hỏi Lumi trong lớp ${cls.name}`,
+                  }))
+              ).map((item, idx) => {
+                if (!item.classId) return null;
+                return (
+                  <li key={idx}>
+                    <Link
+                      className="tutor-suggestion-pill"
+                      href={routeHref('s.tutor', { classId: item.classId }) ?? `/student/classes/${item.classId}/tutor`}
+                    >
+                      <Icon name="sparkles" />
+                      <span>{item.prompt}</span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </article>
+        </section>
+      )}
     </div>
   );
 }

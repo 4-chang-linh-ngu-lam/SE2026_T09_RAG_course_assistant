@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from decimal import Decimal
-from functools import partial
 from typing import ClassVar
 from uuid import uuid4
 
@@ -14,22 +12,15 @@ from fastapi.testclient import TestClient
 from rag.retrieval.retrieval import TextRetriever
 from rag.search.retrieval_plan import SearchRequest
 
-from app.common.errors import AppError
-from app.common.logging import SAFE_EVENTS
 from app.config import Settings
 from app.integrations.document_client import ActiveGrant, GrantSnapshot, HttpDocumentClient
 from app.main import create_app
-from app.modules.indexing.builder import (
-    _SAFE_BUILD_FAILURE_EVENTS,
-    _safe_build_failure_code,
-    build_and_publish_version,
-)
+from app.modules.indexing.builder import retry_next_index
 from app.modules.indexing.corpora import active_corpora
 from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
 from app.modules.tutor.canonical_fallback import ensure_canonical_cache
 from app.modules.tutor.generation import locate_citations
 from app.modules.tutor.streaming import TurnResult
-from app.runtime.openrouter_budget import create_openrouter_budget
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -54,116 +45,19 @@ class _StubEncoder:
         return vectors, {"items": len(texts)}
 
 
-@pytest.mark.parametrize(
-    ("error", "expected"),
-    [
-        (ValueError("Embedding response dimensions or values are invalid"), "embedding_dimensions_invalid"),
-        (ValueError("Embedding response model differs from the configured corpus identity"), "embedding_model_mismatch"),
-        (ValueError("Embedding response model omitted its provider namespace"), "embedding_model_alias_unqualified"),
-        (ValueError("Embedding response count mismatch"), "embedding_item_count_mismatch"),
-        (ValueError("Embedding response indexes are invalid"), "embedding_indexes_invalid"),
-        (ValueError("Embedding vector has invalid norm"), "embedding_vector_norm_invalid"),
-        (ValueError("Embedding usage unavailable; reservation held"), "embedding_usage_unavailable"),
-        (ValueError("Embedding provider unavailable; reservation held"), "embedding_transport_failed"),
-        (ValueError("OpenRouter requests-per-minute limit is active"), "external_budget_rate_limit"),
-        (ValueError("untrusted document text must not be logged"), "corpus_validation_or_embedding_failed"),
-        (OSError("private path must not be logged"), "corpus_io_or_embedding_failed"),
-    ],
-)
-def test_safe_build_failure_code_never_exposes_exception_message(error, expected):
-    failure_code = _safe_build_failure_code(error)
-    assert failure_code == expected
-    assert _SAFE_BUILD_FAILURE_EVENTS[failure_code] in SAFE_EVENTS
-
-
-def _base_settings(service_auth=None, **overrides) -> Settings:
+def _base_settings(**overrides) -> Settings:
     defaults = {
         "ai_environment": "local_dev",
         "ai_database_url": "postgresql+psycopg://postgres:postgres@localhost:5432/test_ai",
         "core_api_url": "http://127.0.0.1:8000",
+        "core_service_key": "core-secret",
+        "ai_internal_service_secret": "ai-internal-secret",
         "document_mode": "disabled",
         "learning_mode": "disabled",
         "llama_mode": "disabled",
     }
     defaults.update(overrides)
-    return service_auth.settings(**defaults) if service_auth is not None else Settings(**defaults)
-
-
-def test_cloud_run_ai_profile_rejects_local_neural_runtime_and_artifacts():
-    common = {
-        "cloud_run_iam_auth_enabled": True,
-        "ai_index_storage_backend": "gcs",
-        "ai_index_gcs_bucket_name": "lumi-mvp-ai",
-        "ai_budget_ledger_backend": "postgres",
-        "ai_database_url": "postgresql+psycopg://user:password@localhost:5432/ai",
-    }
-    with pytest.raises(ValueError, match="cannot run local neural inference"):
-        Settings(**common, llama_mode="local")
-    with pytest.raises(ValueError, match="cannot load local neural model artifacts"):
-        Settings(**common, llama_mode="disabled", ai_embedding_model_path="/models/local.onnx")
-
-
-def test_cloud_run_mistral_ocr_profile_requires_shared_openrouter_budget_and_approval(tmp_path):
-    common = {
-        "cloud_run_iam_auth_enabled": True,
-        "ai_index_storage_backend": "gcs",
-        "ai_index_gcs_bucket_name": "lumi-mvp-ai",
-        "ai_budget_ledger_backend": "postgres",
-        "ai_database_url": "postgresql+psycopg://user:password@localhost:5432/ai",
-        "llama_mode": "disabled",
-        "ai_ocr_backend": "external",
-        "ai_ocr_external_endpoint": "https://openrouter.ai/api/v1/chat/completions",
-        "ai_ocr_external_api_key": "test-only-key",
-        "ai_ocr_external_model": "mistralai/mistral-small-3.2-24b-instruct",
-        "ai_ocr_external_provider": "openrouter",
-        "ai_ocr_external_price_per_page_usd": "0.002",
-        "ai_ocr_external_rpm_limit": 1,
-        "ai_ocr_external_quota_verified": True,
-        "ai_ocr_external_billing_safety_confirmed": True,
-        "ai_ocr_external_maximum_price_guaranteed": True,
-        "ai_external_provider_approved": True,
-        "ai_openrouter_local_rate_limits_enforced": True,
-        "ai_openrouter_billing_safety_confirmed": True,
-        "ai_openrouter_max_requests_per_minute": 1,
-        "ai_openrouter_max_concurrent_requests": 1,
-        "ai_openrouter_provider_rpm_limit": 1,
-        "ai_openrouter_provider_tpm_limit": 25_000,
-    }
-    with pytest.raises(ValueError, match="per-page ceiling"):
-        Settings(**common)
-    common["ai_ocr_external_price_per_page_usd"] = "0.0023192"
-    assert Settings(**common).ai_ocr_backend == "external"
-    local = Settings(
-        **{
-            **common,
-            "cloud_run_iam_auth_enabled": False,
-            "ai_index_storage_backend": "local",
-            "ai_index_gcs_bucket_name": None,
-            "ai_budget_ledger_backend": "sqlite",
-            "ai_database_url": None,
-            "ai_index_root": tmp_path,
-            "lumi_environment": "testing",
-            "ai_environment": "testing",
-        }
-    )
-    budget = create_openrouter_budget(local)
-    assert budget.budget_usd == Decimal("2.50")
-    assert budget.prompt_price == Decimal("0.075")
-    assert budget.completion_price == Decimal("0.20")
-
-
-def _build_for_test(client, database, runtime, document, document_id, version_id):
-    return client.portal.call(
-        partial(
-            build_and_publish_version,
-            database,
-            runtime,
-            document,
-            document_id=document_id,
-            document_version_id=version_id,
-            correlation_id=str(uuid4()),
-        )
-    )
+    return Settings(**defaults)
 
 
 def test_effective_llm_slots_policy():
@@ -173,15 +67,6 @@ def test_effective_llm_slots_policy():
             llama_mode="openai_compatible",
             llm_api_base="https://api.example.com",
             llm_api_key="sk-test",
-            ai_external_provider_approved=True,
-            ai_external_provider_name="example",
-            ai_external_max_prompt_price_per_million=0.50,
-            ai_external_max_completion_price_per_million=1.00,
-            ai_external_provider_quota_verified=True,
-            ai_external_provider_rpm_limit=60,
-            ai_external_provider_tpm_limit=1_000_000,
-            ai_external_billing_safety_confirmed=True,
-            ai_index_root="/tmp/lumi-ai-index-test",
             ai_rag_workers=6,
         ).effective_llm_slots
         == 6
@@ -191,15 +76,6 @@ def test_effective_llm_slots_policy():
             llama_mode="openai_compatible",
             llm_api_base="https://api.example.com",
             llm_api_key="sk-test",
-            ai_external_provider_approved=True,
-            ai_external_provider_name="example",
-            ai_external_max_prompt_price_per_million=0.50,
-            ai_external_max_completion_price_per_million=1.00,
-            ai_external_provider_quota_verified=True,
-            ai_external_provider_rpm_limit=60,
-            ai_external_provider_tpm_limit=1_000_000,
-            ai_external_billing_safety_confirmed=True,
-            ai_index_root="/tmp/lumi-ai-index-test",
             ai_rag_workers=12,
             ai_llm_slots=10,
         ).effective_llm_slots
@@ -226,10 +102,13 @@ def test_index_build_skips_gracefully_when_embedding_unconfigured(sqlite_db):
     with TestClient(app) as client:
         app.state.database = sqlite_db
         app.state.runtime.store_canonical_records(ver_id, [{"page": 1, "text": "cached"}])
-        result = _build_for_test(
-            client, sqlite_db, app.state.runtime, app.state.document, doc_id, ver_id
+        resp = client.post(
+            f"/internal/v1/document-versions/{ver_id}/index/build",
+            json={"document_id": str(doc_id)},
+            headers={"X-Service-Key": "ai-internal-secret"},
         )
-        assert result == "skipped_unconfigured"
+        assert resp.status_code == 204
+        assert resp.headers["X-Index-Build-Status"] == "skipped_unconfigured"
         assert not app.state.runtime.has_canonical_records(ver_id)
         assert ver_id in app.state.runtime.versions_needing_rebuild()
         with sqlite_db.SessionLocal() as session:
@@ -240,67 +119,7 @@ def test_index_build_skips_gracefully_when_embedding_unconfigured(sqlite_db):
             assert row.document_id == doc_id
 
 
-def test_active_corpus_requires_exact_document_index_ref(
-    sqlite_db, tmp_path, monkeypatch
-):
-    document_id, version_id = uuid4(), uuid4()
-    settings = _base_settings(
-        ai_database_url=None,
-        document_mode="http",
-        ai_index_root=tmp_path,
-        ai_embedding_model_path=tmp_path / "model.onnx",
-        ai_embedding_tokenizer_path=tmp_path / "tokenizer.json",
-        ai_embedding_repo="BAAI/bge-m3",
-        ai_embedding_revision="rev1",
-        ai_embedding_variant="fp16",
-    )
-
-    class CanonicalDocument:
-        async def canonical_artifact(self, _grant, _correlation_id):
-            return {
-                "schema_version": "idp-canonical-1",
-                "pages": [
-                    {"page_number": 1, "blocks": [{"type": "Text", "text": "Authorized text."}]}
-                ],
-            }
-
-    monkeypatch.setattr(RagRuntime, "encoder", lambda _self: _StubEncoder())
-    runtime = RagRuntime(settings)
-    try:
-        result = asyncio.run(
-            build_and_publish_version(
-                sqlite_db,
-                runtime,
-                CanonicalDocument(),
-                document_id=document_id,
-                document_version_id=version_id,
-                correlation_id=str(uuid4()),
-            )
-        )
-        assert result == "published"
-        with sqlite_db.SessionLocal() as session:
-            row = session.get(IndexedDocumentVersion, version_id)
-            assert row is not None and row.corpus_generation_id is not None
-        snapshot = GrantSnapshot(
-            class_id=uuid4(),
-            school_id=uuid4(),
-            grants=(
-                ActiveGrant(
-                    document_id=document_id,
-                    document_version_id=version_id,
-                    source_id=str(version_id),
-                    index_ref="stale-document-index-ref",
-                ),
-            ),
-        )
-        assert list(active_corpora(sqlite_db, runtime, snapshot)) == []
-    finally:
-        asyncio.run(runtime.close())
-
-
-def test_index_build_publishes_corpus_and_loads_active_retriever(
-    sqlite_db, tmp_path, monkeypatch, caplog
-):
+def test_index_build_publishes_corpus_and_loads_active_retriever(sqlite_db, tmp_path, monkeypatch):
     doc_id, ver_id = uuid4(), uuid4()
     class_id, school_id = uuid4(), uuid4()
     canonical = {
@@ -319,10 +138,16 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(
         ],
     }
 
+    def doc_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/internal/v1/documents/{doc_id}/versions/{ver_id}/canonical":
+            return httpx.Response(200, json=canonical)
+        return httpx.Response(404)
+
     settings = _base_settings(
         ai_database_url=None,
         document_mode="http",
         document_api_url="http://document.test",
+        document_service_key="doc-secret",
         ai_index_root=tmp_path,
         ai_embedding_model_path=tmp_path / "model.onnx",
         ai_embedding_tokenizer_path=tmp_path / "tokenizer.json",
@@ -332,25 +157,19 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(
     )
     stub_encoder = _StubEncoder()
     monkeypatch.setattr(RagRuntime, "encoder", lambda self: stub_encoder)
-    caplog.set_level("INFO", logger="app.ai")
 
     app = create_app(settings)
     with TestClient(app) as client:
+        http = httpx.AsyncClient(transport=httpx.MockTransport(doc_handler))
         app.state.database = sqlite_db
+        app.state.document = HttpDocumentClient(http, settings)
 
-        class CanonicalDocument:
-            async def canonical_artifact(self, _grant, _correlation_id):
-                return canonical
-
-        app.state.document = CanonicalDocument()
-
-        result = _build_for_test(
-            client, sqlite_db, app.state.runtime, app.state.document, doc_id, ver_id
+        resp = client.post(
+            f"/internal/v1/document-versions/{ver_id}/index/build",
+            json={"document_id": str(doc_id), "canonical_sha256": "b" * 64},
+            headers={"X-Service-Key": "ai-internal-secret"},
         )
-        assert result == "published"
-        assert "ingestion_index_corpus_build_started" in caplog.messages
-        assert "ingestion_index_corpus_build_completed" in caplog.messages
-        assert "ingestion_index_artifact_published" in caplog.messages
+        assert resp.status_code == 204
 
         with sqlite_db.SessionLocal() as session:
             row = session.get(IndexedDocumentVersion, ver_id)
@@ -382,10 +201,12 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(
         assert grant.document_version_id == ver_id
 
         def build_again():
-            outcome = _build_for_test(
-                client, sqlite_db, app.state.runtime, app.state.document, doc_id, ver_id
+            response = client.post(
+                f"/internal/v1/document-versions/{ver_id}/index/build",
+                json={"document_id": str(doc_id), "canonical_sha256": "b" * 64},
+                headers={"X-Service-Key": "ai-internal-secret"},
             )
-            assert outcome in {"already_ready", "published"}
+            assert response.status_code == 204
             with sqlite_db.SessionLocal() as session:
                 current = session.get(IndexedDocumentVersion, ver_id)
                 return current.corpus_generation_id, current.artifact_path
@@ -408,75 +229,40 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(
         rebuilt_generation, rebuilt_path = build_again()
         assert rebuilt_generation != first_generation and rebuilt_path != first_path
         assert len(list(active_corpora(sqlite_db, app.state.runtime, snapshot))) == 1
+        client.portal.call(http.aclose)
 
 
-def test_index_build_emits_safe_artifact_publish_failure_stage(
-    sqlite_db, tmp_path, monkeypatch, caplog
-):
-    document_id, version_id = uuid4(), uuid4()
-    settings = _base_settings(
-        ai_database_url=None,
-        ai_index_root=tmp_path,
-        ai_embedding_model_path=tmp_path / "model.onnx",
-        ai_embedding_tokenizer_path=tmp_path / "tokenizer.json",
-        ai_embedding_repo="BAAI/bge-m3",
-        ai_embedding_revision="rev1",
-        ai_embedding_variant="fp16",
-    )
-    runtime = RagRuntime(settings)
-    monkeypatch.setattr(RagRuntime, "encoder", lambda _self: _StubEncoder())
-
-    def unavailable_storage(_self, _generation_id, _local_path):
-        raise AppError(503)
-
-    monkeypatch.setattr(RagRuntime, "publish_index_generation", unavailable_storage)
-
-    class CanonicalDocument:
-        async def canonical_artifact(self, _grant, _correlation_id):
-            return {
-                "schema_version": "idp-canonical-1",
-                "pages": [
-                    {"page_number": 1, "blocks": [{"type": "Text", "text": "Allowed source text."}]}
-                ],
-            }
-
-    caplog.set_level("WARNING", logger="app.ai")
-    try:
-        with pytest.raises(AppError):
-            asyncio.run(
-                build_and_publish_version(
-                    sqlite_db,
-                    runtime,
-                    CanonicalDocument(),
-                    document_id=document_id,
-                    document_version_id=version_id,
-                    correlation_id=str(uuid4()),
-                )
-            )
-        assert "ingestion_index_artifact_publish_unavailable" in caplog.messages
-    finally:
-        asyncio.run(runtime.close())
-
-
-def test_locate_citations_preserves_explicit_fallback_page(service_auth):
+def test_locate_citations_preserves_explicit_fallback_page():
     doc_id, ver_id = uuid4(), uuid4()
     class_id, school_id = uuid4(), uuid4()
-    grant = ActiveGrant(
-        document_id=doc_id,
-        document_version_id=ver_id,
-        source_id=str(ver_id),
-        index_ref="index-v1",
-    )
+    grant = ActiveGrant(document_id=doc_id, document_version_id=ver_id, source_id=str(ver_id))
     snapshot = GrantSnapshot(class_id=class_id, school_id=school_id, grants=(grant,))
+    returned_page = {"value": 1}
+
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/internal/v1/rag-scope/validate"
-        assert request.method == "POST"
-        return httpx.Response(200, json={"valid": True, "invalid_documents": []})
+        if request.url.path == "/internal/v1/documents/locate":
+            body = json.loads(request.content)
+            return httpx.Response(
+                200,
+                json={
+                    "class_id": body["class_id"],
+                    "school_id": body["school_id"],
+                    "document_version_id": body["document_version_id"],
+                    "source_id": body["source_id"],
+                    "location": {
+                        "document_name": "Giải tích",
+                        "page": returned_page["value"],
+                        "section": "Mục 3",
+                    },
+                },
+            )
+        return httpx.Response(404)
 
     settings = _base_settings(
-        service_auth,
         document_mode="http",
         document_api_url="http://document.test",
+        document_service_key="doc-secret",
+        document_locate_path="/internal/v1/documents/locate",
     )
 
     async def run():
@@ -505,11 +291,12 @@ def test_locate_citations_preserves_explicit_fallback_page(service_auth):
             )
             await locate_citations(services, turn_mismatch, snapshot)  # type: ignore[arg-type]
             assert turn_mismatch.rendered["claims"][0]["citations"][0]["location"] == {
-                "document_name": "Tài liệu lớp học",
+                "document_name": "Giải tích",
                 "page": 7,
             }
 
-            # 2) Without a Document locator contract, use the explicit canonical page only.
+            # 2) When Document agrees on page 7, section metadata is preserved cleanly.
+            returned_page["value"] = 7
             turn_match = TurnResult(
                 rendered={
                     "claims": [
@@ -527,8 +314,9 @@ def test_locate_citations_preserves_explicit_fallback_page(service_auth):
             )
             await locate_citations(services, turn_match, snapshot)  # type: ignore[arg-type]
             assert turn_match.rendered["claims"][0]["citations"][0]["location"] == {
-                "document_name": "Tài liệu lớp học",
+                "document_name": "Giải tích",
                 "page": 7,
+                "section": "Mục 3",
             }
 
     asyncio.run(run())
@@ -748,10 +536,16 @@ def test_index_build_prewarms_retriever_cache_and_detects_manifest_edit(
         ],
     }
 
+    def doc_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/internal/v1/documents/{doc_id}/versions/{ver_id}/canonical":
+            return httpx.Response(200, json=canonical)
+        return httpx.Response(404)
+
     settings = _base_settings(
         ai_database_url=None,
         document_mode="http",
         document_api_url="http://document.test",
+        document_service_key="doc-secret",
         ai_index_root=tmp_path,
         ai_embedding_model_path=tmp_path / "model.onnx",
         ai_embedding_tokenizer_path=tmp_path / "tokenizer.json",
@@ -764,15 +558,15 @@ def test_index_build_prewarms_retriever_cache_and_detects_manifest_edit(
 
     app = create_app(settings)
     with TestClient(app) as client:
+        http = httpx.AsyncClient(transport=httpx.MockTransport(doc_handler))
         app.state.database = sqlite_db
-        class CanonicalDocument:
-            async def canonical_artifact(self, _grant, _correlation_id):
-                return canonical
-
-        app.state.document = CanonicalDocument()
-        assert _build_for_test(
-            client, sqlite_db, app.state.runtime, app.state.document, doc_id, ver_id
-        ) == "published"
+        app.state.document = HttpDocumentClient(http, settings)
+        resp = client.post(
+            f"/internal/v1/document-versions/{ver_id}/index/build",
+            json={"document_id": str(doc_id)},
+            headers={"X-Service-Key": "ai-internal-secret"},
+        )
+        assert resp.status_code == 204
         with sqlite_db.SessionLocal() as session:
             gen_id = session.get(IndexedDocumentVersion, ver_id).corpus_generation_id
         assert gen_id in app.state.runtime._retrievers
@@ -782,6 +576,7 @@ def test_index_build_prewarms_retriever_cache_and_detects_manifest_edit(
         manifest.pop("chunking_version")
         (gen_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         assert not chunking_is_current(gen_dir)
+        client.portal.call(http.aclose)
 
 
 def test_ensure_canonical_cache_fetches_unindexed_grants_concurrently(sqlite_db):
@@ -875,10 +670,16 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
         ],
     }
 
+    def doc_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/internal/v1/documents/{doc_id}/versions/{ver_id}/canonical":
+            return httpx.Response(200, json=canonical)
+        return httpx.Response(404)
+
     settings = _base_settings(
         ai_database_url=None,
         document_mode="http",
         document_api_url="http://document.test",
+        document_service_key="doc-secret",
         ai_index_root=tmp_path,
         ai_embedding_model_path=tmp_path / "model.onnx",
         ai_embedding_tokenizer_path=tmp_path / "tokenizer.json",
@@ -891,12 +692,9 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
 
     app = create_app(settings)
     with TestClient(app) as client:
+        http = httpx.AsyncClient(transport=httpx.MockTransport(doc_handler))
         app.state.database = sqlite_db
-        class CanonicalDocument:
-            async def canonical_artifact(self, _grant, _correlation_id):
-                return canonical
-
-        app.state.document = CanonicalDocument()
+        app.state.document = HttpDocumentClient(http, settings)
         snapshot = GrantSnapshot(
             class_id=class_id,
             school_id=school_id,
@@ -906,18 +704,26 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
         )
 
         # Build with encoder A
-        assert _build_for_test(
-            client, sqlite_db, app.state.runtime, app.state.document, doc_id, ver_id
-        ) == "published"
+        resp1 = client.post(
+            f"/internal/v1/document-versions/{ver_id}/index/build",
+            json={"document_id": str(doc_id)},
+            headers={"X-Service-Key": "ai-internal-secret"},
+        )
+        assert resp1.status_code == 204
+        assert resp1.headers["X-Index-Build-Status"] == "published"
         with sqlite_db.SessionLocal() as session:
             gen_a = session.get(IndexedDocumentVersion, ver_id).corpus_generation_id
 
         # Switch to encoder B while DB still points to READY generation from encoder A:
         # 1) Calling /index/build must rebuild (NOT return already_ready)!
         active_encoder["value"] = _AltEncoder()
-        assert _build_for_test(
-            client, sqlite_db, app.state.runtime, app.state.document, doc_id, ver_id
-        ) == "published"
+        resp2 = client.post(
+            f"/internal/v1/document-versions/{ver_id}/index/build",
+            json={"document_id": str(doc_id)},
+            headers={"X-Service-Key": "ai-internal-secret"},
+        )
+        assert resp2.status_code == 204
+        assert resp2.headers["X-Index-Build-Status"] == "published"
         with sqlite_db.SessionLocal() as session:
             row_b = session.get(IndexedDocumentVersion, ver_id)
             gen_b = row_b.corpus_generation_id
@@ -942,9 +748,9 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
         worker_runtime = RagRuntime(settings)
         assert not worker_runtime.versions_needing_rebuild()
         try:
-            assert _build_for_test(
-                client, sqlite_db, worker_runtime, app.state.document, doc_id, ver_id
-            ) == "published"
+            client.portal.call(
+                retry_next_index, sqlite_db, worker_runtime, app.state.document, "worker"
+            )
             with sqlite_db.SessionLocal() as session:
                 rebuilt = session.get(IndexedDocumentVersion, ver_id)
                 assert rebuilt.status == IndexStatus.READY
@@ -952,3 +758,4 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
                 assert rebuilt.retry_after is None
         finally:
             client.portal.call(worker_runtime.close)
+            client.portal.call(http.aclose)

@@ -642,6 +642,35 @@
   white-space: nowrap;
 }
 
+.student-docs-toolbar-end {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+}
+
+.student-docs-tutor-btn,
+.student-doc-ask-btn {
+  border-color: var(--ai-border, #99f6e4);
+  background: var(--ai-tint, #f0fdfa);
+  color: #0f766e;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.student-docs-tutor-btn:hover,
+.student-doc-ask-btn:hover {
+  background: #ccfbf1;
+  border-color: var(--ai, #0d9488);
+}
+
+.student-doc-card-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .student-docs-empty-panel {
   padding: 48px 24px;
   text-align: center;
@@ -942,8 +971,14 @@
     width: 100%;
   }
 
-  .student-doc-open-btn {
+  .student-doc-card-actions {
     width: 100%;
+  }
+
+  .student-doc-ask-btn,
+  .student-doc-open-btn {
+    flex: 1 1 auto;
+    justify-content: center;
   }
 
   .student-notes-container .tab-group {

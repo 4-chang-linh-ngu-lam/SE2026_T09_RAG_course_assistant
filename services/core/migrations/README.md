@@ -1,6 +1,6 @@
 # Core migrations và dữ liệu dev/test — TASK-014
 
-Chạy các lệnh từ `services/core`, trong môi trường đã cài `../../packages/service-auth` và `.[dev]`; đặt
+Chạy các lệnh từ `services/core`, trong môi trường đã cài `.[dev]`; đặt
 `DATABASE_URL` qua môi trường của tiến trình. PostgreSQL 16 là đích kiểm thử.
 Không dùng database đang phục vụ người dùng để thử seed hoặc downgrade.
 
@@ -13,7 +13,7 @@ python -m alembic heads --verbose
 python -m app.maintenance report
 ```
 
-Head hiện tại là `0014`. `app/model_registry.py` là composition root đăng ký
+Head hiện tại là `0015`. `app/model_registry.py` là composition root đăng ký
 model của các module đã triển khai; không thêm entity rỗng để đủ số bảng.
 Alembic chỉ so sánh schema `core`, version table là `core.alembic_version`.
 Không có FK đến service khác. FK membership/assignment giữ lịch sử khi kết

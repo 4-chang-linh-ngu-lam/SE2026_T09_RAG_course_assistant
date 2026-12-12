@@ -94,3 +94,29 @@
     width: calc(100vw - 12px);
   }
 }
+
+.source-preview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.source-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg, #f8fafc);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 10px;
+  padding: 3px;
+}
+
+.source-pdf-frame {
+  width: 100%;
+  min-height: 540px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 10px;
+  background: #ffffff;
+}

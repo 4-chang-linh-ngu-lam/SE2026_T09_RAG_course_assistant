@@ -1381,3 +1381,17 @@
 
 .class-metrics-grid, .workload-stats-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
 .overview-two-col:has(> .overview-col-side:empty) { grid-template-columns: minmax(0, 1fr); }
+
+.student-home-container .class-card-actions .button.class-card-ai-btn,
+.student-classes-container .class-card-actions .button.class-card-ai-btn {
+  border-color: var(--ai-border);
+  background: var(--ai-tint);
+  color: #0f766e;
+  font-weight: 600;
+}
+
+.student-home-container .class-card-actions .button.class-card-ai-btn:hover,
+.student-classes-container .class-card-actions .button.class-card-ai-btn:hover {
+  background: #ccfbf1;
+  border-color: var(--ai);
+}

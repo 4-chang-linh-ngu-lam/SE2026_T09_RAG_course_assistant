@@ -69,6 +69,7 @@ export type CalendarEvent = {
 export type NotificationItem = {
   id: string;
   userId: string;
+  eventType?: string;
   title: string;
   content: string;
   category: 'MATERIAL' | 'ASSIGNMENT' | 'EXAM' | 'CLASS' | 'SYSTEM';
@@ -79,6 +80,9 @@ export type NotificationItem = {
   className?: string;
   targetHref?: string;
   targetLabel?: string;
+  secondaryHref?: string;
+  secondaryLabel?: string;
+  actionHint?: string;
 };
 
 export type TutorSuggestionItem = {
@@ -190,10 +194,11 @@ export type HistoryClassData = {
 
 // Stage 2: Document, Library, Reader, Notes and AI Tutor View Models
 export type DocumentFormat = 'PDF' | 'PPTX' | 'DOCX' | 'TXT' | 'MD';
-export type ProcessingStatus = 'READY' | 'PROCESSING' | 'PENDING' | 'FAILED';
+export type ProcessingStatus = 'READY' | 'PROCESSING' | 'PENDING' | 'NEEDS_REVIEW' | 'FAILED';
 
 export type DocumentCapabilityPolicy = {
-  maxSizeBytes: number; // e.g. 52428800 (50MB)
+  maxSizeBytes: number;
+  maxPages?: number;
   allowedExtensions: string[];
   allowedMimeTypes: string[];
 };
@@ -222,6 +227,7 @@ export type DocumentItem = {
 };
 
 export type DocumentVersion = {
+  id?: string;
   versionNumber: number;
   filename: string;
   fileSizeFormatted: string;
@@ -229,6 +235,8 @@ export type DocumentVersion = {
   status: ProcessingStatus;
   errorMessage?: string;
   isServing?: boolean;
+  isSuperseded?: boolean;
+  reviewSummary?: { reviewItemCount: number; flagCodes: string[]; flaggedPages: number[] };
 };
 
 export type ClassDocumentGrant = {
@@ -239,6 +247,7 @@ export type ClassDocumentGrant = {
   grantedAt?: string;
   servingVersion: number;
   classStatus?: ClassSummary['status'];
+  canRevoke?: boolean;
 };
 
 export type PersonalNoteItem = {
@@ -250,7 +259,7 @@ export type PersonalNoteItem = {
   version?: number;
   classId: string;
   className: string;
-  classStatus: 'ACTIVE' | 'ARCHIVED';
+  classStatus?: ClassSummary['status'];
   locator: string; // e.g. "Trang 3", "Slide 5", "Mục 2"
   pageNumber?: number;
   sourceQuote?: string;
@@ -269,6 +278,7 @@ export type BookmarkItem = {
   version?: number;
   classId: string;
   className: string;
+  classStatus?: ClassSummary['status'];
   locator: string;
   pageNumber?: number;
   createdAt: string;
@@ -304,7 +314,6 @@ export type TutorMode = 'QUICK_QA' | 'STEP_BY_STEP';
 export type CitationItem = {
   id: string;
   documentId: string;
-  sourceVersionId?: string;
   documentTitle: string;
   version?: number;
   locator: string;
@@ -352,7 +361,15 @@ export type StudentTutorWorkspaceData = {
   classDocuments?: DocumentItem[];
   citations: CitationItem[];
   quickNotes: PersonalNoteItem[];
-  quickNotesAvailable?: boolean;
+};
+
+export type TutorPolicyConfig = {
+  allowGeneralKnowledge: boolean;
+  hintRevealAfter: number;
+  allowSolutionReveal: boolean;
+  guidanceLevel: 'light' | 'balanced' | 'strong';
+  maxAnswerWords: number;
+  version: number | null;
 };
 
 export type TeacherTutorInstructionConfig = {
@@ -361,6 +378,7 @@ export type TeacherTutorInstructionConfig = {
   updatedAt: string;
   maxChars: number;
   disclaimer: string;
+  policy?: TutorPolicyConfig;
 };
 
 // Stage 3 Learning Domain Types
@@ -372,6 +390,7 @@ export type LearningSourceReference = {
   displayText: string;
   isAccessible?: boolean;
   pageNumber?: number;
+  accessScope?: 'CLASS_GRANT' | 'TEACHER_LIBRARY';
 };
 
 export type QuestionType = 'single_choice' | 'multiple_choice' | 'true_false' | 'short_answer';
@@ -389,6 +408,7 @@ export type SingleChoiceQuestion = {
   points?: number;
   topic?: string;
   isReviewed?: boolean;
+  isAiProposed?: boolean;
 };
 
 export type MultipleChoiceOption = { id: string; label: string; text: string };
@@ -404,6 +424,7 @@ export type MultipleChoiceQuestion = {
   points?: number;
   topic?: string;
   isReviewed?: boolean;
+  isAiProposed?: boolean;
 };
 
 export type TrueFalseStatement = { id: string; label: string; text: string; isCorrect?: boolean };
@@ -418,6 +439,7 @@ export type TrueFalseQuestion = {
   points?: number;
   topic?: string;
   isReviewed?: boolean;
+  isAiProposed?: boolean;
 };
 
 export type ShortAnswerQuestion = {
@@ -433,6 +455,8 @@ export type ShortAnswerQuestion = {
   topic?: string;
   isReviewed?: boolean;
   isAiProposed?: boolean;
+  acceptedAnswers?: string[];
+  tolerance?: number;
 };
 
 export type PracticeQuestion =
@@ -604,7 +628,7 @@ export type TeacherPracticeEditorModel = {
   reviewedCount: number;
   totalQuestions: number;
   canPublish: boolean;
-  availableClassSources: { id: string; title: string; version: number; isReady: boolean }[];
+  availableClassSources: { id: string; title: string; version: number; isReady: boolean; documentVersionId?: string; sourceId?: string; accessScope?: 'CLASS_GRANT' | 'TEACHER_LIBRARY' }[];
 };
 
 export type WorkspaceData =
@@ -626,6 +650,7 @@ export type WorkspaceData =
       historyData?: HistoryClassData;
       displayDate?: string;
       notificationUnreadCount?: number;
+      notificationNextCursor?: string | null;
       pendingCapabilities?: string[];
       // Stage 2 specific view models:
       libraryDocuments?: DocumentItem[];

@@ -1,4 +1,4 @@
-"""Legacy Core notification processor. Production outbox delivery uses delivery.drain_outbox."""
+"""Run with python -m app.modules.notification.worker [--once]."""
 
 import argparse
 import logging
@@ -93,9 +93,6 @@ def drain_outbox(*, session_factory=SessionLocal, batch_size: int = 100) -> int:
 
 
 def main() -> None:
-    # The CLI is retained for compatibility, but new events belong to Notification's DB.
-    from app.modules.notification.delivery import drain_outbox as publish_to_notification
-
     parser = argparse.ArgumentParser(description="Xử lý thông báo trong ứng dụng")
     parser.add_argument("--once", action="store_true", help="Xử lý một lượt rồi dừng")
     parser.add_argument("--batch-size", type=int, default=100, help="Số thông báo xử lý mỗi lượt")
@@ -107,7 +104,7 @@ def main() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
     while not stop.is_set():
-        publish_to_notification(batch_size=args.batch_size)
+        drain_outbox(batch_size=args.batch_size)
         if args.once:
             break
         stop.wait(args.poll_seconds)

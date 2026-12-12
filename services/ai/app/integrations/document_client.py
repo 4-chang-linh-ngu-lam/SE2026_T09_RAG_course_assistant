@@ -1,11 +1,10 @@
 from collections import OrderedDict
 from collections.abc import Mapping
 from typing import Annotated, Literal, Protocol
-from urllib.parse import quote
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.common.errors import AppError
 from app.config import Settings
@@ -24,7 +23,6 @@ class ActiveGrant(BaseModel):
     document_version_id: UUID
     source_id: SourceID
     access_scope: Literal["CLASS_GRANT", "TEACHER_LIBRARY"] = "CLASS_GRANT"
-    index_ref: str | None = Field(default=None, min_length=1, max_length=512)
 
 
 class GrantSnapshot(BaseModel):
@@ -60,41 +58,28 @@ class LocationResponse(BaseModel):
     location: SourceLocation | None
 
 
-class _RagScopeDocumentRef(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
+class _DocumentActiveGrantItem(BaseModel):
     document_id: UUID
-    version_id: UUID
-    index_ref: SourceID
+    school_id: UUID
+    serving_version_id: UUID
+    serving_version_number: int | None = Field(default=None, ge=1)
+    title: str | None = None
+    access_scope: Literal["CLASS_GRANT", "TEACHER_LIBRARY"] = "CLASS_GRANT"
 
 
-class _RagScopePayload(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class _ActiveGrantsPayload(BaseModel):
+    class_id: UUID
+    school_id: UUID | None = None
+    grants: tuple[ActiveGrant, ...] | None = None
+    items: tuple[_DocumentActiveGrantItem, ...] | None = None
 
-    classroom_id: UUID
-    documents: tuple[_RagScopeDocumentRef, ...]
-
-
-class _RagScopeValidationResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    valid: bool
-    invalid_documents: tuple[_RagScopeDocumentRef, ...]
-
-
-class IndexRebuildResult(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    recovery_key: UUID
-    job_id: UUID
-    document_id: UUID
-    version_id: UUID
-    status: Literal["PENDING", "PROCESSING", "SUCCEEDED", "FAILED"]
-    index_ref: StrictStr | None
-    error_code: StrictStr | None
-    active_version: StrictBool
-    authorized: StrictBool
-    reused_current: StrictBool = False
+    @model_validator(mode="after")
+    def validate_shape(self) -> "_ActiveGrantsPayload":
+        if (self.grants is None) == (self.items is None):
+            raise ValueError("Expected either grants or items")
+        if self.grants is not None and self.school_id is None:
+            raise ValueError("Expected school_id with grants")
+        return self
 
 
 class DocumentPort(Protocol):
@@ -115,25 +100,6 @@ class DocumentPort(Protocol):
         spans: tuple[SourceSpan, ...],
         correlation_id: str,
     ) -> SourceLocation | None: ...
-
-    async def request_index_rebuild(
-        self,
-        document_id: UUID,
-        version_id: UUID,
-        recovery_key: UUID,
-        expected_index_ref: str,
-        correlation_id: str,
-    ) -> IndexRebuildResult: ...
-
-    async def get_index_rebuild(
-        self,
-        document_id: UUID,
-        version_id: UUID,
-        job_id: UUID,
-        recovery_key: UUID,
-        expected_index_ref: str,
-        correlation_id: str,
-    ) -> IndexRebuildResult: ...
 
 
 class HttpDocumentClient:
@@ -164,71 +130,57 @@ class HttpDocumentClient:
         *,
         owner_user_id: UUID | None = None,
     ) -> GrantSnapshot:
-        if self.settings.document_mode != "http" or owner_user_id is not None:
+        if self.settings.document_mode != "http":
             raise AppError(503)
+        params = {"school_id": str(school_id)}
+        if owner_user_id is not None:
+            params["owner_user_id"] = str(owner_user_id)
         payload = await request_model(
             self.client,
             self.settings.document_api_url,
-            f"/internal/v1/classrooms/{class_id}/rag-scope",
-            _RagScopePayload,
-            headers=service_headers(
-                self.settings,
-                correlation_id,
-                audience="document",
-                scope="document:rag_scope:read",
-            ),
+            f"/internal/v1/classes/{class_id}/documents/active-grants",
+            _ActiveGrantsPayload,
+            params=params,
+            headers=service_headers(self.settings.document_service_key, correlation_id),
         )
-        if payload.classroom_id != class_id:
+        if owner_user_id is None and any(
+            row.access_scope != "CLASS_GRANT" for row in (payload.items or payload.grants or ())
+        ):
+            raise AppError(503)
+        if payload.grants is not None:
+            if (payload.class_id, payload.school_id) != (class_id, school_id):
+                raise AppError(503)
+            try:
+                return GrantSnapshot(
+                    class_id=payload.class_id,
+                    school_id=payload.school_id,
+                    grants=payload.grants,
+                )
+            except ValueError:
+                raise AppError(503) from None
+        assert payload.items is not None
+        if (
+            payload.class_id != class_id
+            or payload.school_id not in (None, school_id)
+            or any(item.school_id != school_id for item in payload.items)
+        ):
             raise AppError(503)
         try:
+            for item in payload.items:
+                if item.title:
+                    self._remember_document_name(item.serving_version_id, item.title)
             grants = tuple(
                 ActiveGrant(
-                    document_id=reference.document_id,
-                    document_version_id=reference.version_id,
-                    source_id=str(reference.version_id),
-                    index_ref=reference.index_ref,
+                    document_id=item.document_id,
+                    document_version_id=item.serving_version_id,
+                    source_id=str(item.serving_version_id),
+                    access_scope=item.access_scope,
                 )
-                for reference in payload.documents
+                for item in payload.items
             )
             return GrantSnapshot(class_id=class_id, school_id=school_id, grants=grants)
         except ValueError:
             raise AppError(503) from None
-
-    async def validate_scope(
-        self,
-        class_id: UUID,
-        grants: tuple[ActiveGrant, ...],
-        correlation_id: str,
-    ) -> None:
-        if any(not grant.index_ref for grant in grants):
-            raise AppError(503)
-        references = tuple(
-            _RagScopeDocumentRef(
-                document_id=grant.document_id,
-                version_id=grant.document_version_id,
-                index_ref=grant.index_ref,
-            )
-            for grant in grants
-        )
-        result = await request_model(
-            self.client,
-            self.settings.document_api_url,
-            "/internal/v1/rag-scope/validate",
-            _RagScopeValidationResponse,
-            headers=service_headers(
-                self.settings,
-                correlation_id,
-                audience="document",
-                scope="document:rag_scope:validate",
-            ),
-            method="POST",
-            payload={
-                "classroom_id": str(class_id),
-                "documents": [reference.model_dump(mode="json") for reference in references],
-            },
-        )
-        if not result.valid or result.invalid_documents:
-            raise AppError(404)
 
     async def locate(
         self,
@@ -251,81 +203,56 @@ class HttpDocumentClient:
             school_id,
         ) or grant not in snapshot.grants:
             raise AppError(404)
-        await self.validate_scope(class_id, (grant,), correlation_id)
-        return SourceLocation(document_name=self.document_name(grant.document_version_id) or "Tài liệu lớp học")
-
-    async def canonical_artifact(self, grant: ActiveGrant, correlation_id: str) -> dict | None:
-        raise AppError(503)
-
-    async def request_index_rebuild(
-        self,
-        document_id: UUID,
-        version_id: UUID,
-        recovery_key: UUID,
-        expected_index_ref: str,
-        correlation_id: str,
-    ) -> IndexRebuildResult:
-        headers = service_headers(
-            self.settings,
-            correlation_id,
-            audience="document",
-            scope="document:index:rebuild",
-        )
-        headers["Idempotency-Key"] = str(recovery_key)
         result = await request_model(
             self.client,
             self.settings.document_api_url,
-            f"/internal/v1/versions/{version_id}/index-rebuilds",
-            IndexRebuildResult,
-            headers=headers,
+            self.settings.document_locate_path,
+            LocationResponse,
+            headers=service_headers(self.settings.document_service_key, correlation_id),
             method="POST",
-            expected_statuses=(200, 202),
             payload={
-                "recovery_key": str(recovery_key),
-                "document_id": str(document_id),
-                "expected_index_ref": expected_index_ref,
+                "class_id": str(class_id),
+                "school_id": str(school_id),
+                "document_version_id": str(grant.document_version_id),
+                "source_id": grant.source_id,
+                "source_spans": spans,
             },
         )
-        if (result.recovery_key, result.document_id, result.version_id) != (
-            recovery_key,
-            document_id,
-            version_id,
+        if (result.class_id, result.school_id, result.document_version_id, result.source_id) != (
+            class_id,
+            school_id,
+            grant.document_version_id,
+            grant.source_id,
         ):
             raise AppError(503)
-        return result
+        return result.location
 
-    async def get_index_rebuild(
-        self,
-        document_id: UUID,
-        version_id: UUID,
-        job_id: UUID,
-        recovery_key: UUID,
-        expected_index_ref: str,
-        correlation_id: str,
-    ) -> IndexRebuildResult:
-        path = (
-            f"/internal/v1/versions/{version_id}/index-rebuilds/{job_id}"
-            f"?document_id={document_id}&recovery_key={recovery_key}"
-            f"&expected_index_ref={quote(expected_index_ref, safe='')}"
+    async def canonical_artifact(self, grant: ActiveGrant, correlation_id: str) -> dict | None:
+        if self.settings.document_mode != "http" or self.settings.document_api_url is None:
+            return None
+        url = (
+            f"{str(self.settings.document_api_url).rstrip('/')}"
+            f"/internal/v1/documents/{grant.document_id}/versions/{grant.document_version_id}/canonical"
         )
-        result = await request_model(
-            self.client,
-            self.settings.document_api_url,
-            path,
-            IndexRebuildResult,
-            headers=service_headers(
-                self.settings,
-                correlation_id,
-                audience="document",
-                scope="document:index:rebuild:status",
-            ),
-        )
-        if (
-            (result.recovery_key, result.job_id, result.document_id, result.version_id)
-            != (recovery_key, job_id, document_id, version_id)
-        ):
-            raise AppError(503)
-        return result
+        headers = service_headers(self.settings.document_service_key, correlation_id)
+        for _attempt in range(2):
+            try:
+                response = await self.client.get(url, headers=headers, timeout=30.0)
+            except httpx.HTTPError:
+                continue
+            if response.status_code == 404:
+                return None
+            if response.status_code == 200:
+                try:
+                    payload = response.json()
+                except ValueError as exc:
+                    raise AppError(503) from exc
+                if isinstance(payload, dict):
+                    return payload
+                raise AppError(503)
+            if response.status_code < 500:
+                raise AppError(503)
+        raise AppError(503)
 
 
 class LocalDevDocumentClient:

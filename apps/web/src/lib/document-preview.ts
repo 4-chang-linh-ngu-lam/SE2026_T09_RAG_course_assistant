@@ -12,10 +12,9 @@ export function personalSourceHref(source: { classId: string; documentId: string
 export type ClassSourcePreview = {
   documentId: string;
   classId: string;
-  versionId?: string;
   title: string;
-  format?: DocumentFormat;
   version: number;
-  totalPages?: number;
+  format?: DocumentFormat;
+  totalPages: number;
   pages: NonNullable<DocumentReaderModel['pageContents']>;
 };

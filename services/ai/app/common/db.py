@@ -12,7 +12,7 @@ from app.common.errors import AppError
 from app.config import Settings
 
 SCHEMA = "ai"
-AI_SCHEMA_REVISION = "0009_external_ai_billing_units"
+AI_SCHEMA_REVISION = "0003_ai_worker_recovery"
 MIGRATION_LOCK = 41_900_281_055
 
 
@@ -57,9 +57,6 @@ class Database:
             connect_args=database_connect_args(settings),
         )
         self.SessionLocal = sessionmaker(bind=self.engine, autoflush=False, expire_on_commit=False)
-        from app.runtime.task_dispatch import AICloudTasksSettings, install_ai_wakeup_hooks
-
-        install_ai_wakeup_hooks(self.SessionLocal, AICloudTasksSettings())
 
     def ping(self) -> None:
         with self.engine.connect() as connection:

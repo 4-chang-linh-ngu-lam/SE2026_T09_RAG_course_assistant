@@ -1039,7 +1039,7 @@ export const routes = [
   {
     "id": "a.account",
     "path": "/admin/accounts/:userId",
-    "title": "Vai trò và trạng thái nhân sự",
+    "title": "Chi tiết tài khoản",
     "layout": "AppLayout",
     "allowedRoles": [
       "ADMIN"

@@ -12,7 +12,6 @@ export function isPreviewableCitation(citation: CitationItem): boolean {
   return (
     citation.isAccessible &&
     Boolean(citation.documentId) &&
-    Boolean(citation.sourceVersionId) &&
     citation.readerHref !== '#' &&
     /\/documents\/[^/?#]+/.test(citation.readerHref)
   );
@@ -27,7 +26,6 @@ export function groupMessageCitations(citations: readonly CitationItem[] | undef
     const key = JSON.stringify([
       cite.isAccessible,
       cite.documentId || cite.documentTitle,
-      cite.sourceVersionId ?? null,
       cite.locator,
     ]);
     const quote = cite.excerpt.trim();

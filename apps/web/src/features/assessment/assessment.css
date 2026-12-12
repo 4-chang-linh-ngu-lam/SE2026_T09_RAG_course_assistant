@@ -783,3 +783,80 @@ dialog.as-wide-dialog,
     transition-duration: 0.01ms;
   }
 }
+
+/* Enhanced Teacher Assessment Authoring */
+.assessment-feature .as-editor-sticky {
+  position: sticky;
+  top: 8px;
+  z-index: 15;
+  padding: 16px 20px;
+  margin-bottom: 16px;
+}
+
+.assessment-feature .as-field-group {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: var(--radius-md, 10px);
+  background: var(--bg, #f8fafc);
+}
+
+.assessment-feature .as-field-group h3 {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-secondary, #334155);
+}
+
+.assessment-feature .as-fields-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.assessment-feature .as-validation-list {
+  margin: 12px 0 0;
+  padding: 10px 14px 10px 28px;
+  border-radius: var(--radius-md, 10px);
+  background: var(--warning-tint, #fffbeb);
+  border: 1px solid var(--warning-border, #fde68a);
+  color: var(--warning, #92400e);
+  font-size: 13px;
+}
+
+.assessment-feature .as-quick-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.assessment-feature .as-short-answer {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: var(--radius-md, 10px);
+  background: var(--bg, #f8fafc);
+}
+
+.assessment-feature .as-inline-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.assessment-feature .button.ai {
+  background: var(--ai-tint, #f0fdfa);
+  border-color: var(--ai-border, #99f6e4);
+  color: #0f766e;
+  font-weight: 600;
+}
+
+@media (max-width: 640px) {
+  .assessment-feature .as-fields-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -7,6 +7,7 @@ import type { Role, RouteParams, User, WorkspaceData, PracticeAnswer, PracticeQu
 import { adapter } from '@/lib/data';
 import { draftStore, getAttemptDraft, setAttemptDraft, clearAttemptDraft } from '@/lib/draft-store';
 import { Icon, StatePanel, Dialog, useUnsavedChanges } from '@/components/ui';
+import { formatDateTimeVi } from '@/lib/format';
 import { QuestionRenderer } from '../components/question-renderer';
 import { SaveController, isAnswerComplete } from '../lib/save-controller';
 import { areAnswersEqual, areAnswerMapsEqual, reconcileAttemptDraft } from '../lib/draft-reconciliation';
@@ -243,6 +244,7 @@ export function StudentPracticeAttemptView({ data, reload, params, user }: Props
             practiceId,
             attemptId: currentAttemptId,
             answers: queuedAnswers,
+            currentQuestionIndex: currentIndexRef.current,
           });
           return res;
         },
@@ -260,12 +262,15 @@ export function StudentPracticeAttemptView({ data, reload, params, user }: Props
           if (status === 'saving') {
             setSaveStatus('Đang lưu...');
           } else if (status === 'saved') {
-            setSaveStatus(message ?? 'Đã lưu');
             if (saveControllerRef.current?.getLastSavedAnswers()) {
               lastAckedAnswersRef.current = saveControllerRef.current.getLastSavedAnswers()!;
             }
             if (message && message.startsWith('Đã lưu: ')) {
-              lastAckedAtRef.current = message.replace('Đã lưu: ', '');
+              const rawAt = message.replace('Đã lưu: ', '');
+              lastAckedAtRef.current = rawAt;
+              setSaveStatus(`Đã lưu: ${formatDateTimeVi(rawAt)}`);
+            } else {
+              setSaveStatus(message ?? 'Đã lưu');
             }
             sentSnapshotRef.current = undefined;
             ackStatusRef.current = 'saved';
@@ -367,7 +372,7 @@ export function StudentPracticeAttemptView({ data, reload, params, user }: Props
       setSaveStatus('Chưa lưu lên máy chủ');
       setActionError(null);
     } else {
-      setSaveStatus(reconciled.lastAckedAt ? `Đã lưu: ${reconciled.lastAckedAt}` : 'Tự động lưu');
+      setSaveStatus(reconciled.lastAckedAt ? `Đã lưu: ${formatDateTimeVi(reconciled.lastAckedAt)}` : 'Tự động lưu');
       setActionError(null);
     }
   };

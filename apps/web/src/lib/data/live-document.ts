@@ -1,327 +1,498 @@
+import { decodeMutation } from '../api/decoders';
 import { ApiError } from '../api/errors';
 import type { HttpRequest } from '../api/http';
-import type { ClassDocumentGrant, ClassSummary, DocumentCapabilityPolicy, DocumentFormat, DocumentItem, DocumentVersion, ProcessingStatus, RouteParams, WorkspaceData } from '../domain';
-import type { DataAdapter } from './port';
+import { operationPath } from '../api/operations';
+import { documentVersionState } from '../document-versions';
+import type {
+  BookmarkItem, ClassDocumentGrant, ClassSummary, DocumentCapabilityPolicy, DocumentFormat,
+  DocumentItem, DocumentReaderModel, DocumentVersion, PersonalNoteItem, ProcessingStatus,
+  RouteParams, WorkspaceData,
+} from '../domain';
+import type { ClassSourcePreview } from '../document-preview';
 import type { LiveIdentitySession } from './live-identity';
+import type { DataAdapter } from './port';
 
-type Row = Record<string, unknown>;
-const policy: DocumentCapabilityPolicy = {
-  // Mirrors the public OpenAPI default; Document validates the actual configured limit and file bytes.
-  maxSizeBytes: 50_000_000,
-  allowedExtensions: ['.pdf', '.pptx', '.docx', '.txt', '.md', '.markdown'],
-  allowedMimeTypes: ['application/pdf', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'text/markdown'],
+type ClassReads = {
+  list(signal?: AbortSignal): Promise<ClassSummary[]>;
+  detail(classId: string, signal?: AbortSignal): Promise<ClassSummary>;
 };
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-function invalid(): never { throw new ApiError('CONTRACT_MISMATCH', 'Dữ liệu tài liệu từ máy chủ chưa đúng hợp đồng.', 502); }
-function row(value: unknown): Row { return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Row : invalid(); }
-function text(value: unknown): string { return typeof value === 'string' ? value : invalid(); }
-function maybeText(value: unknown): string | undefined { return value == null ? undefined : text(value); }
-function date(value: unknown): string { const result = new Date(text(value)); return Number.isFinite(result.getTime()) ? result.toISOString() : invalid(); }
-function positiveInt(value: unknown, fallback = 0): number { return value == null ? fallback : typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : invalid(); }
-function page(value: unknown): { items: Row[]; next: string | null } {
-  const source = row(value);
-  if (!Array.isArray(source.items)) return invalid();
-  return { items: source.items.map(row), next: maybeText(source.next_cursor) ?? null };
+function invalid(): never {
+  throw new ApiError('CONTRACT_MISMATCH', 'Dữ liệu tài liệu trả về chưa hợp lệ.', 502);
 }
-function extension(name?: string | null): string | undefined { return name?.split('.').pop()?.toUpperCase(); }
-function formatOf(version: Row | null | undefined): DocumentFormat {
-  const ext = extension(maybeText(version?.original_filename));
-  if (ext === 'PDF' || ext === 'PPTX' || ext === 'DOCX' || ext === 'TXT') return ext;
-  if (ext === 'MD' || ext === 'MARKDOWN') return 'MD';
-  const mime = maybeText(version?.mime_type);
-  if (mime === 'application/pdf') return 'PDF';
-  if (mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') return 'PPTX';
-  if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'DOCX';
-  if (mime === 'text/plain') return 'TXT';
-  if (mime === 'text/markdown') return 'MD';
-  return invalid();
+
+function record(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return invalid();
+  return value as Record<string, unknown>;
 }
-function processingStatus(doc: Row): ProcessingStatus {
-  if (doc.rag_ready === true) return 'READY';
-  if (doc.rag_ready !== false) return invalid();
-  if (doc.ingestion_status === 'FAILED') return 'FAILED';
-  if (doc.ingestion_status === 'PROCESSING') return 'PROCESSING';
-  return 'PENDING';
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value : invalid();
 }
-function documentItem(value: unknown, actorId: string, actorName: string, grants?: ClassDocumentGrant[], metadata?: Row | null): DocumentItem {
-  const source = row(value), latest = source.latest_version == null ? null : row(source.latest_version);
-  const active = source.active_rag_version == null ? null : row(source.active_rag_version);
-  const status = text(source.status);
-  if (!['ACTIVE', 'DELETING', 'DELETED'].includes(status) || typeof source.rag_ready !== 'boolean') return invalid();
-  if (status !== 'ACTIVE') throw new ApiError('CONFLICT', 'Tài liệu đang được đóng hoặc xóa nên hiện không khả dụng.', 409);
+
+function identifier(value: unknown): string {
+  const id = text(value);
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id.toLowerCase() : invalid();
+}
+
+function timestamp(value: unknown): string {
+  const date = text(value);
+  return /^\d{4}-\d{2}-\d{2}T.+(?:Z|\+00:00)$/.test(date) && Number.isFinite(Date.parse(date)) ? date : invalid();
+}
+
+function integer(value: unknown, minimum = 1): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum ? value : invalid();
+}
+
+function bool(value: unknown): boolean {
+  return typeof value === 'boolean' ? value : invalid();
+}
+
+function optional<T>(value: unknown, decode: (value: unknown) => T): T | undefined {
+  return value == null ? undefined : decode(value);
+}
+
+function list<T>(value: unknown, decode: (item: unknown) => T): T[] {
+  return Array.isArray(value) ? value.map(item => decode(item)) : invalid();
+}
+
+export function decodeDocumentFormat(value: unknown): DocumentFormat {
+  switch (value) {
+    case 'MARKDOWN': return 'MD';
+    case 'PDF': case 'PPTX': case 'DOCX': case 'TXT': return value;
+    default: return invalid();
+  }
+}
+
+export function decodeProcessingStatus(value: unknown): ProcessingStatus {
+  switch (value) {
+    case 'SUCCESS': return 'READY';
+    case 'PENDING': case 'PROCESSING': case 'NEEDS_REVIEW': case 'FAILED': return value;
+    default: return invalid();
+  }
+}
+
+export function decodeDocumentPolicy(value: unknown): DocumentCapabilityPolicy {
+  const dto = record(value);
+  if (dto.allowed_formats !== undefined) list(dto.allowed_formats, decodeDocumentFormat);
   return {
-    id: text(source.id), title: text(source.title), format: formatOf(metadata), currentVersion: positiveInt(source.owner_id === actorId ? latest?.version_number : active?.version_number),
-    processingStatus: processingStatus(source), ownerId: text(source.owner_id), ownerName: source.owner_id === actorId ? actorName : 'Giáo viên',
-    createdAt: date(source.created_at), updatedAt: date(source.updated_at),
-    ...(grants ? { sharedClassCount: grants.filter(grant => grant.isShared).length, sharedClasses: grants.filter(grant => grant.isShared).map(grant => ({ classId: grant.classId, className: grant.className, grantedAt: grant.grantedAt ?? '' })) } : {}),
-    canManageSource: source.owner_id === actorId,
+    maxSizeBytes: integer(dto.max_size_bytes),
+    maxPages: integer(dto.max_pages),
+    allowedExtensions: list(dto.allowed_extensions, text),
+    allowedMimeTypes: list(dto.allowed_mime_types, text),
   };
 }
-async function mapDocumentRead(request: HttpRequest, value: unknown, actorId: string, actorName: string, signal?: AbortSignal): Promise<DocumentItem> {
-  const source = row(value);
-  const summary = source.owner_id === actorId ? source.latest_version : source.active_rag_version;
-  if (summary == null) return invalid();
-  const metadata = await request('documentVersionRead', { pathParams: { documentId: text(source.id), versionId: text(row(summary).id) }, signal });
-  return documentItem(source, actorId, actorName, undefined, row(metadata));
-}
-function versionStatus(job: Row | undefined, serving: boolean): ProcessingStatus {
-  if (serving) return 'READY';
-  if (job?.status === 'FAILED') return 'FAILED';
-  if (job?.status === 'PROCESSING') return 'PROCESSING';
-  return 'PENDING';
-}
-function ingestionMessage(job: Row | undefined): string | undefined {
-  if (job?.error_code === 'AI_IDEMPOTENCY_CONFLICT_REVIEW') return 'Chưa xác minh được trạng thái xử lý phía AI. Cần đối soát; không gửi lại yêu cầu lúc này.';
-  if (job?.status === 'FAILED') return 'Xử lý tài liệu đã thất bại. Chỉ có thể thử lại sau khi trạng thái FAILED được xác nhận.';
-  return undefined;
-}
-function formatBytes(value: unknown): string {
-  const bytes = positiveInt(value);
-  if (bytes < 1_000_000) return `${Math.max(1, Math.round(bytes / 1000))} KB`;
-  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+
+export function decodeDocumentVersion(value: unknown): DocumentVersion {
+  const dto = record(value);
+  const size = integer(dto.file_size_bytes);
+  return {
+    id: identifier(dto.id),
+    versionNumber: integer(dto.version_number),
+    filename: text(dto.original_filename),
+    fileSizeFormatted: size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / (1024 * 1024)).toFixed(1)} MB`,
+    uploadedAt: timestamp(dto.created_at),
+    status: decodeProcessingStatus(dto.processing_status),
+    errorMessage: optional(dto.error_message, text),
+    isServing: bool(dto.is_serving),
+    isSuperseded: bool(dto.is_superseded),
+    reviewSummary: optional(dto.review_summary, value => {
+      const summary = record(value);
+      return {
+        reviewItemCount: integer(summary.review_item_count, 0),
+        flagCodes: list(summary.flag_codes, text),
+        flaggedPages: list(summary.flagged_pages, integer),
+      };
+    }),
+  };
 }
 
-export function createLiveDocument(session: LiveIdentitySession, loadCore: (routeId: string, params: RouteParams, signal?: AbortSignal) => Promise<WorkspaceData>): DataAdapter['document'] & { loadWorkspace(routeId: string, params: RouteParams, signal?: AbortSignal): Promise<WorkspaceData> } {
-  async function actor() {
-    const user = session.currentUser() ?? await session.identity.restore();
-    if (!user) throw new ApiError('UNAUTHENTICATED', 'Phiên đăng nhập đã hết hạn.', 401);
-    return user;
-  }
-  async function pages(request: HttpRequest, id: 'documentList' | 'documentVersions' | 'documentGrants' | 'documentJobs' | 'classroomDocuments', pathParams?: Record<string, string>, signal?: AbortSignal): Promise<Row[]> {
-    const items: Row[] = [];
-    let cursor: string | undefined;
-    for (let index = 0; index < 20; index++) {
-      const current = page(await request(id, { pathParams, query: { limit: 100, cursor }, signal }));
-      items.push(...current.items);
-      if (!current.next) return items;
-      cursor = current.next;
-    }
-    throw new ApiError('PAGE_LIMIT', 'Danh sách quá dài để tải an toàn. Hãy thu hẹp phạm vi.', 413);
-  }
-  async function versionsAndJobs(request: HttpRequest, documentId: string, signal?: AbortSignal) {
-    const versions = await pages(request, 'documentVersions', { documentId }, signal);
-    const jobPages = await Promise.all(versions.map(async version => [text(version.id), await pages(request, 'documentJobs', { documentId, versionId: text(version.id) }, signal)] as const));
-    const jobs = new Map<string, Row[]>();
-    for (const [versionId, values] of jobPages) jobs.set(versionId, values.sort((a, b) => date(b.created_at).localeCompare(date(a.created_at))));
-    return { versions, jobs };
-  }
-  async function activeClassPdf(
-    request: HttpRequest,
-    classId: string,
-    documentId: string,
-    versionNumber?: number,
-    expectedVersionId?: string,
-    signal?: AbortSignal,
-  ) {
-    const documents = await pages(request, 'classroomDocuments', { classId }, signal);
-    const document = documents.find(item => item.id === documentId);
-    if (!document || document.status !== 'ACTIVE' || !document.active_rag_version) {
-      throw new ApiError('NOT_FOUND', 'Nguồn tài liệu không còn được chia sẻ trong lớp.', 404);
-    }
-    const active = row(document.active_rag_version);
-    const activeNumber = positiveInt(active.version_number);
-    const versionId = text(active.id);
-    if ((expectedVersionId !== undefined && (!UUID_RE.test(expectedVersionId) || versionId !== expectedVersionId))
-      || (versionNumber !== undefined && activeNumber !== versionNumber)) {
-      throw new ApiError('NOT_FOUND', 'Phiên bản trích dẫn không còn là nguồn đang hoạt động.', 404);
-    }
-    const metadata = row(await request('documentVersionRead', {
-      pathParams: { documentId, versionId },
-      signal,
-    }));
-    if (metadata.document_id !== documentId || metadata.id !== versionId) invalid();
-    if (metadata.mime_type !== 'application/pdf') {
-      throw new ApiError('UNAVAILABLE', 'Bản xem trước hiện chỉ hỗ trợ PDF.', 503);
-    }
+function documentMetadata(dto: Record<string, unknown>, id: unknown) {
+  const pageCount = optional(dto.page_count, value => integer(value, 0));
+  return {
+    id: identifier(id),
+    title: text(dto.title),
+    description: optional(dto.description, text),
+    format: decodeDocumentFormat(dto.format),
+    ownerId: identifier(dto.owner_user_id),
+    ownerName: optional(dto.owner_display_name, text) ?? 'Giáo viên',
+    createdAt: timestamp(dto.created_at),
+    updatedAt: timestamp(dto.updated_at),
+    pageCount,
+    locatorCountLabel: pageCount ? `${pageCount} ${dto.format === 'PPTX' ? 'slide' : 'trang'}` : undefined,
+    isBookmarked: optional(dto.is_bookmarked, bool),
+  };
+}
+
+export function decodeDocumentItem(value: unknown): DocumentItem {
+  const dto = record(value);
+  return {
+    ...documentMetadata(dto, dto.id),
+    currentVersion: integer(dto.current_version ?? dto.latest_version_number),
+    processingStatus: decodeProcessingStatus(dto.processing_status),
+    processingError: optional(dto.error_message, text),
+    sharedClassCount: optional(dto.active_grant_count, value => integer(value, 0)),
+  };
+}
+
+function decodeClassDocument(value: unknown): DocumentItem {
+  const dto = record(value);
+  return {
+    ...documentMetadata(dto, dto.document_id ?? dto.id),
+    currentVersion: integer(dto.serving_version ?? dto.serving_version_number),
+    processingStatus: 'READY',
+  };
+}
+
+export function decodeClassDocumentGrant(value: unknown, classes?: ReadonlyMap<string, ClassSummary>): ClassDocumentGrant {
+  const dto = record(value);
+  const classId = identifier(dto.class_id);
+  const klass = classes?.get(classId);
+  return {
+    classId,
+    className: klass?.name ?? optional(dto.class_name, text) ?? 'Lớp học',
+    classCode: klass?.code || optional(dto.class_code, text) || '',
+    classStatus: klass?.status,
+    isShared: bool(dto.is_active),
+    grantedAt: optional(dto.granted_at, timestamp),
+    servingVersion: integer(dto.serving_version ?? dto.serving_version_number),
+    canRevoke: klass?.status === 'ACTIVE' && klass.teachingRole !== undefined,
+  };
+}
+
+function decodeDocumentDetail(value: unknown, classes?: ReadonlyMap<string, ClassSummary>) {
+  const dto = record(value);
+  return {
+    document: { ...decodeDocumentItem(dto.document), canManageSource: true },
+    versions: list(dto.versions, decodeDocumentVersion),
+    grants: list(dto.grants, grant => decodeClassDocumentGrant(grant, classes)),
+  };
+}
+
+function personalSource(dto: Record<string, unknown>, klass?: ClassSummary) {
+  const classId = identifier(dto.class_id);
+  if (klass && klass.id.toLowerCase() !== classId) return invalid();
+  return {
+    id: identifier(dto.id),
+    userId: optional(dto.user_id, identifier),
+    documentId: identifier(dto.document_id),
+    documentTitle: text(dto.document_title),
+    documentFormat: decodeDocumentFormat(dto.document_format),
+    version: optional(dto.version_number, integer),
+    classId,
+    className: klass?.name ?? optional(dto.class_name, text) ?? 'Lớp học',
+    classStatus: klass?.status,
+    pageNumber: optional(dto.page_number, integer),
+    isSourceAccessible: bool(dto.is_source_accessible),
+  };
+}
+
+export function decodePersonalNote(value: unknown, klass?: ClassSummary, readerAccessible = true): PersonalNoteItem {
+  const dto = record(value);
+  const source = personalSource(dto, klass);
+  const isSourceAccessible = source.isSourceAccessible && readerAccessible;
+  const sourceQuote = optional(dto.source_quote, text);
+  return {
+    ...source,
+    isSourceAccessible,
+    locator: text(dto.locator),
+    sourceQuote: isSourceAccessible ? sourceQuote : undefined,
+    noteText: text(dto.note_text),
+    updatedAt: timestamp(dto.updated_at),
+  };
+}
+
+export function decodeBookmark(value: unknown, klass?: ClassSummary): BookmarkItem {
+  const dto = record(value);
+  return {
+    ...personalSource(dto, klass),
+    locator: optional(dto.locator, text) ?? 'Tài liệu',
+    createdAt: timestamp(dto.created_at),
+  };
+}
+
+export function decodeDocumentReader(value: unknown): DocumentReaderModel {
+  const dto = record(value);
+  const accessible = bool(dto.is_source_accessible);
+  const notes = list(dto.notes, note => decodePersonalNote(note, undefined, accessible));
+  const document = decodeDocumentItem(dto.document);
+  const servingVersion = optional(dto.serving_version, integer);
+  const viewingVersion = optional(dto.viewing_version, integer);
+  const outline = list(dto.outline, value => {
+    const item = record(value);
+    return { id: text(item.id), label: text(item.label), pageNumber: integer(item.page_number) };
+  });
+  const pages = list(dto.pages, value => {
+    const page = record(value);
     return {
-      versionId,
-      versionNumber: activeNumber,
-      title: text(document.title),
-      filename: maybeText(metadata.original_filename),
+      pageNumber: integer(page.page_number),
+      title: text(page.title),
+      paragraphs: list(page.paragraphs, text),
+      formulas: optional(page.formulas, formulas => list(formulas, text)),
     };
+  });
+  const totalPages = optional(dto.total_pages, value => integer(value, 0));
+  if (accessible && (!servingVersion || !viewingVersion || (totalPages !== undefined && !totalPages))) return invalid();
+  return {
+    document: { ...document, isBookmarked: accessible && (optional(dto.is_bookmarked, bool) ?? document.isBookmarked) },
+    isSourceAccessible: accessible,
+    servingVersion: servingVersion ?? document.currentVersion,
+    viewingVersion,
+    revokedReason: optional(dto.revoked_reason, text),
+    currentPage: 1,
+    totalPages: accessible ? totalPages ?? pages.reduce((last, page) => Math.max(last, page.pageNumber), 0) : 0,
+    pageContents: accessible ? pages : [],
+    outline: accessible ? outline : [],
+    notes,
+  };
+}
+
+function decodeClassSourcePreview(value: unknown, classId: string, documentId: string, version?: number): ClassSourcePreview {
+  const reader = decodeDocumentReader(value);
+  if (!reader.isSourceAccessible) throw new ApiError('FORBIDDEN', 'Bạn hiện không có quyền đọc nguồn tài liệu này.', 403);
+  if (reader.document.id !== documentId.toLowerCase() || (version !== undefined && reader.viewingVersion !== version)) return invalid();
+  if (!reader.pageContents?.length) throw new ApiError('UNAVAILABLE', 'Nội dung đọc của phiên bản này chưa sẵn sàng.', 503);
+  return {
+    classId,
+    documentId,
+    version: reader.viewingVersion ?? reader.servingVersion,
+    format: reader.document.format,
+    title: reader.document.title,
+    totalPages: reader.totalPages,
+    pages: reader.pageContents,
+  };
+}
+
+async function readPages<T>(
+  request: HttpRequest, id: 'documents' | 'classDocuments' | 'myNotes' | 'myBookmarks',
+  decode: (value: unknown) => T, signal?: AbortSignal, pathParams?: Record<string, string>,
+  extraQuery: Record<string, string | number | undefined> = {},
+): Promise<T[]> {
+  const items: T[] = [];
+  let cursor: string | undefined;
+  for (let index = 0; index < 20; index++) {
+    const dto = record(await request(id, { cursor, query: { ...extraQuery, limit: 100 }, signal, pathParams }));
+    items.push(...list(dto.items, decode));
+    if (dto.next_cursor === null) return items;
+    const next = text(dto.next_cursor);
+    if (!next || next === cursor) return invalid();
+    cursor = next;
   }
-  async function classes(signal?: AbortSignal): Promise<ClassSummary[]> {
-    const data = await loadCore('t.classes', {}, signal);
-    return data.kind === 'ready' ? data.classes ?? [] : [];
+  throw new ApiError('PAGE_LIMIT', 'Dữ liệu tài liệu có quá nhiều trang để tải an toàn.', 413);
+}
+
+function uploadBody(input: { name: string; file?: Blob }): FormData {
+  if (!(input.file instanceof Blob) || !input.file.size) {
+    throw new ApiError('VALIDATION_ERROR', 'Vui lòng chọn tệp tải lên có nội dung.', 422);
   }
-  async function mappedGrants(request: HttpRequest, documentId: string, document: Row, assigned: ClassSummary[], signal?: AbortSignal): Promise<ClassDocumentGrant[]> {
-    const raw = await pages(request, 'documentGrants', { documentId }, signal);
-    const byId = new Map(assigned.map(klass => [klass.id, klass]));
-    const servingVersion = document.active_rag_version == null ? 0 : positiveInt(row(document.active_rag_version).version_number);
-    return raw.map(value => {
-      const grant = row(value), classroomId = text(grant.classroom_id), klass = byId.get(classroomId);
-      const revoked = grant.revoked_at != null;
-      return { classId: classroomId, className: klass?.name ?? 'Lớp không còn được phân công', classCode: klass?.code ?? '', isShared: !revoked, grantedAt: date(grant.granted_at), servingVersion,
-        ...(klass ? { classStatus: klass.status } : {}) };
-    });
+  const body = new FormData();
+  body.append('file', input.file, input.name);
+  return body;
+}
+
+function downloadFilename(disposition: string | null): string | undefined {
+  const encoded = disposition?.match(/(?:^|;)\s*filename\*=utf-8'[^']*'([^;]+)/i)?.[1];
+  const plain = disposition?.match(/(?:^|;)\s*filename=(?:"([^"]*)"|([^;]*))/i);
+  let filename = plain?.[1] ?? plain?.[2]?.trim();
+  if (encoded) {
+    try { filename = decodeURIComponent(encoded.trim()); } catch { /* Use the plain filename if present. */ }
   }
-  async function detail(request: HttpRequest, documentId: string, signal?: AbortSignal) {
-    const actorValue = await actor();
-    const [doc, versionsAndJobRows, assigned] = await Promise.all([
-      request('documentRead', { pathParams: { documentId }, signal }),
-      versionsAndJobs(request, documentId, signal),
-      classes(signal),
-    ]);
-    const source = row(doc);
-    const mapped = await mappedGrants(request, documentId, source, assigned, signal);
-    const servingId = source.active_rag_version == null ? undefined : maybeText(row(source.active_rag_version).id);
-    const versions: DocumentVersion[] = versionsAndJobRows.versions.map(version => {
-      const id = text(version.id), latest = versionsAndJobRows.jobs.get(id)?.[0];
-      const serving = id === servingId;
-      return { versionNumber: positiveInt(version.version_number), filename: maybeText(version.original_filename) ?? 'Tệp tài liệu', fileSizeFormatted: formatBytes(version.size_bytes), uploadedAt: date(version.created_at), status: versionStatus(latest, serving), ...(ingestionMessage(latest) ? { errorMessage: ingestionMessage(latest) } : {}), isServing: serving };
-    });
-    const selectedSummary = source.owner_id === actorValue.id ? source.latest_version : source.active_rag_version;
-    const selectedMetadata = selectedSummary == null ? undefined : versionsAndJobRows.versions.find(version => version.id === row(selectedSummary).id);
-    if (!selectedMetadata) return invalid();
-    const latestJob = versionsAndJobRows.jobs.get(text(selectedMetadata.id))?.[0];
-    const selectedVersion = versions.find(version => version.versionNumber === positiveInt(row(selectedSummary).version_number));
-    if (!selectedVersion) return invalid();
-    const current = {
-      ...documentItem(source, actorValue.id, actorValue.display_name ?? 'Bạn', mapped, selectedMetadata),
-      processingStatus: selectedVersion.status,
-    };
-    return { current, versions, grants: mapped, latestJob, shareableClasses: assigned.filter(klass => klass.status === 'ACTIVE' && (klass.teachingRole === 'PRIMARY' || klass.teachingRole === 'ASSISTING')) };
-  }
-  const api: DataAdapter['document'] = {
+  return filename?.split(/[/\\]/).pop()?.replace(/[\u0000-\u001f\u007f]/g, '') || undefined;
+}
+
+function routeVersion(value: string | undefined): number | undefined {
+  if (!value || !/^\d+$/.test(value)) return undefined;
+  const version = Number(value);
+  return Number.isSafeInteger(version) && version > 0 ? version : undefined;
+}
+
+export function createLiveDocument(session: LiveIdentitySession, classes: ClassReads) {
+  const document: DataAdapter['document'] = {
     async uploadDocument(input) {
-      if (!input.file) throw new ApiError('VALIDATION_ERROR', 'Không nhận được nội dung tệp để tải lên.', 422);
-      const form = new FormData(); form.append('file', input.file, input.name); form.append('title', input.title);
-      return session.authenticated(async request => { const value = await request('documentCreate', { rawBody: form, timeoutMs: 120_000 }); const user = await actor(); return mapDocumentRead(request, value, user.id, user.display_name ?? 'Bạn'); }, true);
+      const body = uploadBody(input);
+      body.set('title', input.title);
+      if (input.description !== undefined) body.set('description', input.description);
+      return session.authenticated(async request => decodeMutation(decodeDocumentItem, await request('createDocument', { body })), true);
     },
     async uploadVersion(documentId, input) {
-      if (!input.file) throw new ApiError('VALIDATION_ERROR', 'Không nhận được nội dung tệp để tải lên.', 422);
-      const form = new FormData(); form.append('file', input.file, input.name);
-      return session.authenticated(async request => {
-        const value = row(await request('documentVersionCreate', { pathParams: { documentId }, rawBody: form, timeoutMs: 120_000 }));
-        const { jobs } = await versionsAndJobs(request, documentId);
-        const latestJob = jobs.get(text(value.id))?.[0];
-        return { versionNumber: positiveInt(value.version_number), filename: maybeText(value.original_filename) ?? input.name, fileSizeFormatted: formatBytes(value.size_bytes), uploadedAt: date(value.created_at), status: versionStatus(latestJob, false) };
-      }, true);
+      const body = uploadBody(input);
+      return session.authenticated(async request => decodeMutation(
+        decodeDocumentVersion, await request('uploadDocumentVersion', { pathParams: { documentId }, body }),
+      ), true);
     },
-    async downloadVersion(documentId, versionNumber) {
-      return session.authenticated(async request => {
-        const user = await actor();
-        const source = row(await request('documentRead', { pathParams: { documentId } }));
-        const selected = versionNumber !== undefined && source.owner_id === user.id
-          ? (await pages(request, 'documentVersions', { documentId })).find(item => positiveInt(item.version_number) === versionNumber)
-          : source.owner_id === user.id ? source.latest_version : source.active_rag_version;
-        if (selected == null) throw new ApiError('NOT_FOUND', 'Chưa có phiên bản tài liệu đang được phục vụ.', 404);
-        const selectedRow = row(selected);
-        if (versionNumber !== undefined && positiveInt(selectedRow.version_number) !== versionNumber) throw new ApiError('NOT_FOUND', 'Phiên bản này không khả dụng để tải xuống.', 404);
-        if (selectedRow.file_status !== 'STORED') throw new ApiError('UNAVAILABLE', 'Tệp chưa sẵn sàng để tải xuống.', 503);
-        const buffer = await request('documentVersionDownload', { pathParams: { documentId, versionId: text(selectedRow.id) }, responseType: 'arrayBuffer', timeoutMs: 120_000 });
-        if (!(buffer instanceof ArrayBuffer)) return invalid();
-        return { name: maybeText(selectedRow.original_filename) ?? 'tai-lieu', type: maybeText(selectedRow.mime_type) ?? 'application/octet-stream', bytes: new Uint8Array(buffer) };
-      });
+    async acceptVersion(documentId, versionId) {
+      return session.authenticated(async request => decodeMutation(
+        decodeDocumentVersion, await request('acceptDocumentVersion', { pathParams: { documentId, versionId } }),
+      ), true);
     },
-    async retryProcessing(documentId, versionNumber) {
+    async retryProcessing(documentId, versionNumber, versionId) {
       return session.authenticated(async request => {
-        const { versions, jobs } = await versionsAndJobs(request, documentId);
-        const latestVersion = [...versions].sort((a, b) => positiveInt(b.version_number) - positiveInt(a.version_number)).find(version => versionNumber === undefined || positiveInt(version.version_number) === versionNumber);
-        if (!latestVersion) throw new ApiError('NOT_FOUND', 'Không tìm thấy phiên bản cần xử lý lại.', 404);
-        const latestJob = jobs.get(text(latestVersion.id))?.[0];
-        if (latestJob?.status !== 'FAILED') throw new ApiError('RETRY_NOT_ALLOWED', 'Chỉ có thể thử lại khi trạng thái công việc mới nhất đã xác nhận là thất bại. Công việc đang được đối soát sẽ không được gửi lại.', 409);
-        await request('documentJobRetry', { pathParams: { documentId, versionId: text(latestVersion.id) }, headers: { 'Idempotency-Key': crypto.randomUUID() } });
-        const value = await request('documentRead', { pathParams: { documentId } });
-        const user = await actor(); return mapDocumentRead(request, value, user.id, user.display_name ?? 'Bạn');
+        if (!versionId) {
+          const detail = decodeDocumentDetail(await request('documentDetail', { pathParams: { documentId } }));
+          const { latest, ordered } = documentVersionState(detail.versions);
+          const target = versionNumber === undefined ? latest : ordered.find(version => version.versionNumber === versionNumber);
+          if (!target?.id) throw new ApiError('NOT_FOUND', 'Không tìm thấy phiên bản tài liệu.', 404);
+          versionId = target.id;
+        }
+        decodeMutation(decodeDocumentVersion, await request('retryDocumentVersion', { pathParams: { documentId, versionId } }));
+        try {
+          return decodeDocumentDetail(await request('documentDetail', { pathParams: { documentId } })).document;
+        } catch (error) {
+          if (error instanceof ApiError) error.outcome = 'unknown';
+          throw error;
+        }
       }, true);
     },
     async shareDocument(documentId, classIds) {
+      const targets = [...new Set(classIds)];
+      if (!targets.length) throw new ApiError('VALIDATION_ERROR', 'Vui lòng chọn ít nhất một lớp để chia sẻ.', 422);
+      operationPath('documentDetail', { documentId });
+      for (const classId of targets) operationPath('grantClassDocument', { classId });
       await session.authenticated(async request => {
-        for (const classroomId of [...new Set(classIds)]) await request('documentGrantCreate', { pathParams: { documentId }, body: { classroom_id: classroomId } });
+        const results = await Promise.allSettled(targets.map(async classId => {
+          decodeMutation(decodeClassDocumentGrant, await request('grantClassDocument', {
+            pathParams: { classId }, body: { document_id: documentId },
+          }));
+        }));
+        const rejected = results.filter(result => result.status === 'rejected');
+        const uncertain = rejected.find(({ reason }) => !(reason instanceof ApiError) || reason.outcome === 'unknown');
+        const failure = uncertain ?? rejected[0];
+        if (failure) throw failure.reason;
       }, true);
     },
     async revokeShare(documentId, classId) {
-      await session.authenticated(async request => {
-        const raw = await pages(request, 'documentGrants', { documentId });
-        const grant = raw.find(value => value.classroom_id === classId && value.revoked_at == null);
-        if (!grant) return;
-        await request('documentGrantRevoke', { pathParams: { documentId, grantId: text(grant.id) } });
+      await session.authenticated(request => request('revokeClassDocument', { pathParams: { documentId, classId } }), true);
+    },
+    async deleteDocument(documentId, options) {
+      const query = options?.confirmMultiClass ? { confirm_multi_class: 'true' } : undefined;
+      await session.authenticated(request => request('deleteDocument', { pathParams: { documentId }, query }), true);
+    },
+    async saveNote(input) {
+      return session.authenticated(async request => {
+        const response = input.id
+          ? await request('updateNote', { pathParams: { noteId: input.id }, body: { note_text: input.noteText } })
+          : await request('createClassNote', { pathParams: { classId: input.classId }, body: {
+              document_id: input.documentId, version_number: input.version, locator: input.locator,
+              page_number: input.pageNumber, note_text: input.noteText, source_quote: input.sourceQuote,
+            } });
+        return decodeMutation(decodePersonalNote, response);
       }, true);
     },
-    async deleteDocument(documentId) { await session.authenticated(request => request('documentDelete', { pathParams: { documentId } }), true); },
-    async previewClassSource({ classId, documentId, version, versionId }) {
-      return session.authenticated(async request => {
-        const active = await activeClassPdf(request, classId, documentId, version, versionId);
-        return {
-          documentId,
-          classId,
-          versionId: active.versionId,
-          title: active.title,
-          format: 'PDF',
-          version: active.versionNumber,
-          pages: [],
-        };
-      });
+    async deleteNote(noteId) {
+      await session.authenticated(request => request('deleteNote', { pathParams: { noteId } }), true);
     },
-    async downloadClassDocument(classId, documentId, version, versionId) {
+    async toggleBookmark(documentId, classId, locator, version, pageNumber) {
+      return session.authenticated(async request => decodeMutation(value => {
+        const dto = record(value);
+        const bookmarked = bool(dto.bookmarked);
+        if (bookmarked) decodeBookmark(dto.bookmark);
+        else if (dto.bookmark !== null) return invalid();
+        return { bookmarked };
+      }, await request('toggleClassBookmark', {
+        pathParams: { classId }, body: { document_id: documentId, version_number: version, locator, page_number: pageNumber },
+      })), true);
+    },
+    async previewClassSource({ classId, documentId, version }) {
+      return session.authenticated(async request => decodeClassSourcePreview(await request('classDocumentReader', {
+        pathParams: { classId, documentId }, query: version !== undefined ? { version } : undefined,
+      }), classId, documentId, version));
+    },
+    async downloadClassDocument(classId, documentId, version) {
       return session.authenticated(async request => {
-        const active = await activeClassPdf(request, classId, documentId, version, versionId);
-        const buffer = await request('documentClassVersionPreview', {
-          pathParams: {
-            classId,
-            documentId,
-            versionId: active.versionId,
-          },
-          responseType: 'arrayBuffer',
-          timeoutMs: 120_000,
+        let filename: string | undefined;
+        const blob = await request('classDocumentDownload', {
+          pathParams: { classId, documentId }, query: { version },
+          onResponse: response => { filename = downloadFilename(response.headers.get('content-disposition')); },
         });
-        if (!(buffer instanceof ArrayBuffer)) invalid();
-        return {
-          blob: new Blob([buffer], { type: 'application/pdf' }),
-          filename: active.filename,
-        };
-      }, true);
-    },
-    async saveNote() { throw new ApiError('UNAVAILABLE', 'API ghi chú tài liệu chưa được triển khai trong Document Service.', 503); },
-    async deleteNote() { throw new ApiError('UNAVAILABLE', 'API ghi chú tài liệu chưa được triển khai trong Document Service.', 503); },
-    async toggleBookmark() { throw new ApiError('UNAVAILABLE', 'API dấu trang tài liệu chưa được triển khai trong Document Service.', 503); },
-  };
-  return {
-    ...api,
-    async loadWorkspace(routeId: string, params: RouteParams, signal?: AbortSignal): Promise<WorkspaceData> {
-      if (routeId === 't.library') return session.authenticated(async request => {
-        const [docs, user] = await Promise.all([pages(request, 'documentList', undefined, signal), actor()]);
-        const libraryDocuments = await Promise.all(docs.filter(doc => doc.status === 'ACTIVE').map(async doc => {
-          const [item, grants] = await Promise.all([
-            mapDocumentRead(request, doc, user.id, user.display_name ?? 'Bạn', signal),
-            mappedGrants(request, text(doc.id), doc, [], signal),
-          ]);
-          const activeGrants = grants.filter(grant => grant.isShared);
-          return {
-            ...item,
-            sharedClassCount: activeGrants.length,
-            sharedClasses: activeGrants.map(grant => ({ classId: grant.classId, className: grant.className, grantedAt: grant.grantedAt ?? '' })),
-          };
-        }));
-        return { kind: 'ready', libraryDocuments, capabilityPolicy: policy };
+        return { blob, filename };
       });
-      if (routeId === 't.libraryDocument') {
-        const documentId = params.documentId;
-        if (!documentId) return { kind: 'unavailable', message: 'Thiếu mã tài liệu trong đường dẫn.' };
+    },
+  };
+
+  function listClassDocuments(classId: string, signal?: AbortSignal): Promise<DocumentItem[]> {
+    return session.authenticated(request => readPages(request, 'classDocuments', decodeClassDocument, signal, { classId }));
+  }
+
+  async function listClassNotes(classId: string, signal?: AbortSignal): Promise<PersonalNoteItem[]> {
+    const expectedClass = classId.toLowerCase();
+    return session.authenticated(async request => {
+      const notes = await readPages(request, 'myNotes', record, signal, undefined, { class_id: expectedClass });
+      return notes
+        .filter(note => identifier(note.class_id) === expectedClass)
+        .map(note => decodePersonalNote(note));
+    });
+  }
+
+  function loadWorkspace(routeId: string, params: RouteParams, signal?: AbortSignal): Promise<WorkspaceData> | undefined {
+    const { classId, documentId } = params;
+    switch (routeId) {
+      case 't.library':
         return session.authenticated(async request => {
-          const loaded = await detail(request, documentId, signal);
-          const processingError = ingestionMessage(loaded.latestJob);
-          const sourceDocument = { ...loaded.current, ...(processingError ? { processingError } : {}) };
-          return { kind: 'ready', sourceDocumentDetail: { document: sourceDocument, versions: loaded.versions, grants: loaded.grants, shareableClasses: loaded.shareableClasses }, capabilityPolicy: policy };
+          const [capabilityPolicy, libraryDocuments] = await Promise.all([
+            request('documentPolicy', { signal }).then(decodeDocumentPolicy),
+            readPages(request, 'documents', decodeDocumentItem, signal),
+          ]);
+          return { kind: 'ready', capabilityPolicy, libraryDocuments };
         });
-      }
-      if (routeId === 't.documents' || routeId === 's.documents') {
-        const classId = params.classId;
-        if (!classId) return { kind: 'unavailable', message: 'Thiếu mã lớp trong đường dẫn.' };
-        const route = routeId === 't.documents' ? 't.overview' : 's.overview';
-        const [classData, classDocuments] = await Promise.all([loadCore(route, { classId }, signal), session.authenticated(async request => {
-          const [allDocs, user] = await Promise.all([pages(request, 'classroomDocuments', { classId }, signal), actor()]);
-          const docs = routeId === 's.documents' ? allDocs.filter(doc => doc.active_rag_version != null) : allDocs;
-          return Promise.all(docs.map(doc => mapDocumentRead(request, doc, user.id, user.display_name ?? 'Bạn', signal)));
-        })]);
-        if (classData.kind !== 'ready' || !classData.classSummary) return classData;
-        const canShareInClass = routeId === 't.documents' && classData.classSummary.status === 'ACTIVE' && (classData.classSummary.teachingRole === 'PRIMARY' || classData.classSummary.teachingRole === 'ASSISTING');
-        return { kind: 'ready', classSummary: classData.classSummary, classDocuments: classDocuments.map(doc => ({ ...doc, canRevokeGrant: canShareInClass })) };
-      }
-      if (routeId === 's.reader' || routeId === 's.notes') return { kind: 'unavailable', message: 'Document Service chưa có API bản xem trước có cấu trúc, ghi chú hoặc dấu trang; nội dung chưa được hiển thị.' };
-      throw new ApiError('NOT_FOUND', 'Không tìm thấy luồng tài liệu.', 404);
-    },
-  };
+      case 't.libraryDocument':
+        return session.authenticated(async request => {
+          const [capabilityPolicy, detail, classList] = await Promise.all([
+            request('documentPolicy', { signal }).then(decodeDocumentPolicy),
+            request('documentDetail', { pathParams: { documentId }, signal }),
+            classes.list(signal),
+          ]);
+          const byId = new Map(classList.map(klass => [klass.id.toLowerCase(), klass]));
+          const shareableClasses = classList.filter(klass => klass.status === 'ACTIVE' && klass.teachingRole !== undefined);
+          const sourceDocumentDetail = decodeDocumentDetail(detail, byId);
+          if (sourceDocumentDetail.document.id !== documentId.toLowerCase()) return invalid();
+          return { kind: 'ready', capabilityPolicy, sourceDocumentDetail: { ...sourceDocumentDetail, shareableClasses } };
+        });
+      case 't.documents':
+      case 's.documents':
+        return session.authenticated(async request => {
+          const [classSummary, documents] = await Promise.all([
+            classes.detail(classId, signal),
+            readPages(request, 'classDocuments', decodeClassDocument, signal, { classId }),
+          ]);
+          if (classSummary.id.toLowerCase() !== classId.toLowerCase()) return invalid();
+          const viewer = session.currentUser();
+          const teacher = routeId === 't.documents' && viewer?.roles.includes('LECTURER') === true;
+          const classDocuments = documents.map(item => ({
+            ...item,
+            canManageSource: teacher && viewer?.id.toLowerCase() === item.ownerId,
+            canRevokeGrant: teacher && classSummary.status === 'ACTIVE' && classSummary.teachingRole !== undefined,
+          }));
+          return { kind: 'ready', classSummary, classDocuments };
+        });
+      case 's.reader':
+        return session.authenticated(async request => {
+          const readerModel = decodeDocumentReader(await request('classDocumentReader', {
+            pathParams: { classId, documentId }, query: { version: routeVersion(params.version) }, signal,
+          }));
+          const requestedDocument = documentId.toLowerCase(), requestedClass = classId.toLowerCase();
+          if (readerModel.document.id !== requestedDocument || readerModel.notes.some(note => note.documentId !== requestedDocument || note.classId !== requestedClass)) return invalid();
+          return { kind: 'ready', readerModel };
+        });
+      case 's.notes':
+        return session.authenticated(async request => {
+          const [notes, bookmarks, classList] = await Promise.all([
+            readPages(request, 'myNotes', record, signal),
+            readPages(request, 'myBookmarks', record, signal),
+            classes.list(signal),
+          ]);
+          const byId = new Map(classList.map(klass => [klass.id.toLowerCase(), klass]));
+          return {
+            kind: 'ready',
+            studentNotes: notes.map(note => decodePersonalNote(note, byId.get(identifier(note.class_id)))),
+            studentBookmarks: bookmarks.map(bookmark => decodeBookmark(bookmark, byId.get(identifier(bookmark.class_id)))),
+          };
+        });
+      default:
+        return undefined;
+    }
+  }
+
+  return { document, loadWorkspace, listClassDocuments, listClassNotes };
 }
+
+export type LiveDocumentContext = Pick<ReturnType<typeof createLiveDocument>, 'listClassDocuments' | 'listClassNotes'>;

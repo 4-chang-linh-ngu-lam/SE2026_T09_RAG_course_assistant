@@ -1,10 +1,14 @@
 'use client';
 import { useState, useMemo, useTransition } from 'react';
 import Link from 'next/link';
+import { useGuardedRouter as useRouter } from '@/components/unsaved-changes';
 import type { RouteDefinition } from '@/config/routes';
 import { routeHref } from '@/config/routes';
 import type { DocumentItem, RouteParams, WorkspaceData } from '@/lib/domain';
 import { adapter } from '@/lib/data';
+import { setTutorDraft } from '@/lib/draft-store';
+import { isRouteAvailable } from '@/lib/route-availability';
+import { useSession } from '@/components/session-provider';
 import { StatePanel, Icon } from '@/components/ui';
 
 type Props = {
@@ -15,11 +19,12 @@ type Props = {
 };
 
 export function StudentClassDocumentsView({ data, params, reload }: Props) {
+  const router = useRouter();
+  const { user } = useSession();
   const [search, setSearch] = useState('');
   const [formatFilter, setFormatFilter] = useState('all');
   const [sortFilter, setSortFilter] = useState<'newest' | 'oldest' | 'name'>('newest');
   const [actionError, setActionError] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState<string | null>(null);
   const [, startTransition] = useTransition();
 
   const rawDocs = data && data.kind === 'ready' ? data.classDocuments ?? [] : [];
@@ -63,6 +68,10 @@ export function StudentClassDocumentsView({ data, params, reload }: Props) {
   }
 
   const classSummary = data.classSummary;
+  const canShowTutor = Boolean(params.classId && isRouteAvailable('s.tutor', adapter.source));
+  const tutorHref =
+    routeHref('s.tutor', { classId: params.classId }) ??
+    `/student/classes/${params.classId}/tutor`;
 
   const handleToggleBookmark = (docId: string) => {
     if (!params.classId) return;
@@ -77,18 +86,17 @@ export function StudentClassDocumentsView({ data, params, reload }: Props) {
     });
   };
 
-  const handleDownload = async (docId: string, version: number) => {
-    setActionError(null);
-    setDownloading(docId);
-    try {
-      const file = await adapter.document.downloadVersion(docId, version);
-      const blobBytes = new Uint8Array(file.bytes.byteLength); blobBytes.set(file.bytes);
-      const url = URL.createObjectURL(new Blob([blobBytes.buffer], { type: file.type }));
-      const anchor = document.createElement('a'); anchor.href = url; anchor.download = file.name; anchor.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Không thể tải tài liệu được cấp quyền.');
-    } finally { setDownloading(null); }
+  const handleAskDocument = (doc: DocumentItem) => {
+    if (!params.classId) return;
+    if (user?.id) {
+      setTutorDraft(
+        user.id,
+        params.classId,
+        `Hãy giúp mình tóm tắt và giải thích nội dung trọng tâm của tài liệu "${doc.title}".`,
+        'new',
+      );
+    }
+    router.push(`/student/classes/${params.classId}/tutor?compose=new&mode=QUICK_QA`);
   };
 
   return (
@@ -134,9 +142,17 @@ export function StudentClassDocumentsView({ data, params, reload }: Props) {
           </select>
         </div>
 
-        <span className="student-docs-count">
-          Tổng số: <strong>{filteredDocs.length}</strong> tài liệu
-        </span>
+        <div className="student-docs-toolbar-end">
+          <span className="student-docs-count">
+            Tổng số: <strong>{filteredDocs.length}</strong> tài liệu
+          </span>
+          {canShowTutor && (
+            <Link href={tutorHref} className="button small secondary student-docs-tutor-btn">
+              <Icon name="sparkles" />
+              <span>Hỏi Lumi</span>
+            </Link>
+          )}
+        </div>
       </div>
 
       {actionError && (
@@ -169,7 +185,7 @@ export function StudentClassDocumentsView({ data, params, reload }: Props) {
                     <span className="doc-format-pill" data-format={doc.format.toLowerCase()}>
                       {doc.format}
                     </span>
-                    {adapter.source === 'mock' && <button
+                    <button
                       type="button"
                       className="student-doc-bookmark-btn"
                       data-bookmarked={isBookmarked ? 'true' : 'false'}
@@ -178,11 +194,11 @@ export function StudentClassDocumentsView({ data, params, reload }: Props) {
                       onClick={() => handleToggleBookmark(doc.id)}
                     >
                       <Icon name="star" />
-                    </button>}
+                    </button>
                   </div>
 
                   <h3 className="student-doc-card-title">
-                    {adapter.source === 'mock' ? <Link href={readerHref}>{doc.title}</Link> : doc.title}
+                    <Link href={readerHref}>{doc.title}</Link>
                   </h3>
 
                   {doc.description && <p className="student-doc-card-desc">{doc.description}</p>}
@@ -196,8 +212,22 @@ export function StudentClassDocumentsView({ data, params, reload }: Props) {
                     <span className="student-doc-version">v{doc.currentVersion}</span>
                   </div>
 
-                  {adapter.source === 'mock' ? <Link href={readerHref} className="button small primary student-doc-open-btn"><span>Xem tài liệu</span><Icon name="chevronRight" /></Link>
-                    : <button type="button" className="button small primary student-doc-open-btn" disabled={downloading === doc.id} onClick={() => void handleDownload(doc.id, doc.currentVersion)}>{downloading === doc.id ? 'Đang tải…' : 'Tải tài liệu'}</button>}
+                  <div className="student-doc-card-actions">
+                    {canShowTutor && (
+                      <button
+                        type="button"
+                        className="button small secondary student-doc-ask-btn"
+                        onClick={() => handleAskDocument(doc)}
+                      >
+                        <Icon name="sparkles" />
+                        <span>Hỏi Lumi</span>
+                      </button>
+                    )}
+                    <Link href={readerHref} className="button small primary student-doc-open-btn">
+                      <span>Xem tài liệu</span>
+                      <Icon name="chevronRight" />
+                    </Link>
+                  </div>
                 </div>
               </article>
             );

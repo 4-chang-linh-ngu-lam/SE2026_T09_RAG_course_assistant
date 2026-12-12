@@ -4,7 +4,6 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from lumi_service_auth import cloud_run_iam_auth
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -26,11 +25,10 @@ from app.integrations.document_client import (
 from app.integrations.learning_client import HttpLearningClient
 from app.modules.analytics_export.router import router as analytics_router
 from app.modules.health.router import router as health_router
-from app.modules.indexing.ingestion_router import router as ingestion_router
-from app.modules.learning_jobs.router import router as learning_jobs_router
+from app.modules.indexing.router import router as indexing_router
+from app.modules.quiz.router import router as quiz_router
 from app.modules.tutor.learning_internal import router as learning_internal_router
 from app.modules.tutor.router import router as tutor_router
-from app.runtime.openrouter_budget import create_external_ai_budget
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -58,18 +56,12 @@ def create_app(
                 database.close()
                 logger.error("startup_failed")
                 raise
-        runtime = RagRuntime(
-            config, openrouter_budget=create_external_ai_budget(config, database=database)
-        )
+        runtime = RagRuntime(config)
         try:
             async with httpx.AsyncClient(
                 timeout=config.ai_dependency_timeout_seconds,
                 follow_redirects=False,
                 trust_env=False,
-                auth=cloud_run_iam_auth(
-                    config.cloud_run_iam_auth_enabled,
-                    [config.core_api_url, config.document_api_url, config.learning_api_url],
-                ),
             ) as http:
                 app.state.http = http
                 app.state.database = database
@@ -103,8 +95,8 @@ def create_app(
     app.include_router(health_router)
     app.include_router(tutor_router)
     app.include_router(learning_internal_router)
-    app.include_router(ingestion_router)
-    app.include_router(learning_jobs_router)
+    app.include_router(quiz_router)
+    app.include_router(indexing_router)
     app.include_router(analytics_router)
     return app
 

@@ -2,9 +2,9 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import Link from 'next/link';
 
-export function Brand({ href = '/' }: { href?: string }) {
+export function Brand() {
   return (
-    <Link href={href} className="brand" aria-label="Lumi — Trang chủ">
+    <Link href="/" className="brand" aria-label="Lumi — Trang chủ">
       <svg viewBox="0 0 34 34" width="34" height="34" fill="none" aria-hidden="true">
         <rect width="34" height="34" rx="10" fill="#2563EB"/>
         <rect x="0.75" y="0.75" width="32.5" height="32.5" rx="9.25" stroke="white" strokeOpacity="0.16" strokeWidth="1.5"/>
@@ -62,6 +62,10 @@ export function Icon({ name = 'grid' }: { name?: string }) {
     zoomOut: <><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6M7 10h6"/></>,
     maximize: <path d="M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5"/>,
     minimize: <path d="M3 8h5V3m8 0v5h5M3 16h5v5m8 0v-5h5"/>,
+    search: <><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></>,
+    refresh: <><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></>,
+    close: <path d="M18 6 6 18M6 6l12 12"/>,
+    external: <><path d="M15 3h6v6M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></>,
 
   };
   return (
