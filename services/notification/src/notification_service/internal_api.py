@@ -1,5 +1,6 @@
 import logging
 import re
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -63,6 +64,21 @@ def accept_event(
         raise HTTPException(422, "INVALID_EVENT_CONTRACT") from None
 
     fingerprint = event_fingerprint(body)
+    should_dispatch = True
+
+    def _needs_dispatch(job: NotificationJob) -> bool:
+        if job.status in {"COMPLETED", "FAILED"}:
+            return False
+        if job.status == "PROCESSING" and job.lease_until is not None:
+            lease_until = (
+                job.lease_until
+                if job.lease_until.tzinfo is not None
+                else job.lease_until.replace(tzinfo=UTC)
+            )
+            if lease_until > datetime.now(UTC):
+                return False
+        return True
+
     try:
         with transaction(session):
             existing = session.scalar(
@@ -76,11 +92,12 @@ def accept_event(
                     or existing.payload_fingerprint != fingerprint
                 ):
                     raise HTTPException(409, "EVENT_ID_PAYLOAD_CONFLICT")
-                job_exists = session.scalar(
-                    select(NotificationJob.id).where(NotificationJob.event_id == body.event_id)
+                job = session.scalar(
+                    select(NotificationJob).where(NotificationJob.event_id == body.event_id)
                 )
-                if job_exists is None:
+                if job is None:
                     raise HTTPException(503, "EVENT_JOB_PERSISTENCE_INCOMPLETE")
+                should_dispatch = _needs_dispatch(job)
             else:
                 inbox = EventInbox(
                     id=body.event_id,
@@ -109,15 +126,16 @@ def accept_event(
             or existing.payload_fingerprint != fingerprint
         ):
             raise HTTPException(409, "EVENT_ID_PAYLOAD_CONFLICT") from None
-        if (
-            session.scalar(
-                select(NotificationJob.id).where(NotificationJob.event_id == body.event_id)
-            )
-            is None
-        ):
+        job = session.scalar(
+            select(NotificationJob).where(NotificationJob.event_id == body.event_id)
+        )
+        if job is None:
             raise HTTPException(503, "EVENT_JOB_PERSISTENCE_INCOMPLETE") from None
+        should_dispatch = _needs_dispatch(job)
     except SQLAlchemyError:
         raise HTTPException(503, "EVENT_PERSISTENCE_UNAVAILABLE") from None
+    if not should_dispatch:
+        return EventAccepted(event_id=body.event_id)
     try:
         dispatch_notification(body.event_id)
     except TaskDispatchError as error:

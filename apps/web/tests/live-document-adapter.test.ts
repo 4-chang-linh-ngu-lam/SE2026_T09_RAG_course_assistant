@@ -38,6 +38,7 @@ test('live Document upload sends the original file as multipart and library uses
     if (url.pathname === '/api/v1/documents' && init?.method === 'POST') { calls++; multipart = init.body as FormData; return Response.json(document(), { status: 201 }); }
     if (url.pathname === '/api/v1/documents' && init?.method === 'GET') return Response.json({ items: [document()], next_cursor: null });
     if (url.pathname === `/api/v1/documents/${documentId}/versions/${versionId}`) return Response.json(versionRead());
+    if (url.pathname === `/api/v1/documents/${documentId}/grants`) return Response.json({ items: [], next_cursor: null });
     return Response.json({ detail: 'NOT_FOUND' }, { status: 404 });
   }) as typeof fetch;
   const { session, adapter } = harness(fetcher);
@@ -54,7 +55,36 @@ test('live Document upload sends the original file as multipart and library uses
   if (workspace.kind === 'ready') {
     assert.equal(workspace.libraryDocuments?.[0].processingStatus, 'PROCESSING');
     assert.equal(workspace.libraryDocuments?.[0].ownerName, 'Giáo viên');
+    assert.equal(workspace.libraryDocuments?.[0].sharedClassCount, 0);
     assert.deepEqual(workspace.capabilityPolicy?.allowedExtensions, ['.pdf', '.pptx', '.docx', '.txt', '.md', '.markdown']);
+  }
+});
+
+test('live Document library counts only active grants so list matches detail view', async () => {
+  const secondClassId = '00000000-0000-4000-8000-000000000109';
+  const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), 'https://web.example');
+    const auth = authRoutes(url); if (auth) return auth;
+    if (url.pathname === '/api/v1/documents' && init?.method === 'GET') return Response.json({ items: [document()], next_cursor: null });
+    if (url.pathname === `/api/v1/documents/${documentId}/versions/${versionId}`) return Response.json(versionRead());
+    if (url.pathname === `/api/v1/documents/${documentId}/grants`) {
+      return Response.json({
+        items: [
+          { id: '00000000-0000-4000-8000-000000000105', document_id: documentId, classroom_id: classroomId, granted_by: userId, granted_at: timestamps.created_at, revoked_at: null },
+          { id: '00000000-0000-4000-8000-000000000106', document_id: documentId, classroom_id: secondClassId, granted_by: userId, granted_at: timestamps.created_at, revoked_at: timestamps.updated_at },
+        ],
+        next_cursor: null,
+      });
+    }
+    return Response.json({ detail: 'NOT_FOUND' }, { status: 404 });
+  }) as typeof fetch;
+  const { session, adapter } = harness(fetcher);
+  await session.identity.login({ email: 'teacher@example.com', password: 'password' });
+  const workspace = await adapter.loadWorkspace('t.library', {});
+  assert.equal(workspace.kind, 'ready');
+  if (workspace.kind === 'ready') {
+    assert.equal(workspace.libraryDocuments?.[0].sharedClassCount, 1);
+    assert.deepEqual(workspace.libraryDocuments?.[0].sharedClasses?.map(item => item.classId), [classroomId]);
   }
 });
 

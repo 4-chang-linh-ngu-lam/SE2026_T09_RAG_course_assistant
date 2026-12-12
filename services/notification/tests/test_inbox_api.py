@@ -174,6 +174,67 @@ def test_reconciliation_keeps_failed_enqueue_pending(session_factory, monkeypatc
         assert job.status == "PENDING"
 
 
+def test_replay_of_completed_or_leased_job_skips_redispatch(session_factory, monkeypatch):
+    from datetime import timedelta
+
+    from lumi_service_auth.cloud_tasks import TaskDispatchError
+
+    for status, lease_delta in [
+        ("COMPLETED", None),
+        ("FAILED", None),
+        ("PROCESSING", timedelta(minutes=5)),
+    ]:
+        event = make_core_event()
+        with session_factory() as session:
+            send(session, event)
+            job = session.scalar(
+                select(NotificationJob).where(NotificationJob.event_id == event.event_id)
+            )
+            job.status = status
+            if lease_delta is not None:
+                job.lease_until = datetime.now(UTC) + lease_delta
+            session.commit()
+
+        calls: list = []
+
+        def fail_if_dispatched(event_id, recorded=calls):
+            recorded.append(event_id)
+            raise TaskDispatchError("AlreadyExists")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                "notification_service.internal_api.dispatch_notification", fail_if_dispatched
+            )
+            with session_factory() as session:
+                accepted = send(session, event)
+                assert accepted.event_id == event.event_id
+        assert calls == []
+
+
+def test_replay_of_expired_processing_job_still_dispatches(session_factory, monkeypatch):
+    from datetime import timedelta
+
+    event = make_core_event()
+    with session_factory() as session:
+        send(session, event)
+        job = session.scalar(
+            select(NotificationJob).where(NotificationJob.event_id == event.event_id)
+        )
+        job.status = "PROCESSING"
+        job.lease_until = datetime.now(UTC) - timedelta(minutes=1)
+        session.commit()
+
+    calls = []
+    monkeypatch.setattr(
+        "notification_service.internal_api.dispatch_notification",
+        lambda event_id: calls.append(event_id),
+    )
+    with session_factory() as session:
+        accepted = send(session, event)
+        assert accepted.event_id == event.event_id
+    assert calls == [event.event_id]
+
+
 def test_missing_service_token_is_rejected_by_internal_route():
     from fastapi.testclient import TestClient
 

@@ -1281,3 +1281,26 @@ Cập nhật này thay thế trạng thái runtime hiện hành tương ứng t�
 | Production IAM/secrets/migrations/rollback/cutover | **BLOCKED** | Production không bị thay đổi; chưa có approval cutover. |
 
 **Verdict: NOT READY FOR PRODUCTION / NOT READY FOR MAIN MERGE.** Còn blocker thực tế ở Tutor/citation, Notification delivery evidence, analytics/cross-class, runtime database/recovery, backup/restore, 2–3 CCU, billing refresh và Production release gates. Revision 48 cần một retest Tutor được cấp quyền có thời hạn; hiện fixture đã thu hồi và MVP OFF.
+
+## 37. Phase 6 sửa lỗi Grant UI và Notification 503 replay (2026-12-12)
+
+Cập nhật này bổ sung hai root-cause fixes cục bộ đã kiểm thử khi MVP đang **OFF** và chưa có xác nhận cấp lại grant mới cho live Tutor retest. Không bật MVP, không build/deploy image mới, không gọi paid inference và không thay đổi Production hay `main`.
+
+### Root causes và sửa lỗi
+
+1. **Teacher Library UI lệch trạng thái chia sẻ (`Chưa chia sẻ` dù detail có grant active):**
+   - Root cause: `apps/web/src/lib/data/live-document.ts` tải `t.library` bằng `mapDocumentRead(..., undefined)` mà không đọc `/api/v1/documents/{documentId}/grants`, khiến `sharedClassCount` luôn là `undefined` và `TeacherLibraryView` luôn hiển thị “Chưa chia sẻ”.
+   - Sửa: `t.library` nay gọi song song `mappedGrants` cho từng tài liệu `ACTIVE` thuộc sở hữu giáo viên, chỉ đếm các grant chưa bị thu hồi (`revoked_at == null`) vào `sharedClassCount` và `sharedClasses`.
+   - Kiểm thử: `apps/web/tests/live-document-adapter.test.ts` bổ sung regression xác minh active grant vs revoked grant; `npm run check` (`check:boundaries`, `typecheck`, `tests/*.test.ts`): **311 passed, 0 failed**. Chưa build/deploy Web image mới lên MVP Gateway.
+
+2. **Notification HTTP 503 hàng loạt tại `/internal/v1/events` (`2026-12-09T13:17:40Z`):**
+   - Root cause xác minh từ Cloud Run logs của `lumi-mvp-notification`: sau nhóm cold-start 503 lúc `13:17:30Z–31Z` (instance khởi động xong lúc `13:17:37Z`), cả 7 request retry lúc `13:17:40Z` đều ghi `Notification event dispatch unconfirmed ... cause_type=AlreadyExists provider_code=CONFLICT` rồi trả HTTP 503; khoảng 1 giờ sau (`14:17:45Z`), 7 lượt `lumi-mvp-notification-worker` chạy và thoát mã `0`. Trong `services/notification/src/notification_service/internal_api.py`, `accept_event` gọi `dispatch_notification(body.event_id)` (`attempt=0`) một cách vô điều kiện kể cả khi replay sự kiện có `NotificationJob` đã `COMPLETED`, `FAILED` hoặc đang giữ lease hợp lệ (`PROCESSING` với `lease_until > now`), gây trùng tên task tất định trong cửa sổ deduplication của Cloud Tasks (`AlreadyExists` / `CONFLICT`).
+   - Sửa: `accept_event` kiểm tra trạng thái `NotificationJob` hiện có trên cả nhánh đọc có khóa và nhánh race `IntegrityError`; nếu job đã `COMPLETED`, `FAILED` hoặc đang `PROCESSING` còn hạn lease thì trả `202 EventAccepted` mà không gọi lại `dispatch_notification`. Các job `PENDING` hoặc hết hạn lease vẫn giữ nguyên cơ chế fail-closed re-dispatch.
+   - Kiểm thử: bổ sung regression trong `services/notification/tests/test_inbox_api.py`; toàn bộ Notification suite (Python 3.12.16) đạt **23 passed** (bao gồm 7 test worker fencing/lease recovery/dedup trong `test_worker.py` và `test_worker_once.py`), `packages/service-auth` **9 passed, 2 skipped**; Ruff trên các file Notification thay đổi **PASS**. Chưa build/deploy Notification image mới và chưa retest runtime nên gate Notification vẫn giữ **PARTIAL**.
+
+### Trạng thái MVP OFF và các gate còn mở
+
+- Xác minh read-only qua `gcloud`: Gateway `lumi-mvp-gateway-00011-t2n` ingress `internal`; cả 5 Cloud Tasks queues và 5 Cloud Scheduler reconcile jobs đều `PAUSED`; AI revision `lumi-mvp-ai-00049-5kl` giữ `LLAMA_MODE=disabled`, `AI_EXTERNAL_PROVIDER_APPROVED=false`, `AI_OCR_BACKEND=disabled`. GCP billing không đọc lại qua console trong lượt này (`UNVERIFIED`).
+- Các blocker còn mở không đổi: (1) live Tutor/RAG/citation retest sau revision 48 (cần xác nhận action-time mới trước khi cấp lại grant fixture 1 KB cho lớp demo và bật MVP tạm thời); (2) triển khai và kiểm chứng runtime bản sửa Grant UI và Notification replay; (3) authenticated analytics/privacy matrix, cross-class với Student thứ hai, D6 acceptance đầy đủ, PostgreSQL 16 integration đầy đủ, worker fencing/restart runtime, backup/restore toàn hệ thống, 2–3 CCU/SLO, GCP billing refresh và Production release/rollback gates.
+
+**Verdict: NOT READY FOR PRODUCTION / NOT READY FOR MAIN MERGE.**

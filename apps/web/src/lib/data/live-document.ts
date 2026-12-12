@@ -282,8 +282,20 @@ export function createLiveDocument(session: LiveIdentitySession, loadCore: (rout
     ...api,
     async loadWorkspace(routeId: string, params: RouteParams, signal?: AbortSignal): Promise<WorkspaceData> {
       if (routeId === 't.library') return session.authenticated(async request => {
-        const docs = await pages(request, 'documentList', undefined, signal), user = await actor();
-        return { kind: 'ready', libraryDocuments: await Promise.all(docs.filter(doc => doc.status === 'ACTIVE').map(doc => mapDocumentRead(request, doc, user.id, user.display_name ?? 'Bạn', signal))), capabilityPolicy: policy };
+        const [docs, user] = await Promise.all([pages(request, 'documentList', undefined, signal), actor()]);
+        const libraryDocuments = await Promise.all(docs.filter(doc => doc.status === 'ACTIVE').map(async doc => {
+          const [item, grants] = await Promise.all([
+            mapDocumentRead(request, doc, user.id, user.display_name ?? 'Bạn', signal),
+            mappedGrants(request, text(doc.id), doc, [], signal),
+          ]);
+          const activeGrants = grants.filter(grant => grant.isShared);
+          return {
+            ...item,
+            sharedClassCount: activeGrants.length,
+            sharedClasses: activeGrants.map(grant => ({ classId: grant.classId, className: grant.className, grantedAt: grant.grantedAt ?? '' })),
+          };
+        }));
+        return { kind: 'ready', libraryDocuments, capabilityPolicy: policy };
       });
       if (routeId === 't.libraryDocument') {
         const documentId = params.documentId;
