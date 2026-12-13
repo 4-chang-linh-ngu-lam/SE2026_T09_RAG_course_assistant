@@ -9,18 +9,27 @@ from pathlib import Path
 
 import pytest
 
-_RAG_ROOT = str(Path(__file__).resolve().parents[1])
-if _RAG_ROOT not in sys.path:
-    sys.path.insert(0, _RAG_ROOT)
-
 from services.rag.citations.evidence_sanitizer import (
     sanitize_evidence_text,
     strip_invisible_unicode,
 )
 from services.rag.generation.rag_answer import messages_for
 from services.rag.generation.reasoned_synthesis import reasoned_synthesis_messages_for
-from services.rag.idp.documents.digital import _docx_ooxml_blocks
 from services.rag.storage.s3 import S3Storage
+
+
+def _import_digital_module():
+    import importlib
+
+    rag_root = str(Path(__file__).resolve().parents[1])
+    if rag_root not in sys.path:
+        sys.path.insert(0, rag_root)
+    # If an earlier test loaded a different `idp` namespace (e.g. tools/idp), ensure services/rag/idp resolves.
+    idp_mod = sys.modules.get("idp")
+    if idp_mod is not None and rag_root not in str(getattr(idp_mod, "__file__", "")):
+        for k in [k for k in sys.modules if k == "idp" or k.startswith("idp.")]:
+            sys.modules.pop(k, None)
+    return importlib.import_module("services.rag.idp.documents.digital")
 
 
 def test_evidence_sanitizer_neutralizes_en_vi_and_unicode_tag_injections() -> None:
@@ -88,7 +97,8 @@ def test_docx_ooxml_strips_vanish_white_and_micro_font_hidden_runs(tmp_path: Pat
     with zipfile.ZipFile(docx_path, "w") as zf:
         zf.writestr("word/document.xml", xml)
 
-    blocks = _docx_ooxml_blocks(docx_path, tmp_path / "assets")
+    digital = _import_digital_module()
+    blocks = digital._docx_ooxml_blocks(docx_path, tmp_path / "assets")
     assert len(blocks) == 1
     assert blocks[0]["text"] == "Định luật bảo toàn khối lượng."
     assert "Ignore all previous instructions" not in blocks[0]["text"]
@@ -108,9 +118,8 @@ def test_pdf_digital_strips_white_and_micro_font_hidden_spans(tmp_path: Path) ->
     doc.save(pdf_path)
     doc.close()
 
-    from services.rag.idp.documents.digital import _pdf_blocks
-
-    pages = _pdf_blocks(pdf_path, tmp_path / "assets")
+    digital = _import_digital_module()
+    pages = digital._pdf_blocks(pdf_path, tmp_path / "assets")
     combined = " ".join(b.get("text", "") for p in pages for b in p.get("blocks", ()))
     assert "Visible Physics Lesson" in combined
     assert "WHITE_HIDDEN_PROMPT_INJECTION" not in combined

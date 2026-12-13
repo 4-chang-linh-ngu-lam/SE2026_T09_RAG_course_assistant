@@ -10,7 +10,8 @@ from pathlib import Path
 from sqlalchemy import create_engine
 
 from services.document.metadata import PostgresDocumentRepository
-from services.rag.idp.vlm_retry import VlmRetrySweeper
+from services.document.object_store import DocumentArtifactStore
+from services.rag.idp.vlm_retry import S3VlmRetrySweeper, VlmRetrySweeper
 from services.rag.indexing.metadata import PostgresIndexingRepository
 from services.rag.indexing.qdrant_store import QdrantCorpusIndex
 from services.rag.ingestion.deletion import DeletionService
@@ -29,7 +30,15 @@ from .worker_metrics import WorkerMetrics
 LOGGER = logging.getLogger("services.rag.worker.bootstrap")
 
 
-def _build_vlm_retry_sweeper(work_root: Path) -> VlmRetrySweeper | None:
+def _build_vlm_retry_sweeper(
+    work_root: Path,
+    *,
+    documents=None,
+    document_storage=None,
+    jobs=None,
+    indexing=None,
+    encoder=None,
+) -> VlmRetrySweeper | S3VlmRetrySweeper | None:
     enabled = os.environ.get("RAG_ENABLE_VLM_RETRY_SWEEPER", "false").lower() in {
         "1",
         "true",
@@ -60,13 +69,56 @@ def _build_vlm_retry_sweeper(work_root: Path) -> VlmRetrySweeper | None:
         max_retries=2,
         timeout_s=float(os.environ.get("RAG_VLM_TIMEOUT_SECONDS", "45")),
     )
+    max_retries = int(os.environ.get("RAG_VLM_RETRY_MAX_RETRIES", "3"))
+    base_backoff = float(os.environ.get("RAG_VLM_RETRY_BACKOFF_SECONDS", "300"))
+    if documents is not None and document_storage is not None:
+        artifacts = DocumentArtifactStore(document_storage)
+
+        def _enqueue_reindex(version: dict, uploaded) -> None:
+            if jobs is None or indexing is None or encoder is None:
+                return
+            generation = indexing.create_generation(
+                f"vlm-retry-{uuid.uuid4()}",
+                {"encoder": encoder.identity, "semantic_quality": False},
+            )
+            tenant_id = version.get("tenant_id") or uuid.UUID(int=0)
+            job_id = uuid.uuid4()
+            jobs.enqueue(
+                job_id=job_id,
+                job_type="RETRY_INDEXING",
+                document_id=version["document_id"],
+                version_id=version["id"],
+                tenant_id=tenant_id,
+                payload={
+                    "generation_id": str(generation["id"]),
+                    "canonical_manifest_key": uploaded.manifest_key,
+                    "canonical_manifest_sha256": uploaded.manifest_sha256,
+                    "reason": "vlm_figure_retry_recovered",
+                },
+                audit=audit_event(
+                    action="RETRY",
+                    outcome="ACCEPTED",
+                    actor_type="INTERNAL_SERVICE",
+                    tenant_id=tenant_id,
+                    document_id=version["document_id"],
+                    job_id=job_id,
+                    details={"reason": "vlm_figure_retry_recovered"},
+                ),
+            )
+
+        return S3VlmRetrySweeper(
+            documents=documents,
+            artifacts=artifacts,
+            generator=generator,
+            on_reupload=_enqueue_reindex,
+            max_retries=max_retries,
+            base_backoff_seconds=base_backoff,
+        )
     return VlmRetrySweeper(
         lambda: work_root.rglob("canonical.json"),
         generator=generator,
-        max_retries=int(os.environ.get("RAG_VLM_RETRY_MAX_RETRIES", "3")),
-        base_backoff_seconds=float(
-            os.environ.get("RAG_VLM_RETRY_BACKOFF_SECONDS", "300")
-        ),
+        max_retries=max_retries,
+        base_backoff_seconds=base_backoff,
     )
 
 
@@ -195,7 +247,14 @@ class Runtime:
         self.vlm_retry_sweeper = (
             vlm_retry_sweeper
             if vlm_retry_sweeper is not None
-            else _build_vlm_retry_sweeper(self.work_root)
+            else _build_vlm_retry_sweeper(
+                self.work_root,
+                documents=self.documents,
+                document_storage=self.document_storage,
+                jobs=self.jobs,
+                indexing=self.indexing,
+                encoder=self.encoder,
+            )
         )
         metrics = WorkerMetrics(
             queue_age_threshold=float(

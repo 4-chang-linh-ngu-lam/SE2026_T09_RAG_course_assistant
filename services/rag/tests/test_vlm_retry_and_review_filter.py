@@ -233,3 +233,78 @@ def test_sse_stream_redacts_internal_exception_details() -> None:
     assert "RuntimeError" in events
     assert "internal-secret-host" not in events
     assert "6379" not in events
+
+
+def test_s3_vlm_retry_sweeper_downloads_reuploads_and_enqueues_reindex(tmp_path: Path) -> None:
+    import uuid
+    from services.rag.idp.vlm_retry import S3VlmRetrySweeper
+
+    doc_id = uuid.uuid4()
+    ver_id = uuid.uuid4()
+    uploaded_calls: list[dict] = []
+    reindexed: list[tuple[dict, object]] = []
+
+    class _FakeDocs:
+        def list_published_versions(self):
+            return [
+                {
+                    "id": ver_id,
+                    "document_id": doc_id,
+                    "source_sha256": "abc123",
+                    "canonical_manifest_key": "documents/d/versions/v/canonical/manifest.json",
+                    "canonical_manifest_sha256": "msha",
+                },
+                {
+                    "id": uuid.uuid4(),
+                    "document_id": uuid.uuid4(),
+                    "source_sha256": "clean999",
+                    "canonical_manifest_key": "documents/clean/manifest.json",
+                    "canonical_manifest_sha256": "csha",
+                },
+            ]
+
+    class _FakeArtifacts:
+        def download_canonical(self, manifest_key, destination, *, expected_manifest_sha256=None):
+            dest = Path(destination)
+            dest.mkdir(parents=True, exist_ok=True)
+            if "clean" in manifest_key:
+                (dest / "canonical.json").write_text(
+                    json.dumps({"document_id": "clean", "pages": [{"page_number": 1, "blocks": []}]}),
+                    encoding="utf-8",
+                )
+                return {}, "clean text"
+            _write_canonical_with_failed_figure(dest)
+            return {}, "text"
+
+        def upload_canonical(self, document_id, version_id, attempt_id, directory, *, expected_source_sha256):
+            canonical = json.loads((Path(directory) / "canonical.json").read_text(encoding="utf-8"))
+            uploaded_calls.append(
+                {
+                    "document_id": document_id,
+                    "version_id": version_id,
+                    "expected_source_sha256": expected_source_sha256,
+                    "description": canonical["pages"][0]["blocks"][0].get("description", ""),
+                }
+            )
+            return type(
+                "_Upload",
+                (),
+                {"manifest_key": "documents/d/versions/v/new/manifest.json", "manifest_sha256": "newsha"},
+            )()
+
+    sweeper = S3VlmRetrySweeper(
+        documents=_FakeDocs(),
+        artifacts=_FakeArtifacts(),
+        generator=_FakeVlmGenerator(fail=False),
+        on_reupload=lambda ver, up: reindexed.append((ver, up)),
+    )
+    report = sweeper.sweep()
+    assert report["scanned_documents"] == 2
+    assert report["recovered_documents"] == 1
+    assert report["recovered_blocks"] == 1
+    assert report["reindexed_jobs"] == 1
+    assert len(uploaded_calls) == 1
+    assert "Biểu đồ biểu diễn tốc độ phản ứng" in uploaded_calls[0]["description"]
+    assert len(reindexed) == 1
+    assert reindexed[0][1].manifest_key.endswith("/new/manifest.json")
+

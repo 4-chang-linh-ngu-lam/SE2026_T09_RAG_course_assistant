@@ -327,20 +327,30 @@ class TextRetriever:
             if "lexical" in self.config.arms or "section" in self.config.arms:
                 lex = dict(lexical.rank(query))
                 lexical_arm = "lexical"
-                if folded is not None and accent_fold(query) == query.casefold():
+                if folded is not None:
+                    is_unaccented = accent_fold(query) == query.casefold()
                     original_matches = lexical.matched_term_count(query)
-                    folded_matches = folded.matched_term_count(query)
-                    used = folded_matches > original_matches
-                    accent_trace.append({"query_index": qi, "original_matched_terms": original_matches,
-                        "folded_matched_terms": folded_matches, "applied": used})
-                    if used:
-                        # Replace a weaker lexical representation, rather than
-                        # giving the lexical family two votes in RRF. The dense
-                        # query, source text, units and citations stay original.
-                        lex = dict(folded.rank(query))
-                        lexical_arm = "lexical_accent_fallback"
-                        if qi == 0:
-                            probe_lexical = folded
+                    has_unmatched_ascii = (
+                        not is_unaccented
+                        and any(
+                            accent_fold(term) == term
+                            and not any(term in postings for _, _, postings in lexical.fields.values())
+                            for term in set(lexical.query_terms(query))
+                        )
+                    )
+                    if is_unaccented or has_unmatched_ascii:
+                        folded_matches = folded.matched_term_count(query)
+                        used = folded_matches > original_matches
+                        accent_trace.append({"query_index": qi, "original_matched_terms": original_matches,
+                            "folded_matched_terms": folded_matches, "applied": used})
+                        if used:
+                            # Replace a weaker lexical representation, rather than
+                            # giving the lexical family two votes in RRF. The dense
+                            # query, source text, units and citations stay original.
+                            lex = dict(folded.rank(query))
+                            lexical_arm = "lexical_accent_fallback"
+                            if qi == 0:
+                                probe_lexical = folded
                 if "lexical" in self.config.arms:
                     arms.append((lexical_arm, qi, list(lex.items())[:depth]))
             if "structure" in self.config.arms:
@@ -597,11 +607,11 @@ class TextRetriever:
             "eligible_count": len(eligible), "context_dependency_exclusions": scoped_eligible_count - len(eligible),
             "passes": [], "soft_deadline_is_hard_timeout": False}
         lexical = self._get_bm25(eligible, fold_accents=False) if self._has_lexical_arm else None
-        # Build alternate statistics only for an entirely unaccented query and
-        # only over the same authorized/scoped subset. Accented queries retain
-        # the exact original lexical route; this does not guess missing accents.
-        folded = self._get_bm25(eligible, fold_accents=True) if (lexical is not None
-            and self.config.accent_fallback and any(accent_fold(q) == q.casefold() for q in plan["queries"])) else None
+        # Build alternate folded statistics over the same authorized/scoped subset
+        # when accent_fallback is enabled (LRU-cached per authorized child set).
+        folded = self._get_bm25(eligible, fold_accents=True) if (
+            lexical is not None and self.config.accent_fallback
+        ) else None
         cache, ranked = {}, []
         context = {"context": "", "items": [], "budget_count": self.counter.count(""),
             "budget_unit": "tokens", "seed_child_ids": [], "skipped_budget_child_ids": []}

@@ -11,13 +11,17 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import tempfile
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable
 
 from .vlm_enricher import enrich_canonical_figures_vlm
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _parse_iso(value: str | None) -> datetime | None:
@@ -252,4 +256,118 @@ class VlmRetrySweeper:
             "failed_blocks": failed_blocks,
             "exhausted_blocks": exhausted_blocks,
             "pending_blocks": pending_blocks,
+        }
+
+
+class S3VlmRetrySweeper:
+    """Multi-pod-safe sweeper backed by S3/MinIO canonical bundles and durable re-indexing.
+
+    Downloads each published version's canonical bundle into an ephemeral temp dir,
+    retries any due ``needs_vlm_retry=True`` figure blocks, uploads the updated
+    immutable canonical bundle back to S3, and invokes ``on_reupload(version, upload)``
+    to enqueue a durable ``RETRY_INDEXING`` job.
+    """
+
+    def __init__(
+        self,
+        *,
+        documents,
+        artifacts,
+        generator,
+        fallback_generator=None,
+        on_reupload: Callable[[dict, object], None] | None = None,
+        language: str = "vie",
+        max_retries: int = 3,
+        base_backoff_seconds: float = 300.0,
+        max_documents_per_sweep: int = 20,
+        max_figures_per_document: int = 12,
+    ):
+        if max_retries < 1:
+            raise ValueError("max_retries must be positive")
+        if base_backoff_seconds < 0:
+            raise ValueError("base_backoff_seconds must be non-negative")
+        self.documents = documents
+        self.artifacts = artifacts
+        self.generator = generator
+        self.fallback_generator = fallback_generator
+        self.on_reupload = on_reupload
+        self.language = language
+        self.max_retries = max_retries
+        self.base_backoff_seconds = base_backoff_seconds
+        self.max_documents_per_sweep = max_documents_per_sweep
+        self.max_figures_per_document = max_figures_per_document
+
+    def sweep(self, *, now: datetime | None = None) -> dict:
+        scanned = 0
+        recovered_docs = 0
+        recovered_blocks = 0
+        failed_blocks = 0
+        exhausted_blocks = 0
+        pending_blocks = 0
+        reindexed_jobs = 0
+
+        versions = self.documents.list_published_versions()
+        for version in versions:
+            if scanned >= self.max_documents_per_sweep:
+                break
+            manifest_key = version.get("canonical_manifest_key")
+            if not manifest_key:
+                continue
+            scanned += 1
+            try:
+                with tempfile.TemporaryDirectory(prefix="lumi-vlm-retry-") as tmp_root:
+                    bundle_dir = Path(tmp_root) / "bundle"
+                    self.artifacts.download_canonical(
+                        manifest_key,
+                        bundle_dir,
+                        expected_manifest_sha256=version.get("canonical_manifest_sha256"),
+                    )
+                    canonical_path = bundle_dir / "canonical.json"
+                    if not canonical_path.is_file():
+                        continue
+                    canonical = json.loads(canonical_path.read_text(encoding="utf-8"))
+                    if count_pending_vlm_retries(canonical) == 0:
+                        continue
+                    report = retry_canonical_vlm_blocks(
+                        canonical_path,
+                        generator=self.generator,
+                        fallback_generator=self.fallback_generator,
+                        language=self.language,
+                        max_retries=self.max_retries,
+                        base_backoff_seconds=self.base_backoff_seconds,
+                        max_figures=self.max_figures_per_document,
+                        now=now,
+                    )
+                    recovered_blocks += report["recovered"]
+                    failed_blocks += report["failed"]
+                    exhausted_blocks += report["exhausted"]
+                    pending_blocks += report["pending_after"]
+                    if report["changed"]:
+                        uploaded = self.artifacts.upload_canonical(
+                            version["document_id"],
+                            version["id"],
+                            uuid.uuid4(),
+                            bundle_dir,
+                            expected_source_sha256=version["source_sha256"],
+                        )
+                        if report["recovered"] > 0:
+                            recovered_docs += 1
+                            if self.on_reupload is not None:
+                                self.on_reupload(version, uploaded)
+                                reindexed_jobs += 1
+            except Exception as exc:
+                LOGGER.warning(
+                    "S3 VLM retry sweep failed for version %s (%s)",
+                    version.get("id"),
+                    type(exc).__name__,
+                )
+
+        return {
+            "scanned_documents": scanned,
+            "recovered_documents": recovered_docs,
+            "recovered_blocks": recovered_blocks,
+            "failed_blocks": failed_blocks,
+            "exhausted_blocks": exhausted_blocks,
+            "pending_blocks": pending_blocks,
+            "reindexed_jobs": reindexed_jobs,
         }

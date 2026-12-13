@@ -74,3 +74,4 @@ def test_binary_verifier_skips_existing_abstention():
 
     assert result["state"] == "not_needed"
     assert generator.calls == 0
+
