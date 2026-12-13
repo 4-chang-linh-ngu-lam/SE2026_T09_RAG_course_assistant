@@ -20,7 +20,6 @@ class Settings(BaseSettings):
     ai_environment: Literal["service", "local_dev"] = "service"
 
     core_api_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8000")
-    core_jwt_secret: SecretStr | None = Field(default=None, min_length=32)
     core_service_key: SecretStr | None = Field(default=None, min_length=1)
     ai_internal_service_secret: SecretStr | None = Field(default=None, min_length=1)
     ai_analytics_service_secret: SecretStr | None = Field(default=None, min_length=1)
@@ -32,6 +31,7 @@ class Settings(BaseSettings):
     ai_embedding_variant: str | None = None
     ai_embedding_threads: int = Field(default=2, ge=1, le=16)
     ai_embedding_max_tokens: int = Field(default=512, ge=8, le=8192)
+    ai_embedding_batch_size: int = Field(default=4, ge=1, le=32)
     ai_reranker_model_path: Path | None = None
     ai_reranker_tokenizer_path: Path | None = None
     ai_reranker_repo: str | None = None
@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     learning_service_key: SecretStr | None = Field(default=None, min_length=1)
     learning_active_assessment_path: str | None = None
     learning_quiz_export_path: str | None = None
+    learning_bank_coverage_path: str = "/internal/v1/bank/coverage"
+    learning_exam_paper_import_path: str = "/internal/v1/exam-papers/import"
     ai_dependency_timeout_seconds: float = Field(default=3, gt=0, le=30)
 
     llama_mode: Literal["disabled", "local", "openai_compatible"] = "disabled"
@@ -73,18 +75,33 @@ class Settings(BaseSettings):
 
     ai_rag_workers: int = Field(default=4, ge=2, le=32)
     ai_background_workers: int = Field(default=2, ge=1, le=16)
-    ai_inline_quiz_execution: bool = True
+    ai_inline_quiz_execution: bool | None = None
     ai_rag_admission_seconds: float = Field(default=3, gt=0, le=30)
     ai_llm_slots: int | None = Field(default=None, ge=1, le=32)
+    ai_worker_llm_slots: int | None = Field(default=None, ge=1, le=32)
+    ai_max_job_recoveries: int = Field(default=2, ge=1, le=10)
+    ai_index_build_max_attempts: int = Field(default=5, ge=1, le=20)
+    ai_quiz_job_max_seconds: int = Field(default=1800, ge=60, le=14400)
+    ai_sync_quiz_deadline_seconds: float = Field(default=90.0, gt=5, le=300)
     ai_qa_judge_enabled: bool = True
     ai_sentence_id_citations: bool = True
     ai_step_v2_enabled: bool = True
     ai_soft_landing_enabled: bool = True
+    ai_global_bm25_enabled: bool = True
+    ai_legacy_topic_summary_enabled: bool = False
     ai_turn_deadline_seconds: float = Field(default=25.0, gt=3, le=120)
+    # End-to-end budget of the Learning-facing endpoints (explain-mistake, grade-hint).
+    # Keep it below Learning's LEARNING_AI_TIMEOUT_SECONDS (25 s), itself below the web's 30 s.
+    ai_internal_deadline_seconds: float = Field(default=20.0, ge=3, le=60)
     ai_worker_poll_seconds: float = Field(default=2.0, gt=0, le=60)
     ai_stale_operation_seconds: int = Field(default=300, ge=30, le=3600)
     ai_index_gc_grace_seconds: int = Field(default=86400, ge=600, le=2_592_000)
     ai_index_gc_interval_seconds: int = Field(default=600, ge=60, le=86400)
+    ai_max_cached_retrievers: int = Field(default=32, ge=1, le=256)
+    ai_max_cached_canonical: int = Field(default=64, ge=1, le=512)
+    ai_max_cached_query_vectors: int = Field(default=256, ge=16, le=4096)
+    ai_model_idle_unload_seconds: float = Field(default=0.0, ge=0.0, le=86400.0)
+    ai_llama_probe_cache_seconds: float = Field(default=30.0, ge=0.0, le=300.0)
 
     @field_validator("ai_database_url")
     @classmethod
@@ -106,7 +123,11 @@ class Settings(BaseSettings):
         return url
 
     @field_validator(
-        "document_locate_path", "learning_active_assessment_path", "learning_quiz_export_path"
+        "document_locate_path",
+        "learning_active_assessment_path",
+        "learning_quiz_export_path",
+        "learning_bank_coverage_path",
+        "learning_exam_paper_import_path",
     )
     @classmethod
     def internal_path(cls, path: str | None) -> str | None:
@@ -133,6 +154,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def check_modes(self) -> "Settings":
+        if self.ai_inline_quiz_execution is None:
+            self.ai_inline_quiz_execution = self.ai_environment == "local_dev"
         if self.document_mode == "local_dev" and self.ai_environment != "local_dev":
             raise ValueError("Local Document fixtures require AI_ENVIRONMENT=local_dev")
         if self.llama_mode == "openai_compatible" and (
@@ -145,6 +168,8 @@ class Settings(BaseSettings):
             )
         if self.llama_mode == "local":
             if self.ai_llm_slots is not None and self.ai_llm_slots > 1:
+                raise ValueError("LLAMA_MODE=local supports only 1 slot")
+            if self.ai_worker_llm_slots is not None and self.ai_worker_llm_slots > 1:
                 raise ValueError("LLAMA_MODE=local supports only 1 slot")
             origin = self.llama_url
             if (
@@ -178,4 +203,14 @@ class Settings(BaseSettings):
             return self.ai_llm_slots
         if self.llama_mode == "openai_compatible":
             return min(self.ai_rag_workers, 8)
+        return 1
+
+    @property
+    def effective_worker_llm_slots(self) -> int:
+        if self.llama_mode == "local":
+            return 1
+        if self.ai_worker_llm_slots is not None:
+            return self.ai_worker_llm_slots
+        if self.llama_mode == "openai_compatible":
+            return max(1, min(self.ai_background_workers, self.effective_llm_slots // 2))
         return 1

@@ -75,7 +75,10 @@ def test_http_document_client_parses_document_active_grants_items():
                 source_id=str(version_id),
             ),
         ),
+        canonical_hashes=((version_id, "abc123"),),
     )
+    assert snapshot.canonical_sha256(version_id) == "abc123"
+    assert snapshot.canonical_sha256(doc_id) is None
 
 
 def test_http_document_client_preserves_legacy_grant_snapshot_payload():

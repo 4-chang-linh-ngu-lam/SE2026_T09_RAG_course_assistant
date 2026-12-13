@@ -35,6 +35,7 @@ class ClassInfo(BaseModel):
     school_id: UUID
     status: ClassStatus
     grade_level: int = Field(strict=True, ge=6, le=12)
+    name: str | None = None
     teaching_role: TeachingRole | None = None
 
 
@@ -48,22 +49,42 @@ class AccessDecision(BaseModel):
     teaching_role: TeachingRole | None = None
 
 
+class _IntrospectResponse(BaseModel):
+    active: StrictBool
+    user: CurrentUser | None = None
+    exp: int | None = None
+
+
 class CoreClient:
     def __init__(self, client: httpx.AsyncClient, settings: Settings):
         self.client = client
         self.origin = settings.core_api_url
         self.key = settings.core_service_key
 
-    async def verify_session(self, token: str, user_id: UUID, correlation_id: str) -> CurrentUser:
-        user = await request_model(
+    async def introspect_token(self, token: str, correlation_id: str) -> CurrentUser:
+        if not token or not token.strip() or len(token) > 4096:
+            raise AppError(401)
+        result = await request_model(
             self.client,
             self.origin,
-            "/api/v1/users/me",
-            CurrentUser,
-            headers={"Authorization": f"Bearer {token}", "X-Correlation-ID": correlation_id},
-            public_core=True,
+            "/internal/v1/auth/introspect",
+            _IntrospectResponse,
+            method="POST",
+            payload={"token": token},
+            headers=service_headers(self.key, correlation_id),
         )
-        if user.id != user_id or user.status != "ACTIVE":
+        if (
+            not result.active
+            or result.user is None
+            or result.user.status != "ACTIVE"
+            or not result.user.roles
+        ):
+            raise AppError(401)
+        return result.user
+
+    async def verify_session(self, token: str, user_id: UUID, correlation_id: str) -> CurrentUser:
+        user = await self.introspect_token(token, correlation_id)
+        if user.id != user_id:
             raise AppError(401)
         return user
 

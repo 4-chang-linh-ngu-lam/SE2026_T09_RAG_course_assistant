@@ -1,11 +1,9 @@
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID, uuid4
 
 import httpx
-import jwt
 import pytest
 from fastapi import Depends
 from fastapi.testclient import TestClient
@@ -104,16 +102,53 @@ def test_log_filter_discards_chat_and_erases_exception_data():
     assert redact.filter(allowed)
     assert allowed.getMessage() == "request_failed"
     assert allowed.exc_info is None
+    assert allowed.safe_suffix == ""
+
+
+def test_worker_failures_log_the_error_class_but_never_its_message():
+    from app.common.errors import AppError
+    from app.common.logging import error_fields
+
+    redact = RedactionFilter()
+    formatter = logging.Formatter("%(levelname)s %(message)s%(safe_suffix)s")
+    failure = KeyError("câu hỏi riêng của học sinh")
+    record = logging.LogRecord("app.ai", 40, "", 0, "worker_cycle_failed", (), None)
+    record.__dict__.update(error_fields(failure))
+    assert redact.filter(record)
+    assert formatter.format(record) == "ERROR worker_cycle_failed error_type=KeyError"
+
+    busy = logging.LogRecord("app.ai", 40, "", 0, "worker_cycle_failed", (), None)
+    busy.__dict__.update(error_fields(AppError(503)))
+    assert redact.filter(busy)
+    assert formatter.format(busy).endswith("error_type=AppError status=503")
+
+    # A forged type name cannot smuggle text into the log line.
+    forged = logging.LogRecord("app.ai", 40, "", 0, "worker_cycle_failed", (), None)
+    forged.error_type = "KeyError private text"
+    assert redact.filter(forged)
+    assert formatter.format(forged) == "ERROR worker_cycle_failed"
 
 
 def test_internal_summary_checks_its_key_and_suppresses_small_topics():
+    default_app = create_app(Settings(ai_analytics_service_secret="analytics-test-key"))
+    klass = str(uuid4())
+    with TestClient(default_app) as default_client:
+        assert (
+            default_client.post(
+                f"/internal/v1/classes/{klass}/tutor/topic-summary",
+                json={"school_id": str(uuid4()), "rows": []},
+                headers={"X-Service-Key": "analytics-test-key"},
+            ).status_code
+            == 404
+        )
     app = create_app(
         Settings(
             ai_internal_service_secret="index-test-key",
             ai_analytics_service_secret="analytics-test-key",
+            ai_legacy_topic_summary_enabled=True,
         )
     )
-    school, klass, large, small = (str(uuid4()) for _ in range(4))
+    school, large, small = (str(uuid4()) for _ in range(3))
     rows = [
         {"class_id": klass, "school_id": school, "student_id": str(uuid4()), "topic_id": topic}
         for topic in [large] * 5 + [small] * 4
@@ -147,39 +182,36 @@ def test_internal_summary_checks_its_key_and_suppresses_small_topics():
 
 
 def test_jwt_requires_live_core_session_and_uses_current_roles(monkeypatch):
-    secret = "test-secret-value-32-characters-only"
-    settings = Settings(core_jwt_secret=secret, ai_internal_service_secret="internal-test-key")
+    import json as json_mod
+
+    settings = Settings(
+        core_service_key="core-test-key",
+        ai_internal_service_secret="internal-test-key",
+    )
     app = create_app(settings)
     user_id, school_id = uuid4(), uuid4()
-    now = int(datetime.now(UTC).timestamp())
-    token = jwt.encode(
-        {
-            "sub": str(user_id),
-            "roles": ["ADMIN"],
-            "session_version": 1,
-            "iat": now,
-            "exp": now + int(timedelta(minutes=5).total_seconds()),
-        },
-        secret,
-        algorithm="HS256",
-    )
+    valid_token = "opaque-or-jwt-access-token"
     core_calls = []
 
     def core(request):
         core_calls.append(request)
-        assert request.url.path == "/api/v1/users/me"
-        assert request.headers["Authorization"] == f"Bearer {token}"
-        if len(core_calls) == 1:
-            return httpx.Response(
-                200,
-                json={
+        assert request.url.path == "/internal/v1/auth/introspect"
+        assert request.headers["X-Service-Key"] == "core-test-key"
+        body = json_mod.loads(request.content)
+        if body["token"] != valid_token or len(core_calls) >= 2:
+            return httpx.Response(200, json={"active": False})
+        return httpx.Response(
+            200,
+            json={
+                "active": True,
+                "user": {
                     "id": str(user_id),
                     "school_id": str(school_id),
                     "status": "ACTIVE",
                     "roles": ["STUDENT"],
                 },
-            )
-        return httpx.Response(401, text="revoked")
+            },
+        )
 
     @app.get("/actor")
     async def actor(user: Annotated[CurrentUser, Depends(get_current_user)]):
@@ -194,14 +226,14 @@ def test_jwt_requires_live_core_session_and_uses_current_roles(monkeypatch):
         monkeypatch.setattr(app.state, "core", CoreClient(upstream, settings))
         try:
             assert client.get("/actor").status_code == 401
-            assert (
-                client.get("/actor", headers={"Authorization": "Bearer malformed"}).status_code
-                == 401
-            )
+            assert client.get("/actor", headers={"Authorization": "Bearer    "}).status_code == 401
             assert not core_calls
-            headers = {"Authorization": f"Bearer {token}"}
-            assert client.get("/actor", headers=headers).json()["roles"] == ["STUDENT"]
-            assert client.get("/actor", headers=headers).status_code == 401
+            assert (
+                client.get("/actor", headers={"Authorization": f"Bearer {valid_token}"})
+                .json()["roles"]
+                == ["STUDENT"]
+            )
+            assert client.get("/actor", headers={"Authorization": f"Bearer {valid_token}"}).status_code == 401
             assert (
                 client.get("/internal-key", headers={"X-Service-Key": "wrong"}).status_code == 401
             )
@@ -213,6 +245,15 @@ def test_jwt_requires_live_core_session_and_uses_current_roles(monkeypatch):
             )
         finally:
             client.portal.call(upstream.aclose)
+
+    missing_key_app = create_app(Settings(core_service_key=None))
+
+    @missing_key_app.get("/actor")
+    async def actor_no_key(user: Annotated[CurrentUser, Depends(get_current_user)]):
+        return user
+
+    with TestClient(missing_key_app) as client:
+        assert client.get("/actor", headers={"Authorization": f"Bearer {valid_token}"}).status_code == 503
 
 
 @pytest.mark.parametrize(

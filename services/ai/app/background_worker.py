@@ -11,12 +11,11 @@ from uuid import UUID, uuid4
 
 import httpx
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from app.common.db import Database
 from app.common.errors import AppError
-from app.common.logging import logger, server_log_config
+from app.common.logging import error_fields, logger, server_log_config
 from app.config import Settings
 from app.integrations.core_client import CoreClient, CurrentUser
 from app.integrations.document_client import (
@@ -33,10 +32,16 @@ from app.modules.tutor.models import Message, MessageRole, MessageStatus
 from app.runtime.rag_runtime import RagRuntime
 
 
-def recover_stale_state(database: Database, stale_after_seconds: int = 300) -> dict[str, int]:
+def recover_stale_state(
+    database: Database,
+    stale_after_seconds: int = 300,
+    *,
+    max_job_recoveries: int = 2,
+) -> dict[str, int]:
     """Fail orphaned streaming tutor replies and requeue stalled running quiz jobs."""
     now = datetime.now(UTC)
     cutoff = now - timedelta(seconds=stale_after_seconds)
+    cap = max(1, int(max_job_recoveries))
     with database.SessionLocal.begin() as session:
         message_ids = list(
             session.scalars(
@@ -55,14 +60,38 @@ def recover_stale_state(database: Database, stale_after_seconds: int = 300) -> d
                 .returning(Message.id)
             ).all()
         )
+        exhausted_ids = list(
+            session.scalars(
+                update(QuizJob)
+                .where(
+                    QuizJob.status == JobStatus.RUNNING,
+                    QuizJob.updated_at <= cutoff,
+                    QuizJob.transient_retries >= cap,
+                )
+                .values(
+                    status=JobStatus.FAILED,
+                    run_id=None,
+                    error_code="JOB_RECOVERY_EXHAUSTED",
+                    updated_at=now,
+                )
+                .returning(QuizJob.id)
+            ).all()
+        )
         job_ids = list(
             session.scalars(
                 update(QuizJob)
                 .where(
                     QuizJob.status == JobStatus.RUNNING,
                     QuizJob.updated_at <= cutoff,
+                    QuizJob.transient_retries < cap,
                 )
-                .values(status=JobStatus.QUEUED, run_id=None, error_code=None, updated_at=now)
+                .values(
+                    status=JobStatus.QUEUED,
+                    run_id=None,
+                    error_code=None,
+                    transient_retries=QuizJob.transient_retries + 1,
+                    updated_at=now,
+                )
                 .returning(QuizJob.id)
             ).all()
         )
@@ -70,22 +99,19 @@ def recover_stale_state(database: Database, stale_after_seconds: int = 300) -> d
         logger.info("stale_state_recovered")
     if job_ids:
         logger.info("quiz_job_recovered")
+    if exhausted_ids:
+        logger.warning("quiz_job_recovery_exhausted")
     return {"stale_messages": len(message_ids), "recovered_jobs": len(job_ids)}
 
 
-async def run_worker_cycle(
+async def run_quiz_step(
     database: Database,
     runtime: RagRuntime,
     core: CoreClient,
     document: DocumentPort,
     learning: LearningPort,
     correlation_id: str,
-    *,
-    stale_after_seconds: int = 300,
-    export_limit: int = 20,
-) -> dict[str, int]:
-    recovered = await run_in_threadpool(recover_stale_state, database, stale_after_seconds)
-
+) -> tuple[int, int]:
     def next_queued_job() -> QuizJob | None:
         with database.SessionLocal() as session:
             return session.scalar(
@@ -115,25 +141,82 @@ async def run_worker_cycle(
                 job.class_id,
                 job.id,
                 correlation_id,
+                learning=learning,
             )
             jobs_completed += 1
         except AppError as exc:
             if exc.status_code != 409:
                 jobs_failed += 1
-                logger.error("worker_cycle_failed")
-        except (httpx.HTTPError, OSError, SQLAlchemyError, RuntimeError, ValueError, TypeError):
+                logger.error("worker_cycle_failed", extra=error_fields(exc))
+        except Exception as exc:  # noqa: BLE001 - one job's defect must not stop the worker.
+            # run_queued_job already marked the job failed; any defect in one job
+            # (KeyError, AttributeError, a model-library error...) must not stop
+            # exports, indexing and the next jobs. CancelledError still propagates.
             jobs_failed += 1
-            logger.error("worker_cycle_failed")
+            logger.error("worker_cycle_failed", extra=error_fields(exc))
+    return jobs_completed, jobs_failed
 
+
+async def run_export_step(
+    database: Database,
+    core: CoreClient,
+    document: DocumentPort,
+    learning: LearningPort,
+    correlation_id: str,
+    *,
+    export_limit: int = 20,
+) -> dict[str, int]:
     export_counts = await retry_pending_exports(
         database, core, document, learning, correlation_id, limit=export_limit
     )
     if export_counts["exports_sent"] or export_counts["exports_blocked"]:
         logger.info("quiz_export_retried")
+    return export_counts
 
-    await retry_next_index(database, runtime, document, correlation_id)
+
+async def run_index_step(
+    database: Database,
+    runtime: RagRuntime,
+    document: DocumentPort,
+    correlation_id: str,
+) -> None:
+    await retry_next_index(
+        database,
+        runtime,
+        document,
+        correlation_id,
+        cache_retriever=False,
+        load_reranker=False,
+    )
     if await run_index_gc(database, runtime):
         logger.info("index_generations_collected")
+
+
+async def run_worker_cycle(
+    database: Database,
+    runtime: RagRuntime,
+    core: CoreClient,
+    document: DocumentPort,
+    learning: LearningPort,
+    correlation_id: str,
+    *,
+    stale_after_seconds: int = 300,
+    export_limit: int = 20,
+    max_job_recoveries: int = 2,
+) -> dict[str, int]:
+    recovered = await run_in_threadpool(
+        recover_stale_state,
+        database,
+        stale_after_seconds,
+        max_job_recoveries=max_job_recoveries,
+    )
+    jobs_completed, jobs_failed = await run_quiz_step(
+        database, runtime, core, document, learning, correlation_id
+    )
+    export_counts = await run_export_step(
+        database, core, document, learning, correlation_id, export_limit=export_limit
+    )
+    await run_index_step(database, runtime, document, correlation_id)
     return {
         **recovered,
         "jobs_completed": jobs_completed,
@@ -235,7 +318,7 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
     if config.ai_environment != "local_dev" and config.document_mode == "local_dev":
         raise ValueError("DOCUMENT_MODE=local_dev requires AI_ENVIRONMENT=local_dev")
     database = Database(config)
-    runtime = RagRuntime(config)
+    runtime = RagRuntime(config, database=database, process_role="worker")
     try:
         async with httpx.AsyncClient(
             timeout=config.ai_dependency_timeout_seconds, trust_env=False
@@ -247,7 +330,7 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
                 else HttpDocumentClient(http, config)
             )
             learning = HttpLearningClient(http, config)
-            while True:
+            if once:
                 try:
                     await run_worker_cycle(
                         database,
@@ -257,23 +340,53 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
                         learning,
                         uuid4().hex,
                         stale_after_seconds=config.ai_stale_operation_seconds,
+                        max_job_recoveries=config.ai_max_job_recoveries,
                     )
                     logger.info("worker_cycle_completed")
-                except asyncio.CancelledError:
-                    raise
-                except (
-                    AppError,
-                    httpx.HTTPError,
-                    OSError,
-                    SQLAlchemyError,
-                    RuntimeError,
-                    ValueError,
-                    TypeError,
-                ):
-                    logger.error("worker_cycle_failed")
-                if once:
-                    break
-                await asyncio.sleep(config.ai_worker_poll_seconds)
+                except Exception as exc:  # noqa: BLE001 - worker supervisor boundary.
+                    logger.error("worker_cycle_failed", extra=error_fields(exc))
+                if config.ai_model_idle_unload_seconds > 0:
+                    await run_in_threadpool(runtime.maybe_unload_idle_models)
+                return
+
+            async def _quiz_loop() -> None:
+                while True:
+                    try:
+                        await run_quiz_step(
+                            database, runtime, core, document, learning, uuid4().hex
+                        )
+                        logger.info("worker_cycle_completed")
+                    except Exception as exc:  # noqa: BLE001 - worker supervisor boundary.
+                        logger.error("worker_cycle_failed", extra=error_fields(exc))
+                    await asyncio.sleep(config.ai_worker_poll_seconds)
+
+            async def _index_loop() -> None:
+                while True:
+                    try:
+                        await run_index_step(database, runtime, document, uuid4().hex)
+                    except Exception as exc:  # noqa: BLE001 - worker supervisor boundary.
+                        logger.error("worker_cycle_failed", extra=error_fields(exc))
+                    await asyncio.sleep(config.ai_worker_poll_seconds)
+
+            async def _maintenance_loop() -> None:
+                while True:
+                    try:
+                        await run_in_threadpool(
+                            recover_stale_state,
+                            database,
+                            config.ai_stale_operation_seconds,
+                            max_job_recoveries=config.ai_max_job_recoveries,
+                        )
+                        await run_export_step(
+                            database, core, document, learning, uuid4().hex
+                        )
+                    except Exception as exc:  # noqa: BLE001 - worker supervisor boundary.
+                        logger.error("worker_cycle_failed", extra=error_fields(exc))
+                    if config.ai_model_idle_unload_seconds > 0:
+                        await run_in_threadpool(runtime.maybe_unload_idle_models)
+                    await asyncio.sleep(config.ai_worker_poll_seconds)
+
+            await asyncio.gather(_quiz_loop(), _index_loop(), _maintenance_loop())
     finally:
         await runtime.close()
         database.close()
