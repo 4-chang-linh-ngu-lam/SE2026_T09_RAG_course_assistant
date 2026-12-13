@@ -30,6 +30,7 @@ from app.modules.indexing.router import router as indexing_router
 from app.modules.quiz.router import router as quiz_router
 from app.modules.tutor.learning_internal import router as learning_internal_router
 from app.modules.tutor.router import router as tutor_router
+from app.runtime.metrics import ops_router
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -119,6 +120,7 @@ def create_app(
     app.include_router(learning_internal_router)
     app.include_router(quiz_router)
     app.include_router(indexing_router)
+    app.include_router(ops_router)
     if config.ai_legacy_topic_summary_enabled:
         app.include_router(analytics_router)
     return app

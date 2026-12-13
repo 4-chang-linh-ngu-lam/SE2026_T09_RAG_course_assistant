@@ -79,6 +79,18 @@ class _FakeS3:
         data = b"".join(b for _, b in sorted(parts))
         self.objects[(req["Bucket"], req["Key"])] = (data, dict(meta["Metadata"]))
 
+    def list_objects_v2(self, *, Bucket: str, Prefix: str = "", ContinuationToken=None):
+        contents = [
+            {"Key": key, "Size": len(val[0])}
+            for (bucket, key), val in sorted(self.objects.items())
+            if bucket == Bucket and key.startswith(Prefix)
+        ]
+        return {"Contents": contents, "IsTruncated": False}
+
+    def delete_object(self, *, Bucket: str, Key: str):
+        self.objects.pop((Bucket, Key), None)
+        return {}
+
 
 class _Counter:
     identity: ClassVar[dict] = {"name": "ai-s3-word-counter", "version": "1", "unit": "tokens"}

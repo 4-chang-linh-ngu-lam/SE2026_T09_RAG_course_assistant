@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import time
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -13,6 +14,7 @@ from rag.indexing.canonical_text import PROJECTION_VERSION, canonical_to_markdow
 from rag.indexing.persistent import PersistentCorpusIndexer
 from rag.indexing.rag_corpus import TextDocument, build_corpus
 from rag.retrieval.corpus import corpus_is_compatible
+from rag.worker.spans import trace_span
 from starlette.concurrency import run_in_threadpool
 
 from app.common.db import Database
@@ -351,7 +353,23 @@ async def build_and_publish_version(
             raise _DeterministicBuildError() from None
 
     executor = getattr(runtime, "index_executor", runtime.background_executor)
-    return await executor.run(run_build)
+    started = time.perf_counter()
+    with trace_span(
+        trace_id=correlation_id,
+        stage="index_build",
+        document_id=str(document_id),
+        version_id=str(document_version_id),
+    ):
+        outcome = await executor.run(run_build)
+    if outcome == "published":
+        metrics = getattr(runtime, "metrics", None)
+        if metrics is not None and hasattr(metrics, "record_event"):
+            metrics.record_event(
+                "index_succeeded",
+                stage="index_build",
+                seconds=time.perf_counter() - started,
+            )
+    return outcome
 
 
 def _noop_ctx():
@@ -386,6 +404,7 @@ async def retry_next_index(
         return True
 
     try:
+        started = time.perf_counter()
         async with operation_heartbeat(lease_seconds, refresh_lease):
             outcome = await build_and_publish_version(
                 database,
@@ -399,6 +418,8 @@ async def retry_next_index(
                 record_failure=False,
             )
     except AppError as exc:
+        elapsed = time.perf_counter() - started
+        metrics = getattr(runtime, "metrics", None)
         if exc.status_code == 404:
             await run_in_threadpool(
                 finish_unbuildable,
@@ -408,6 +429,8 @@ async def retry_next_index(
                 "INDEX_SOURCE_UNAVAILABLE",
                 requested_at,
             )
+            if metrics is not None and hasattr(metrics, "record_event"):
+                metrics.record_event("index_failed", stage="index_build", seconds=elapsed)
         else:
             permanent = isinstance(exc, _DeterministicBuildError)
             exhausted = await run_in_threadpool(
@@ -420,6 +443,12 @@ async def retry_next_index(
                 permanent=permanent,
                 error_code="INDEX_BUILD_INVALID" if permanent else "INDEX_BUILD_FAILED",
             )
+            if metrics is not None and hasattr(metrics, "record_event"):
+                metrics.record_event(
+                    "index_failed" if exhausted else "index_retry_scheduled",
+                    stage="index_build",
+                    seconds=elapsed,
+                )
             if exhausted:
                 logger.warning("index_build_exhausted")
     else:

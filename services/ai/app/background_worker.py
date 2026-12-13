@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import httpx
+from rag.worker.spans import trace_span
 from sqlalchemy import func, select, update
 from starlette.concurrency import run_in_threadpool
 
@@ -25,7 +26,12 @@ from app.integrations.document_client import (
 )
 from app.integrations.learning_client import HttpLearningClient, LearningPort
 from app.modules.indexing.builder import retry_next_index
-from app.modules.indexing.service import collect_unreferenced_generations
+from app.modules.indexing.generations import IndexingRunRepository
+from app.modules.indexing.reconcile import AiArtifactReconciler
+from app.modules.indexing.service import (
+    collect_unreferenced_generations,
+    purge_deleted_run_artifacts,
+)
 from app.modules.quiz.models import JobStatus, QuizJob
 from app.modules.quiz.service import retry_pending_exports, run_queued_job
 from app.modules.tutor.models import Message, MessageRole, MessageStatus
@@ -180,16 +186,30 @@ async def run_index_step(
     document: DocumentPort,
     correlation_id: str,
 ) -> None:
-    await retry_next_index(
-        database,
-        runtime,
-        document,
-        correlation_id,
-        cache_retriever=False,
-        load_reranker=False,
-    )
-    if await run_index_gc(database, runtime):
-        logger.info("index_generations_collected")
+    metrics = getattr(runtime, "metrics", None)
+    with trace_span(trace_id=correlation_id, stage="index_step"):
+        if hasattr(database, "SessionLocal") and runtime is not None:
+            def _reclaim_and_purge() -> tuple[int, int]:
+                repo = IndexingRunRepository(database.SessionLocal)
+                reclaimed = len(repo.requeue_expired_indexing())
+                purged = purge_deleted_run_artifacts(database, runtime)["runs_purged"]
+                return reclaimed, purged
+
+            reclaimed_count, purged_count = await run_in_threadpool(_reclaim_and_purge)
+            if reclaimed_count and metrics is not None and hasattr(metrics, "record_event"):
+                metrics.record_event("lease_reclaimed", count=reclaimed_count)
+            if purged_count:
+                logger.info("deleted_run_artifacts_purged")
+        await retry_next_index(
+            database,
+            runtime,
+            document,
+            correlation_id,
+            cache_retriever=False,
+            load_reranker=False,
+        )
+        if await run_index_gc(database, runtime):
+            logger.info("index_generations_collected")
 
 
 async def run_worker_cycle(
@@ -226,6 +246,42 @@ async def run_worker_cycle(
 
 
 _GC_STATE_FILENAME = ".gc_seen.json"
+_GC_ORPHAN_STATE_FILENAME = ".gc_orphans_seen.json"
+
+
+def _load_gc_orphans(root: Path, seen: dict[str, float]) -> None:
+    try:
+        resolved = Path(root).resolve(strict=True)
+        raw = json.loads((resolved / _GC_ORPHAN_STATE_FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(raw, dict):
+        return
+    for key, val in raw.items():
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+            seen.setdefault(str(key), float(val))
+
+
+def _save_gc_orphans(root: Path, seen: dict[str, float]) -> None:
+    try:
+        resolved = Path(root).resolve(strict=True)
+        if not resolved.is_dir():
+            return
+        state_path = resolved / _GC_ORPHAN_STATE_FILENAME
+        if not seen:
+            if state_path.exists():
+                state_path.unlink()
+            return
+        payload = json.dumps(
+            {str(k): float(v) for k, v in seen.items()},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        tmp_path = resolved / f".gc_orphans_seen.{uuid4().hex}.tmp"
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, state_path)
+    except OSError:
+        return
 
 
 def _load_gc_seen(root: Path, seen: dict[UUID, float]) -> None:
@@ -279,6 +335,7 @@ def _run_gc_pass(
     *,
     grace_seconds: float,
     now: float,
+    runtime: RagRuntime | None = None,
 ) -> int:
     _load_gc_seen(root, seen)
     removed = collect_unreferenced_generations(
@@ -289,11 +346,54 @@ def _run_gc_pass(
         now=now,
     )
     _save_gc_seen(root, seen)
+
+    if runtime is not None:
+        settings = runtime.settings
+        has_s3 = getattr(settings, "ai_storage_mode", "local") == "s3"
+        has_qdrant = bool(getattr(settings, "ai_qdrant_url", None))
+        if has_s3 or has_qdrant:
+            store = runtime.corpus_store() if has_s3 else None
+            storage = store.storage if store is not None else None
+            qdrant_index = runtime.qdrant_index() if has_qdrant else None
+            orphan_seen = getattr(runtime, "index_gc_orphan_seen", None)
+            if orphan_seen is None:
+                orphan_seen = {}
+            _load_gc_orphans(root, orphan_seen)
+            can_apply = storage is None or (
+                not storage.read_only and {"list", "delete"}.issubset(storage.capabilities)
+            )
+            reconciler = AiArtifactReconciler(
+                database,
+                storage=storage,
+                qdrant_index=qdrant_index,
+                grace_seconds=grace_seconds,
+                now_fn=lambda: now,
+            )
+            result = reconciler.reconcile(
+                dry_run=not can_apply, seen_orphans=orphan_seen
+            )
+            _save_gc_orphans(root, orphan_seen)
+            data_plane_removed = len(result["deleted_s3_keys"]) + len(
+                result["deleted_qdrant_collections"]
+            )
+            removed += data_plane_removed
+            metrics = getattr(runtime, "metrics", None)
+            if metrics is not None:
+                if hasattr(metrics, "set_gauge"):
+                    metrics.set_gauge("missing_artifacts", len(result["missing_artifacts"]))
+                    metrics.set_gauge(
+                        "orphan_artifacts",
+                        len(result["orphan_s3_keys"]) + len(result["orphan_qdrant_collections"]),
+                    )
+                if data_plane_removed and hasattr(metrics, "record_event"):
+                    metrics.record_event("gc_removed", stage="index_gc", count=data_plane_removed)
     return removed
 
 
 async def run_index_gc(database: Database, runtime: RagRuntime, *, now: float | None = None) -> int:
     """Remove unreferenced corpus generations at most once per GC interval."""
+    if runtime is None:
+        return 0
     settings = runtime.settings
     root = getattr(settings, "ai_index_root", None)
     if root is None or not hasattr(database, "SessionLocal"):
@@ -310,6 +410,7 @@ async def run_index_gc(database: Database, runtime: RagRuntime, *, now: float | 
         runtime.index_gc_seen,
         grace_seconds=settings.ai_index_gc_grace_seconds,
         now=now,
+        runtime=runtime,
     )
 
 

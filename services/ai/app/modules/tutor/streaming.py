@@ -129,14 +129,19 @@ async def stream_turn(
     )
     limiter = runtime.quota_limiter() if callable(getattr(runtime, "quota_limiter", None)) else None
     if limiter is not None:
+        runtime_metrics = getattr(runtime, "metrics", None)
         try:
             await run_in_threadpool(
                 limiter.check_and_consume, str(initial.school_id), str(user.id)
             )
         except QuotaExceededError as exc:
+            if hasattr(runtime_metrics, "record_quota"):
+                runtime_metrics.record_quota("rejected")
             raise AppError(
                 429, headers={"Retry-After": str(exc.retry_after_seconds)}
             ) from None
+        if hasattr(runtime_metrics, "record_quota"):
+            runtime_metrics.record_quota("allowed")
 
     def begin() -> tuple[UUID, StepSession | None, str, list[dict[str, str]]]:
         with database.SessionLocal.begin() as session:

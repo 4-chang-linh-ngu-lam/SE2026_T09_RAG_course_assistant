@@ -171,6 +171,8 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:-change-me-local-only}
       AI_DB_USER: ${AI_DB_USER:-ai_svc}
       AI_DB_PASSWORD: ${AI_DB_PASSWORD:-ai-change-me-local-only}
+      AI_DB_RUNTIME_USER: ${AI_DB_RUNTIME_USER:-}
+      AI_DB_RUNTIME_PASSWORD: ${AI_DB_RUNTIME_PASSWORD:-}
     depends_on:
       db:
         condition: service_healthy
@@ -187,6 +189,9 @@ services:
   ai-migrate:
     <<: *ai
     command: ["python", "-m", "alembic", "upgrade", "head"]
+    environment:
+      <<: *ai-env
+      AI_DATABASE_URL: ${AI_MIGRATE_DATABASE_URL:-${AI_DATABASE_URL:-postgresql+psycopg://${AI_DB_USER:-ai_svc}:${AI_DB_PASSWORD:-ai-change-me-local-only}@db:5432/${POSTGRES_DB:-rag_course}}}
     depends_on:
       db:
         condition: service_healthy

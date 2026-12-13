@@ -463,6 +463,7 @@ def _prefetch_qdrant_backend(
 
     if not unique_qvecs:
         return None
+    runtime_metrics = getattr(runtime, "metrics", None)
     try:
         for vkey, qvec in unique_qvecs.items():
             prefetched_map[vkey] = qdrant.search_grouped(
@@ -472,7 +473,11 @@ def _prefetch_qdrant_backend(
                 limit=max_depth,
             )
     except (OSError, RuntimeError, ValueError):
+        if hasattr(runtime_metrics, "record_qdrant_prefetch"):
+            runtime_metrics.record_qdrant_prefetch("error")
         return None
+    if hasattr(runtime_metrics, "record_qdrant_prefetch"):
+        runtime_metrics.record_qdrant_prefetch("ok")
     return PrefetchedDenseBackend(
         prefetched_map,
         generation_id=active_gen["id"],
@@ -1590,10 +1595,16 @@ def _generate_turn(
         except (OSError, RuntimeError, ValueError, TypeError):
             cached_payload = None
         if isinstance(cached_payload, dict) and isinstance(cached_payload.get("rendered"), dict):
+            runtime_metrics = getattr(runtime, "metrics", None)
+            if hasattr(runtime_metrics, "record_cache"):
+                runtime_metrics.record_cache("hit")
             gate_before_model(True)
             if _metrics is not None:
                 _metrics["path"] = "answer_cache"
             return TurnResult(copy.deepcopy(cached_payload["rendered"]), [], step_session=None)
+        runtime_metrics = getattr(runtime, "metrics", None)
+        if hasattr(runtime_metrics, "record_cache"):
+            runtime_metrics.record_cache("miss")
 
     corpora_cache: list = [list(corpora_list)] if corpora_list is not None else []
 

@@ -47,6 +47,7 @@ from app.runtime.distributed_scheduler import (
     PostgresAdvisoryLockBackend,
 )
 from app.runtime.executor import RagExecutor
+from app.runtime.metrics import AiRuntimeMetrics
 
 
 def trim_process_memory() -> bool:
@@ -197,10 +198,12 @@ class RagRuntime:
         self._rebuild_lock = Lock()
         self._llama_probe_lock = Lock()
         self._llama_probe_cache: tuple[float, Literal["connected", "configured"]] | None = None
-        # Worker-only index GC state: generation -> first time seen unreferenced.
+        # Worker-only index GC state: generation/orphan -> first time seen unreferenced.
         self.index_gc_seen: dict[UUID, float] = {}
+        self.index_gc_orphan_seen: dict[str, float] = {}
         self.index_gc_last_run: float | None = None
         self.tutor_telemetry = TutorTelemetry()
+        self.metrics = AiRuntimeMetrics()
 
     @property
     def retrieval_pool(self) -> ThreadPoolExecutor:
@@ -662,10 +665,12 @@ class RagRuntime:
         }
 
     def qdrant_index(self) -> QdrantCorpusIndex | None:
-        url = getattr(self.settings, "ai_qdrant_url", None)
-        if not url:
-            return None
         with self._qdrant_lock:
+            if self._qdrant_index is not None:
+                return self._qdrant_index
+            url = getattr(self.settings, "ai_qdrant_url", None)
+            if not url:
+                return None
             if self._qdrant_index is None:
                 from qdrant_client import QdrantClient
 

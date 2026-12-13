@@ -15,9 +15,11 @@ from app.common.db import Database
 from app.common.errors import AppError
 from app.modules.indexing.models import (
     DocumentIndexingRun,
+    GenerationStatus,
     IndexedDocumentVersion,
     IndexingRunStatus,
     IndexStatus,
+    RetrievalGeneration,
 )
 from app.runtime.rag_runtime import RagRuntime
 
@@ -598,22 +600,181 @@ def invalidate_grants(session: Session, runtime: RagRuntime, document_version_id
         runtime.evict_retriever(index.corpus_generation_id)
 
 
+def _cleanup_local_bundle_cache(
+    session: Session,
+    runtime: RagRuntime,
+    document_version_id: UUID,
+    manifest_shas: set[str],
+    local_dir: Path | None = None,
+    local_generation_id: UUID | None = None,
+) -> None:
+    if manifest_shas:
+        cache_root = (
+            runtime.bundle_cache_root()
+            if hasattr(runtime, "bundle_cache_root")
+            else getattr(runtime.settings, "ai_index_root", None)
+        )
+        if cache_root is not None:
+            used_by_runs = set(
+                session.scalars(
+                    select(DocumentIndexingRun.manifest_sha256).where(
+                        DocumentIndexingRun.document_version_id != document_version_id,
+                        DocumentIndexingRun.status != IndexingRunStatus.DELETED.value,
+                        DocumentIndexingRun.manifest_sha256.in_(manifest_shas),
+                    )
+                ).all()
+            )
+            used_by_versions = set(
+                session.scalars(
+                    select(IndexedDocumentVersion.artifact_manifest_sha256).where(
+                        IndexedDocumentVersion.document_version_id != document_version_id,
+                        IndexedDocumentVersion.status == IndexStatus.READY,
+                        IndexedDocumentVersion.artifact_manifest_sha256.in_(manifest_shas),
+                    )
+                ).all()
+            )
+            in_use = {s for s in (used_by_runs | used_by_versions) if s}
+            bundles_dir = Path(cache_root).resolve() / "bundles"
+            for sha in manifest_shas - in_use:
+                if sha and _SHA256_RE.fullmatch(sha):
+                    shutil.rmtree(bundles_dir / sha, ignore_errors=True)
+    if local_dir is not None and local_generation_id is not None:
+        other = session.scalar(
+            select(IndexedDocumentVersion.document_version_id)
+            .where(
+                IndexedDocumentVersion.document_version_id != document_version_id,
+                IndexedDocumentVersion.corpus_generation_id == local_generation_id,
+            )
+            .limit(1)
+        )
+        if other is None:
+            shutil.rmtree(local_dir, ignore_errors=True)
+
+
 def mark_version_deleted(
     session: Session, runtime: RagRuntime, document_version_id: UUID
-) -> None:
-    """Idempotently mark indexing runs DELETED and clear READY pointers on document.deleted."""
+) -> dict[str, int]:
+    """Idempotently mark runs DELETED and clean Qdrant, S3, and cached retrievers."""
     invalidate_grants(session, runtime, document_version_id)
     runtime.clear_index_needs_rebuild(document_version_id)
-    now = datetime.now(UTC)
-    session.execute(
-        update(DocumentIndexingRun)
-        .where(
-            DocumentIndexingRun.document_version_id == document_version_id,
-            DocumentIndexingRun.status != IndexingRunStatus.DELETED.value,
-        )
-        .values(status=IndexingRunStatus.DELETED.value, updated_at=now)
-    )
+
     index = session.get(IndexedDocumentVersion, document_version_id)
+    runs = session.scalars(
+        select(DocumentIndexingRun).where(
+            DocumentIndexingRun.document_version_id == document_version_id
+        )
+    ).all()
+    active_gen_ids = list(
+        session.scalars(
+            select(RetrievalGeneration.id).where(
+                RetrievalGeneration.status == GenerationStatus.ACTIVE.value
+            )
+        ).all()
+    )
+
+    gen_ids: set[UUID] = set(active_gen_ids)
+    prefixes: set[str] = set()
+    manifest_shas: set[str] = set()
+    local_dir: Path | None = None
+    local_gen_id: UUID | None = None
+
+    if index is not None:
+        if index.corpus_generation_id is not None:
+            gen_ids.add(index.corpus_generation_id)
+            local_gen_id = index.corpus_generation_id
+            if (
+                index.storage_backend == "local"
+                and getattr(runtime.settings, "ai_index_root", None) is not None
+            ):
+                local_dir = published_directory(
+                    runtime.settings.ai_index_root,
+                    index.corpus_generation_id,
+                    index.artifact_path,
+                )
+        if index.artifact_manifest_key and "/" in index.artifact_manifest_key:
+            prefixes.add(index.artifact_manifest_key.rsplit("/", 1)[0].strip("/"))
+        if index.artifact_manifest_sha256:
+            manifest_shas.add(index.artifact_manifest_sha256)
+
+    for run in runs:
+        gen_ids.add(run.generation_id)
+        if run.artifact_prefix:
+            prefixes.add(run.artifact_prefix.strip("/"))
+        elif run.manifest_key and "/" in run.manifest_key:
+            prefixes.add(run.manifest_key.rsplit("/", 1)[0].strip("/"))
+        if run.manifest_sha256:
+            manifest_shas.add(run.manifest_sha256)
+
+    for gid in gen_ids:
+        runtime.evict_retriever(gid)
+
+    now = datetime.now(UTC)
+    runs_marked = 0
+    for run in runs:
+        if run.status != IndexingRunStatus.DELETED.value:
+            run.status = IndexingRunStatus.DELETED.value
+            run.lease_expires_at = None
+            run.updated_at = now
+            runs_marked += 1
+
+    qdrant_deleted = 0
+    qdrant = runtime.qdrant_index() if hasattr(runtime, "qdrant_index") else None
+    if qdrant is not None:
+        for gid in sorted(gen_ids, key=str):
+            try:
+                qdrant_deleted += int(
+                    qdrant.delete_version(
+                        generation_id=gid,
+                        document_version_id=str(document_version_id),
+                    )
+                )
+            except Exception as exc:
+                raise AppError(503) from exc
+
+    s3_deleted = 0
+    s3_deferred = False
+    store = runtime.corpus_store() if hasattr(runtime, "corpus_store") else None
+    if store is not None and prefixes:
+        storage = store.storage
+        can_purge = (not storage.read_only) and {"list", "delete"}.issubset(
+            storage.capabilities
+        )
+        if can_purge:
+            for prefix in sorted(prefixes):
+                clean = prefix.strip("/")
+                if not clean:
+                    continue
+                try:
+                    for obj in storage.list(clean):
+                        key = obj.get("Key")
+                        if isinstance(key, str) and (
+                            key == clean or key.startswith(clean + "/")
+                        ):
+                            storage.delete(key)
+                            s3_deleted += 1
+                except Exception as exc:
+                    raise AppError(503) from exc
+            for run in runs:
+                run.artifact_prefix = None
+                run.manifest_key = None
+                run.manifest_sha256 = None
+        else:
+            s3_deferred = True
+    else:
+        for run in runs:
+            run.artifact_prefix = None
+            run.manifest_key = None
+            run.manifest_sha256 = None
+
+    _cleanup_local_bundle_cache(
+        session,
+        runtime,
+        document_version_id,
+        manifest_shas,
+        local_dir=local_dir,
+        local_generation_id=local_gen_id,
+    )
+
     if index is not None:
         index.status = IndexStatus.FAILED
         index.corpus_generation_id = None
@@ -626,3 +787,82 @@ def mark_version_deleted(
         index.build_requested_at = None
         index.retry_after = None
         index.updated_at = now
+
+    metrics = getattr(runtime, "metrics", None)
+    if metrics is not None and hasattr(metrics, "record_event"):
+        metrics.record_event("delete_completed")
+
+    return {
+        "runs_deleted": runs_marked,
+        "qdrant_points_deleted": qdrant_deleted,
+        "s3_objects_deleted": s3_deleted,
+        "s3_deferred": int(s3_deferred),
+    }
+
+
+def purge_deleted_run_artifacts(database: Database, runtime: RagRuntime) -> dict[str, int]:
+    """Purge deferred S3/Qdrant/local artifacts left by read-only API delete calls."""
+    if not hasattr(database, "SessionLocal"):
+        return {"runs_purged": 0, "qdrant_points_deleted": 0, "s3_objects_deleted": 0}
+    runs_purged = 0
+    qdrant_deleted = 0
+    s3_deleted = 0
+    store = runtime.corpus_store() if hasattr(runtime, "corpus_store") else None
+    qdrant = runtime.qdrant_index() if hasattr(runtime, "qdrant_index") else None
+    can_purge_s3 = (
+        store is not None
+        and not store.storage.read_only
+        and {"list", "delete"}.issubset(store.storage.capabilities)
+    )
+    with database.SessionLocal.begin() as session:
+        rows = session.scalars(
+            select(DocumentIndexingRun).where(
+                DocumentIndexingRun.status == IndexingRunStatus.DELETED.value,
+                or_(
+                    DocumentIndexingRun.artifact_prefix.is_not(None),
+                    DocumentIndexingRun.manifest_key.is_not(None),
+                    DocumentIndexingRun.manifest_sha256.is_not(None),
+                ),
+            )
+        ).all()
+        for run in rows:
+            prefix = (
+                run.artifact_prefix
+                or (
+                    run.manifest_key.rsplit("/", 1)[0]
+                    if run.manifest_key and "/" in run.manifest_key
+                    else None
+                )
+            )
+            if prefix and store is not None and not can_purge_s3:
+                continue
+            if qdrant is not None:
+                qdrant_deleted += int(
+                    qdrant.delete_version(
+                        generation_id=run.generation_id,
+                        document_version_id=str(run.document_version_id),
+                    )
+                )
+            if prefix and can_purge_s3 and store is not None:
+                clean = prefix.strip("/")
+                if clean:
+                    for obj in store.storage.list(clean):
+                        key = obj.get("Key")
+                        if isinstance(key, str) and (
+                            key == clean or key.startswith(clean + "/")
+                        ):
+                            store.storage.delete(key)
+                            s3_deleted += 1
+            if run.manifest_sha256:
+                _cleanup_local_bundle_cache(
+                    session, runtime, run.document_version_id, {run.manifest_sha256}
+                )
+            run.artifact_prefix = None
+            run.manifest_key = None
+            run.manifest_sha256 = None
+            runs_purged += 1
+    return {
+        "runs_purged": runs_purged,
+        "qdrant_points_deleted": qdrant_deleted,
+        "s3_objects_deleted": s3_deleted,
+    }
