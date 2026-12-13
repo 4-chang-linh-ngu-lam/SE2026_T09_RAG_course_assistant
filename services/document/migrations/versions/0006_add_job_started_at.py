@@ -20,7 +20,7 @@ def upgrade() -> None:
         schema="document_data",
     )
     op.execute(
-        "UPDATE document.ingestion_jobs SET started_at = heartbeat_at "
+        "UPDATE document_data.ingestion_jobs SET started_at = heartbeat_at "
         "WHERE started_at IS NULL"
     )
 

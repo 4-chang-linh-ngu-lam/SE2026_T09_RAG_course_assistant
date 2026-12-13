@@ -381,6 +381,8 @@ def test_alembic_postgresql_schema(database):
         sql = output.getvalue()
         assert "CREATE SCHEMA IF NOT EXISTS document" in sql
         assert "CREATE SCHEMA IF NOT EXISTS document_data" in sql
+        assert "UPDATE document_data.ingestion_jobs SET started_at = heartbeat_at" in sql
+        assert "UPDATE document.ingestion_jobs SET started_at = heartbeat_at" not in sql
         assert all(f"CREATE TABLE document.{table}" in sql for table in tables)
         assert "JSONB" in sql
         assert "WHERE is_active = true" in sql
