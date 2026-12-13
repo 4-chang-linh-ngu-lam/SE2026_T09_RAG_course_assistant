@@ -88,6 +88,9 @@ class LocateRequest(BaseModel):
     source_spans: list[tuple[Annotated[int, Field(ge=0)], Annotated[int, Field(gt=0)]]] = Field(
         min_length=1, max_length=32
     )
+    # Markdown projection the caller computed the offsets on. Offsets from another
+    # projection point at other text, so a mismatch is refused instead of mislocated.
+    projection_version: str | None = Field(default=None, min_length=1, max_length=64)
 
     @model_validator(mode="after")
     def validate_spans(self) -> "LocateRequest":

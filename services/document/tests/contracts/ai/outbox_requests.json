@@ -1,0 +1,15 @@
+{
+  "document.version.published": {
+    "method": "POST",
+    "path": "/internal/v1/document-versions/{document_version_id}/index/build",
+    "body": {
+      "document_id": "0b7e5c1a-2d3f-4e5a-8b6c-7d8e9f0a1b2c",
+      "canonical_sha256": "5d41402abc4b2a76b9719d911017c592ae7e8a3b1c2d3e4f5a6b7c8d9e0f1a2b"
+    }
+  },
+  "document.deleted": {
+    "method": "POST",
+    "path": "/internal/v1/document-versions/{document_version_id}/grant-invalidation",
+    "body": null
+  }
+}

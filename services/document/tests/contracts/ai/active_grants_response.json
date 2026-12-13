@@ -1,0 +1,16 @@
+{
+  "class_id": "6f1c0d2e-8a4b-4c3d-9e5f-1a2b3c4d5e60",
+  "items": [
+    {
+      "document_id": "0b7e5c1a-2d3f-4e5a-8b6c-7d8e9f0a1b2c",
+      "school_id": "3c2b1a09-8f7e-4d6c-9b5a-4e3d2c1b0a9f",
+      "title": "Giải tích 12",
+      "format": "PDF",
+      "serving_version_id": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+      "serving_version_number": 1,
+      "canonical_schema_version": "idp-canonical-1",
+      "canonical_sha256": "5d41402abc4b2a76b9719d911017c592ae7e8a3b1c2d3e4f5a6b7c8d9e0f1a2b",
+      "access_scope": "CLASS_GRANT"
+    }
+  ]
+}

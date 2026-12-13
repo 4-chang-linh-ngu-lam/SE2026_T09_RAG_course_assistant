@@ -726,8 +726,22 @@ def test_cli_once_processes_jobs_and_logs_only_outbox_metadata(
     with db_session() as session:
         events = list(session.scalars(select(OutboxEvent)))
         assert len(events) == 3
-        assert all(event.published_at is not None for event in events)
-    messages = [record.getMessage() for record in caplog.records if record.name == worker.__name__]
+        # Without AI configured, the events AI consumes stay pending for a later
+        # worker that can deliver them; the others are logged and marked published.
+        for event in events:
+            if worker.is_ai_event(event):
+                assert event.published_at is None
+                assert event.last_error_code == "OUTBOX_CONSUMER_UNCONFIGURED"
+            else:
+                assert event.published_at is not None
+        assert sum(worker.is_ai_event(event) for event in events) == 2
+    records = [record for record in caplog.records if record.name == worker.__name__]
+    assert any("not configured" in record.getMessage() for record in records)
+    messages = [
+        record.getMessage()
+        for record in records
+        if record.getMessage().startswith("Document outbox event ")
+    ]
     assert len(messages) == 3
     for message in messages:
         metadata = json.loads(message.removeprefix("Document outbox event "))

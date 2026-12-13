@@ -1,4 +1,7 @@
 import json
+import logging
+from collections import OrderedDict
+from threading import Lock
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -32,15 +35,20 @@ from app.modules.library.public import (
 )
 from app.modules.notes.public import bookmark_version, reader_notes
 from app.modules.versions.public import (
+    PROJECTION_VERSION,
+    canonical_to_markdown,
+    figure_png,
     get_serving_version,
     get_version_by_id,
     get_version_by_number,
     get_version_by_version_id,
     load_canonical_artifact,
     load_reader_projection,
-    locate_spans_in_canonical,
+    locate_spans_in_page_ranges,
     select_viewing_version,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def record_grant_change(
@@ -215,7 +223,12 @@ def document_reader(
     active_grant = grant_for_document(
         session, school_id=document.school_id, class_id=class_id, document_id=document_id
     )
-    if access.allowed and document.deleted_at is None and active_grant is not None:
+    is_owner_lecturer = document.owner_user_id == actor.id and "LECTURER" in actor.roles
+    if (
+        access.allowed
+        and document.deleted_at is None
+        and (active_grant is not None or is_owner_lecturer)
+    ):
         serving = get_serving_version(session, document.id)
         if serving is None:
             raise AppError(404)
@@ -356,9 +369,61 @@ def canonical_artifact(
     return load_canonical_artifact(storage, version)
 
 
+def document_figure(
+    session: Session, storage: StorageBackend, document_id: UUID, version_id: UUID, block_id: str
+) -> bytes:
+    """PNG of a figure block; the caller has already checked class grant / owner access."""
+    if not 1 <= len(block_id) <= 200:
+        raise AppError(404)
+    version = get_version_by_id(session, document_id, version_id)
+    if version is None or not is_document_live(session, document_id):
+        raise AppError(404)
+    return figure_png(storage, version, block_id)
+
+
+_LOCATE_CACHE_MAX_ENTRIES = 64
+_LOCATE_PAGE_RANGES_CACHE: OrderedDict[tuple[UUID, str, str], list[dict]] = OrderedDict()
+_LOCATE_CACHE_LOCK = Lock()
+
+
+def clear_locate_cache() -> None:
+    """Clear the in-process projected page_ranges cache (intended for tests)."""
+    with _LOCATE_CACHE_LOCK:
+        _LOCATE_PAGE_RANGES_CACHE.clear()
+
+
+def _cached_page_ranges(storage: StorageBackend, version) -> list[dict]:
+    sha = version.canonical_sha256
+    key = (version.id, sha, PROJECTION_VERSION) if sha else None
+    if key is not None:
+        with _LOCATE_CACHE_LOCK:
+            cached = _LOCATE_PAGE_RANGES_CACHE.get(key)
+            if cached is not None:
+                _LOCATE_PAGE_RANGES_CACHE.move_to_end(key)
+                return cached
+    artifact = json.loads(load_canonical_artifact(storage, version))
+    _, page_ranges = canonical_to_markdown(artifact)
+    if key is not None:
+        with _LOCATE_CACHE_LOCK:
+            _LOCATE_PAGE_RANGES_CACHE[key] = page_ranges
+            _LOCATE_PAGE_RANGES_CACHE.move_to_end(key)
+            while len(_LOCATE_PAGE_RANGES_CACHE) > _LOCATE_CACHE_MAX_ENTRIES:
+                _LOCATE_PAGE_RANGES_CACHE.popitem(last=False)
+    return page_ranges
+
+
 def locate_citation(
     session: Session, storage: StorageBackend, payload: LocateRequest
 ) -> LocationResponseDTO:
+    if payload.projection_version not in (None, PROJECTION_VERSION):
+        # AI and Document images built from different rag revisions: the offsets
+        # would resolve to the wrong page. Refuse loudly instead.
+        logger.warning(
+            "locate_projection_mismatch caller=%r served=%r",
+            payload.projection_version,
+            PROJECTION_VERSION,
+        )
+        raise AppError(409, "Phiên bản chiếu văn bản không khớp.")
     version = get_version_by_version_id(session, payload.document_version_id)
     if version is None or version.processing_status != "SUCCESS":
         raise AppError(404)
@@ -373,8 +438,8 @@ def locate_citation(
     )
     if grant is None:
         raise AppError(404)
-    artifact = json.loads(load_canonical_artifact(storage, version))
-    resolved = locate_spans_in_canonical(artifact, payload.source_spans, version.file_type) or {}
+    page_ranges = _cached_page_ranges(storage, version)
+    resolved = locate_spans_in_page_ranges(page_ranges, payload.source_spans, version.file_type) or {}
     return LocationResponseDTO(
         class_id=payload.class_id,
         school_id=payload.school_id,

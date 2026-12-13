@@ -1,8 +1,11 @@
 """Process Document versions and relay transactional outbox events."""
 
 import argparse
+import ctypes
+import gc
 import json
 import logging
+import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -41,6 +44,33 @@ def log_outbox_event(event: OutboxEvent) -> None:
     logger.info("Document outbox event %s", json.dumps(metadata))
 
 
+class OutboxConsumerUnconfigured(RuntimeError):
+    """The event has a consumer (the AI service) that this worker cannot reach."""
+
+    error_code = "OUTBOX_CONSUMER_UNCONFIGURED"
+
+
+def is_ai_event(event: OutboxEvent) -> bool:
+    """Events the publisher below forwards to the AI service."""
+    payload = event.payload_json or {}
+    return (
+        event.event_type in ("document.version.published", "document.deleted")
+        or (event.event_type == "document.grant.changed" and payload.get("is_active") is False)
+    )
+
+
+def hold_ai_events(event: OutboxEvent) -> None:
+    """Publisher used while AI is not configured.
+
+    Events AI consumes stay pending (retried with the usual backoff) instead of being
+    marked published, so a worker started later with AI configured delivers them and
+    no published version goes unindexed. Other events are only logged.
+    """
+    log_outbox_event(event)
+    if is_ai_event(event):
+        raise OutboxConsumerUnconfigured
+
+
 def build_outbox_publisher(
     config: Settings,
     session_factory: SessionFactory,
@@ -54,7 +84,7 @@ def build_outbox_publisher(
         else None
     )
     if not base or not secret:
-        return log_outbox_event
+        return hold_ai_events
 
     client = http_client or httpx.Client(
         timeout=config.ai_client_timeout_seconds,
@@ -121,15 +151,27 @@ def relay_outbox_events(
                 return relayed
             try:
                 publisher(event)
-            except Exception:  # noqa: BLE001 - Publishers may raise transport-specific exceptions.
+            except Exception as exc:  # noqa: BLE001 - Publishers may raise transport-specific exceptions.
                 event.attempts += 1
-                event.last_error_code = "OUTBOX_PUBLISH_FAILED"
+                event.last_error_code = getattr(exc, "error_code", "OUTBOX_PUBLISH_FAILED")
                 delay = min(300, 2 ** min(event.attempts, 9))
                 event.available_at = utc_now() + timedelta(seconds=delay)
             else:
                 event.published_at = utc_now()
                 event.last_error_code = None
                 relayed += 1
+
+
+def _trim_process_memory() -> bool:
+    """Run Python GC and best-effort glibc malloc_trim(0) on Linux."""
+    gc.collect()
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        return bool(libc.malloc_trim(0))
+    except (OSError, AttributeError):
+        return False
 
 
 def run_once(
@@ -143,12 +185,14 @@ def run_once(
     if concurrency <= 1:
         while process_next_version(session_factory, storage, config):
             relay_outbox_events(session_factory, publisher=publisher)
+            _trim_process_memory()
         relay_outbox_events(session_factory, publisher=publisher)
         return
 
     def _worker_loop() -> None:
         while process_next_version(session_factory, storage, config):
             relay_outbox_events(session_factory, publisher=publisher)
+            _trim_process_memory()
 
     with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="doc-ver") as pool:
         futures = [pool.submit(_worker_loop) for _ in range(concurrency)]
@@ -185,8 +229,12 @@ def main(argv: list[str] | None = None) -> int:
                 "IDP runtime compatibility probe status=%s", runtime_report.get("status")
             )
     http_client: httpx.Client | None = None
-    publisher: Publisher = log_outbox_event
-    if config.ai_api_url and config.ai_internal_service_secret is not None:
+    publisher: Publisher = hold_ai_events
+    if not (config.ai_api_url and config.ai_internal_service_secret is not None):
+        logger.warning(
+            "AI service is not configured: AI outbox events stay pending until it is"
+        )
+    else:
         http_client = httpx.Client(
             timeout=config.ai_client_timeout_seconds,
             follow_redirects=False,

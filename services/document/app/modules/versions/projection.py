@@ -55,6 +55,7 @@ SKIPPED_BLOCK_TYPES: frozenset[str] = _projection.SKIPPED_BLOCK_TYPES
 canonical_to_markdown = _projection.canonical_to_markdown
 canonical_tutor_coverage = _projection.canonical_tutor_coverage
 locate_spans_in_canonical = _projection.locate_spans_in_canonical
+locate_spans_in_page_ranges = _projection.locate_spans_in_page_ranges
 raw_block_readable_text = _projection.raw_block_readable_text
 
 __all__ = [
@@ -63,5 +64,6 @@ __all__ = [
     "canonical_to_markdown",
     "canonical_tutor_coverage",
     "locate_spans_in_canonical",
+    "locate_spans_in_page_ranges",
     "raw_block_readable_text",
 ]

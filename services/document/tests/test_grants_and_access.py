@@ -242,3 +242,37 @@ def test_h3_pending_review_and_failed_versions_keep_prior_success(
     download = client.get(f"{root}/{shared['id']}/download", headers=student)
     assert download.content == b"New version"
     assert "b%C3%A0i%20gi%E1%BA%A3ng.md" in download.headers["content-disposition"]
+
+
+def test_owner_lecturer_can_preview_and_download_unshared_library_document(client, core, publish):
+    private_doc = publish(token="primary", title="Giáo án riêng")
+    doc_id = private_doc["id"]
+    root = class_documents(core.class_id)
+    reader_path = f"{root}/{doc_id}/reader"
+    download_path = f"{root}/{doc_id}/download"
+
+    # Owning active lecturer in the class can preview and download their unshared TEACHER_LIBRARY source.
+    owner_reader = client.get(reader_path, headers=bearer("primary"))
+    assert owner_reader.status_code == 200, owner_reader.text
+    assert owner_reader.json()["is_source_accessible"] is True
+    assert owner_reader.json()["pages"][0]["paragraphs"]
+
+    owner_download = client.get(download_path, headers=bearer("primary"))
+    assert owner_download.status_code == 200
+    assert owner_download.content == b"Teaching material"
+
+    # Students and non-owner co-teachers are strictly denied without an active CLASS_GRANT.
+    assert client.get(reader_path, headers=bearer("student")).status_code == 404
+    assert client.get(download_path, headers=bearer("student")).status_code == 404
+    assert client.get(reader_path, headers=bearer("assisting")).status_code == 404
+    assert client.get(download_path, headers=bearer("assisting")).status_code == 404
+
+    # Class notes remain restricted to active CLASS_GRANT documents only.
+    assert (
+        client.post(
+            f"/api/v1/classes/{core.class_id}/notes",
+            headers=bearer("primary"),
+            json={"document_id": doc_id, "locator": "Trang 1", "note_text": "Note"},
+        ).status_code
+        == 404
+    )

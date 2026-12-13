@@ -41,16 +41,24 @@ def require_live_source(
     document_id: UUID,
     *,
     lock: bool = False,
+    allow_owner_library: bool = False,
 ):
     require_class_access(core, actor, class_id, "read_document_source")
     document = find_document(session, document_id, actor.school_id, lock=lock)
-    if (
-        document is None
-        or grant_for_document(
+    if document is None:
+        raise AppError(404)
+    has_grant = (
+        grant_for_document(
             session, school_id=document.school_id, class_id=class_id, document_id=document_id
         )
-        is None
-    ):
+        is not None
+    )
+    is_owner_lecturer = (
+        allow_owner_library
+        and document.owner_user_id == actor.id
+        and "LECTURER" in actor.roles
+    )
+    if not has_grant and not is_owner_lecturer:
         raise AppError(404)
     serving = get_serving_version(session, document_id)
     if serving is None:
