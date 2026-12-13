@@ -1100,6 +1100,7 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
             assert source["access_scope"] == "TEACHER_LIBRARY"
             assert source["document_version_id"] == str(version_id)
             assert source["document_id"] == str(doc_id)
+            assert "quote" not in source
             return httpx.Response(export_status, json={"error": {"code": "VALIDATION_ERROR"}})
         return httpx.Response(404)
 

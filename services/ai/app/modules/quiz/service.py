@@ -2308,11 +2308,11 @@ def _export_payload_for_draft(draft: QuizItemDraft, scope: GrantSnapshot) -> dic
         approved_by=str(draft.reviewer_id),
     )
     # Learning also accepts imports when its Document adapter is offline. Preserve
-    # the private scope so student projections can still hide the reference.
+    # source spans but never copy canonical passage text into its separate store.
     private = {g.source_id: g for g in scope.grants if g.access_scope == "TEACHER_LIBRARY"}
     for source in payload["sources"]:
+        source.pop("quote", None)
         if grant := private.get(source["source_id"]):
-            source.pop("quote", None)
             source.update(
                 document_id=str(grant.document_id),
                 document_version_id=str(grant.document_version_id),
