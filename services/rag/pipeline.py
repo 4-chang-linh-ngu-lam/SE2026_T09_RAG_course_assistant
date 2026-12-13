@@ -7,27 +7,19 @@ from __future__ import annotations
 
 import copy
 import json
-import re
 import time
-import unicodedata
 from dataclasses import replace
 
 from .generation.rag_answer import (
-    REASONED_SYNTHESIS_ANSWER_VERSION, answer_version, answer_schema, attach_visual_evidence,
-    evidence_items, messages_for, reasoned_synthesis_messages_for, reasoned_synthesis_schema,
+    REASONED_SYNTHESIS_ANSWER_VERSION, answer_schema, attach_visual_evidence,
+    evidence_items, messages_for, reasoned_synthesis_schema,
     validate_answer, validate_reasoned_synthesis, is_boolean_query,
 )
 from .generation.math_tool import needs_math_tool, plan_and_compute_math
 from .generation.extractive_reader import (
-    EXTRACTIVE_ANSWER_VERSION,
-    EXTRACTIVE_FALLBACK_ANSWER_VERSION,
     EXTRACTIVE_FALLBACK_ERRORS,
-    extractive_answer_schema,
-    extractive_messages_for,
-    validate_extractive_answer,
 )
 from .generation.vi_mrc_reader import (
-    VI_MRC_ANSWER_VERSION,
     answer_from_result,
 )
 from .generation.reasoning_ops import (
@@ -40,7 +32,7 @@ from .generation.reasoning_ops import (
     solve_source_bound_multifact,
 )
 from .retrieval.corpus import load_retriever
-from .retrieval.retrieval import AccessChangedError, RetrievalConfig, authorize as validate_authorization
+from .retrieval.retrieval import AccessChangedError, authorize as validate_authorization
 from .retrieval.mrc_recovery import LexicalDateRecovery, relative_event_candidate
 from .retrieval.multihop import (
     MultiHopDecision, has_explicit_composition_target, should_plan, should_synthesize,

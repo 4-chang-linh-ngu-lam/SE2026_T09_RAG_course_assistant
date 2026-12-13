@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Response
@@ -10,7 +9,6 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from services.document.metadata import DocumentPublicationError
-from services.rag.ingestion.cli import DeterministicTestEncoder
 from services.rag.serving.cache_quota import QuotaExceededError
 from services.rag.serving.live_loader import (
     build_live_query_service,

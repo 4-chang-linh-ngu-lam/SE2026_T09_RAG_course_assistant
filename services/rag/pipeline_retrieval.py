@@ -5,9 +5,6 @@ import copy
 import re
 import unicodedata
 
-from .packing.evidence_budget import fit_evidence
-from .retrieval.retrieval import AccessChangedError, authorize as validate_authorization
-
 _PROMPT_OVERLAP_STOPWORDS = {
     "bao", "nhieu", "nhung", "nao", "nào", "cai", "cái", "gi", "gì", "la", "là",
     "the", "thế", "sao", "khi", "where", "what", "which", "when", "how", "does",

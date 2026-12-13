@@ -6,11 +6,12 @@ callback, checked before retrieval and again before returning any source payload
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 import copy
 from dataclasses import asdict, dataclass
 import hashlib
 import math
+import threading
 import time
 
 from ..chunking.chunking import validate_chunking
@@ -201,6 +202,31 @@ class TextRetriever:
         # The generation is immutable. Runtime candidates are indexed by its row
         # order, never by a separately sorted chunk registry.
         self.children, self.parents = children, parents
+        self._known_child_ids = set(children)
+        # Precompute immutable per-chunk lexical/structural metadata once at load time
+        # so hot-path queries avoid O(Q * N * regex) and O(S * N) scans.
+        self._child_anchors = {
+            cid: frozenset(anchors(
+                " > ".join(c.get("context_path", c["section_path"])) + " " + c.get("unit_label", "")
+            ))
+            for cid, c in children.items()
+        }
+        self._child_section_topics = {
+            cid: frozenset(topic_terms(" > ".join(c["section_path"])))
+            for cid, c in children.items()
+        }
+        by_relation: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for cid, c in children.items():
+            rel_key = c.get("unit_id") or (
+                c.get("section_id") if self.config.section_unit_fallback else None
+            )
+            if rel_key:
+                by_relation[(c["source_id"], rel_key)].append(cid)
+        self._by_source_relation = dict(by_relation)
+        self._bm25_lock = threading.Lock()
+        self._bm25_cache: OrderedDict[tuple[frozenset[str], bool], FieldedBM25] = OrderedDict()
+        self._bm25_cache_maxsize = 32
+        self._has_lexical_arm = bool({"lexical", "section"} & set(self.config.arms))
         # Keep immutable source text available to opt-in source recovery.  The
         # normal retrieval path still returns only authorized context records.
         self.sources = dict(sources)
@@ -249,29 +275,52 @@ class TextRetriever:
             cache[text] = vectors[0]
         return cache[text]
 
+    def _get_bm25(self, eligible: set[str], *, fold_accents: bool = False) -> FieldedBM25:
+        """Return a cached FieldedBM25 strictly scoped to the exact authorized child set."""
+        key = (frozenset(eligible), fold_accents)
+        with self._bm25_lock:
+            cached = self._bm25_cache.get(key)
+            if cached is not None:
+                self._bm25_cache.move_to_end(key)
+                return cached
+        bm25 = FieldedBM25(
+            [self.children[cid] for cid in self.row_ids if cid in eligible],
+            fold_accents=fold_accents,
+        )
+        with self._bm25_lock:
+            self._bm25_cache[key] = bm25
+            self._bm25_cache.move_to_end(key)
+            while len(self._bm25_cache) > self._bm25_cache_maxsize:
+                self._bm25_cache.popitem(last=False)
+        return bm25
+
     def _collect(self, plan, eligible, lexical, request, depth, cache, folded=None):
         np = self.np
         children = [self.children[cid] for cid in self.row_ids if cid in eligible]
+        ids = [c["id"] for c in children]
+        id_set = set(ids)
+        indices = [self.position[cid] for cid in ids] if self.dense_backend is None else None
+        doc_version_ids = (
+            sorted({c.get("source_id") for c in children if c.get("source_id")})
+            if self.dense_backend is not None
+            else None
+        )
         arms = []
         accent_trace = []
         probe_lexical = lexical
         for qi, query in enumerate(plan["queries"]):
             dense, lex = {}, {}
             if "dense" in self.config.arms:
-                ids = [c["id"] for c in children]
                 if self.dense_backend is None:
-                    indices = [self.position[cid] for cid in ids]
                     values = self.vectors[indices] @ self._query_vector(query, cache)
                     dense = dict(zip(ids, (float(x) for x in values)))
                 else:
                     dense = dict(self.dense_backend.search(
                         self._query_vector(query, cache),
-                        document_version_ids=sorted({
-                            c.get("source_id") for c in children if c.get("source_id")
-                        }),
+                        document_version_ids=doc_version_ids,
                         limit=depth,
                     ))
-                    if set(dense) - set(ids):
+                    if set(dense) - id_set:
                         raise ValueError("dense backend returned a chunk outside the authorized bundle")
                 ranked = sorted(ids, key=lambda cid: (-dense.get(cid, float("-inf")), cid))
                 arms.append(("dense", qi, [(cid, dense[cid]) for cid in ranked[:depth] if cid in dense]))
@@ -296,20 +345,25 @@ class TextRetriever:
                     arms.append((lexical_arm, qi, list(lex.items())[:depth]))
             if "structure" in self.config.arms:
                 wanted = anchors(query)
-                matches = [c["id"] for c in children if wanted and wanted <= anchors(
-                    " > ".join(c.get("context_path", c["section_path"])) + " " + c.get("unit_label", ""))]
+                matches = (
+                    [cid for cid in ids if wanted <= self._child_anchors[cid]]
+                    if wanted
+                    else []
+                )
                 matches.sort(key=lambda cid: (-lex.get(cid, 0), -dense.get(cid, 0), cid))
                 arms.append(("structure", qi, [(cid, float(len(wanted))) for cid in matches[:depth]]))
             if "section" in self.config.arms:
                 wanted = topic_terms(query)
                 groups = defaultdict(list)
                 group_score = {}
-                for child in children:
-                    score = len(wanted & topic_terms(" > ".join(child["section_path"])))
-                    if score:
-                        key = (child["source_id"], child["section_id"])
-                        groups[key].append(child["id"])
-                        group_score[key] = score
+                if wanted:
+                    for child in children:
+                        cid = child["id"]
+                        score = len(wanted & self._child_section_topics[cid])
+                        if score:
+                            key = (child["source_id"], child["section_id"])
+                            groups[key].append(cid)
+                            group_score[key] = score
                 section_hits = []
                 for key in sorted(groups, key=lambda k: (-group_score[k], k)):
                     best = sorted(groups[key], key=lambda cid: (-lex.get(cid, 0), -dense.get(cid, 0), cid))[:2]
@@ -424,20 +478,34 @@ class TextRetriever:
         # Related task parts are secondary seeds; never authorize opaque held
         # content, synthesize relationships, or displace fitting primary seeds.
         related = []
-        for cid in seed_ids:
-            child = self.children[cid]
-            relation_key = child.get("unit_id") or (child.get("section_id") if config.section_unit_fallback else None)
-            if not relation_key:
-                continue
-            for other in self.children.values():
-                other_key = other.get("unit_id") or (other.get("section_id") if config.section_unit_fallback else None)
-                if (other["id"] in eligible and other["id"] not in seed_ids + related
-                        and other_key == relation_key
-                        and other["source_id"] == child["source_id"]):
-                    if len(related) < config.linked_unit_limit:
-                        related.append(other["id"])
-        if config.context_expansion == "protected_seeds":
-            related = []
+        if config.context_expansion != "protected_seeds" and config.linked_unit_limit > 0:
+            by_relation = getattr(self, "_by_source_relation", None)
+            if by_relation is None:
+                built: dict[tuple[str, str], list[str]] = defaultdict(list)
+                for other_id, other in self.children.items():
+                    rel_k = other.get("unit_id") or (
+                        other.get("section_id") if config.section_unit_fallback else None
+                    )
+                    if rel_k:
+                        built[(other["source_id"], rel_k)].append(other_id)
+                by_relation = dict(built)
+                self._by_source_relation = by_relation
+            seen_related = set(seed_ids)
+            for cid in seed_ids:
+                if len(related) >= config.linked_unit_limit:
+                    break
+                child = self.children[cid]
+                relation_key = child.get("unit_id") or (
+                    child.get("section_id") if config.section_unit_fallback else None
+                )
+                if not relation_key:
+                    continue
+                for other_id in by_relation.get((child["source_id"], relation_key), ()):
+                    if other_id in eligible and other_id not in seen_related:
+                        seen_related.add(other_id)
+                        related.append(other_id)
+                        if len(related) >= config.linked_unit_limit:
+                            break
         context, passage_trace = None, {"status": "not_configured"}
         if config.context_selection == "passages":
             gate_applied = (config.passage_gate == "always" or any(
@@ -516,7 +584,7 @@ class TextRetriever:
         if asdict(self.config) != self.identity["config"] or self.counter.identity != self.identity["context_counter"]:
             raise ValueError("retrieval configuration/counter changed after index binding")
         plan = make_plan(request, decompose_comparisons=self.config.decompose_comparisons)
-        allowed = _authorization(authorize, set(self.children))
+        allowed = _authorization(authorize, self._known_child_ids)
         eligible = {cid for cid in allowed if self.children[cid]["retrieval_eligible"]
             and (request.scope_source_ids is None or self.children[cid]["source_id"] in request.scope_source_ids)}
         scoped_eligible_count = len(eligible)
@@ -528,12 +596,11 @@ class TextRetriever:
                 "has_context_hint": plan["has_context_hint"], "anchor_count": len(plan["anchors"])},
             "eligible_count": len(eligible), "context_dependency_exclusions": scoped_eligible_count - len(eligible),
             "passes": [], "soft_deadline_is_hard_timeout": False}
-        lexical = FieldedBM25([self.children[cid] for cid in self.row_ids if cid in eligible]) if (
-            {"lexical", "section"} & set(self.config.arms)) else None
+        lexical = self._get_bm25(eligible, fold_accents=False) if self._has_lexical_arm else None
         # Build alternate statistics only for an entirely unaccented query and
         # only over the same authorized/scoped subset. Accented queries retain
         # the exact original lexical route; this does not guess missing accents.
-        folded = FieldedBM25(lexical.children, fold_accents=True) if (lexical is not None
+        folded = self._get_bm25(eligible, fold_accents=True) if (lexical is not None
             and self.config.accent_fallback and any(accent_fold(q) == q.casefold() for q in plan["queries"])) else None
         cache, ranked = {}, []
         context = {"context": "", "items": [], "budget_count": self.counter.count(""),

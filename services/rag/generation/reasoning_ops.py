@@ -1,7 +1,6 @@
 """Small deterministic reasoning operators over retrieved, source-bound facts."""
 from __future__ import annotations
 
-import json
 import re
 import unicodedata
 
