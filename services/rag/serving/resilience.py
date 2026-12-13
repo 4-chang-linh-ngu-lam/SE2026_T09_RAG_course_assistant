@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import copy
+import logging
 import threading
 import time
 
+LOGGER = logging.getLogger(__name__)
 RESILIENCE_VERSION = "idp-serving-resilience-1"
 
 
@@ -202,8 +204,11 @@ class ResilientGenerator:
                             with self._stats_lock:
                                 self._vision_degradations += 1
                             return res
-                        except Exception:
-                            pass
+                        except Exception as degrade_err:
+                            LOGGER.warning(
+                                "Vision-to-text degradation retry failed (%s)",
+                                type(degrade_err).__name__,
+                            )
                 self.breaker.record_failure()
                 if self.fallback is not None:
                     return self._call_fallback(messages, schema, kwargs)

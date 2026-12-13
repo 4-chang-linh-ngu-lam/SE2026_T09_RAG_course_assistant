@@ -192,3 +192,44 @@ def test_valid_job_statuses_include_needs_review() -> None:
     assert "NEEDS_REVIEW" in VALID_JOB_STATUSES
     assert "QUEUED" in VALID_JOB_STATUSES
     assert "SUCCEEDED" in VALID_JOB_STATUSES
+
+
+def test_bootstrap_vlm_retry_sweeper_env_wiring(tmp_path: Path, monkeypatch) -> None:
+    from services.rag.worker.bootstrap import _build_vlm_retry_sweeper
+
+    monkeypatch.delenv("RAG_ENABLE_VLM_RETRY_SWEEPER", raising=False)
+    monkeypatch.delenv("RAG_VLM_API_KEY", raising=False)
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    assert _build_vlm_retry_sweeper(tmp_path) is None
+
+    # Enabled without API key -> degrades gracefully to None instead of crashing
+    monkeypatch.setenv("RAG_ENABLE_VLM_RETRY_SWEEPER", "true")
+    assert _build_vlm_retry_sweeper(tmp_path) is None
+
+    # Enabled with API key -> builds a live VlmRetrySweeper wired to work_root
+    monkeypatch.setenv("RAG_VLM_API_KEY", "test-key-123")
+    sweeper = _build_vlm_retry_sweeper(tmp_path)
+    assert isinstance(sweeper, VlmRetrySweeper)
+    assert sweeper.max_retries == 3
+
+
+def test_sse_stream_redacts_internal_exception_details() -> None:
+    from services.rag.serving.live_loader import LiveOnlineRagService
+    from services.rag.serving.service import QueryRequestPayload
+
+    svc = object.__new__(LiveOnlineRagService)
+
+    def _boom(_req):
+        raise RuntimeError("redis://internal-secret-host:6379/0 connection refused")
+
+    svc.query = _boom  # type: ignore[method-assign]
+    req = QueryRequestPayload(
+        tenant_id="t1",
+        user_id="u1",
+        class_id="c1",
+        query="test",
+    )
+    events = "".join(svc.stream_query(req))
+    assert "RuntimeError" in events
+    assert "internal-secret-host" not in events
+    assert "6379" not in events

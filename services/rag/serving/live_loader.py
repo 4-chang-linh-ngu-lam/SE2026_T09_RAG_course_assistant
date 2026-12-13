@@ -309,8 +309,11 @@ class PublishedCorpusCache:
         if manifest_path.exists():
             try:
                 return load_index_bundle(bundle_dir)
-            except Exception:
-                pass
+            except Exception as exc:
+                LOGGER.warning(
+                    "Cached index bundle unreadable (%s); re-downloading from object store",
+                    type(exc).__name__,
+                )
         if bundle_dir.exists():
             import shutil
 
@@ -608,7 +611,11 @@ class LiveOnlineRagService:
                     req.tenant_id, req.user_id, req.conversation_id
                 )
                 is_standalone = loaded_state.turn_count == 0
-            except Exception:
+            except Exception as exc:
+                LOGGER.warning(
+                    "Failed to load conversation state for cache check (%s); bypassing answer cache",
+                    type(exc).__name__,
+                )
                 is_standalone = False
 
         cache_key = None
@@ -689,8 +696,11 @@ class LiveOnlineRagService:
                 yield f"event: error\ndata: {json.dumps({'code': 400, 'detail': str(exc)}, ensure_ascii=False)}\n\n"
             return _val_err()
         except Exception as exc:
+            LOGGER.warning("SSE query stream failed", exc_info=True)
+            err_code = type(exc).__name__
+
             def _gen_err():
-                yield f"event: error\ndata: {json.dumps({'code': 503, 'detail': str(exc)}, ensure_ascii=False)}\n\n"
+                yield f"event: error\ndata: {json.dumps({'code': 503, 'detail': err_code}, ensure_ascii=False)}\n\n"
             return _gen_err()
 
         def _emit():

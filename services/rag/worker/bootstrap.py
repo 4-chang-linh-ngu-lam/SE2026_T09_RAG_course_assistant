@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 from sqlalchemy import create_engine
 
 from services.document.metadata import PostgresDocumentRepository
+from services.rag.idp.vlm_retry import VlmRetrySweeper
 from services.rag.indexing.metadata import PostgresIndexingRepository
 from services.rag.indexing.qdrant_store import QdrantCorpusIndex
 from services.rag.ingestion.deletion import DeletionService
@@ -24,6 +26,49 @@ from .scheduler import WorkerManager
 from .secret_loader import runtime_secret
 from .worker_metrics import WorkerMetrics
 
+LOGGER = logging.getLogger("services.rag.worker.bootstrap")
+
+
+def _build_vlm_retry_sweeper(work_root: Path) -> VlmRetrySweeper | None:
+    enabled = os.environ.get("RAG_ENABLE_VLM_RETRY_SWEEPER", "false").lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    if not enabled:
+        return None
+    api_key = runtime_secret("RAG_VLM_API_KEY") or runtime_secret("NVIDIA_API_KEY")
+    if not api_key:
+        LOGGER.warning(
+            "RAG_ENABLE_VLM_RETRY_SWEEPER is enabled but no VLM API key is configured; sweeper disabled"
+        )
+        return None
+    from services.rag.generation.llm_client import OpenAICompatGenerator
+    from services.rag.idp.vlm_enricher import DEFAULT_VLM_MODEL
+
+    base_url = os.environ.get(
+        "RAG_VLM_BASE_URL",
+        os.environ.get("RAG_LLM_BASE_URL", "https://integrate.api.nvidia.com/v1"),
+    )
+    model = os.environ.get("RAG_VLM_MODEL", DEFAULT_VLM_MODEL)
+    generator = OpenAICompatGenerator(
+        api_key=api_key,
+        model=model,
+        base_url=base_url,
+        enable_thinking=False,
+        max_tokens=1024,
+        max_retries=2,
+        timeout_s=float(os.environ.get("RAG_VLM_TIMEOUT_SECONDS", "45")),
+    )
+    return VlmRetrySweeper(
+        lambda: work_root.rglob("canonical.json"),
+        generator=generator,
+        max_retries=int(os.environ.get("RAG_VLM_RETRY_MAX_RETRIES", "3")),
+        base_backoff_seconds=float(
+            os.environ.get("RAG_VLM_RETRY_BACKOFF_SECONDS", "300")
+        ),
+    )
+
 
 class Runtime:
     def __init__(
@@ -33,6 +78,7 @@ class Runtime:
         idp_runner=None,
         work_root: str | Path | None = None,
         enable_workers: bool | None = None,
+        vlm_retry_sweeper=None,
     ):
         self.encoder = encoder
         self.idp_runner = idp_runner
@@ -146,6 +192,11 @@ class Runtime:
             self.documents,
             self.indexing,
         )
+        self.vlm_retry_sweeper = (
+            vlm_retry_sweeper
+            if vlm_retry_sweeper is not None
+            else _build_vlm_retry_sweeper(self.work_root)
+        )
         metrics = WorkerMetrics(
             queue_age_threshold=float(
                 os.environ.get("RAG_ALERT_QUEUE_AGE_SECONDS", "300")
@@ -156,6 +207,10 @@ class Runtime:
             self.jobs,
             self.runner,
             reconciler=self.reconciler,
+            vlm_retry_sweeper=self.vlm_retry_sweeper,
+            vlm_retry_seconds=float(
+                os.environ.get("RAG_VLM_RETRY_SECONDS", "300")
+            ),
             job_threads=int(os.environ.get("RAG_WORKER_CONCURRENCY", "1")),
             metrics=metrics,
         )
