@@ -572,6 +572,8 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch):
                         "active_official_assessment": flags["assessment"],
                     },
                 )
+            if path == "/internal/v1/bank/coverage":
+                return httpx.Response(404)
             exported.append(request.headers["Idempotency-Key"])
             return httpx.Response(
                 201,
