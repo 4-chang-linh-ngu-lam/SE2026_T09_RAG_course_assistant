@@ -122,6 +122,7 @@ class ExternalReranker:
                     provider={
                         "only": [self.openrouter_provider],
                         "allow_fallbacks": False,
+                        "max_price": {"prompt": float(self.price)},
                     },
                 )
             else:

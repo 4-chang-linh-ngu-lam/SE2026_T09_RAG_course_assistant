@@ -3,6 +3,7 @@
 import json
 import re
 import sys
+import threading
 from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
@@ -22,6 +23,8 @@ SOURCE_SUFFIX: dict[DocumentFormat, str] = {
 CANONICAL_SCHEMAS = {"idp-canonical-1", "idp-canonical-2"}
 SAFE_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 PROCESSING_ERROR_MESSAGE = "Không thể xử lý tài liệu. Vui lòng thử lại."
+_AI_OCR_CLIENT_LOCK = threading.Lock()
+_AI_OCR_CLIENT = None
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,17 @@ def _ensure_idp_importable(config: Settings) -> None:
         if not (root / "idp").is_dir():
             raise ImportError("IDP package unavailable")
         sys.path.insert(0, str(root))
+
+
+def close_external_ocr_client() -> None:
+    global _AI_OCR_CLIENT
+    with _AI_OCR_CLIENT_LOCK:
+        client, _AI_OCR_CLIENT = _AI_OCR_CLIENT, None
+    if client is not None:
+        from idp.backends.text_ocr import configure_external_ocr
+
+        configure_external_ocr(None, required=False)
+        client.close()
 
 
 def _read_report(path: Path) -> dict:
@@ -176,6 +190,29 @@ def run_idp_for_version(
                 raise InputError("UNSUPPORTED_FILE_TYPE", "Unexpected source extension")
             from idp.ingest import ingest_file
             from idp.pipeline.scheduler import GLOBAL_MODEL_POOL
+
+            if config.idp_external_ocr_enabled:
+                from idp.backends.text_ocr import configure_external_ocr
+
+                from app.modules.versions.ai_ocr_client import AIServiceOCRClient
+
+                if not config.ai_api_url or config.ai_internal_service_secret is None:
+                    configure_external_ocr(None, required=True)
+                    raise RuntimeError("External OCR is enabled but the AI service is not configured")
+                global _AI_OCR_CLIENT
+                with _AI_OCR_CLIENT_LOCK:
+                    if _AI_OCR_CLIENT is None:
+                        _AI_OCR_CLIENT = AIServiceOCRClient(
+                            config.ai_api_url,
+                            config.ai_internal_service_secret,
+                            tuple(config.idp_ocr_language.split("+")),
+                        )
+                    ocr_client = _AI_OCR_CLIENT
+                configure_external_ocr(ocr_client, required=True)
+            else:
+                from idp.backends.text_ocr import configure_external_ocr
+
+                configure_external_ocr(None, required=False)
 
             allowed_hosts = tuple(config.idp_allowed_model_hosts)
             service_key = (

@@ -59,7 +59,14 @@ def _infer_stage(source: str | None) -> str:
         return "native"
     if src in {"paddleocr_vl_gguf", "paddleocr_vl_primary"}:
         return "vlm_ocr"
-    if src in {"tesseract", "tesseract_ocr", "tesseract_fast", "tesseract_fallback", "ocr_region_recovery"}:
+    if src in {
+        "tesseract",
+        "tesseract_ocr",
+        "tesseract_fast",
+        "tesseract_fallback",
+        "ocr_region_recovery",
+        "external_ocr",
+    }:
         return "cpu_ocr"
     if src in {"opencv_grid_tesseract", "structured_region"}:
         return "structured_region"
@@ -120,9 +127,13 @@ def build_block_provenance(
             })
 
     candidate_id = block.get("candidate_id")
-    if candidate_id is None and block.get("block_id") and block.get("source"):
-        if region_id or evidence_refs or structured_prov:
-            candidate_id = f"{block['block_id']}:{block['source']}"
+    if (
+        candidate_id is None
+        and block.get("block_id")
+        and block.get("source")
+        and (region_id or evidence_refs or structured_prov)
+    ):
+        candidate_id = f"{block['block_id']}:{block['source']}"
 
     confidence_meta = block.get("confidence_meta")
     if not isinstance(confidence_meta, dict):
@@ -133,6 +144,10 @@ def build_block_provenance(
         )
 
     producer_detail = structured_prov or block.get("source_evidence")
+    if producer_detail is None and block.get("source") == "external_ocr":
+        provider, model = block.get("ocr_provider"), block.get("ocr_model")
+        if provider or model:
+            producer_detail = {k: v for k, v in {"provider": provider, "model": model}.items() if v}
     return {
         "version": PROVENANCE_VERSION,
         "source": block.get("source"),
@@ -162,7 +177,7 @@ def _normalize_page_number(page: dict) -> int:
 def normalize_canonical(document: dict) -> dict:
     """Normalize Canonical v1 and Canonical v2 artifacts into one uniform view."""
     if not isinstance(document, dict):
-        raise ValueError("canonical document must be an object")
+        raise ValueError("canonical document must be an object")  # noqa: TRY004 -- public validation contract.
     schema = document.get("schema_version")
     if schema not in SUPPORTED_CANONICAL_SCHEMAS:
         raise ValueError("unsupported canonical schema")
@@ -185,13 +200,13 @@ def normalize_canonical(document: dict) -> dict:
 
     raw_pages = doc.get("pages")
     if not isinstance(raw_pages, list):
-        raise ValueError("canonical pages must be a list")
+        raise ValueError("canonical pages must be a list")  # noqa: TRY004 -- public validation contract.
 
     seen_pids: set[int] = set()
     normalized_pages: list[dict] = []
     for page in raw_pages:
         if not isinstance(page, dict):
-            raise ValueError("invalid canonical page")
+            raise ValueError("invalid canonical page")  # noqa: TRY004 -- public validation contract.
         pid = _normalize_page_number(page)
         if pid in seen_pids:
             raise ValueError("invalid or duplicate canonical page")

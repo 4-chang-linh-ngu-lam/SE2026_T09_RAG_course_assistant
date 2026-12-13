@@ -51,7 +51,7 @@ _CID_RE = re.compile(r"\(cid:\d+\)")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffd]")
 _LETTER_RE = re.compile(r"[^\W\d_]", re.UNICODE)
 _MODEL_TOKEN_RE = re.compile(r"<\|[^<>\r\n]{1,80}\|>|<\|\d{1,4}(?=[,\s]|$)")
-_URL_RE = re.compile(r"https?://[^\s<>]+", re.I)
+_URL_RE = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
 _DOT_ELLIPSIS = re.compile(r"·(?:[ \t]+·){2}(?![ \t]+·)")
 _ARGUMENT_PLACEHOLDER = re.compile(r"(?<=[^\W\d_]|[}′'])\(·\)")
 
@@ -160,7 +160,8 @@ def tesseract_languages() -> list[str]:
     if not shutil.which("tesseract"):
         raise InputError("OCR_ENGINE_UNAVAILABLE", "tesseract is not installed")
     proc = subprocess.run(
-        ["tesseract", "--list-langs"], capture_output=True, text=True, encoding="utf-8", timeout=30
+        ["tesseract", "--list-langs"], check=False, capture_output=True,
+        text=True, encoding="utf-8", timeout=30
     )
     if proc.returncode != 0:
         raise InputError(
@@ -177,14 +178,22 @@ def tesseract_languages() -> list[str]:
 def choose_ocr_language(
     requested: str | None,
     fallback: tuple[str, ...] = ("vie", "eng"),
+    *,
+    available_languages: tuple[str, ...] | list[str] | None = None,
 ) -> tuple[str, bool]:
-    available = tesseract_languages()
+    if available_languages is None:
+        from idp.backends.text_ocr import external_ocr_languages
+
+        configured = external_ocr_languages()
+        available = list(configured) if configured is not None else tesseract_languages()
+    else:
+        available = list(available_languages)
     if requested:
         requested_parts = requested.split("+")
         if not all(part and part in available for part in requested_parts):
             raise InputError(
                 "OCR_LANGUAGE_UNAVAILABLE",
-                f"tesseract language '{requested}' not installed; "
+                f"OCR language '{requested}' is not allowed; "
                 f"available: {', '.join(available)}",
             )
         return requested, False

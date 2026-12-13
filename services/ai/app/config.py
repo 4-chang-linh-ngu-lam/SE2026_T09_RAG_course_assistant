@@ -61,6 +61,23 @@ class Settings(BaseSettings):
     ai_reranker_external_max_request_tokens: int | None = Field(default=None, ge=1)
     ai_reranker_external_max_documents: int = Field(default=32, ge=1, le=1000)
     ai_reranker_external_price_per_million: Decimal | None = Field(default=None, gt=0)
+    ai_ocr_backend: Literal["disabled", "external"] = "disabled"
+    ai_ocr_external_endpoint: AnyHttpUrl | None = None
+    ai_ocr_external_api_key: SecretStr | None = None
+    ai_ocr_external_api_key_file: Path | None = None
+    ai_ocr_external_model: str | None = None
+    ai_ocr_external_provider: Literal["openrouter"] | None = None
+    ai_ocr_external_openrouter_provider: str = "DeepInfra"
+    ai_ocr_external_languages: list[str] = Field(default_factory=lambda: ["vie", "eng"])
+    ai_ocr_external_max_image_bytes: int = Field(default=20_000_000, ge=1, le=50_000_000)
+    ai_ocr_external_max_prompt_tokens: int = Field(default=20_000, ge=1)
+    ai_ocr_external_max_completion_tokens: int = Field(default=4096, ge=1)
+    ai_ocr_external_prompt_price_per_million: Decimal = Field(
+        default=Decimal("0.075"), gt=0, le=Decimal("2.50")
+    )
+    ai_ocr_external_completion_price_per_million: Decimal = Field(
+        default=Decimal("0.20"), gt=0, le=Decimal("15.00")
+    )
     ai_openrouter_budget_usd: Decimal = Field(default=Decimal("2.50"), gt=0, le=Decimal("2.50"))
     ai_openrouter_budget_path: Path | None = None
     ai_budget_ledger_backend: Literal["postgres", "sqlite"] = "postgres"
@@ -236,6 +253,52 @@ class Settings(BaseSettings):
             self.ai_reranker_external_max_documents > 100
         ):
             raise ValueError("External reranker max documents cannot exceed 100")
+
+        if self.ai_ocr_backend == "external":
+            if self.ai_ocr_external_api_key_file is not None:
+                if self.ai_ocr_external_api_key is not None:
+                    raise ValueError("Configure only one external OCR key source")
+                try:
+                    value = self.ai_ocr_external_api_key_file.read_text(encoding="ascii").strip()
+                except (OSError, UnicodeError):
+                    raise ValueError("External OCR key file is unreadable") from None
+                if not value:
+                    raise ValueError("External OCR key file is empty")
+                self.ai_ocr_external_api_key = SecretStr(value)
+            if not all((
+                self.ai_ocr_external_endpoint,
+                self.ai_ocr_external_api_key,
+                self.ai_ocr_external_model,
+                self.ai_ocr_external_provider,
+                self.ai_ocr_external_openrouter_provider,
+            )):
+                raise ValueError("External OCR requires an endpoint, key, model and provider")
+            if self.ai_ocr_external_endpoint != AnyHttpUrl(
+                "https://openrouter.ai/api/v1/chat/completions"
+            ):
+                raise ValueError("External OCR must use the pinned OpenRouter endpoint")
+            if self.ai_ocr_external_model != "mistralai/mistral-small-3.2-24b-instruct":
+                raise ValueError("External OCR model must match the approved Mistral model")
+            if self.ai_ocr_external_openrouter_provider != "DeepInfra":
+                raise ValueError("External OCR route must remain pinned to DeepInfra")
+            if not self.ai_ocr_external_languages or (
+                set(self.ai_ocr_external_languages) - {"vie", "eng"}
+                or len(set(self.ai_ocr_external_languages)) != len(self.ai_ocr_external_languages)
+            ):
+                raise ValueError("External OCR language allowlist must use unique vie/eng codes")
+            if not self.ai_external_provider_approved or not self.ai_openrouter_billing_safety_confirmed:
+                raise ValueError("External OCR provider and billing approval are required")
+            if not (self.ai_openrouter_provider_quota_verified
+                    or self.ai_openrouter_local_rate_limits_enforced):
+                raise ValueError("External OCR requires verified quota or enforced local limits")
+            if (self.ai_openrouter_provider_rpm_limit is None
+                    or self.ai_openrouter_provider_tpm_limit is None
+                    or self.ai_openrouter_max_requests_per_minute > self.ai_openrouter_provider_rpm_limit
+                    or self.ai_openrouter_max_requests_per_minute * (
+                        self.ai_ocr_external_max_prompt_tokens
+                        + self.ai_ocr_external_max_completion_tokens
+                    ) > self.ai_openrouter_provider_tpm_limit):
+                raise ValueError("External OCR rate limits exceed provider limits")
 
         if self.llm_api_key_file is not None:
             if self.llm_api_key is not None:

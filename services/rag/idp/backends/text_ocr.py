@@ -8,6 +8,7 @@ import re
 import statistics
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -17,15 +18,56 @@ from idp.processing.formula import normalize_text
 
 TRUSTED_DPI = (100, 1200)
 LOW_CONFIDENCE = 0.60
+_OCR_CONFIG_LOCK = threading.Lock()
+_EXTERNAL_OCR_PROVIDER = None
+_EXTERNAL_OCR_REQUIRED = False
+
+
+class OCRProviderUnavailable(RuntimeError):
+    """OCR was requested but its configured remote provider is unavailable."""
+
+
+def configure_external_ocr(provider=None, *, required: bool = False) -> None:
+    global _EXTERNAL_OCR_PROVIDER, _EXTERNAL_OCR_REQUIRED
+    if type(required) is not bool:
+        raise TypeError("required must be boolean")
+    if required and provider is not None and not callable(getattr(provider, "read", None)):
+        raise TypeError("external OCR provider must implement read")
+    with _OCR_CONFIG_LOCK:
+        _EXTERNAL_OCR_PROVIDER = provider
+        _EXTERNAL_OCR_REQUIRED = required
+
+
+def external_ocr_identity() -> dict | None:
+    with _OCR_CONFIG_LOCK:
+        identity = getattr(_EXTERNAL_OCR_PROVIDER, "identity", None)
+    return dict(identity) if isinstance(identity, dict) else None
+
+
+def external_ocr_languages() -> tuple[str, ...] | None:
+    with _OCR_CONFIG_LOCK:
+        provider, required = _EXTERNAL_OCR_PROVIDER, _EXTERNAL_OCR_REQUIRED
+    if provider is None:
+        if required:
+            raise OCRProviderUnavailable("External OCR is required but no provider is configured")
+        return None
+    languages = getattr(provider, "languages", None)
+    if not isinstance(languages, (tuple, list)) or not languages:
+        raise OCRProviderUnavailable("External OCR language allowlist is unavailable")
+    return tuple(languages)
 
 LINE_SPLIT_RE = re.compile(
     r"(?=<span\b[^>]*\sclass\s*=\s*['\"]ocr_(?:line|header|caption|textfloat)['\"])",
-    re.I,
+    re.IGNORECASE,
 )
-BBOX_RE = re.compile(r"bbox (\d+) (\d+) (\d+) (\d+)", re.I)
+BBOX_RE = re.compile(r"bbox (\d+) (\d+) (\d+) (\d+)", re.IGNORECASE)
+OCR_META_RE = re.compile(
+    r'<meta\s+name="lumi-ocr-(source|provider|model)"\s+content="([^"]*)"\s*/?>',
+    re.IGNORECASE,
+)
 WORD_RE = re.compile(
     r"<span[^>]*class=['\"]ocrx_word['\"][^>]*title=['\"]([^'\"]*)['\"][^>]*>(.*?)</span>",
-    re.S | re.I,
+    re.DOTALL | re.IGNORECASE,
 )
 
 
@@ -57,6 +99,23 @@ def read_tesseract(
         if os.name == "nt" and len(str(target.with_suffix(".hocr"))) >= 240:
             raise RuntimeError("configure a shorter TEMP directory for Tesseract")
         dpi = _prepare(image, source)
+        with _OCR_CONFIG_LOCK:
+            provider, required = _EXTERNAL_OCR_PROVIDER, _EXTERNAL_OCR_REQUIRED
+        if provider is not None:
+            raw = provider.read(
+                source, language=language, psm=int(psm), output_format=output_format,
+                timeout=timeout,
+            )
+            if not isinstance(raw, bytes) or not 0 < len(raw) <= 32_000_000:
+                raise OCRProviderUnavailable("External OCR returned an invalid response")
+            if output_format != "text":
+                generated = target.with_suffix("." + output_format)
+                generated.write_bytes(raw)
+                base.parent.mkdir(parents=True, exist_ok=True)
+                base.with_suffix("." + output_format).write_bytes(raw)
+            return raw
+        if required:
+            raise OCRProviderUnavailable("External OCR is required but no provider is configured")
         command = [
             "tesseract",
             str(source),
@@ -71,7 +130,7 @@ def read_tesseract(
         if output_format != "text":
             command += ["-c", f"tessedit_create_{output_format}=1"]
         try:
-            proc = subprocess.run(command, capture_output=True, timeout=timeout)
+            proc = subprocess.run(command, check=False, capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"tesseract timed out after {timeout}s") from exc
         assert_tesseract_languages_loaded(proc)
@@ -105,6 +164,7 @@ def run_tesseract(
 
 def parse_hocr_lines(hocr: str, profile: str = "general") -> list[dict]:
     lines = []
+    metadata = {name.lower(): html.unescape(value) for name, value in OCR_META_RE.findall(hocr)}
     for chunk in LINE_SPLIT_RE.split(hocr)[1:]:
         bbox_match = BBOX_RE.search(chunk)
         if not bbox_match:
@@ -132,7 +192,7 @@ def parse_hocr_lines(hocr: str, profile: str = "general") -> list[dict]:
             groups[-1].append(word)
         for group in groups:
             text, _ = normalize_text(" ".join(w["text"] for w in group), profile)
-            lines.append({
+            line = {
                 "bbox": [
                     min(w["bbox"][0] for w in group),
                     min(w["bbox"][1] for w in group),
@@ -149,7 +209,14 @@ def parse_hocr_lines(hocr: str, profile: str = "general") -> list[dict]:
                 "text": text,
                 "words": group,
                 "confidence": round(sum(w["confidence"] for w in group) / len(group), 1),
-            })
+            }
+            if metadata.get("source") == "external_ocr":
+                line["source"] = "external_ocr"
+                if metadata.get("provider"):
+                    line["ocr_provider"] = metadata["provider"]
+                if metadata.get("model"):
+                    line["ocr_model"] = metadata["model"]
+            lines.append(line)
     return lines
 
 
@@ -207,7 +274,7 @@ def _read_crop(
 def choose_crop_reading(readings: list[tuple[int, str, float]]) -> tuple[int, str, float]:
     if not readings:
         return 0, "", 0.0
-    return sorted(readings, key=lambda item: (-item[2], item[0] != 0, item[0]))[0]
+    return min(readings, key=lambda item: (-item[2], item[0] != 0, item[0]))
 
 
 def ocr_crop_with_orientation(
@@ -277,7 +344,7 @@ def lines_to_blocks(
                 asset_dir = out_dir / "assets" / f"p{page_id:04d}"
                 asset_dir.mkdir(parents=True, exist_ok=True)
                 crop_path = asset_dir / f"{block_id}_block.jpg"
-                x1, y1, x2, y2 = [int(round(float(v))) for v in line["bbox"]]
+                x1, y1, x2, y2 = [round(float(v)) for v in line["bbox"]]
                 page_img.crop(
                     (max(0, x1 - 2), max(0, y1 - 2), min(width, x2 + 2), min(height, y2 + 2))
                 ).save(crop_path, quality=88)
@@ -286,7 +353,7 @@ def lines_to_blocks(
             flags = []
             if conf < LOW_CONFIDENCE:
                 flags.append({"code": "LOW_CONFIDENCE", "severity": "warning", "confidence": conf})
-            blocks.append({
+            block = {
                 "order": order,
                 "block_id": block_id,
                 "block_type": "Text",
@@ -301,7 +368,7 @@ def lines_to_blocks(
                 "excluded_from_content": False,
                 "review_flags": flags,
                 "page": page_id,
-                "source": source,
+                "source": line.get("source", source),
                 "confidence": conf,
                 "recovery_region_id": line.get("recovery_region_id"),
                 # Per-word evidence for cross-engine checks; not part of the canonical block.
@@ -310,7 +377,12 @@ def lines_to_blocks(
                     for w in line.get("words") or []
                     if isinstance(w, dict)
                 ],
-            })
+            }
+            if line.get("ocr_provider"):
+                block["ocr_provider"] = line["ocr_provider"]
+            if line.get("ocr_model"):
+                block["ocr_model"] = line["ocr_model"]
+            blocks.append(block)
         return blocks
     finally:
         if page_img is not None:

@@ -25,6 +25,7 @@ from app.integrations.document_client import (
 from app.integrations.learning_client import HttpLearningClient
 from app.modules.analytics_export.router import router as analytics_router
 from app.modules.health.router import router as health_router
+from app.modules.idp_ocr.router import router as idp_ocr_router
 from app.modules.indexing.router import router as indexing_router
 from app.modules.quiz.router import router as quiz_router
 from app.modules.tutor.learning_internal import router as learning_internal_router
@@ -101,6 +102,7 @@ def create_app(
     app.add_middleware(CorrelationMiddleware)
     register_error_handlers(app)
     app.include_router(health_router)
+    app.include_router(idp_ocr_router)
     app.include_router(tutor_router)
     app.include_router(learning_internal_router)
     app.include_router(quiz_router)

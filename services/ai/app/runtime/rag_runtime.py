@@ -1,8 +1,10 @@
 import asyncio
+import sys
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from importlib.util import find_spec
 from pathlib import Path
 from threading import Event, Lock
 from typing import Any, Literal
@@ -84,6 +86,8 @@ class RagRuntime:
         self._encoder_lock = Lock()
         self._reranker: OnnxCrossEncoder | ExternalReranker | None = None
         self._reranker_lock = Lock()
+        self._external_ocr = None
+        self._external_ocr_lock = Lock()
         self._retrievers: OrderedDict[UUID, TextRetriever] = OrderedDict()
         self._retriever_lock = Lock()
         self._retriever_inflight: dict[UUID, Lock] = {}
@@ -268,6 +272,40 @@ class RagRuntime:
                 except (ImportError, OSError, ValueError, RuntimeError):
                     raise AppError(503) from None
             return self._reranker
+
+    def external_ocr_backend(self):
+        if self.settings.ai_ocr_backend != "external":
+            return None
+        with self._external_ocr_lock:
+            if self._external_ocr is None:
+                config = self.settings
+                if self.external_budget is None or config.ai_ocr_external_api_key is None:
+                    raise AppError(503)
+                try:
+                    if find_spec("idp") is None:
+                        idp_root = Path(__file__).resolve().parents[3] / "rag"
+                        if not (idp_root / "idp").is_dir():
+                            raise ImportError("IDP package is unavailable")
+                        sys.path.insert(0, str(idp_root))
+                    from idp.backends.openrouter_mistral_ocr import OpenRouterMistralOCRBackend
+
+                    self._external_ocr = OpenRouterMistralOCRBackend(
+                        endpoint=str(config.ai_ocr_external_endpoint),
+                        api_key=config.ai_ocr_external_api_key.get_secret_value(),
+                        model=config.ai_ocr_external_model,
+                        provider=config.ai_ocr_external_provider,
+                        languages=tuple(config.ai_ocr_external_languages),
+                        max_image_bytes=config.ai_ocr_external_max_image_bytes,
+                        budget=self.external_budget,
+                        openrouter_provider=config.ai_ocr_external_openrouter_provider,
+                        prompt_price_per_million=config.ai_ocr_external_prompt_price_per_million,
+                        completion_price_per_million=config.ai_ocr_external_completion_price_per_million,
+                        max_prompt_tokens=config.ai_ocr_external_max_prompt_tokens,
+                        max_completion_tokens=config.ai_ocr_external_max_completion_tokens,
+                    )
+                except (ImportError, OSError, TypeError, ValueError):
+                    raise AppError(503) from None
+            return self._external_ocr
 
     def store_retriever(self, generation_id: UUID, loaded: TextRetriever) -> None:
         with self._retriever_lock:
@@ -471,3 +509,5 @@ class RagRuntime:
         finally:
             if self._pipeline is not None and hasattr(self._pipeline.generator, "close"):
                 self._pipeline.generator.close()
+            if self._external_ocr is not None:
+                self._external_ocr.close()

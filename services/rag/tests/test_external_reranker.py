@@ -63,7 +63,11 @@ def test_openrouter_reranker_pins_cohere_without_provider_fallback():
         assert payload["model"] == "cohere/rerank-5-fast"
         assert payload["top_n"] == 2
         assert "max_tokens" not in payload
-        assert payload["provider"] == {"only": ["cohere"], "allow_fallbacks": False}
+        assert payload["provider"] == {
+            "only": ["cohere"],
+            "allow_fallbacks": False,
+            "max_price": {"prompt": 0.02},
+        }
         return httpx.Response(
             200,
             json={

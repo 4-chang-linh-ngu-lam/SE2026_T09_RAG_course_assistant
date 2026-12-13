@@ -209,6 +209,9 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if http_client is not None:
             http_client.close()
+        from app.modules.versions.idp_runner import close_external_ocr_client
+
+        close_external_ocr_client()
 
 
 if __name__ == "__main__":

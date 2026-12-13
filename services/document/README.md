@@ -49,6 +49,14 @@ with `python -m idp.verify_remote` inside `document-worker`.
 Tesseract still finds the lines and confirms words. Lines VL scores below 0.60 stay
 held from retrieval. If the server fails, the affected regions keep Tesseract's text.
 
+For external page OCR, set `IDP_EXTERNAL_OCR_ENABLED=true`, `AI_API_URL`, and
+`AI_INTERNAL_SERVICE_SECRET` on `document-worker`. It sends each rendered PNG/JPEG
+page to AI's authenticated internal `/internal/v1/idp-ocr/page` route. Provider
+credentials and the shared spend ledger stay in AI. The route must have
+`AI_OCR_BACKEND=external` and pass its provider, quota, and budget gates. Errors
+fail closed without falling back to Tesseract. With the setting off, the existing
+Tesseract path remains in use.
+
 ```powershell
 python -m app.worker
 python -m app.worker --once

@@ -166,6 +166,7 @@ class ExternalEmbedding:
                     request_body["provider"] = {
                         "only": [self.openrouter_provider],
                         "allow_fallbacks": False,
+                        "max_price": {"prompt": float(self.price)},
                     }
                 with self.client.stream(
                     "POST",

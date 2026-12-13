@@ -125,7 +125,11 @@ def test_openrouter_embedding_pins_one_provider_without_fallback():
     def handler(request):
         payload = json.loads(request.content)
         assert payload["model"] == "openai/text-embedding-3-small"
-        assert payload["provider"] == {"only": ["openai"], "allow_fallbacks": False}
+        assert payload["provider"] == {
+            "only": ["openai"],
+            "allow_fallbacks": False,
+            "max_price": {"prompt": 0.02},
+        }
         return httpx.Response(
             200,
             json={
@@ -158,7 +162,11 @@ def test_openrouter_accepts_only_the_pinned_openai_native_embedding_alias():
     def handler(request):
         payload = json.loads(request.content)
         assert payload["model"] == "openai/text-embedding-3-small"
-        assert payload["provider"] == {"only": ["openai"], "allow_fallbacks": False}
+        assert payload["provider"] == {
+            "only": ["openai"],
+            "allow_fallbacks": False,
+            "max_price": {"prompt": 0.02},
+        }
         return httpx.Response(
             200,
             json={

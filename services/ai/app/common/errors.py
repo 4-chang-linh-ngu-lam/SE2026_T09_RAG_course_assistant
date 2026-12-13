@@ -22,6 +22,7 @@ ERRORS = {
         "CONFLICT",
         "Dữ liệu vừa thay đổi hoặc yêu cầu không còn phù hợp. Vui lòng tải lại rồi thử lại.",
     ),
+    413: ("PAYLOAD_TOO_LARGE", "Tệp vượt quá giới hạn cho phép."),
     422: (
         "VALIDATION_ERROR",
         "Thông tin chưa hợp lệ. Vui lòng kiểm tra các trường đã nhập.",

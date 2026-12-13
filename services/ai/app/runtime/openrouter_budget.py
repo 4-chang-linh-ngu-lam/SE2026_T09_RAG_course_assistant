@@ -866,6 +866,7 @@ def create_openrouter_budget(
         if not (
             settings.ai_embedding_backend == "external"
             or settings.ai_reranker_backend == "external"
+            or settings.ai_ocr_backend == "external"
         ):
             return None
         budget_values = {
