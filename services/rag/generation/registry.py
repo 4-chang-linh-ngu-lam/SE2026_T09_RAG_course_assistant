@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from .grounding.judge import CLAIM_JUDGE, ENTAILMENT
 from .pipeline import TaskSpec
-from .tasks.qa.condense import CONDENSE
-from .tasks.qa.expand import EXPAND_QUERY
+from .tasks.qa.condense import CONDENSE, PLAN
+from .tasks.qa.expand import EVIDENCE_FOLLOWUP, EXPAND_QUERY
 from .tasks.qa.explain import EXPLAIN_MISTAKE
 from .tasks.qa.quick import QUICK, QUICK_JUDGED, QUICK_V2, QUICK_V2_JUDGED
 from .tasks.qa.step import STEP_CHECK, STEP_PLAN, STEP_PLAN_V2, STEP_TURN
@@ -44,7 +44,7 @@ def catalog() -> list[dict]:
             for s in sorted(_SPECS.values(), key=lambda s: (s.name, s.version))]
 
 
-for _spec in (ENTAILMENT, CLAIM_JUDGE, CONDENSE, EXPAND_QUERY, QUICK, STEP_PLAN, STEP_CHECK, STEP_TURN,
+for _spec in (ENTAILMENT, CLAIM_JUDGE, CONDENSE, PLAN, EXPAND_QUERY, EVIDENCE_FOLLOWUP, QUICK, STEP_PLAN, STEP_CHECK, STEP_TURN,
               EXPLAIN_MISTAKE, FACT_EXTRACT, EXERCISE_EXTRACT, SOLVER, ITEM_VERIFY, *ITEM_SPECS.values()):
     register(_spec)
 for _alt in (QUICK_JUDGED, QUICK_V2, QUICK_V2_JUDGED, STEP_PLAN_V2, FACT_EXTRACT_V2, EXERCISE_EXTRACT_V2,
