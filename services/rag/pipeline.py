@@ -55,352 +55,44 @@ from .citations.source_quotes import SourceBoundSchemaError
 from .citations.quote_alignment import ALIGNMENT_VERSION, align_quotes
 from .packing.evidence_budget import fit_evidence
 
-RAG_VERSION = "idp-text-rag-3"
-EDUCATION_BASELINE_VERSION = "idp-education-baseline-1"
-VIETNAMESE_EDUCATION_VERSION = "idp-vietnamese-education-2"
-FOCUSED_RAG_VERSION = "idp-text-rag-focused-quotes-1"
-QUESTION_FOCUSED_RAG_VERSION = "idp-text-rag-question-focused-1"
-DIRECT_ANSWER_RAG_VERSION = "idp-text-rag-direct-answer-1"
-ADAPTIVE_ANSWER_RAG_VERSION = "idp-text-rag-adaptive-answer-2"
-STEP_BY_STEP_RAG_VERSION = "idp-text-rag-step-by-step-1"
-EDU_TUTOR_RAG_VERSION = "idp-text-rag-edu-tutor-1"
-EXTRACTIVE_RAG_VERSION = "idp-text-rag-extractive-1"
-EXTRACTIVE_FALLBACK_RAG_VERSION = "idp-text-rag-extractive-fallback-1"
-SOURCE_QUOTES_RAG_VERSION = "idp-text-rag-source-quotes-1"
-ALIGNED_SOURCE_QUOTES_RAG_VERSION = "idp-text-rag-source-quotes-aligned-1"
-VI_MRC_RAG_VERSION = "idp-vi-mrc-large-rag-10"
-MRC_QUERY_RESOLUTION_VERSION = "idp-rag-mrc-query-resolution-2"
-QUERY_UNDERSTANDING_VERSION = "idp-rag-query-understanding-2"
-SYNTHESIS_ROUTE_VERSION = "idp-rag-structured-synthesis-route-20"
-MULTIHOP_FOLLOW_UP_ROUNDS = 3
-
-
-def _rag_version(policy, citation_alignment):
-    if citation_alignment != "none":
-        return ALIGNED_SOURCE_QUOTES_RAG_VERSION
-    return {"baseline": RAG_VERSION, "question_focused": QUESTION_FOCUSED_RAG_VERSION,
-            "direct_answer": DIRECT_ANSWER_RAG_VERSION, "adaptive_answer": ADAPTIVE_ANSWER_RAG_VERSION,
-            "step_by_step": STEP_BY_STEP_RAG_VERSION,
-            "edu_tutor": EDU_TUTOR_RAG_VERSION,
-            "extractive": EXTRACTIVE_RAG_VERSION,
-            "extractive_fallback": EXTRACTIVE_FALLBACK_RAG_VERSION,
-            "focused_quotes": FOCUSED_RAG_VERSION, "source_quotes": SOURCE_QUOTES_RAG_VERSION,
-            "vi_mrc": VI_MRC_RAG_VERSION}[policy]
-
-
-def _answer_version(policy):
-    if policy == "extractive_fallback":
-        return EXTRACTIVE_FALLBACK_ANSWER_VERSION
-    if policy == "vi_mrc":
-        return VI_MRC_ANSWER_VERSION
-    return EXTRACTIVE_ANSWER_VERSION if policy == "extractive" else answer_version(policy)
-
-
-def _messages_for_policy(query, evidence, context_hint, policy, *, recent_turns=()):
-    if policy in {"extractive", "extractive_fallback"}:
-        return extractive_messages_for(query, evidence, context_hint)
-    if policy == "reasoned_synthesis":
-        return reasoned_synthesis_messages_for(query, evidence, context_hint, recent_turns=recent_turns)
-    if policy == "vi_mrc":
-        # The reader itself does not consume chat messages, but the packer still
-        # needs a deterministic prompt-shaped representation for token budgeting.
-        return messages_for(query, evidence, context_hint, policy="direct_answer", recent_turns=recent_turns)
-    return messages_for(query, evidence, context_hint, policy=policy, recent_turns=recent_turns)
-
-
-def _answer_schema_for_policy(evidence, policy):
-    return (extractive_answer_schema(evidence) if policy in {"extractive", "extractive_fallback"}
-            else answer_schema(evidence, policy="direct_answer") if policy == "vi_mrc"
-            else answer_schema(evidence, policy=policy))
-
-
-def _validate_answer_for_policy(raw, evidence, policy):
-    if policy in {"extractive", "extractive_fallback"}:
-        return validate_extractive_answer(raw, evidence)[0]
-    if policy == "vi_mrc":
-        raise ValueError("vi_mrc_answer_is_reader_owned")
-    return validate_answer(raw, evidence, policy=policy)
-
-
-def _validate_citation_alignment(answer_policy, citation_alignment):
-    if citation_alignment not in ("none", "bm25"):
-        raise ValueError("invalid_citation_alignment")
-    if citation_alignment == "bm25" and answer_policy != "source_quotes":
-        raise ValueError("quote_alignment_requires_source_quotes")
-
-
-_PROMPT_OVERLAP_STOPWORDS = {
-    "bao", "nhieu", "nhung", "nao", "nào", "cai", "cái", "gi", "gì", "la", "là",
-    "the", "thế", "sao", "khi", "where", "what", "which", "when", "how", "does",
-    "did", "are", "is", "and", "or", "va", "và", "co", "có", "duoc", "được",
-}
-
-
-def _folded_query_terms(text):
-    """Return compact accent-folded terms for local prompt ordering only."""
-    if not isinstance(text, str):
-        return set()
-    folded = "".join(
-        char for char in unicodedata.normalize("NFD", text.casefold())
-        if unicodedata.category(char) != "Mn"
-    ).replace("đ", "d")
-    return {
-        token for token in re.findall(r"\w+", folded, flags=re.UNICODE)
-        if len(token) >= 3 and token not in _PROMPT_OVERLAP_STOPWORDS
-    }
-
-
-def _merge_multihop_retrieval(results, *, counter, decision):
-    """Merge child/context records returned by bounded subquery retrievals."""
-    if not results:
-        raise ValueError("multi-hop retrieval requires at least one result")
-    if len(results) == 1:
-        return results[0]
-    merged_items, seen_items, seen_payloads = [], set(), set()
-    ranked_ids, seen_ids = [], set()
-    max_rank = max(len(result.get("ranked_child_ids", ())) for result in results)
-    for rank in range(max_rank):
-        for result in results:
-            ranked = result.get("ranked_child_ids", ())
-            if rank < len(ranked) and ranked[rank] not in seen_ids:
-                seen_ids.add(ranked[rank])
-                ranked_ids.append(ranked[rank])
-    # Interleave per-query context instead of placing the entire original
-    # retrieval before every subquery.  The evidence fitter drops whole records
-    # from the tail under a tight generator budget; round-robin ordering keeps
-    # the highest-ranked item from each independent facet visible before that
-    # cutoff, while preserving each retriever's local rank order.
-    # Context expansion may compact a high-ranked child with a neighbour or a
-    # parent.  Re-rank each arm's materialized records by a tiny lexical
-    # overlap with that arm's own query before interleaving.  This keeps the
-    # answer-bearing record for every independent facet near the front of the
-    # final prompt; it does not create candidates or alter retrieval scores.
-    arm_queries = ("",) + tuple(decision.queries)
-    context_items = []
-    for index, result in enumerate(results):
-        items = list(result.get("context", {}).get("items", ()))
-        query = arm_queries[index] if index < len(arm_queries) else ""
-        if query:
-            query_terms = _folded_query_terms(query)
-            scored = []
-            for item_index, item in enumerate(items):
-                text = item.get("text", "") if isinstance(item, dict) else ""
-                overlap = len(query_terms & _folded_query_terms(text))
-                scored.append((-overlap, item_index, item))
-            scored.sort(key=lambda row: (row[0], row[1]))
-            items = [row[2] for row in scored]
-        context_items.append(items)
-    max_context_rank = max((len(items) for items in context_items), default=0)
-    for rank in range(max_context_rank):
-        for items in context_items:
-            if rank >= len(items):
-                continue
-            item = items[rank]
-            item_id = item.get("id")
-            # Different query arms can materialize the same source window with
-            # a different synthetic ID.  Keeping identical source text twice
-            # wastes the final prompt budget and can evict a later facet.
-            payload_key = " ".join(str(item.get("text", "")).split())
-            if item_id not in seen_items and payload_key not in seen_payloads:
-                seen_items.add(item_id)
-                seen_payloads.add(payload_key)
-                merged_items.append(copy.deepcopy(item))
-    context_text = "\n\n".join(f"[{item['id']}]\n{item['text']}" for item in merged_items)
-    first = copy.deepcopy(results[0])
-    first["status"] = "retrieved_unverified" if merged_items else "no_context"
-    first["ranked_child_ids"] = ranked_ids
-    first["context"] = {
-        **first.get("context", {}),
-        "context": context_text,
-        "items": merged_items,
-        "seed_child_ids": list(dict.fromkeys(
-            seed for result in results
-            for seed in result.get("context", {}).get("seed_child_ids", ())
-        )),
-        "budget_count": counter.count(context_text),
-        "skipped_budget_child_ids": list(dict.fromkeys(
-            skipped for result in results
-            for skipped in result.get("context", {}).get("skipped_budget_child_ids", ())
-        )),
-    }
-    traces = [result.get("trace", {}) for result in results]
-    flags = list(dict.fromkeys(flag for result in results for flag in result.get("flags", ())))
-    first["flags"] = flags
-    first["trace"] = {
-        **first.get("trace", {}),
-        "total_ms": sum(trace.get("total_ms", 0.0) for trace in traces),
-        "query_embeddings_computed": sum(trace.get("query_embeddings_computed", 0) for trace in traces),
-        "passes": [stage for trace in traces for stage in trace.get("passes", ())],
-        "multi_hop": {"status": "applied", "mode": decision.mode,
-                      "queries": list(decision.queries), "hops": len(results),
-                      "requires_synthesis": decision.requires_synthesis},
-    }
-    return first
-
-
-def _compact_multihop_context(context, *, counter, decision, queries=None, max_items_per_query=4):
-    """Keep a bounded, query-relevant slice of merged multi-hop context.
-
-    Each retrieval arm already passed authorization and ranking.  Structured
-    synthesis rarely needs every neighbour from every arm, but tail-first
-    prompt fitting can otherwise remove the last independent facet.  Select a
-    small overlap-ranked slice per arm, then preserve original order.  This is
-    a generic packing optimization: it uses only the executed subqueries and
-    evidence text, never benchmark answers or source-specific rules.
-    """
-    if not isinstance(context, dict) or not decision.requires_synthesis:
-        return context
-    queries = tuple(decision.queries if queries is None else queries)
-    items = list(context.get("items", ()))
-    if len(items) <= max_items_per_query * (len(queries) + 1):
-        return context
-    if type(max_items_per_query) is not int or max_items_per_query < 1:
-        raise ValueError("invalid multi-hop context slice")
-    selected = set(range(min(max_items_per_query, len(items))))
-    for query in queries:
-        terms = _folded_query_terms(query)
-        ranked = []
-        for index, item in enumerate(items):
-            text = item.get("text", "") if isinstance(item, dict) else ""
-            ranked.append((-len(terms & _folded_query_terms(text)), index))
-        ranked.sort()
-        selected.update(index for _, index in ranked[:max_items_per_query])
-    selected_items = [items[index] for index in sorted(selected)]
-    rendered = "\n\n".join(
-        f"[{item['id']}]\n{item['text']}" for item in selected_items
-    )
-    compacted = copy.deepcopy(context)
-    compacted.update({
-        "items": selected_items,
-        "context": rendered,
-        "budget_count": counter.count(rendered),
-        "multi_hop_compaction": {
-            "status": "applied",
-            "before_items": len(items),
-            "after_items": len(selected_items),
-            "max_items_per_query": max_items_per_query,
-        },
-    })
-    return compacted
-
-
-def _authorized_mrc_tail(evidence, retrieved, retriever, authorized_child_ids, *, limit):
-    """Append a bounded tail of already-ranked authorized children.
-
-    The normal context pack is intentionally small.  A reader or fallback
-    generator can still abstain when the answer is ranked just outside that
-    pack, so this helper exposes only the next few children from the same retrieval result.
-    It never searches the corpus, widens scope, or trusts source IDs from the
-    conversation state.  The caller must perform a fresh authorization check
-    before and after using the returned records.
-    """
-    if not isinstance(evidence, list) or not isinstance(retrieved, dict):
-        raise ValueError("invalid MRC tail inputs")
-    if type(limit) is not int or limit < len(evidence):
-        raise ValueError("invalid MRC tail limit")
-    ranked = retrieved.get("ranked_child_ids", ())
-    if not isinstance(ranked, (list, tuple)):
-        return list(evidence)
-    authorized = set(authorized_child_ids)
-    existing_child_ids = {
-        item.get("record", {}).get("id")
-        for item in evidence if isinstance(item, dict)
-        and isinstance(item.get("record"), dict)
-    }
-    result = list(evidence)
-    for child_id in ranked:
-        if len(result) >= limit or child_id in existing_child_ids or child_id not in authorized:
-            continue
-        child = retriever.children.get(child_id)
-        if not isinstance(child, dict) or not child.get("retrieval_eligible", True):
-            continue
-        text = child.get("text")
-        if not isinstance(text, str) or not text.strip():
-            continue
-        result.append({
-            "id": f"S{len(result) + 1}",
-            "text": text,
-            "title": " > ".join(child.get("section_path", ())),
-            "record": copy.deepcopy(child),
-        })
-        existing_child_ids.add(child_id)
-    return result
-
-
-def _mrc_tail_answer_is_confident(reader_result, answer, reader):
-    if answer.get("status") != "answered":
-        return False
-    candidate = reader_result.get("candidate")
-    margin = candidate.get("null_margin") if isinstance(candidate, dict) else None
-    floor = getattr(reader, "retry_margin_threshold", 5.0)
-    return isinstance(margin, (int, float)) and margin >= floor
-
-
-def baseline_config():
-    return RetrievalConfig(arms=("dense", "lexical"), decompose_comparisons=False,
-        balance_facets=False, enable_recovery=False, neighbor_radius=0, linked_unit_limit=0)
-
-
-def education_baseline_config():
-    """Router-free hybrid baseline; metadata expansion never evicts reserved hits."""
-    return replace(baseline_config(), context_expansion="parent_then_neighbors", neighbor_radius=1)
-
-
-def vietnamese_education_config():
-    """Explicit corpus-language policy, retaining baseline RRF and all source text.
-
-    Does not classify a question's subject or restore guessed accents. Enable
-    for Vietnamese educational corpora; folding remains ambiguous at collisions.
-    Multi-hop prompt ordering is handled at the merge boundary; keep this
-    retrieval budget conservative so direct and structured routes do not pay
-    for an unnecessarily large candidate context.
-    """
-    return replace(
-        education_baseline_config(),
-        accent_fallback=True,
-        context_tokens=2560,
-        # Accentless queries need a query-focused packing pass because the
-        # folded lexical arm can place the answer-bearing child just outside
-        # the compact seed set.  Keep the existing chunk path for accented
-        # queries: passage packing is gated on an actually applied accent
-        # fallback, so direct and structured queries do not pay this cost by
-        # default and their evidence ordering remains unchanged.
-        context_selection="passages",
-        passage_pool="fused",
-        passage_strategy="rank_lexical",
-        passage_bigrams=True,
-        passage_gate="accent_fallback",
-    )
-
-
-def educational_structured_config():
-    """Opt-in Phase 1 Edu Document QA profile: hybrid + anchor/section arms + global overview."""
-    return replace(
-        vietnamese_education_config(),
-        arms=("dense", "lexical", "structure", "section"),
-        enable_global_summary=True,
-    )
-
-
-def vi_mrc_config(*, seed_limit=12):
-    """Retrieval profile used by the adapted Vietnamese MRC benchmark path."""
-    # MRC has a cheap one-passage fast pass, so keep a wider authorized
-    # candidate pool for its bounded retry/tail path.  The larger pool does
-    # not force a larger generator prompt or a full reader forward pass.
-    if type(seed_limit) is not int or not 8 <= seed_limit <= 20:
-        raise ValueError("invalid vi-mrc seed_limit")
-    return replace(
-        vietnamese_education_config(),
-        # Reserve room for a few sibling chunks from the same authorized
-        # source. Multi-turn questions often hit the correct article but a
-        # neighboring chunk; bounded linked expansion improves answer recall.
-        # Keep the configured primary seeds so source-level recall is not traded
-        # away for the sibling expansion.
-        seed_limit=seed_limit,
-        linked_unit_limit=4,
-        context_tokens=3072,
-    )
-
+from .pipeline_config import (  # noqa: F401 - re-exported for backward compatibility
+    ADAPTIVE_ANSWER_RAG_VERSION,
+    ALIGNED_SOURCE_QUOTES_RAG_VERSION,
+    DIRECT_ANSWER_RAG_VERSION,
+    EDU_TUTOR_RAG_VERSION,
+    EDUCATION_BASELINE_VERSION,
+    EXTRACTIVE_FALLBACK_RAG_VERSION,
+    EXTRACTIVE_RAG_VERSION,
+    FOCUSED_RAG_VERSION,
+    MRC_QUERY_RESOLUTION_VERSION,
+    MULTIHOP_FOLLOW_UP_ROUNDS,
+    QUERY_UNDERSTANDING_VERSION,
+    QUESTION_FOCUSED_RAG_VERSION,
+    RAG_VERSION,
+    SOURCE_QUOTES_RAG_VERSION,
+    STEP_BY_STEP_RAG_VERSION,
+    SYNTHESIS_ROUTE_VERSION,
+    VI_MRC_RAG_VERSION,
+    VIETNAMESE_EDUCATION_VERSION,
+    _answer_schema_for_policy,
+    _answer_version,
+    _messages_for_policy,
+    _rag_version,
+    _validate_answer_for_policy,
+    _validate_citation_alignment,
+    baseline_config,
+    education_baseline_config,
+    educational_structured_config,
+    vi_mrc_config,
+    vietnamese_education_config,
+)
+from .pipeline_retrieval import (  # noqa: F401 - re-exported for backward compatibility
+    _authorized_mrc_tail,
+    _compact_multihop_context,
+    _folded_query_terms,
+    _merge_multihop_retrieval,
+    _mrc_tail_answer_is_confident,
+)
 
 class RagPipeline:
     def __init__(self, retriever, *, generator, answer_policy="baseline", citation_alignment="none",
