@@ -363,7 +363,7 @@ def assessment_grading(
         answer = answers[qid].answer_json if qid in answers else None
         questions.append(
             {
-                "question": question,
+                "question": assessment.editor_question(question),
                 "answer": answer,
                 "score": scores.get(qid),
                 "feedback": "",  # Revisions store feedback for the whole attempt.

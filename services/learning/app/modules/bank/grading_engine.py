@@ -14,6 +14,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from app.common.errors import AppError
 
@@ -37,9 +38,29 @@ def canonical_content_sha256(questions: list[dict[str, Any]], settings: dict[str
 def normalize_question_type(raw_type: str) -> str:
     if raw_type == "true_false_4":
         return "true_false"
-    if raw_type in {"single_choice", "multiple_choice", "true_false", "short_answer"}:
+    if raw_type in {
+        "single_choice",
+        "multiple_choice",
+        "true_false",
+        "short_answer",
+        "short_essay",
+    }:
         return raw_type
     raise AppError(422)
+
+
+def validate_thpt_short_answer_format(raw: str) -> bool:
+    """Validate THPT 2025 Part III short-answer format (<= 4 chars from [-,0-9])."""
+    val = raw.strip()
+    if not val or len(val) > 4:
+        return False
+    if any(ch not in "-0123456789," for ch in val):
+        return False
+    if val.count("-") > 1 or ("-" in val and not val.startswith("-")):
+        return False
+    if val.count(",") > 1 or val.startswith((",", "-,")) or val.endswith(","):
+        return False
+    return _safe_eval_number(val) is not None
 
 
 def _norm_text(value: str) -> str:
@@ -88,6 +109,124 @@ def _safe_eval_number(raw: str) -> float | None:
     return result if math.isfinite(result) else None
 
 
+MAX_ITEM_BLOCKS = 3
+MAX_BLOCK_HEADERS = 12
+MAX_BLOCK_ROWS = 50
+MAX_BLOCK_CELL_CHARS = 300
+
+
+def _image_ref(block: dict) -> dict[str, Any]:
+    """A figure reference (never image bytes): Document serves it with live access rules."""
+    caption = block.get("caption") or ""
+    block_id = block.get("block_id")
+    page = block.get("page")
+    try:
+        document_id = str(UUID(str(block.get("document_id"))))
+        version_id = str(UUID(str(block.get("document_version_id"))))
+    except ValueError as exc:
+        raise AppError(422) from exc
+    if (
+        not isinstance(caption, str)
+        or len(caption) > 300
+        or not isinstance(block_id, str)
+        or not 1 <= len(block_id) <= 200
+        or (page is not None and (not isinstance(page, int) or page < 1))
+    ):
+        raise AppError(422)
+    ref: dict[str, Any] = {
+        "kind": "image",
+        "caption": caption.strip(),
+        "document_id": document_id,
+        "document_version_id": version_id,
+        "block_id": block_id,
+    }
+    if page:
+        ref["page"] = page
+    return ref
+
+
+def visible_blocks(
+    blocks: object, grants: GrantSnapshot | None, *, include_library: bool = False
+) -> list[dict[str, Any]]:
+    """``blocks`` a viewer may see now: a figure is kept only while its document is shared.
+
+    Image rule (owner decision 08/12, P3): a figure follows its document's access. Students
+    (and student-safe prints) see it only while the document is granted to the class
+    (CLASS_GRANT); teacher views may also show the teacher's own library
+    (``include_library``). Revoked or unknown → the block is removed, ids included.
+    """
+    if not isinstance(blocks, list):
+        return []
+    allowed = {
+        str(grant.document_id)
+        for grant in (grants.grants if grants else ())
+        if include_library or getattr(grant, "access_scope", "CLASS_GRANT") == "CLASS_GRANT"
+    }
+    return [
+        block
+        for block in blocks
+        if isinstance(block, dict)
+        and (block.get("kind") != "image" or str(block.get("document_id")) in allowed)
+    ]
+
+
+def with_visible_blocks(
+    question: dict, grants: GrantSnapshot | None, *, include_library: bool = False
+) -> dict:
+    if "blocks" not in question:
+        return question
+    blocks = visible_blocks(question["blocks"], grants, include_library=include_library)
+    out = {k: v for k, v in question.items() if k != "blocks"}
+    if blocks:
+        out["blocks"] = blocks
+    return out
+
+
+def normalize_ai_blocks(raw: object) -> list[dict[str, Any]]:
+    """Validate AI ``item.blocks``: evidence tables copied verbatim and figure references.
+
+    Shape matches ``assessment.schemas.ContentBlock`` (kinds ``table`` / ``image``); anything
+    else is refused rather than silently dropped, so a question never loses its data.
+    """
+    if raw in (None, []):
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_ITEM_BLOCKS:
+        raise AppError(422)
+    blocks: list[dict[str, Any]] = []
+    for block in raw:
+        if isinstance(block, dict) and block.get("kind") == "image":
+            blocks.append(_image_ref(block))
+            continue
+        if not isinstance(block, dict) or block.get("kind") != "table":
+            raise AppError(422)
+        caption = block.get("caption") or ""
+        headers = block.get("headers")
+        rows = block.get("rows")
+        if (
+            not isinstance(caption, str)
+            or len(caption) > 300
+            or not isinstance(headers, list)
+            or not 1 <= len(headers) <= MAX_BLOCK_HEADERS
+            or not isinstance(rows, list)
+            or not 1 <= len(rows) <= MAX_BLOCK_ROWS
+        ):
+            raise AppError(422)
+        cells = [*headers, *(c for r in rows if isinstance(r, list) for c in r)]
+        if any(not isinstance(r, list) or len(r) != len(headers) for r in rows) or any(
+            not isinstance(c, str) or len(c) > MAX_BLOCK_CELL_CHARS for c in cells
+        ):
+            raise AppError(422)
+        blocks.append(
+            {
+                "kind": "table",
+                "caption": caption.strip(),
+                "headers": [h.strip() for h in headers],
+                "rows": [[c.strip() for c in r] for r in rows],
+            }
+        )
+    return blocks
+
+
 def normalize_ai_item_to_bank(payload: dict[str, Any]) -> dict[str, Any]:
     """Convert AI export_payload item (services/rag/generation/tasks/quiz) to Learning bank format."""
     item = payload.get("item")
@@ -99,11 +238,12 @@ def normalize_ai_item_to_bank(payload: dict[str, Any]) -> dict[str, Any]:
         raise AppError(422)
     explanation = str(item.get("explanation") or "").strip()
     rubric = str(item.get("rubric") or "").strip()
+    model_answer = str(item.get("model_answer") or item.get("modelAnswer") or "").strip()
 
     body_json: dict[str, Any] = {}
     key_json: dict[str, Any] = {}
     seed_bytes = hashlib.sha256(
-        f"{payload.get('idempotency_key') or ''}|{prompt}".encode("utf-8")
+        f"{payload.get('idempotency_key') or ''}|{prompt}".encode()
     ).digest()
     rng = random.Random(seed_bytes)
 
@@ -181,6 +321,9 @@ def normalize_ai_item_to_bank(payload: dict[str, Any]) -> dict[str, Any]:
             truth_map[sid] = stmt["truth"]
         body_json = {"statements": normalized_stmts}
         key_json = {"statement_truths": truth_map}
+    elif qtype == "short_essay":
+        body_json = {"manual_grading_required": True}
+        key_json = {"kind": "essay", "expected_answer": "", "accepted_answers": []}
     else:  # short_answer
         answer = item.get("answer")
         if isinstance(answer, dict):
@@ -205,19 +348,72 @@ def normalize_ai_item_to_bank(payload: dict[str, Any]) -> dict[str, Any]:
             body_json = {"manual_grading_required": manual_required}
             key_json = {"kind": "text", "expected_answer": canonical, "accepted_answers": []}
 
+    def _first_page(spans: object) -> int | None:
+        if not isinstance(spans, list):
+            return None
+        for span in spans:
+            if isinstance(span, dict) and type(span.get("page")) is int and span["page"] >= 1:
+                return span["page"]
+        return None
+
     sources = payload.get("sources") or []
+    source_dicts = [src for src in sources if isinstance(src, dict)] if isinstance(sources, list) else []
     source_ref = None
-    if isinstance(sources, list) and sources and isinstance(sources[0], dict):
-        first = sources[0]
+    if source_dicts:
+        first = source_dicts[0]
+        primary_source_id = first.get("source_id")
+        merged_spans: list[dict] = []
+        for src in source_dicts:
+            if primary_source_id is None or src.get("source_id") == primary_source_id:
+                spans = src.get("source_spans")
+                if isinstance(spans, list):
+                    merged_spans.extend(s for s in spans if isinstance(s, dict))
+        primary_page = _first_page(merged_spans)
+        locator = first.get("locator") or (f"Trang {primary_page}" if primary_page else "")
+        quotes: list[dict] = []
+        seen_quotes: set[tuple[str | None, str]] = set()
+        for src in source_dicts:
+            raw_quote = src.get("quote")
+            if not isinstance(raw_quote, str):
+                continue
+            clean_quote = raw_quote.strip()
+            if not clean_quote:
+                continue
+            raw_label = src.get("statement_label")
+            clean_label = raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() else None
+            key = (clean_label, clean_quote)
+            if key in seen_quotes:
+                continue
+            seen_quotes.add(key)
+            quote_entry: dict[str, Any] = {"quote": clean_quote}
+            quote_page = _first_page(src.get("source_spans"))
+            if quote_page is not None:
+                quote_entry["pageNumber"] = quote_page
+            if clean_label is not None:
+                quote_entry["statementLabel"] = clean_label
+            quotes.append(quote_entry)
+            if len(quotes) >= 8:
+                break
         source_ref = {
-            "source_id": first.get("source_id"),
-            "source_spans": first.get("source_spans", []),
+            "source_id": primary_source_id,
+            "source_spans": merged_spans,
             "document_id": first.get("document_id"),
             "document_version_id": first.get("document_version_id"),
-            "locator": first.get("locator") or "",
+            "locator": locator,
         }
+        if primary_page is not None:
+            source_ref["pageNumber"] = primary_page
+        doc_title = first.get("documentTitle") or first.get("title")
+        if isinstance(doc_title, str) and doc_title.strip():
+            source_ref["documentTitle"] = doc_title.strip()
+        if quotes:
+            source_ref["quotes"] = quotes
         if first.get("access_scope") in {"CLASS_GRANT", "TEACHER_LIBRARY"}:
             source_ref["access_scope"] = first["access_scope"]
+
+    blocks = normalize_ai_blocks(item.get("blocks"))
+    if blocks:
+        body_json["blocks"] = blocks
 
     return {
         "type": qtype,
@@ -226,6 +422,7 @@ def normalize_ai_item_to_bank(payload: dict[str, Any]) -> dict[str, Any]:
         "key_json": key_json,
         "explanation": explanation,
         "rubric": rubric,
+        "model_answer": model_answer,
         "source_ref_json": source_ref,
     }
 
@@ -245,6 +442,23 @@ def strip_answer_keys(question: dict[str, Any]) -> dict[str, Any]:
         base["sourceRef"] = question["sourceRef"]
     if question.get("source"):
         base["source"] = question["source"]
+    for field in (
+        "sectionKey",
+        "section_key",
+        "groupId",
+        "group_id",
+        "cognitiveLevel",
+        "cognitive_level",
+        "topicPath",
+        "topic_path",
+        "answerFormat",
+        "answer_format",
+        "blocks",
+        "lockOptionOrder",
+        "lock_option_order",
+    ):
+        if question.get(field) is not None:
+            base[field] = question[field]
 
     if qtype in {"single_choice", "multiple_choice"}:
         base["options"] = [
@@ -304,7 +518,7 @@ def mask_current_source(source: dict | None, grants: GrantSnapshot | None) -> di
     fields = {
         "id", "document_id", "documentId", "document_version_id", "documentVersionId",
         "source_id", "sourceId", "source_spans", "documentTitle", "title", "version_number",
-        "version", "versionNumber", "locator", "displayText",
+        "version", "versionNumber", "locator", "displayText", "pageNumber", "quotes",
         "access_scope", "accessScope",
     }
     reference = {key: value for key, value in source.items() if key in fields}
@@ -346,12 +560,13 @@ def mask_current_source(source: dict | None, grants: GrantSnapshot | None) -> di
 
 @dataclass(frozen=True)
 class QuestionGradeOutcome:
-    score: float | None  # None indicates manual grading required in official Assessment
+    score: float | None  # None indicates manual grading required or self-check essay
     max_score: float
-    is_correct: bool
+    is_correct: bool | None
     requires_manual_grading: bool
     correct_answer_text: str
     student_answer_text: str
+    is_self_check: bool = False
 
 
 def grade_question(
@@ -460,6 +675,28 @@ def grade_question(
             requires_manual_grading=False,
             correct_answer_text=correct_text,
             student_answer_text=student_text,
+        )
+
+    if qtype == "short_essay":
+        chosen_essay = ""
+        if isinstance(answer, dict):
+            chosen_essay = str(
+                answer.get("essayValue")
+                or answer.get("shortAnswerValue")
+                or answer.get("value")
+                or ""
+            ).strip()
+        model_answer = str(
+            question.get("model_answer") or question.get("modelAnswer") or ""
+        ).strip()
+        return QuestionGradeOutcome(
+            score=None,
+            max_score=max_points,
+            is_correct=None if not official else False,
+            requires_manual_grading=bool(official),
+            correct_answer_text=model_answer,
+            student_answer_text=chosen_essay,
+            is_self_check=not official,
         )
 
     # short_answer

@@ -22,6 +22,7 @@ async def request_model[ResponseModel: BaseModel](
     payload: dict | None = None,
     expected_statuses: tuple[int, ...] = (200,),
     public_core: bool = False,
+    timeout: float | None = None,
 ) -> ResponseModel:
     if origin is None or path is None:
         raise AppError(503)
@@ -32,6 +33,7 @@ async def request_model[ResponseModel: BaseModel](
             headers=headers,
             params=params,
             json=payload,
+            timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout,
         )
         if public_core and response.status_code in (401, 403, 404):
             raise AppError(response.status_code)

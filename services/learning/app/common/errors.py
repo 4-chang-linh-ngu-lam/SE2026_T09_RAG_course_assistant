@@ -59,6 +59,10 @@ PUBLIC_MESSAGES = {
     "INVALID_OPTIONS": "Câu hỏi trắc nghiệm phải có ít nhất 2 phương án hợp lệ và không để trống nội dung.",
     "INVALID_STATEMENTS": "Câu hỏi Đúng/Sai phải có từ 1 đến 4 mệnh đề hợp lệ đã chọn đáp án.",
     "INVALID_WINDOW": "Khung thời gian không hợp lệ (mở đề phải trước đóng đề, và công bố kết quả không được trước đóng đề).",
+    "INVALID_LATEX_SYNTAX": "Nội dung công thức hoặc ký hiệu LaTeX chưa hợp lệ. Vui lòng kiểm tra lại câu hỏi.",
+    "EXAM_EXPORT_NOT_READY": "Tệp xuất đề thi chưa sẵn sàng để tải xuống.",
+    "LATEX_COMPILE_FAILED": "Biên dịch PDF LaTeX thất bại. Vui lòng kiểm tra lỗi công thức chi tiết.",
+    "ASSESSMENT_LOCK_ACTIVE": "Bạn đang trong bài kiểm tra chính thức nên chức năng này tạm khóa để đảm bảo công bằng.",
 }
 
 _FIELD_MESSAGES = {
@@ -116,9 +120,16 @@ class ErrorEnvelope(BaseModel):
 
 
 class AppError(HTTPException):
-    def __init__(self, status_code: int, message_key: str | None = None):
+    def __init__(
+        self,
+        status_code: int,
+        message_key: str | None = None,
+        *,
+        message: str | None = None,
+    ):
         headers = {"WWW-Authenticate": "Bearer"} if status_code == 401 else None
         super().__init__(status_code=status_code, detail=message_key, headers=headers)
+        self.custom_message = message
 
 
 class AttemptClosedError(AppError):
@@ -129,12 +140,15 @@ class AttemptClosedError(AppError):
 
 def error_response(
     correlation_id: str, status: int, detail: str | None = None, headers=None,
-    *, receipt: dict | None = None,
+    *, receipt: dict | None = None, custom_message: str | None = None,
 ) -> JSONResponse:
     code, default_message = ERRORS.get(status, ("HTTP_ERROR", "Đã xảy ra lỗi. Vui lòng thử lại."))
-    if status == 503 and detail == "AI_HINT_UNAVAILABLE":
+    if status == 503 and detail == "AI_HINT_UNAVAILABLE" or status == 403 and detail == "ASSESSMENT_LOCK_ACTIVE":
         code = detail
-    message = PUBLIC_MESSAGES.get(detail, default_message) if (detail and status != 404) else default_message
+    if custom_message and status != 404:
+        message = custom_message
+    else:
+        message = PUBLIC_MESSAGES.get(detail, default_message) if (detail and status != 404) else default_message
     body = ErrorEnvelope(
         error=ErrorDetail(code=code, message=message, correlation_id=UUID(correlation_id))
     ).model_dump(mode="json")
@@ -208,11 +222,19 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
         detail = str(exc.detail) if isinstance(exc, AppError) and exc.detail else None
+        custom_message = exc.custom_message if isinstance(exc, AppError) else None
         headers = exc.headers if isinstance(exc, AppError) else None
         if exc.status_code == 405 and exc.headers and "Allow" in exc.headers:
             headers = {"Allow": exc.headers["Allow"]}
         receipt = exc.receipt if isinstance(exc, AttemptClosedError) else None
-        return error_response(request.state.correlation_id, exc.status_code, detail, headers, receipt=receipt)
+        return error_response(
+            request.state.correlation_id,
+            exc.status_code,
+            detail,
+            headers,
+            receipt=receipt,
+            custom_message=custom_message,
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):

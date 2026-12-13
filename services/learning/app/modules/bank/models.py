@@ -25,6 +25,7 @@ class QuestionType(StrEnum):
     MULTIPLE_CHOICE = "multiple_choice"
     TRUE_FALSE = "true_false"
     SHORT_ANSWER = "short_answer"
+    SHORT_ESSAY = "short_essay"
 
 
 class QuestionOrigin(StrEnum):
@@ -61,6 +62,7 @@ class QuestionItem(UUIDPrimaryKey, CreatedAt, UpdatedAt, Base):
     key_json: Mapped[dict[str, Any]] = mapped_column(JSONBType, nullable=False, default=dict)
     explanation: Mapped[str] = mapped_column(Text, nullable=False, default="")
     rubric: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    model_answer: Mapped[str] = mapped_column(Text, nullable=False, default="")
     topic: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     default_points: Mapped[float] = mapped_column(Numeric(6, 2), nullable=False, default=1.0)
     source_ref_json: Mapped[dict[str, Any] | None] = mapped_column(JSONBType, nullable=True)

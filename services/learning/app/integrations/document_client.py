@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 from typing import Annotated, Literal, Protocol
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
@@ -101,6 +102,26 @@ async def optional_grants(
     return grants if (grants.class_id, grants.school_id) == (class_id, school_id) else None
 
 
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+MAX_FIGURE_BYTES = 5 * 1024 * 1024
+
+
+async def optional_figure_png(
+    document: object, document_id: str, version_id: str, block_id: str, correlation_id: str
+) -> bytes | None:
+    """Figure PNG from Document, or ``None`` (missing, revoked, unavailable: never fatal)."""
+    fetch = getattr(document, "figure_png", None)
+    if fetch is None:
+        return None
+    try:
+        content = await fetch(document_id, version_id, block_id, correlation_id)
+    except AppError:
+        return None
+    if not isinstance(content, bytes) or not content.startswith(PNG_MAGIC):
+        return None
+    return content if len(content) <= MAX_FIGURE_BYTES else None
+
+
 class HttpDocumentClient:
     def __init__(self, client: httpx.AsyncClient, settings: Settings):
         self.client = client
@@ -158,6 +179,26 @@ class HttpDocumentClient:
             return GrantSnapshot(class_id=class_id, school_id=school_id, grants=grants)
         except ValueError:
             raise AppError(503) from None
+
+    async def figure_png(
+        self, document_id: str, version_id: str, block_id: str, correlation_id: str
+    ) -> bytes:
+        if self.settings.document_mode != "http" or self.settings.document_api_url is None:
+            raise AppError(503)
+        path = (
+            f"/internal/v1/documents/{UUID(document_id)}/versions/{UUID(version_id)}"
+            f"/figures/{quote(block_id, safe='')}"
+        )
+        try:
+            response = await self.client.get(
+                f"{str(self.settings.document_api_url).rstrip('/')}{path}",
+                headers=service_headers(self.settings.document_service_key, correlation_id),
+            )
+        except httpx.HTTPError:
+            raise AppError(503) from None
+        if response.status_code != 200:
+            raise AppError(404 if response.status_code == 404 else 503)
+        return response.content
 
 
 class LocalDevDocumentClient:
