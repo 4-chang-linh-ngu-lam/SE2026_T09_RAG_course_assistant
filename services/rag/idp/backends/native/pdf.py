@@ -6,6 +6,7 @@ import re
 import unicodedata
 from pathlib import Path
 
+from idp.backends.native.text_sanitize import is_hidden_pdf_span, strip_invisible_unicode
 from idp.input.validation import encoding_issues, needs_ocr, open_fitz_doc, repeated_watermark_tokens
 from idp.processing.figure import prepare_page_figures
 from idp.processing.formula import decode_omx_char, reconstruct_page_math
@@ -304,7 +305,10 @@ def extract_pdf_page_raw(
             previous = None
             horizontal = line.get("dir") == (1.0, 0.0)
             for span in line.get("spans", []):
+                if is_hidden_pdf_span(span):
+                    continue
                 txt = _pdf_span_text(span, horizontal=horizontal)
+                txt, _ = strip_invisible_unicode(txt)
                 if txt:
                     if horizontal and previous is not None and _pdf_span_gap(previous, span):
                         parts.append(" ")

@@ -9,6 +9,7 @@ import zipfile
 from pathlib import Path
 
 from idp.backends.native.pdf import make_block, make_page
+from idp.backends.native.text_sanitize import create_sanitized_docx_copy
 
 
 def _pandoc_json_file(path: Path, assets: Path):
@@ -455,6 +456,10 @@ def docx_source_audit(path: Path) -> dict:
 
 
 def extract_docx_pages(path: Path, assets: Path) -> tuple[list[dict], dict]:
-    ast = _pandoc_json_file(path, assets)
+    sanitized_path, _removed_runs = create_sanitized_docx_copy(path)
+    try:
+        ast = _pandoc_json_file(sanitized_path, assets)
+    finally:
+        sanitized_path.unlink(missing_ok=True)
     blocks = ast_to_blocks(ast.get("blocks", []), assets)
     return [make_page(1, blocks, None, page_number=1)], docx_source_audit(path)
