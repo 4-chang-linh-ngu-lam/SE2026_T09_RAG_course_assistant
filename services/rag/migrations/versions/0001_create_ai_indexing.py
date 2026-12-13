@@ -87,7 +87,7 @@ def upgrade() -> None:
         ),
         sa.ForeignKeyConstraint(
             ["generation_id"],
-            ["ai.retrieval_generations.id"],
+            ["rag_data.retrieval_generations.id"],
             ondelete="RESTRICT",
         ),
         sa.UniqueConstraint(

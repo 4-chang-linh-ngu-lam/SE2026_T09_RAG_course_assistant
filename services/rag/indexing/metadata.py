@@ -67,7 +67,7 @@ class RetrievalGeneration(Base):
             unique=True,
             postgresql_where="status = 'ACTIVE'",
         ),
-        {"schema": "ai"},
+        {"schema": "rag_data"},
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -106,13 +106,13 @@ class DocumentIndexingRun(Base):
             "indexing_identity_hash ~ '^[0-9a-f]{64}$'",
             name="ck_indexing_identity_sha256",
         ),
-        {"schema": "ai"},
+        {"schema": "rag_data"},
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     generation_id: Mapped[uuid.UUID] = mapped_column(
         Uuid,
-        ForeignKey("ai.retrieval_generations.id", ondelete="RESTRICT"),
+        ForeignKey("rag_data.retrieval_generations.id", ondelete="RESTRICT"),
         nullable=False,
     )
     document_version_id: Mapped[str] = mapped_column(String(128), nullable=False)

@@ -27,10 +27,12 @@ def test_indexing_key_binds_identity_and_normalizes_hashes():
     assert key.identity_hash != IndexingKey("version-1", "a" * 64, {"encoder": "other"}).identity_hash
 
 
-def test_metadata_is_ai_owned_and_postgresql_specific():
+def test_metadata_uses_a_rag_owned_schema_and_postgresql_types():
     assert Base.metadata.schema is None
-    assert RetrievalGeneration.__table__.schema == "ai"
-    assert DocumentIndexingRun.__table__.schema == "ai"
+    assert RetrievalGeneration.__table__.schema == "rag_data"
+    assert DocumentIndexingRun.__table__.schema == "rag_data"
+    generation_fk = next(iter(DocumentIndexingRun.__table__.c.generation_id.foreign_keys))
+    assert generation_fk.column.table.schema == "rag_data"
     assert isinstance(DocumentIndexingRun.__table__.c.indexing_identity.type, JSONB)
 
 
