@@ -91,7 +91,8 @@ class RagPipeline:
                  verifier=None, on_verifier_error="keep", mrc_reader=None, mrc_recovery=None,
                  multihop_planner=None, mrc_generator_fallback=False, conversation_query_rewriter=None,
                  enable_visual_evidence=False, max_visual_evidence=2, enable_math_tool=False,
-                 selective_thinking=False, thinking_max_tokens=4096):
+                 selective_thinking=False, thinking_max_tokens=4096,
+                 enable_map_reduce_synthesis=False, map_reduce_min_sources=6):
         if retriever.counter.identity != generator.counter.identity:
             raise ValueError("retrieval context must use the generator tokenizer")
         _answer_version(answer_policy)  # validates the selected offline answer contract
@@ -159,6 +160,8 @@ class RagPipeline:
         self._enable_math_tool = enable_math_tool
         self._selective_thinking = selective_thinking
         self._thinking_max_tokens = thinking_max_tokens
+        self._enable_map_reduce_synthesis = bool(enable_map_reduce_synthesis)
+        self._map_reduce_min_sources = max(2, int(map_reduce_min_sources))
         version = _rag_version(answer_policy, citation_alignment)
         self.identity = {"version": version, "answer_version": _answer_version(answer_policy),
                          "answer_policy": answer_policy,
@@ -318,6 +321,54 @@ class RagPipeline:
         planner = self.multihop_planner
         known = set(self.retriever.children)
         initial = validate_authorization(authorize, known)
+        if self._enable_map_reduce_synthesis:
+            from .generation.map_reduce_synthesis import (
+                MapReduceSynthesizer,
+                group_authorized_chunks_by_source,
+            )
+            from .retrieval.global_summary import is_global_summary_query
+
+            if is_global_summary_query(request.query):
+                mr_eligible = {
+                    cid
+                    for cid in initial
+                    if self.retriever.children[cid].get("retrieval_eligible", True)
+                    and (
+                        request.scope_source_ids is None
+                        or self.retriever.children[cid].get("source_id") in request.scope_source_ids
+                    )
+                }
+                row_ids = list(getattr(self.retriever, "row_ids", self.retriever.children.keys()))
+                docs = group_authorized_chunks_by_source(
+                    self.retriever.children, row_ids, mr_eligible
+                )
+                if len(docs) >= self._map_reduce_min_sources:
+                    synth = MapReduceSynthesizer(self.generator)
+                    mr = synth.synthesize(request.query, docs)
+                    used_cids = {
+                        cid
+                        for ev in mr.get("evidence") or ()
+                        for cid in (ev.get("record", {}).get("child_ids") or ())
+                    }
+                    fresh = validate_authorization(authorize, known)
+                    if used_cids and not used_cids <= fresh:
+                        raise AccessChangedError("authorization changed during map-reduce synthesis")
+                    result = {
+                        "version": self.identity["version"],
+                        "status": mr["status"],
+                        "answer": mr["answer"],
+                        "claims": mr["claims"],
+                        "evidence": mr["evidence"],
+                        "conflicts": mr.get("conflicts", []),
+                        "trace": {
+                            "identity": copy.deepcopy(self.identity),
+                            "map_reduce": mr["map_reduce_trace"],
+                            "seconds": round(time.perf_counter() - started, 3),
+                        },
+                    }
+                    if conversation_state is not None:
+                        conversation_state.record_result(request, result)
+                    return result
         conversation_state_valid = None
         conversation_resolved_query = None
         conversation_resolution_trace = None

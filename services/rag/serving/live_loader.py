@@ -449,6 +449,10 @@ class PublishedCorpusCache:
             enable_visual_evidence=self.enable_visual_evidence,
             selective_thinking=self.selective_thinking,
             thinking_max_tokens=self.thinking_max_tokens,
+            enable_map_reduce_synthesis=os.environ.get(
+                "RAG_ENABLE_MAP_REDUCE_SYNTHESIS", "true"
+            ).lower()
+            not in {"0", "false", "no"},
         )
         return _CorpusSnapshot(
             fingerprint=fingerprint,
