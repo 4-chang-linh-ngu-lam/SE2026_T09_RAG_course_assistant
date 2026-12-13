@@ -50,6 +50,20 @@ def run_online() -> None:
             exists = connection.scalar(text("SELECT 1 FROM pg_namespace WHERE nspname = 'ai'"))
             if not exists:
                 connection.execute(text("CREATE SCHEMA IF NOT EXISTS ai"))
+            if connection.dialect.name == "postgresql":
+                connection.execute(
+                    text(
+                        "CREATE TABLE IF NOT EXISTS ai.alembic_version ("
+                        "version_num VARCHAR(64) NOT NULL, "
+                        "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))"
+                    )
+                )
+                connection.execute(
+                    text(
+                        "ALTER TABLE ai.alembic_version "
+                        "ALTER COLUMN version_num TYPE VARCHAR(64)"
+                    )
+                )
             context.configure(connection=connection, **options)
             context.run_migrations()
     finally:
