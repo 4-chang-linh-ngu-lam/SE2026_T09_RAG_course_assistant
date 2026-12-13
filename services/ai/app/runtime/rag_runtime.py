@@ -14,14 +14,18 @@ from uuid import UUID
 
 import httpx
 from rag.embedding.bge_embedding import OnnxBgeM3
+from rag.embedding.http_embedding import HttpEmbeddingEncoder
 from rag.generation.openai_compatible import OpenAICompatibleGenerator
 from rag.generation.pipeline import GroundedTaskPipeline
 from rag.generation.rag_generation import LlamaGenerator
 from rag.generation.runtime.scheduler import SlotScheduler
 from rag.indexing.artifact_store import S3CorpusStore
+from rag.indexing.persistent import http_encoder_factory
+from rag.indexing.qdrant_store import QdrantCorpusIndex
 from rag.retrieval.corpus import load_retriever
 from rag.retrieval.retrieval import TextRetriever
 from rag.search.text_reranking import OnnxCrossEncoder
+from rag.serving.circuit_breaker import ServingCircuitBreaker
 from rag.storage.s3 import S3Storage
 from rag.worker.secret_loader import runtime_secret
 
@@ -96,6 +100,9 @@ class RagRuntime:
         self.process_role = process_role
         self._corpus_store: S3CorpusStore | None = None
         self._corpus_store_lock = Lock()
+        self._qdrant_index: QdrantCorpusIndex | None = None
+        self._qdrant_lock = Lock()
+        self._embedding_circuit_breaker = ServingCircuitBreaker()
         self._hydration_inflight: dict[str, Lock] = {}
         self._hydration_lock = Lock()
         self.MAX_CACHED_RETRIEVERS = getattr(
@@ -139,7 +146,7 @@ class RagRuntime:
         self._model_ops_lock = Lock()
         self._pipeline: GroundedTaskPipeline | None = None
         self._pipeline_lock = Lock()
-        self._encoder: OnnxBgeM3 | None = None
+        self._encoder: OnnxBgeM3 | HttpEmbeddingEncoder | None = None
         self._encoder_lock = Lock()
         self._encoder_last_used: float | None = None
         self._reranker: OnnxCrossEncoder | None = None
@@ -535,7 +542,16 @@ class RagRuntime:
 
     def has_embedding_config(self) -> bool:
         config = self.settings
-        return config.ai_index_root is not None and all(
+        root = (
+            self.bundle_cache_root()
+            if getattr(config, "ai_storage_mode", "local") == "s3"
+            else config.ai_index_root
+        )
+        if root is None:
+            return False
+        if getattr(config, "ai_embedding_mode", "local_onnx") == "http":
+            return bool(config.ai_embedding_api_url and config.ai_embedding_model)
+        return all(
             (
                 config.ai_embedding_model_path,
                 config.ai_embedding_tokenizer_path,
@@ -545,34 +561,114 @@ class RagRuntime:
             )
         )
 
-    def encoder(self) -> OnnxBgeM3:
+    def _http_embedding_api_key(self) -> str | None:
+        config = self.settings
+        if config.ai_embedding_api_key is not None:
+            val = config.ai_embedding_api_key.get_secret_value().strip()
+            return val or None
+        # Dedicated AI_EMBEDDING_API_KEY only — intentionally never falls back to LLM_API_KEY.
+        return runtime_secret("AI_EMBEDDING_API_KEY")
+
+    def encoder_factory_spec(self):
+        """Return a picklable (factory, kwargs) tuple for isolated HTTP builds, else (None, None)."""
+        config = self.settings
+        if getattr(config, "ai_embedding_mode", "local_onnx") != "http":
+            return None, None
+        enc = self._encoder
+        if enc is not None and (
+            not isinstance(enc, HttpEmbeddingEncoder) or enc._transport is not None
+        ):
+            return None, None
+        if not config.ai_embedding_api_url or not config.ai_embedding_model:
+            return None, None
+        return http_encoder_factory, {
+            "endpoint_url": config.ai_embedding_api_url,
+            "model": config.ai_embedding_model,
+            "api_key": self._http_embedding_api_key(),
+            "dimension": config.ai_embedding_dimension,
+            "max_tokens": config.ai_embedding_max_tokens,
+            "timeout_s": config.ai_embedding_timeout_seconds,
+            "max_retries": config.ai_embedding_max_retries,
+            "send_input_type": config.ai_embedding_send_input_type,
+            "query_prefix": config.ai_embedding_query_prefix,
+            "passage_prefix": config.ai_embedding_passage_prefix,
+        }
+
+    def qdrant_index(self) -> QdrantCorpusIndex | None:
+        url = getattr(self.settings, "ai_qdrant_url", None)
+        if not url:
+            return None
+        with self._qdrant_lock:
+            if self._qdrant_index is None:
+                from qdrant_client import QdrantClient
+
+                api_key = (
+                    self.settings.ai_qdrant_api_key.get_secret_value()
+                    if self.settings.ai_qdrant_api_key is not None
+                    else runtime_secret("AI_QDRANT_API_KEY")
+                )
+                client = QdrantClient(
+                    url=url,
+                    api_key=api_key,
+                    timeout=self.settings.ai_qdrant_timeout_seconds,
+                    check_compatibility=False,
+                )
+                self._qdrant_index = QdrantCorpusIndex(
+                    client,
+                    max_groups=self.settings.ai_qdrant_max_groups,
+                    overfetch_factor=self.settings.ai_qdrant_overfetch_factor,
+                    exact_threshold=self.settings.ai_qdrant_exact_threshold,
+                )
+            return self._qdrant_index
+
+    def encoder(self) -> OnnxBgeM3 | HttpEmbeddingEncoder:
         config = self.settings
         with self._encoder_lock:
             if self._encoder is None:
-                if not all(
-                    (
-                        config.ai_embedding_model_path,
-                        config.ai_embedding_tokenizer_path,
-                        config.ai_embedding_repo,
-                        config.ai_embedding_revision,
-                        config.ai_embedding_variant,
-                    )
-                ):
-                    raise AppError(503)
-                try:
-                    self._encoder = OnnxBgeM3(
-                        config.ai_embedding_model_path,
-                        config.ai_embedding_tokenizer_path,
-                        provenance={
-                            "repo": config.ai_embedding_repo,
-                            "revision": config.ai_embedding_revision,
-                            "variant": config.ai_embedding_variant,
-                        },
-                        threads=config.ai_embedding_threads,
-                        max_tokens=config.ai_embedding_max_tokens,
-                    )
-                except (ImportError, OSError, ValueError, RuntimeError):
-                    raise AppError(503) from None
+                if getattr(config, "ai_embedding_mode", "local_onnx") == "http":
+                    if not config.ai_embedding_api_url or not config.ai_embedding_model:
+                        raise AppError(503)
+                    try:
+                        self._encoder = HttpEmbeddingEncoder(
+                            endpoint_url=config.ai_embedding_api_url,
+                            model=config.ai_embedding_model,
+                            api_key=self._http_embedding_api_key(),
+                            dimension=config.ai_embedding_dimension,
+                            max_tokens=config.ai_embedding_max_tokens,
+                            timeout_s=config.ai_embedding_timeout_seconds,
+                            max_retries=config.ai_embedding_max_retries,
+                            send_input_type=config.ai_embedding_send_input_type,
+                            query_prefix=config.ai_embedding_query_prefix,
+                            passage_prefix=config.ai_embedding_passage_prefix,
+                            circuit_breaker=self._embedding_circuit_breaker,
+                        )
+                    except (ImportError, OSError, ValueError, RuntimeError):
+                        raise AppError(503) from None
+                else:
+                    if not all(
+                        (
+                            config.ai_embedding_model_path,
+                            config.ai_embedding_tokenizer_path,
+                            config.ai_embedding_repo,
+                            config.ai_embedding_revision,
+                            config.ai_embedding_variant,
+                        )
+                    ):
+                        raise AppError(503)
+                    try:
+                        self._encoder = OnnxBgeM3(
+                            config.ai_embedding_model_path,
+                            config.ai_embedding_tokenizer_path,
+                            provenance={
+                                "repo": config.ai_embedding_repo,
+                                "revision": config.ai_embedding_revision,
+                                "variant": config.ai_embedding_variant,
+                            },
+                            threads=config.ai_embedding_threads,
+                            max_tokens=config.ai_embedding_max_tokens,
+                        )
+                    except (ImportError, OSError, ValueError, RuntimeError):
+                        raise AppError(503) from None
             self._encoder_last_used = time.monotonic()
             return self._encoder
 
@@ -670,10 +766,10 @@ class RagRuntime:
                         self._degraded_retrievers.discard(gid)
                     unloaded_reranker = True
         with self._cache_activity_lock:
-            if unloaded_encoder:
-                clear_caches = True
-                self._cache_last_used = None
-            elif self._cache_last_used is not None and current - self._cache_last_used >= threshold:
+            if unloaded_encoder or (
+                self._cache_last_used is not None
+                and current - self._cache_last_used >= threshold
+            ):
                 clear_caches = True
                 self._cache_last_used = None
             else:
@@ -704,7 +800,7 @@ class RagRuntime:
         with self._source_texts_lock:
             self._source_texts.pop(generation_id, None)
 
-    def try_encoder(self) -> OnnxBgeM3 | None:
+    def try_encoder(self) -> OnnxBgeM3 | HttpEmbeddingEncoder | None:
         try:
             return self.encoder()
         except AppError as exc:
@@ -821,6 +917,10 @@ class RagRuntime:
                 self._pipeline.generator.close()
             if hasattr(self.scheduler, "close"):
                 self.scheduler.close()
+            with self._qdrant_lock:
+                if self._qdrant_index is not None and hasattr(self._qdrant_index.client, "close"):
+                    self._qdrant_index.client.close()
+                self._qdrant_index = None
             with self._encoder_lock, self._reranker_lock, self._retriever_lock:
                 self._encoder = None
                 self._encoder_last_used = None

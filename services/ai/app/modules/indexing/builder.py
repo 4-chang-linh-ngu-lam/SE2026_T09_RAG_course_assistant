@@ -6,8 +6,11 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from rag.chunking.chunking import CHUNKING_VERSION
 from rag.citations.source_quotes import unavailable_parts
+from rag.embedding.bge_embedding import compatible_encoder_identity
 from rag.indexing.canonical_text import PROJECTION_VERSION, canonical_to_markdown
+from rag.indexing.persistent import PersistentCorpusIndexer
 from rag.indexing.rag_corpus import TextDocument, build_corpus
 from rag.retrieval.corpus import corpus_is_compatible
 from starlette.concurrency import run_in_threadpool
@@ -16,6 +19,10 @@ from app.common.db import Database
 from app.common.errors import AppError
 from app.common.logging import logger
 from app.integrations.document_client import ActiveGrant, DocumentPort
+from app.modules.indexing.generations import (
+    IndexingAttemptConflict,
+    IndexingRunRepository,
+)
 from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
 from app.modules.indexing.service import (
     claim_rebuild,
@@ -80,7 +87,11 @@ async def request_index_build(
     the request made Document time out, retry and start a duplicate build.
     """
     runtime.evict_canonical_records(document_version_id)
-    configured = runtime.settings.ai_index_root is not None and runtime.has_embedding_config()
+    use_s3 = getattr(runtime.settings, "ai_storage_mode", "local") == "s3"
+    configured_root = (
+        runtime.bundle_cache_root() if use_s3 else runtime.settings.ai_index_root
+    )
+    configured = configured_root is not None and runtime.has_embedding_config()
 
     def record() -> None:
         with database.SessionLocal.begin() as session:
@@ -189,11 +200,7 @@ async def build_and_publish_version(
         except OSError:
             raise AppError(503) from None
         generation_id = uuid4()
-        target_dir = (
-            resolved_root / ".staging" / str(generation_id)
-            if use_s3
-            else resolved_root / str(generation_id)
-        )
+        target_dir = resolved_root / str(generation_id)
         try:
             batch_size = getattr(runtime.settings, "ai_embedding_batch_size", 4)
             enc_max = (getattr(encoder, "identity", None) or {}).get("max_input_tokens")
@@ -202,25 +209,62 @@ async def build_and_publish_version(
                 if isinstance(enc_max, int) and not isinstance(enc_max, bool) and enc_max >= 8
                 else 384
             )
-            build_corpus(
-                [TextDocument(source_id=source_id, text=full_text, format="markdown")],
-                target_dir,
-                encoder=encoder,
-                max_tokens=chunk_max_tokens,
-                batch_size=batch_size,
-                source_projection=PROJECTION_VERSION,
-                embedding_cache_dir=resolved_root / ".embedding_cache",
-            )
             if use_s3:
                 store = runtime.corpus_store()
                 if store is None:
                     raise AppError(503)
-                ref = store.upload(
-                    target_dir,
-                    generation_id=str(generation_id),
-                    document_version_id=str(document_version_id),
-                    attempt_id=uuid4().hex,
+                repo = IndexingRunRepository(database.SessionLocal)
+                active_gen = repo.ensure_active_generation(
+                    "default",
+                    configuration={
+                        "embedding": compatible_encoder_identity(encoder.identity),
+                        "chunking_version": CHUNKING_VERSION,
+                        "projection_version": PROJECTION_VERSION,
+                    },
                 )
+                canonical_digest = (
+                    canonical_sha256.lower()
+                    if isinstance(canonical_sha256, str)
+                    and _SHA256_RE.fullmatch(canonical_sha256.lower())
+                    else source_sha256
+                )
+                indexer = PersistentCorpusIndexer(
+                    store=store,
+                    repository=repo,
+                    work_root=resolved_root / ".staging",
+                    lease_seconds=getattr(runtime.settings, "ai_indexing_lease_seconds", 60),
+                    qdrant_index=runtime.qdrant_index(),
+                    corpus_timeout_seconds=getattr(
+                        runtime.settings, "ai_corpus_isolation_timeout_seconds", None
+                    ),
+                    trace_id=correlation_id,
+                )
+                encoder_factory, encoder_factory_kwargs = (
+                    runtime.encoder_factory_spec()
+                    if hasattr(runtime, "encoder_factory_spec")
+                    else (None, None)
+                )
+                result = indexer.index(
+                    TextDocument(source_id=source_id, text=full_text, format="markdown"),
+                    generation_id=UUID(active_gen["id"]),
+                    canonical_sha256=canonical_digest,
+                    encoder=encoder,
+                    max_tokens=chunk_max_tokens,
+                    batch_size=batch_size,
+                    source_projection=PROJECTION_VERSION,
+                    embedding_cache_dir=resolved_root / ".embedding_cache",
+                    encoder_factory=encoder_factory,
+                    encoder_factory_kwargs=encoder_factory_kwargs,
+                )
+                run = result["run"]
+                if result["status"] == "already_verified":
+                    ref = store.reference_from_manifest(
+                        run["manifest_key"], run["manifest_sha256"]
+                    )
+                else:
+                    ref = result["artifact"]
+                    if result.get("directory") is not None:
+                        target_dir = Path(result["directory"])
                 hydrated_dir = store.hydrate_to_cache(ref, resolved_root)
                 shutil.rmtree(target_dir, ignore_errors=True)
                 with database.SessionLocal.begin() as session:
@@ -237,9 +281,19 @@ async def build_and_publish_version(
                         storage_backend="s3",
                         artifact_manifest_key=ref.manifest_key,
                         artifact_manifest_sha256=ref.manifest_sha256,
+                        indexing_run_id=UUID(run["id"]),
                         validated_directory=hydrated_dir,
                     )
             else:
+                build_corpus(
+                    [TextDocument(source_id=source_id, text=full_text, format="markdown")],
+                    target_dir,
+                    encoder=encoder,
+                    max_tokens=chunk_max_tokens,
+                    batch_size=batch_size,
+                    source_projection=PROJECTION_VERSION,
+                    embedding_cache_dir=resolved_root / ".embedding_cache",
+                )
                 with database.SessionLocal.begin() as session:
                     loaded_retriever = publish_generation(
                         session,
@@ -252,6 +306,8 @@ async def build_and_publish_version(
                         encoder=encoder,
                         reranker=runtime.try_reranker() if load_reranker else None,
                     )
+        except IndexingAttemptConflict:
+            raise AppError(503) from None
         except AppError:
             shutil.rmtree(target_dir, ignore_errors=True)
             if record_failure:

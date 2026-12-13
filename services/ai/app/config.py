@@ -4,6 +4,12 @@ from urllib.parse import urlsplit
 
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from rag.embedding.http_embedding import (
+    DEFAULT_EMBEDDING_MODEL,
+)
+from rag.embedding.http_embedding import (
+    _validate_endpoint_url as validate_embedding_endpoint_url,
+)
 from rag.worker.secret_loader import require_non_default_secret, runtime_secret
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -36,6 +42,16 @@ class Settings(BaseSettings):
     ai_s3_sse: Literal["AES256", "aws:kms"] | None = None
     ai_s3_sse_kms_key_id: str | None = Field(default=None, min_length=1, max_length=256)
     ai_bundle_cache_root: Path | None = None
+    ai_embedding_mode: Literal["local_onnx", "http"] = "local_onnx"
+    ai_embedding_api_url: str | None = None
+    ai_embedding_api_key: SecretStr | None = None
+    ai_embedding_model: str = Field(default=DEFAULT_EMBEDDING_MODEL, min_length=1, max_length=256)
+    ai_embedding_dimension: int = Field(default=1024, ge=32, le=8192)
+    ai_embedding_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    ai_embedding_max_retries: int = Field(default=3, ge=0, le=10)
+    ai_embedding_send_input_type: bool | None = None
+    ai_embedding_query_prefix: str = ""
+    ai_embedding_passage_prefix: str = ""
     ai_embedding_model_path: Path | None = None
     ai_embedding_tokenizer_path: Path | None = None
     ai_embedding_repo: str | None = None
@@ -43,7 +59,15 @@ class Settings(BaseSettings):
     ai_embedding_variant: str | None = None
     ai_embedding_threads: int = Field(default=2, ge=1, le=16)
     ai_embedding_max_tokens: int = Field(default=512, ge=8, le=8192)
-    ai_embedding_batch_size: int = Field(default=4, ge=1, le=32)
+    ai_embedding_batch_size: int = Field(default=4, ge=1, le=128)
+    ai_qdrant_url: str | None = None
+    ai_qdrant_api_key: SecretStr | None = None
+    ai_qdrant_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+    ai_qdrant_max_groups: int = Field(default=16, ge=1, le=128)
+    ai_qdrant_overfetch_factor: int = Field(default=3, ge=1, le=20)
+    ai_qdrant_exact_threshold: int = Field(default=1000, ge=0, le=100000)
+    ai_corpus_isolation_timeout_seconds: float | None = Field(default=None, gt=0, le=3600)
+    ai_indexing_lease_seconds: int = Field(default=60, ge=15, le=600)
     ai_reranker_model_path: Path | None = None
     ai_reranker_tokenizer_path: Path | None = None
     ai_reranker_repo: str | None = None
@@ -189,6 +213,13 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "AI_S3_SECRET_KEY placeholder value is forbidden outside local_dev"
                 )
+        if self.ai_embedding_api_url is not None:
+            validate_embedding_endpoint_url(self.ai_embedding_api_url)
+        if self.ai_qdrant_url is not None:
+            parsed_qdrant = urlsplit(self.ai_qdrant_url.strip())
+            if parsed_qdrant.scheme not in {"http", "https"} or not parsed_qdrant.netloc:
+                raise ValueError("AI_QDRANT_URL must be a valid http(s) URL")
+            self.ai_qdrant_url = self.ai_qdrant_url.strip()
         if self.llama_mode == "openai_compatible" and (
             self.llm_api_base is None
             or self.llm_api_key is None
