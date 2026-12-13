@@ -58,7 +58,8 @@ def test_compose_document_startup_and_isolation():
     assert document["environment"]["CORE_API_URL"] == "${CORE_API_URL:-http://core:8000}"
     assert web["depends_on"]["document"] == {"condition": "service_healthy"}
     env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
-    assert not re.search(r"^(?:DOCUMENT_API_URL|CORE_API_URL)\s*=", env_example, re.MULTILINE)
+    assert re.search(r"^CORE_API_URL=http://core:8000$", env_example, re.MULTILINE)
+    assert re.search(r"^DOCUMENT_API_URL=http://document:8001$", env_example, re.MULTILINE)
 
 
 def test_document_image_copies_only_document_and_idp():
