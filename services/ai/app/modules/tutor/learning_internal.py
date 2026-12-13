@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 import time
@@ -41,12 +42,12 @@ class ClassScope(BaseModel):
 
 class ExplainMistakeRequest(ClassScope):
     grade_level: Annotated[int, Field(strict=True, ge=6, le=12)] | None
-    question: str
-    student_choice: str
-    correct_answer: str
-    misconception: str
-    approved_explanation: str
-    pinned_evidence: list[dict[str, Any]]
+    question: str = Field(max_length=4000)
+    student_choice: str = Field(max_length=1000)
+    correct_answer: str = Field(max_length=1000)
+    misconception: str = Field(max_length=1000)
+    approved_explanation: str = Field(max_length=4000)
+    pinned_evidence: list[dict[str, Any]] = Field(max_length=20)
 
 
 class ExplainMistakeResponse(BaseModel):
@@ -56,9 +57,9 @@ class ExplainMistakeResponse(BaseModel):
 
 
 class GradeHintRequest(ClassScope):
-    assignment_title: str
-    instructions: str
-    submission_note: str
+    assignment_title: str = Field(max_length=500)
+    instructions: str = Field(max_length=8000)
+    submission_note: str = Field(max_length=8000)
 
 
 class GradeHintResponse(BaseModel):
@@ -94,12 +95,17 @@ class PinnedSource(BaseModel):
         )
 
 
+def _deadline_seconds(settings) -> float:
+    return float(getattr(settings, "ai_internal_deadline_seconds", 20.0))
+
+
 def _generate(
     body: ExplainMistakeRequest,
     api: Services,
     scope: GrantSnapshot,
     pins: list[PinnedSource],
     canonical_records: dict[UUID, list[dict]] | None = None,
+    deadline: float | None = None,
 ) -> ExplainMistakeResponse | None:
     records = []
     indexed_sources: set[str] = set()
@@ -192,8 +198,12 @@ def _generate(
                 )
     if not records:
         return None
-    seconds = float(getattr(api.runtime.settings, "ai_turn_deadline_seconds", 25.0))
-    with deadline_scope(time.monotonic() + seconds):
+    if deadline is None:
+        deadline = time.monotonic() + _deadline_seconds(api.runtime.settings)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    with deadline_scope(deadline):
         result = explain_mistake(
             api.runtime.pipeline(),
             question=body.question,
@@ -203,8 +213,16 @@ def _generate(
             approved_explanation=body.approved_explanation,
             grade=body.grade_level,
             pinned_evidence=evidence_items(records),
-            wait_timeout=10,
+            wait_timeout=min(10.0, remaining),
         )
+    database = getattr(api, "database", None)
+    if (
+        database is not None
+        and result.get("provenance")
+        and hasattr(database, "SessionLocal")
+    ):
+        with database.SessionLocal.begin() as session:
+            save_provenance(session, result["provenance"])
     return ExplainMistakeResponse(
         explanation=result["explanation"], evidence=result["evidence"], fallback=result["fallback"]
     )
@@ -217,28 +235,50 @@ async def explain(body: ExplainMistakeRequest, api: ApiServices) -> ExplainMista
     )
     if api.runtime.settings.llama_mode == "disabled" or not body.pinned_evidence:
         return fallback
+    # The caller (Learning) gives up after LEARNING_AI_TIMEOUT_SECONDS: answer within budget,
+    # and let the model call itself stop at the same deadline instead of running on unseen.
+    seconds = _deadline_seconds(api.runtime.settings)
+    deadline = time.monotonic() + seconds
     try:
-        pins = [PinnedSource.model_validate(pin) for pin in body.pinned_evidence]
-        scope = await api.document.active_grants(body.class_id, body.school_id, api.correlation_id)
-        grants = tuple(grant for grant in scope.grants if any(pin.matches(grant) for pin in pins))
-        if not all(any(pin.matches(grant) for grant in grants) for pin in pins):
-            return fallback
-        scoped_snapshot = scope.model_copy(update={"grants": grants})
-        canonical_records = None
-        if hasattr(api.database, "SessionLocal"):
-            canonical_records = await ensure_canonical_cache(
-                api.require_db(), api.runtime, api.document, scoped_snapshot, api.correlation_id
+        async with asyncio.timeout(seconds):
+            pins = [PinnedSource.model_validate(pin) for pin in body.pinned_evidence]
+            scope = await api.document.active_grants(
+                body.class_id, body.school_id, api.correlation_id
             )
-        result = await api.runtime.executor.run(
-            _generate, body, api, scoped_snapshot, pins, canonical_records
-        )
-        if result is None or result.fallback:
-            return fallback
-        current = await api.document.active_grants(
-            body.class_id, body.school_id, api.correlation_id
-        )
+            grants = tuple(
+                grant for grant in scope.grants if any(pin.matches(grant) for pin in pins)
+            )
+            if not all(any(pin.matches(grant) for grant in grants) for pin in pins):
+                return fallback
+            scoped_snapshot = scope.model_copy(update={"grants": grants})
+            canonical_records = None
+            if hasattr(api.database, "SessionLocal"):
+                canonical_records = await ensure_canonical_cache(
+                    api.require_db(),
+                    api.runtime,
+                    api.document,
+                    scoped_snapshot,
+                    api.correlation_id,
+                    require_encoder=False,
+                )
+            result = await api.runtime.executor.run(
+                _generate, body, api, scoped_snapshot, pins, canonical_records, deadline
+            )
+            if result is None or result.fallback:
+                return fallback
+            current = await api.document.active_grants(
+                body.class_id, body.school_id, api.correlation_id
+            )
         return result if set(grants).issubset(current.grants) else fallback
-    except (AppError, GenerationUnavailable, SchedulerBusy, OSError, SQLAlchemyError, ValueError):
+    except (
+        AppError,
+        GenerationUnavailable,
+        SchedulerBusy,
+        OSError,
+        SQLAlchemyError,
+        ValueError,
+        TimeoutError,
+    ):
         return fallback
 
 
@@ -298,9 +338,12 @@ GRADE_HINT_SPEC = TaskSpec(
 )
 
 
-def _run_grade_hint(body: GradeHintRequest, runtime, database) -> GradeHintResponse:
-    seconds = float(getattr(runtime.settings, "ai_turn_deadline_seconds", 25.0))
-    with deadline_scope(time.monotonic() + seconds):
+def _run_grade_hint(
+    body: GradeHintRequest, runtime, database, deadline: float | None = None
+) -> GradeHintResponse:
+    if deadline is None:
+        deadline = time.monotonic() + _deadline_seconds(runtime.settings)
+    with deadline_scope(deadline):
         result = runtime.pipeline().run(
             GRADE_HINT_SPEC,
             {
@@ -310,7 +353,7 @@ def _run_grade_hint(body: GradeHintRequest, runtime, database) -> GradeHintRespo
             },
             [],
             priority=P1_TEACHER,
-            wait_timeout=10,
+            wait_timeout=max(0.0, min(10.0, deadline - time.monotonic())),
         )
     if database is not None and result.provenance and hasattr(database, "SessionLocal"):
         with database.SessionLocal.begin() as session:
@@ -327,11 +370,21 @@ async def grade_hint(body: GradeHintRequest, request: Request) -> GradeHintRespo
     state = request.app.state
     if state.runtime.settings.llama_mode == "disabled":
         raise AppError(503)
+    seconds = _deadline_seconds(state.runtime.settings)
+    deadline = time.monotonic() + seconds
     try:
-        if state.runtime.settings.llama_mode == "local":
-            await state.runtime.probe_llama(state.http)
-        return await state.runtime.executor.run(
-            _run_grade_hint, body, state.runtime, state.database
-        )
-    except (GenerationUnavailable, SchedulerBusy, OSError, SQLAlchemyError, AppError):
+        async with asyncio.timeout(seconds):
+            if state.runtime.settings.llama_mode == "local":
+                await state.runtime.probe_llama(state.http)
+            return await state.runtime.executor.run(
+                _run_grade_hint, body, state.runtime, state.database, deadline
+            )
+    except (
+        GenerationUnavailable,
+        SchedulerBusy,
+        OSError,
+        SQLAlchemyError,
+        AppError,
+        TimeoutError,
+    ):
         raise AppError(503) from None

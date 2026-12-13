@@ -56,16 +56,19 @@ def _setup_app(sqlite_db):
     exported_receipts = []
 
     def upstream(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/users/me":
+        if request.url.path == "/internal/v1/auth/introspect":
             uid = teacher_id if state["current_role"] == "LECTURER" else student_id
             roles = [state["current_role"]]
             return httpx.Response(
                 200,
                 json={
-                    "id": str(uid),
-                    "school_id": str(school_id),
-                    "roles": roles,
-                    "status": "ACTIVE",
+                    "active": True,
+                    "user": {
+                        "id": str(uid),
+                        "school_id": str(school_id),
+                        "roles": roles,
+                        "status": "ACTIVE",
+                    },
                 },
             )
         if request.url.path == f"/api/v1/classes/{class_id}":
@@ -130,7 +133,6 @@ def _setup_app(sqlite_db):
         return httpx.Response(404)
 
     settings = Settings(
-        core_jwt_secret=JWT_SECRET,
         core_service_key=CORE_KEY,
         core_api_url="http://core.test",
         document_mode="http",
@@ -140,6 +142,7 @@ def _setup_app(sqlite_db):
         learning_api_url="http://learning.test",
         learning_service_key=LEARN_KEY,
         learning_quiz_export_path="/internal/test/export",
+        ai_inline_quiz_execution=True,
     )
     app = create_app(settings)
     state["current_role"] = "LECTURER"
@@ -639,6 +642,54 @@ def test_recover_stale_state_and_worker_cycle(sqlite_db, monkeypatch):
         client.portal.call(ctx.http.aclose)
 
 
+def test_worker_cycle_survives_an_unexpected_job_error(sqlite_db, monkeypatch, caplog):
+    """A defect in one job (here a KeyError) must not stop exports, indexing or the loop."""
+    import logging
+
+    import app.background_worker as worker
+
+    with sqlite_db.SessionLocal.begin() as session:
+        session.add(
+            QuizJob(
+                id=uuid4(),
+                school_id=uuid4(),
+                class_id=uuid4(),
+                requested_by=uuid4(),
+                status=JobStatus.QUEUED,
+                spec_json={},
+                total_items=1,
+            )
+        )
+    later_steps: list[str] = []
+
+    async def broken_job(*_args, **_kwargs):
+        raise KeyError("nội dung riêng tư")
+
+    async def retry_exports(*_args, **_kwargs):
+        later_steps.append("exports")
+        return {"exports_sent": 0, "exports_blocked": 0, "exports_failed": 0}
+
+    async def retry_index(*_args, **_kwargs):
+        later_steps.append("index")
+
+    async def index_gc(*_args, **_kwargs):
+        later_steps.append("gc")
+        return 0
+
+    monkeypatch.setattr(worker, "run_queued_job", broken_job)
+    monkeypatch.setattr(worker, "retry_pending_exports", retry_exports)
+    monkeypatch.setattr(worker, "retry_next_index", retry_index)
+    monkeypatch.setattr(worker, "run_index_gc", index_gc)
+    with caplog.at_level(logging.ERROR, logger="app.ai"):
+        counts = asyncio.run(
+            worker.run_worker_cycle(sqlite_db, None, None, None, None, "corr-broken")
+        )
+    assert counts["jobs_failed"] == 1 and counts["jobs_completed"] == 0
+    assert later_steps == ["exports", "index", "gc"]
+    failed = [record for record in caplog.records if record.msg == "worker_cycle_failed"]
+    assert [record.error_type for record in failed] == ["KeyError"]
+
+
 def test_canonical_fallback_quiz_proposal_and_job_share_fact_cache(sqlite_db, monkeypatch):
     from rag.generation.openai_compatible import OpenAICompatibleGenerator
     from rag.generation.pipeline import GroundedTaskPipeline
@@ -995,14 +1046,17 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
     export_status = 422
 
     def upstream(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/users/me":
+        if request.url.path == "/internal/v1/auth/introspect":
             return httpx.Response(
                 200,
                 json={
-                    "id": str(teacher_id),
-                    "school_id": str(school_id),
-                    "roles": ["LECTURER"],
-                    "status": "ACTIVE",
+                    "active": True,
+                    "user": {
+                        "id": str(teacher_id),
+                        "school_id": str(school_id),
+                        "roles": ["LECTURER"],
+                        "status": "ACTIVE",
+                    },
                 },
             )
         if request.url.path == f"/internal/v1/classes/{class_id}/access":
@@ -1050,7 +1104,6 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
         return httpx.Response(404)
 
     settings = Settings(
-        core_jwt_secret=JWT_SECRET,
         core_service_key=CORE_KEY,
         core_api_url="http://core.test",
         document_mode="http",
@@ -1060,6 +1113,7 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
         learning_api_url="http://learning.test",
         learning_service_key=LEARN_KEY,
         learning_quiz_export_path="/internal/test/export",
+        ai_inline_quiz_execution=True,
     )
     app = create_app(settings)
     http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
@@ -1289,6 +1343,47 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
                 is None
             )
 
+        # A cancel stored by another process (the API, while the job runs in ai-worker)
+        # never reaches this process's registry: the claim watcher must stop the run.
+        from rag.generation.pipeline import GenerationCancelled
+
+        with sqlite_db.SessionLocal.begin() as session:
+            row = session.get(QuizJob, cancel_job_id)
+            row.status, row.run_id, row.transient_retries = JobStatus.QUEUED, None, 0
+        monkeypatch.setattr(quiz_service, "_CANCEL_POLL_MAX_SECONDS", 0.05)
+        observed = {}
+
+        def cancelled_elsewhere(_pipeline, _spec, _units, *, cancelled, **_kwargs):
+            with sqlite_db.SessionLocal.begin() as session:
+                row = session.get(QuizJob, cancel_job_id)
+                row.status, row.error_code, row.run_id = JobStatus.FAILED, "JOB_CANCELLED", None
+            observed["stopped"] = cancelled.wait(5)
+            raise GenerationCancelled()
+
+        monkeypatch.setattr(quiz_service, "run_job", cancelled_elsewhere)
+        assert (
+            client.portal.call(
+                quiz_service.run_queued_job,
+                app.state.runtime,
+                sqlite_db,
+                app.state.core,
+                app.state.document,
+                teacher,
+                class_id,
+                cancel_job_id,
+                "corr-cancel-elsewhere",
+            )
+            is None
+        )
+        assert observed["stopped"] is True
+        with sqlite_db.SessionLocal() as session:
+            row = session.get(QuizJob, cancel_job_id)
+            assert (row.status, row.error_code, row.run_id) == (
+                JobStatus.FAILED,
+                "JOB_CANCELLED",
+                None,
+            )
+
         # Re-run preserve_job_id -> EXPORTED draft is NOT overwritten back to PASSED
         monkeypatch.setattr(
             quiz_service,
@@ -1486,6 +1581,30 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
         client.portal.call(http.aclose)
 
 
+def test_cancel_when_released_sets_the_event_once_the_claim_is_lost():
+    from threading import Event
+
+    from app.runtime.executor import cancel_when_released
+
+    owned = {"value": True}
+    cancelled = Event()
+
+    async def exercise():
+        async with cancel_when_released(0.02, lambda: owned["value"], cancelled):
+            await asyncio.sleep(0.08)
+            assert not cancelled.is_set()
+            owned["value"] = False
+            assert await asyncio.to_thread(cancelled.wait, 2)
+        # Leaving the block stops the watcher; a still-owned run is never cancelled.
+        owned["value"] = True
+        still = Event()
+        async with cancel_when_released(0.02, lambda: True, still):
+            await asyncio.sleep(0.08)
+        assert not still.is_set()
+
+    asyncio.run(exercise())
+
+
 def test_operation_heartbeat_runs_until_owner_is_gone():
     from threading import Event
 
@@ -1526,7 +1645,7 @@ def test_load_quiz_units_splits_oversized_indexed_corpus_units_over_256_snippets
     ) + "."
 
     class FakeRetriever:
-        children = {
+        children: ClassVar[dict] = {
             "child-1": {
                 "id": "child-1",
                 "source_id": str(version_id),
@@ -1564,7 +1683,7 @@ def test_load_quiz_units_splits_oversized_indexed_corpus_units_over_256_snippets
     )
     monkeypatch.setattr(quiz_service, "active_corpora", lambda *_args: [(grant, FakeRetriever())])
 
-    runtime = RagRuntime(Settings(core_jwt_secret=JWT_SECRET))
+    runtime = RagRuntime(Settings())
     units = quiz_service.load_quiz_units(sqlite_db, runtime, scope, spec)
     assert len(units) >= 2
     assert all(source_quote_enums([u.evidence()]).get("S1") for u in units)
@@ -1735,3 +1854,925 @@ def test_proposal_unit_selection_prefers_focus_topic():
     assert len(plain) == len(focused) == 4
     assert {"ku-3", "ku-17"} <= {u.id for u in focused}
     assert [u.id for u in focused] == sorted((u.id for u in focused), key=lambda x: int(x[3:]))
+
+
+def test_exercise_content_proposes_and_generates_verified_variants(sqlite_db, monkeypatch):
+    import json as _json
+
+    from rag.generation.pipeline import GroundedTaskPipeline
+    from rag.generation.tasks.quiz.knowledge_units import build_knowledge_units
+
+    ctx = _setup_app(sqlite_db)
+    lesson = (
+        "Vận tốc cho biết mức độ nhanh hay chậm của chuyển động. Công thức tính vận tốc là "
+        "v = s / t, trong đó s là quãng đường và t là thời gian chuyển động của vật."
+    )
+    exercise = "Bài 1. Một người đi xe đạp 15 km trong 1 giờ. Tính vận tốc của người đó."
+
+    def rec(text, path, rid, offset):
+        return {
+            "id": rid,
+            "source_id": "textbook",
+            "section_path": list(path),
+            "text": text,
+            "source_spans": [
+                {
+                    "start": 0,
+                    "end": len(text),
+                    "source_start": offset,
+                    "source_end": offset + len(text),
+                    "block_id": f"b-{rid}",
+                    "section_id": rid,
+                }
+            ],
+        }
+
+    units = build_knowledge_units(
+        [
+            rec(lesson, ("Chương 1", "Bài 2. Vận tốc"), "lesson", 0),
+            rec(exercise, ("Chương 1", "Bài 2. Vận tốc", "Bài tập"), "ex", 400),
+        ],
+        count_tokens=lambda text: len(text) // 4 + 1,
+        max_tokens=400,
+        document_version_of=lambda _record: str(ctx.version_id),
+        is_exercise=lambda record: record["id"] == "ex",
+    )
+    monkeypatch.setattr(
+        quiz_service,
+        "load_quiz_units",
+        lambda _db, _rt, _scope, spec, *_a: [u for u in units if spec.uses_exercises or not u.exercise],
+    )
+
+    class ExerciseGenerator(_QuotingGenerator):
+        def generate(self, messages, schema, *, profile, max_new_tokens, seed):
+            payload = _json.loads(messages[-1]["content"])
+            self.calls.append(payload)
+            task = payload["task"]
+
+            def quote(fragment):
+                found = []
+
+                def walk(node):
+                    if isinstance(node, dict):
+                        if "enum" in node and node.get("maxLength") == 160:
+                            found.extend(node["enum"])
+                        for value in node.values():
+                            walk(value)
+                    elif isinstance(node, list):
+                        for value in node:
+                            walk(value)
+
+                walk(schema)
+                return next(q for q in found if fragment in q)
+
+            if task == "quiz.exercise_extract":
+                out = {
+                    "exercises": [
+                        {
+                            "statement": "Một người đi xe đạp 15 km trong 1 giờ. Tính vận tốc.",
+                            "method": "v = s / t",
+                            "quotes": [{"id": "S1", "quote": quote("15 km")}],
+                        }
+                    ]
+                }
+            elif task == "quiz.item.single_choice":
+                out = {
+                    "stem": "Một bạn đạp xe 24 km trong 2 giờ. Vận tốc của bạn là bao nhiêu?",
+                    "correct_answer": "12 km/h",
+                    "distractors": [
+                        {"text": "48 km/h", "misconception": "nhân thay vì chia"},
+                        {"text": "26 km/h", "misconception": "cộng hai số"},
+                        {"text": "22 km/h", "misconception": "trừ hai số"},
+                    ],
+                    "computation": "24 / 2",
+                    "explanation": "v = s / t = 24 / 2 = 12 km/h.",
+                    "evidence": [{"id": "S1", "quote": quote("15 km")}],
+                }
+            elif task == "quiz.solver":
+                choice = next(
+                    o["label"] for o in payload["question"]["options"] if o["text"] == "12 km/h"
+                )
+                out = {"choice": choice}
+            else:
+                raise AssertionError(task)
+            return {
+                "text": _json.dumps(out, ensure_ascii=False),
+                "finish_reason": "stop",
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+                "seconds": 0.01,
+            }
+
+    generator = ExerciseGenerator()
+    pipeline = GroundedTaskPipeline(generator)
+    with TestClient(ctx.app) as client:
+        ctx.app.state.database = sqlite_db
+        ctx.app.state.core = CoreClient(ctx.http, ctx.settings)
+        ctx.app.state.document = HttpDocumentClient(ctx.http, ctx.settings)
+        ctx.app.state.learning = HttpLearningClient(ctx.http, ctx.settings)
+        monkeypatch.setattr(ctx.app.state.runtime, "pipeline", lambda: pipeline)
+        scope = [{"document_version_id": str(ctx.version_id)}]
+        proposal = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/proposals",
+            headers=ctx.teacher_headers,
+            json={"scope": scope, "total": 1, "content": "exercise"},
+        )
+        assert proposal.status_code == 200, proposal.text
+        matrix = proposal.json()
+        assert matrix == [
+            {
+                "section": "Bài 2. Vận tốc",
+                "type": "single_choice",
+                "level": "van_dung",
+                "count": 1,
+                "source": "exercise",
+            }
+        ]
+        assert generator.tasks("quiz.fact_extract") == []
+
+        bad = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs",
+            headers=ctx.teacher_headers,
+            json={"scope": scope, "matrix": [{**matrix[0], "type": "true_false_4"}]},
+        )
+        assert bad.status_code == 422
+
+        job = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs",
+            headers=ctx.teacher_headers,
+            json={"scope": scope, "content": "exercise", "matrix": matrix},
+        )
+        assert job.status_code == 202, job.text
+        job_id = job.json()["id"]
+        status = client.get(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{job_id}", headers=ctx.teacher_headers
+        ).json()
+        assert status["status"] == "COMPLETED", status
+        items = client.get(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{job_id}/items",
+            headers=ctx.teacher_headers,
+        ).json()
+        assert len(items) == 1 and items[0]["status"] == "FLAGGED"
+        assert items[0]["item"]["source"] == "exercise"
+        assert items[0]["item"]["computation_verified"] is True
+        assert "judge.entailment" not in [c["task"] for c in generator.calls]
+        with sqlite_db.SessionLocal() as session:
+            draft = session.scalars(select(QuizItemDraft)).one()
+            assert draft.slot_meta_json["source"] == "exercise"
+            assert "exercise_variant" in draft.slot_meta_json["flags"]
+        client.portal.call(ctx.http.aclose)
+
+
+def test_exercise_share_by_content_mode():
+    share = quiz_service._exercise_share
+    assert share("theory", 10, True) == 0
+    assert share("exercise", 10, True) == 10
+    assert share("mixed", 10, True) == 5
+    assert share("mixed", 1, True) == 0
+    assert share("mixed", 10, False) == 0
+
+
+def test_provenance_records_exercise_extract_and_quiz_flags(sqlite_db):
+    from app.runtime.models import GenerationProvenance
+    from app.runtime.provenance import save_provenance
+
+    digest = "a" * 64
+    records = [
+        {
+            "task": "quiz.exercise_extract",
+            "task_version": "quiz-exercise-extract-1",
+            "prompt_sha256": digest,
+            "evidence_sha256": digest,
+            "attempt": 1,
+            "outcome": "ok",
+            "flags": [
+                "exercise_variant",
+                "exercise_numbers_unchanged",
+                "negative_stem_auto_uppercased",
+                "key_contradicts_evidence",
+                "true_statement_contradicts_evidence",
+                "exercise_dropped_lexical_gap",
+            ],
+        },
+        {
+            "task": "quiz.exercise_extract",
+            "task_version": "quiz-exercise-extract-2",
+            "prompt_sha256": digest,
+            "evidence_sha256": digest,
+            "attempt": 1,
+            "outcome": "rejected",
+            "error_code": "exercise_variant_unverified",
+            "flags": [],
+        },
+    ]
+    with sqlite_db.SessionLocal.begin() as session:
+        save_provenance(session, records)
+
+    with sqlite_db.SessionLocal() as session:
+        saved = session.scalars(select(GenerationProvenance).order_by(GenerationProvenance.task_version)).all()
+    assert len(saved) == 2
+    assert [row.task_version for row in saved] == [
+        "quiz-exercise-extract-1",
+        "quiz-exercise-extract-2",
+    ]
+    assert "unclassified" not in saved[0].flags_json
+    assert set(saved[0].flags_json) == {
+        "exercise_variant",
+        "exercise_numbers_unchanged",
+        "negative_stem_auto_uppercased",
+        "key_contradicts_evidence",
+        "true_statement_contradicts_evidence",
+        "exercise_dropped_lexical_gap",
+    }
+    assert saved[1].error_code == "exercise_variant_unverified"
+
+
+def test_draft_and_job_views_expose_metadata_shortages_and_reject_422(sqlite_db, monkeypatch):
+    ctx = _setup_app(sqlite_db)
+    unit = KnowledgeUnit(
+        id="ku-ex-1",
+        document_version_id=str(ctx.version_id),
+        source_id="textbook",
+        section_path=("Chương 1", "Bài tập"),
+        text="Bài 1. Một ô tô đi 15 km trong 1 giờ.",
+        record={"source_id": "textbook"},
+        token_count=12,
+        exercise=True,
+    )
+    monkeypatch.setattr(quiz_service, "load_quiz_units", lambda *_a, **_kw: [unit])
+    monkeypatch.setattr(
+        quiz_service,
+        "extract_facts",
+        lambda *_a, **_kw: {
+            "facts": [{"id": "x1", "statement": "Tính vận tốc.", "level_hint": "van_dung"}],
+            "provenance": [],
+        },
+    )
+
+    def fake_run_job(_pipeline, _spec, _units, **_kw):
+        return {
+            "drafts": [
+                {
+                    "generation_records": [],
+                    "slot_id": "r0-0",
+                    "status": "FLAGGED",
+                    "level": "van_dung",
+                    "type": "single_choice",
+                    "source": "exercise",
+                    "form_index": 2,
+                    "ku_id": "ku-ex-1",
+                    "fact_ids": ["x1"],
+                    "regenerations": 0,
+                    "flags": ["near_duplicate", "solver_disagrees"],
+                    "duplicate_of": "bank-1",
+                    "seed": 5,
+                    "item": {
+                        "type": "single_choice",
+                        "stem": "Vận tốc là bao nhiêu?",
+                        "correct_answer": "12 km/h",
+                        "distractors": [{"text": "24 km/h", "misconception": "nhân"}],
+                        "explanation": "v = s / t",
+                        "evidence": [{"source_id": "textbook", "source_spans": [[0, 10]]}],
+                    },
+                }
+            ],
+            "shortages": [
+                {
+                    "row_index": 0,
+                    "section": ("Chương 1",),
+                    "type": "single_choice",
+                    "level": "van_dung",
+                    "requested": 2,
+                    "filled": 1,
+                }
+            ],
+        }
+
+    def fake_regenerate(_pipeline, _spec, draft, _unit, _facts):
+        assert draft["source"] == "exercise"
+        assert draft["form_index"] == 2
+        return {
+            **draft,
+            "status": "PASSED",
+            "flags": ["exercise_variant"],
+            "regenerations": 1,
+            "seed": 99,
+            "generation_records": [],
+            "item": {
+                "type": "single_choice",
+                "stem": "Vận tốc mới?",
+                "correct_answer": "15 km/h",
+                "distractors": [{"text": "30 km/h", "misconception": "nhân"}],
+                "explanation": "v = s / t",
+                "evidence": [{"source_id": "textbook", "source_spans": [[0, 10]]}],
+            },
+        }
+
+    monkeypatch.setattr(quiz_service, "run_job", fake_run_job)
+    monkeypatch.setattr(quiz_service.rag_job, "regenerate", fake_regenerate)
+
+    with TestClient(ctx.app) as client:
+        ctx.app.state.database = sqlite_db
+        ctx.app.state.core = CoreClient(ctx.http, ctx.settings)
+        ctx.app.state.document = HttpDocumentClient(ctx.http, ctx.settings)
+        ctx.app.state.learning = HttpLearningClient(ctx.http, ctx.settings)
+        monkeypatch.setattr(
+            ctx.app.state.runtime, "pipeline", lambda: SimpleNamespace(generator=None)
+        )
+
+        job_resp = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs",
+            headers=ctx.teacher_headers,
+            json={
+                "scope": [{"document_version_id": str(ctx.version_id)}],
+                "matrix": [
+                    {
+                        "section": "Chương 1",
+                        "type": "single_choice",
+                        "level": "van_dung",
+                        "count": 2,
+                        "source": "exercise",
+                    }
+                ],
+            },
+        )
+        assert job_resp.status_code == 202, job_resp.text
+        job_id = job_resp.json()["id"]
+
+        job_view = client.get(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{job_id}",
+            headers=ctx.teacher_headers,
+        ).json()
+        assert job_view["status"] == "COMPLETED"
+        assert job_view["shortages"] == [
+            {
+                "row_index": 0,
+                "section": ["Chương 1"],
+                "type": "single_choice",
+                "level": "van_dung",
+                "requested": 2,
+                "filled": 1,
+            }
+        ]
+
+        drafts = client.get(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{job_id}/items",
+            headers=ctx.teacher_headers,
+        ).json()
+        assert len(drafts) == 1
+        draft = drafts[0]
+        assert draft["flags"] == ["near_duplicate", "solver_disagrees"]
+        assert draft["source"] == "exercise"
+        assert draft["regenerations"] == 0
+        assert draft["form_index"] == 2
+        assert draft["duplicate_of"] == "bank-1"
+
+        # Reject without reason -> 422 (both HTTP and direct service call)
+        bad_reject = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/items/{draft['id']}/review",
+            headers=ctx.teacher_headers,
+            json={"decision": "reject"},
+        )
+        assert bad_reject.status_code == 422
+
+        with pytest.raises(AppError) as direct_err:
+            client.portal.call(
+                quiz_service.review_draft,
+                sqlite_db,
+                ctx.app.state.core,
+                ctx.app.state.document,
+                SimpleNamespace(
+                    id=ctx.teacher_id,
+                    school_id=ctx.school_id,
+                    roles=("LECTURER",),
+                    status="ACTIVE",
+                ),
+                ctx.class_id,
+                __import__("uuid").UUID(draft["id"]),
+                "reject",
+                "corr-direct-reject",
+            )
+        assert direct_err.value.status_code == 422
+
+        # Regenerate preserves source and form_index, clears duplicate_of
+        assert (
+            client.post(
+                f"/api/v1/classes/{ctx.class_id}/quiz/items/{draft['id']}/review",
+                headers=ctx.teacher_headers,
+                json={"decision": "regenerate", "reason": "duplicate"},
+            ).status_code
+            == 200
+        )
+        regen_view = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/items/{draft['id']}/regenerate",
+            headers=ctx.teacher_headers,
+        ).json()
+        assert regen_view["source"] == "exercise"
+        assert regen_view["form_index"] == 2
+        assert regen_view["regenerations"] == 1
+        assert regen_view["duplicate_of"] is None
+        assert regen_view["flags"] == ["exercise_variant"]
+
+        client.portal.call(ctx.http.aclose)
+
+
+def test_parallel_forms_and_explanations_false_http_flow(sqlite_db, monkeypatch):
+    import json as _json
+
+    from rag.generation.pipeline import GroundedTaskPipeline
+    from rag.generation.tasks.quiz.knowledge_units import build_knowledge_units
+
+    ctx = _setup_app(sqlite_db)
+    text = (
+        "Vận tốc cho biết mức độ nhanh hay chậm của chuyển động. "
+        "Công thức tính vận tốc là v = s / t trong vật lí. "
+        "Đơn vị đo vận tốc thường dùng là m/s và km/h."
+    )
+    record = {
+        "id": "rec-pf",
+        "source_id": "textbook",
+        "section_path": ["Chương 1", "Bài 1"],
+        "text": text,
+        "source_spans": [
+            {
+                "start": 0,
+                "end": len(text),
+                "source_start": 0,
+                "source_end": len(text),
+                "block_id": "b1",
+                "section_id": "s1",
+            }
+        ],
+    }
+    units = build_knowledge_units(
+        [record],
+        count_tokens=lambda s: len(s) // 4 + 1,
+        max_tokens=400,
+        document_version_of=lambda _r: str(ctx.version_id),
+    )
+    monkeypatch.setattr(quiz_service, "load_quiz_units", lambda *_a, **_kw: units)
+
+    class ParallelNoExplGenerator(_QuotingGenerator):
+        def generate(self, messages, schema, *, profile, max_new_tokens, seed):
+            payload = _json.loads(messages[-1]["content"])
+            self.calls.append(payload)
+            task = payload["task"]
+
+            def quote(fragment):
+                found = []
+
+                def walk(node):
+                    if isinstance(node, dict):
+                        if "enum" in node and node.get("maxLength") == 160:
+                            found.extend(node["enum"])
+                        for value in node.values():
+                            walk(value)
+                    elif isinstance(node, list):
+                        for value in node:
+                            walk(value)
+
+                walk(schema)
+                return next(q for q in found if fragment in q)
+
+            if task == "quiz.fact_extract":
+                out = {
+                    "facts": [
+                        {
+                            "statement": "Vận tốc cho biết mức độ nhanh hay chậm của chuyển động.",
+                            "kind": "definition",
+                            "level_hint": "biet",
+                            "quotes": [{"id": "S1", "quote": quote("nhanh hay chậm")}],
+                        },
+                        {
+                            "statement": "Công thức tính vận tốc là v = s / t.",
+                            "kind": "property",
+                            "level_hint": "biet",
+                            "quotes": [{"id": "S1", "quote": quote("v = s / t")}],
+                        },
+                        {
+                            "statement": "Đơn vị đo vận tốc thường dùng là m/s và km/h.",
+                            "kind": "property",
+                            "level_hint": "biet",
+                            "quotes": [{"id": "S1", "quote": quote("m/s và km/h")}],
+                        },
+                    ]
+                }
+            elif task == "quiz.item.single_choice":
+                assert "explanation" not in schema.get("properties", {})
+                assert "explanation" not in schema.get("required", [])
+                fact_stmt = payload["facts"][0]["statement"]
+                out = {
+                    "stem": f"Câu hỏi kiểm tra về: {fact_stmt[:30]}?",
+                    "correct_answer": "Đáp án đúng",
+                    "distractors": [
+                        {"text": "Nhiễu 1", "misconception": "m1"},
+                        {"text": "Nhiễu 2", "misconception": "m2"},
+                        {"text": "Nhiễu 3", "misconception": "m3"},
+                    ],
+                    "evidence": [{"id": "S1", "quote": quote("v = s / t")}],
+                }
+            elif task == "judge.entailment":
+                stmt = payload["statement"]
+                out = {"verdict": "contradicted" if stmt.startswith("Nhiễu") else "entailed"}
+            elif task == "quiz.solver":
+                choice = next(
+                    o["label"] for o in payload["question"]["options"] if o["text"] == "Đáp án đúng"
+                )
+                out = {"choice": choice}
+            else:
+                raise AssertionError(task)
+            return {
+                "text": _json.dumps(out, ensure_ascii=False),
+                "finish_reason": "stop",
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+                "seconds": 0.01,
+            }
+
+    pipeline = GroundedTaskPipeline(ParallelNoExplGenerator())
+    with TestClient(ctx.app) as client:
+        ctx.app.state.database = sqlite_db
+        ctx.app.state.core = CoreClient(ctx.http, ctx.settings)
+        ctx.app.state.document = HttpDocumentClient(ctx.http, ctx.settings)
+        ctx.app.state.learning = HttpLearningClient(ctx.http, ctx.settings)
+        monkeypatch.setattr(ctx.app.state.runtime, "pipeline", lambda: pipeline)
+
+        scope = [{"document_version_id": str(ctx.version_id)}]
+        # Exceeding MAX_ITEMS_PER_JOB after multiplying by parallel_forms -> 422
+        assert (
+            client.post(
+                f"/api/v1/classes/{ctx.class_id}/quiz/proposals",
+                headers=ctx.teacher_headers,
+                json={"scope": scope, "total": 60, "options": {"parallel_forms": 2}},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                f"/api/v1/classes/{ctx.class_id}/quiz/jobs",
+                headers=ctx.teacher_headers,
+                json={
+                    "scope": scope,
+                    "options": {"parallel_forms": 2},
+                    "matrix": [
+                        {
+                            "section": "Bài 1",
+                            "type": "single_choice",
+                            "level": "biet",
+                            "count": 60,
+                        }
+                    ],
+                },
+            ).status_code
+            == 422
+        )
+
+        prop_resp = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/proposals",
+            headers=ctx.teacher_headers,
+            json={"scope": scope, "total": 1, "options": {"parallel_forms": 2}},
+        )
+        assert prop_resp.status_code == 200, prop_resp.text
+        matrix = prop_resp.json()
+        assert len(matrix) == 1 and matrix[0]["count"] == 1
+
+        job_resp = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs",
+            headers=ctx.teacher_headers,
+            json={
+                "scope": scope,
+                "options": {"parallel_forms": 2, "explanations": False},
+                "matrix": matrix,
+            },
+        )
+        assert job_resp.status_code == 202, job_resp.text
+        job_id = job_resp.json()["id"]
+
+        job_view = client.get(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{job_id}",
+            headers=ctx.teacher_headers,
+        ).json()
+        assert job_view["status"] == "COMPLETED"
+        assert job_view["total_items"] == 2
+        assert job_view["completed_items"] == 2
+        assert job_view["shortages"] == []
+
+        items = client.get(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{job_id}/items",
+            headers=ctx.teacher_headers,
+        ).json()
+        assert len(items) == 2
+        assert {item["form_index"] for item in items} == {1, 2}
+        assert all(item["item"]["explanation"] == "" for item in items)
+
+        edited = {k: v for k, v in items[0]["item"].items() if k != "explanation"}
+        edited["stem"] = "Câu hỏi đã được giáo viên chỉnh sửa?"
+        edit_resp = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/items/{items[0]['id']}/review",
+            headers=ctx.teacher_headers,
+            json={"decision": "edit", "edited_item": edited},
+        )
+        assert edit_resp.status_code == 200, edit_resp.text
+        assert edit_resp.json()["status"] == "EDITED_ACCEPTED"
+
+        client.portal.call(ctx.http.aclose)
+
+
+def test_sections_cancel_instruction_reedit_item_types_and_batches(sqlite_db, monkeypatch):
+    import json as _json
+
+    from rag.generation.pipeline import GroundedTaskPipeline
+    from rag.generation.tasks.quiz.knowledge_units import build_knowledge_units
+
+    ctx = _setup_app(sqlite_db)
+    t1 = (
+        "Vận tốc cho biết mức độ nhanh hay chậm của chuyển động. "
+        "Công thức tính vận tốc là v = s / t. "
+        "Đơn vị vận tốc thường dùng là m/s và km/h."
+    )
+    t2 = "Bài tập 1. Tính vận tốc khi đi 60 km trong 2 giờ."
+    units = build_knowledge_units(
+        [
+            {
+                "id": "rec-sec-1",
+                "source_id": "textbook",
+                "section_path": ["Chương 1", "Bài 1"],
+                "text": t1,
+                "source_spans": [
+                    {
+                        "start": 0,
+                        "end": len(t1),
+                        "source_start": 0,
+                        "source_end": len(t1),
+                        "block_id": "b1",
+                        "section_id": "s1",
+                    }
+                ],
+            },
+            {
+                "id": "rec-sec-2",
+                "source_id": "textbook",
+                "section_path": ["Chương 1", "Bài 2"],
+                "text": t2,
+                "exercise": True,
+                "source_spans": [
+                    {
+                        "start": 0,
+                        "end": len(t2),
+                        "source_start": 0,
+                        "source_end": len(t2),
+                        "block_id": "b2",
+                        "section_id": "s2",
+                    }
+                ],
+            },
+        ],
+        count_tokens=lambda s: len(s) // 4 + 1,
+        max_tokens=400,
+        is_exercise=lambda r: bool(r.get("exercise")),
+        document_version_of=lambda _r: str(ctx.version_id),
+    )
+    monkeypatch.setattr(quiz_service, "load_quiz_units", lambda *_a, **_kw: units)
+
+    seen_instructions: list[str] = []
+
+    class InteractiveGenerator(_QuotingGenerator):
+        def __init__(self):
+            self.calls = []
+
+        def generate(self, messages, schema, *, profile, max_new_tokens, seed):
+            payload = _json.loads(messages[-1]["content"])
+            self.calls.append(payload)
+            task = payload["task"]
+            found = []
+
+            def walk(node):
+                if isinstance(node, dict):
+                    if "enum" in node and node.get("maxLength") == 160:
+                        found.extend(node["enum"])
+                    for value in node.values():
+                        walk(value)
+                elif isinstance(node, list):
+                    for value in node:
+                        walk(value)
+
+            walk(schema)
+
+            def pick_quote(frag: str) -> str:
+                return next(q for q in found if frag in q)
+
+            if task == "quiz.fact_extract":
+                out = {
+                    "facts": [
+                        {
+                            "statement": "Công thức tính vận tốc là v = s / t.",
+                            "kind": "property",
+                            "level_hint": "biet",
+                            "quotes": [{"id": "S1", "quote": pick_quote("v = s / t")}],
+                        },
+                        {
+                            "statement": "Đơn vị vận tốc thường dùng là m/s và km/h.",
+                            "kind": "property",
+                            "level_hint": "biet",
+                            "quotes": [{"id": "S1", "quote": pick_quote("m/s và km/h")}],
+                        },
+                    ]
+                }
+            elif task == "quiz.item.short_answer":
+                if "revision_instruction" in payload:
+                    seen_instructions.append(payload["revision_instruction"])
+                fact_stmt = payload["facts"][0]["statement"]
+                is_unit_fact = "Đơn vị" in fact_stmt
+                out = {
+                    "stem": (
+                        "Tính vận tốc theo công thức v = s / t (đã sửa)?"
+                        if "revision_instruction" in payload
+                        else f"Dựa trên kiến thức '{fact_stmt}', viết lại giá trị đặc trưng?"
+                    ),
+                    "answer": (
+                        {"kind": "text", "value": "km/h", "accepted": ["m/s"]}
+                        if is_unit_fact and "revision_instruction" not in payload
+                        else {"kind": "text", "value": "v = s / t", "accepted": []}
+                    ),
+                    "explanation": "Vận tốc bằng quãng đường chia thời gian.",
+                    "evidence": [
+                        {
+                            "id": "S1",
+                            "quote": pick_quote("m/s và km/h" if is_unit_fact and "revision_instruction" not in payload else "v = s / t"),
+                        }
+                    ],
+                }
+            elif task == "judge.entailment":
+                out = {"verdict": "entailed"}
+            elif task == "quiz.solver":
+                stem = payload["question"]["stem"]
+                out = {"answer": "km/h" if "Đơn vị" in stem and "(đã sửa)" not in stem else "v = s / t"}
+            else:
+                raise AssertionError(task)
+            return {
+                "text": _json.dumps(out, ensure_ascii=False),
+                "finish_reason": "stop",
+                "usage": {"prompt_tokens": 50, "completion_tokens": 20},
+                "seconds": 0.01,
+            }
+
+    generator = InteractiveGenerator()
+    pipeline = GroundedTaskPipeline(generator)
+    with TestClient(ctx.app) as client:
+        ctx.app.state.database = sqlite_db
+        ctx.app.state.core = CoreClient(ctx.http, ctx.settings)
+        ctx.app.state.document = HttpDocumentClient(ctx.http, ctx.settings)
+        ctx.app.state.learning = HttpLearningClient(ctx.http, ctx.settings)
+        monkeypatch.setattr(ctx.app.state.runtime, "pipeline", lambda: pipeline)
+
+        scope = [{"document_version_id": str(ctx.version_id)}]
+
+        # 1) POST /quiz/sections returns theory & exercise unit counts without calling LLM
+        sec_resp = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/sections",
+            headers=ctx.teacher_headers,
+            json={"scope": scope, "content": "mixed"},
+        )
+        assert sec_resp.status_code == 200, sec_resp.text
+        sec_data = sec_resp.json()
+        assert len(sec_data) == 2
+        assert sec_data[0]["theory_units"] == 1 and sec_data[0]["exercise_units"] == 0
+        assert sec_data[1]["theory_units"] == 0 and sec_data[1]["exercise_units"] == 1
+        assert generator.calls == []
+
+        # 2) POST /quiz/proposals respects item_types
+        prop_resp = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/proposals",
+            headers=ctx.teacher_headers,
+            json={
+                "scope": [{"document_version_id": str(ctx.version_id), "section_paths": [["Chương 1", "Bài 1"]]}],
+                "total": 2,
+                "item_types": ["short_answer"],
+                "options": {"allow_fact_reuse": True},
+            },
+        )
+        assert prop_resp.status_code == 200, prop_resp.text
+        matrix = prop_resp.json()
+        assert matrix and all(row["type"] == "short_answer" for row in matrix)
+
+        # 3) Run job -> get items -> accept + re-edit ACCEPTED draft -> batch review/export
+        job_resp = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs",
+            headers=ctx.teacher_headers,
+            json={
+                "scope": [{"document_version_id": str(ctx.version_id), "section_paths": [["Chương 1", "Bài 1"]]}],
+                "options": {"allow_fact_reuse": True},
+                "matrix": matrix,
+            },
+        )
+        assert job_resp.status_code == 202, job_resp.text
+        job_id = job_resp.json()["id"]
+        items = client.get(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{job_id}/items",
+            headers=ctx.teacher_headers,
+        ).json()
+        assert len(items) == 2
+        d0, d1 = items[0], items[1]
+
+        # Accept d0, then re-edit d0 -> EDITED_ACCEPTED with original_item_json preserved
+        acc0 = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/items/{d0['id']}/review",
+            headers=ctx.teacher_headers,
+            json={"decision": "accept"},
+        )
+        assert acc0.status_code == 200 and acc0.json()["status"] == "ACCEPTED"
+        reedit_item = {**d0["item"], "stem": "Công thức tính vận tốc mới?"}
+        edit0 = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/items/{d0['id']}/review",
+            headers=ctx.teacher_headers,
+            json={"decision": "edit", "edited_item": reedit_item},
+        )
+        assert edit0.status_code == 200 and edit0.json()["status"] == "EDITED_ACCEPTED"
+        with sqlite_db.SessionLocal() as session:
+            db_d0 = session.get(QuizItemDraft, d0["id"] if isinstance(d0["id"], type(ctx.class_id)) else __import__("uuid").UUID(d0["id"]))
+            assert db_d0.original_item_json["stem"] == d0["item"]["stem"]
+
+        # Mark d1 regenerate and call regenerate with teacher instruction
+        assert (
+            client.post(
+                f"/api/v1/classes/{ctx.class_id}/quiz/items/{d1['id']}/review",
+                headers=ctx.teacher_headers,
+                json={"decision": "regenerate"},
+            ).status_code
+            == 200
+        )
+        regen_resp = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/items/{d1['id']}/regenerate",
+            headers=ctx.teacher_headers,
+            json={"instruction": "Nhấn mạnh đơn vị đo chuẩn"},
+        )
+        assert regen_resp.status_code == 200, regen_resp.text
+        assert regen_resp.json()["regenerations"] == 1
+        assert seen_instructions == ["Nhấn mạnh đơn vị đo chuẩn"]
+
+        # review-batch on d1 + missing draft ID -> updated=1, second ok=False
+        missing_id = str(uuid4())
+        batch_rev = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{job_id}/review-batch",
+            headers=ctx.teacher_headers,
+            json={"draft_ids": [d1["id"], missing_id], "decision": "accept"},
+        )
+        assert batch_rev.status_code == 200, batch_rev.text
+        assert batch_rev.json()["updated"] == 1
+        assert batch_rev.json()["results"][0]["ok"] is True
+        assert batch_rev.json()["results"][1]["ok"] is False
+
+        # export-batch exports accepted/edited drafts + reports failures
+        batch_exp = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{job_id}/export-batch",
+            headers=ctx.teacher_headers,
+            json={"draft_ids": [d0["id"], d1["id"], missing_id]},
+        )
+        assert batch_exp.status_code == 200, batch_exp.text
+        assert batch_exp.json()["exported"] == 2
+        assert batch_exp.json()["failed"] == 1
+
+        # 4) Cancel finished job -> cancelled=False; cancel queued & running jobs -> cancelled=True
+        term_cancel = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{job_id}/cancel",
+            headers=ctx.teacher_headers,
+        )
+        assert term_cancel.status_code == 200 and term_cancel.json()["cancelled"] is False
+
+        queued_id = uuid4()
+        running_id = uuid4()
+        with sqlite_db.SessionLocal.begin() as session:
+            session.add(
+                QuizJob(
+                    id=queued_id,
+                    school_id=ctx.school_id,
+                    class_id=ctx.class_id,
+                    requested_by=ctx.teacher_id,
+                    status=JobStatus.QUEUED,
+                    spec_json={"class_id": str(ctx.class_id), "purpose": "PRACTICE", "grade": 8, "subject": "", "scope": scope, "matrix": matrix},
+                    total_items=1,
+                )
+            )
+            session.add(
+                QuizJob(
+                    id=running_id,
+                    school_id=ctx.school_id,
+                    class_id=ctx.class_id,
+                    requested_by=ctx.teacher_id,
+                    status=JobStatus.RUNNING,
+                    spec_json={"class_id": str(ctx.class_id), "purpose": "PRACTICE", "grade": 8, "subject": "", "scope": scope, "matrix": matrix},
+                    total_items=1,
+                )
+            )
+        with ctx.app.state.runtime.cancellations.track(running_id) as running_event:
+            r_cancel = client.post(
+                f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{running_id}/cancel",
+                headers=ctx.teacher_headers,
+            ).json()
+            assert r_cancel["cancelled"] is True
+            assert running_event.is_set()
+        q_cancel = client.post(
+            f"/api/v1/classes/{ctx.class_id}/quiz/jobs/{queued_id}/cancel",
+            headers=ctx.teacher_headers,
+        ).json()
+        assert q_cancel == {"cancelled": True, "status": "FAILED"}
+
+        client.portal.call(ctx.http.aclose)

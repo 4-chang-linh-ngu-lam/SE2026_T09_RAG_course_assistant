@@ -1,8 +1,10 @@
 import asyncio
 import concurrent.futures
 import inspect
-import logging
+import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -18,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.common.db import Database
 from app.common.errors import AppError
+from app.common.logging import error_fields, logger
 from app.integrations.core_client import CoreClient, CurrentUser
 from app.integrations.document_client import DocumentPort, GrantSnapshot
 from app.integrations.learning_client import LearningPort
@@ -35,16 +38,19 @@ from app.modules.tutor.service import (
     sse_message,
     step_session_sources_allowed,
 )
-from app.runtime.executor import operation_heartbeat
+from app.runtime.executor import cancel_when_released, operation_heartbeat
 from app.runtime.provenance import save_provenance
 from app.runtime.rag_runtime import RagRuntime
-
-logger = logging.getLogger(__name__)
 
 
 def _accepts(function: Callable, name: str) -> bool:
     params = inspect.signature(function).parameters
     return name in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def sse_status(message_id: UUID, stage: str) -> bytes:
+    payload = json.dumps({"message_id": str(message_id), "stage": stage}, separators=(",", ":"))
+    return f"event: status\ndata: {payload}\n\n".encode()
 
 
 def make_reauthorizer(
@@ -238,26 +244,101 @@ async def stream_turn(
                 is not None
             )
 
+    def still_streaming() -> bool:
+        with database.SessionLocal() as session:
+            return (
+                session.scalar(select(Message.status).where(Message.id == message_id))
+                == MessageStatus.STREAMING
+            )
+
+    cancel_poll = min(
+        1.5,
+        max(0.2, float(getattr(runtime.settings, "ai_stale_operation_seconds", 60.0)) / 4.0),
+    )
+
     with runtime.cancellations.track(message_id) as cancelled:
         terminal = False
+        terminal_recorded = False
+
+        def record_terminal(outcome: str) -> None:
+            nonlocal terminal_recorded
+            if terminal_recorded:
+                return
+            terminal_recorded = True
+            telemetry = getattr(runtime, "tutor_telemetry", None)
+            if telemetry is not None:
+                telemetry.record_terminal(outcome)
+
         try:
             # Announce only identifiers/status. Grounded claims are emitted after permissions are checked again.
             yield f'event: start\ndata: {{"message_id":"{message_id}"}}\n\n'.encode()
             if cancelled.is_set():
                 message = await run_in_threadpool(finish, MessageStatus.STOPPED)
+                record_terminal("stopped")
                 terminal = True
                 yield sse_message(project_history_message(message, frozenset()))
                 return
-            async with operation_heartbeat(runtime.settings.ai_stale_operation_seconds, refresh):
+            turn_deadline = time.monotonic() + float(
+                getattr(runtime.settings, "ai_turn_deadline_seconds", 25.0)
+            )
+            async with (
+                operation_heartbeat(runtime.settings.ai_stale_operation_seconds, refresh),
+                cancel_when_released(cancel_poll, still_streaming, cancelled),
+            ):
+                stage_box: list[str | None] = [None]
+                last_stage: str | None = None
+
+                def set_stage(stage: str) -> None:
+                    stage_box[0] = stage
+
                 prefetched_corpora: dict[str, list] = {}
-                cache_kwargs = (
-                    {"corpora_out": prefetched_corpora}
-                    if _accepts(ensure_canonical_cache, "corpora_out")
-                    else {}
+                cache_kwargs: dict = {}
+                if _accepts(ensure_canonical_cache, "corpora_out"):
+                    cache_kwargs["corpora_out"] = prefetched_corpora
+                if _accepts(ensure_canonical_cache, "deadline"):
+                    cache_kwargs["deadline"] = turn_deadline
+                if _accepts(ensure_canonical_cache, "cancelled"):
+                    cache_kwargs["cancelled"] = cancelled
+                if _accepts(ensure_canonical_cache, "on_fetch_start"):
+                    cache_kwargs["on_fetch_start"] = lambda: set_stage("retrieving")
+
+                cache_task = asyncio.create_task(
+                    ensure_canonical_cache(
+                        database, runtime, document, initial, correlation_id, **cache_kwargs
+                    )
                 )
-                turn_canonical = await ensure_canonical_cache(
-                    database, runtime, document, initial, correlation_id, **cache_kwargs
-                )
+                try:
+                    while not cache_task.done():
+                        await asyncio.wait({cache_task}, timeout=0.1)
+                        pending_stage = stage_box[0]
+                        if (
+                            pending_stage is not None
+                            and pending_stage != last_stage
+                            and not cancelled.is_set()
+                            and not (
+                                cache_task.done()
+                                and (cache_task.cancelled() or cache_task.exception() is not None)
+                            )
+                        ):
+                            last_stage = pending_stage
+                            yield sse_status(message_id, pending_stage)
+                    turn_canonical = await cache_task
+                finally:
+                    if not cache_task.done():
+                        cache_task.cancel()
+                        with suppress(asyncio.CancelledError, Exception):
+                            await cache_task
+                pending_stage = stage_box[0]
+                if (
+                    pending_stage is not None
+                    and pending_stage != last_stage
+                    and not cancelled.is_set()
+                ):
+                    last_stage = pending_stage
+                    yield sse_status(message_id, pending_stage)
+                if cancelled.is_set():
+                    raise GenerationCancelled()
+
                 args = (effective_question, mode, step, initial, cancelled)
                 if use_history:
                     args = (*args, history)
@@ -266,6 +347,8 @@ async def stream_turn(
                     gen_kwargs["canonical_records"] = turn_canonical
                 if "items" in prefetched_corpora and _accepts(generate, "corpora_list"):
                     gen_kwargs["corpora_list"] = prefetched_corpora["items"]
+                if _accepts(generate, "deadline"):
+                    gen_kwargs["deadline"] = turn_deadline
                 if _accepts(generate, "reauthorize"):
                     gen_kwargs["reauthorize"] = make_reauthorizer(
                         asyncio.get_running_loop(),
@@ -278,9 +361,41 @@ async def stream_turn(
                             3 * float(getattr(runtime.settings, "ai_dependency_timeout_seconds", 3)),
                         ),
                     )
+                if _accepts(generate, "on_status"):
+                    gen_kwargs["on_status"] = set_stage
                 gen_fn = partial(generate, **gen_kwargs) if gen_kwargs else generate
-                result = await runtime.executor.run(gen_fn, *args)
+                run_task = asyncio.create_task(runtime.executor.run(gen_fn, *args))
+                try:
+                    while not run_task.done():
+                        await asyncio.wait({run_task}, timeout=0.15)
+                        pending_stage = stage_box[0]
+                        if (
+                            pending_stage is not None
+                            and pending_stage != last_stage
+                            and not cancelled.is_set()
+                            and not (
+                                run_task.done()
+                                and (run_task.cancelled() or run_task.exception() is not None)
+                            )
+                        ):
+                            last_stage = pending_stage
+                            yield sse_status(message_id, pending_stage)
+                    result = await run_task
+                finally:
+                    if not run_task.done():
+                        run_task.cancel()
+                        with suppress(asyncio.CancelledError, Exception):
+                            await run_task
+                final_stage = stage_box[0]
+                if (
+                    final_stage is not None
+                    and final_stage != last_stage
+                    and not cancelled.is_set()
+                ):
+                    last_stage = final_stage
+                    yield sse_status(message_id, final_stage)
                 if not cancelled.is_set() and enrich is not None:
+                    yield sse_status(message_id, "locating")
                     enrich_params = inspect.signature(enrich).parameters
                     if "canonical_records" in enrich_params or any(
                         p.kind == inspect.Parameter.VAR_KEYWORD for p in enrich_params.values()
@@ -295,21 +410,16 @@ async def stream_turn(
                 raise AppError(403)
             if cancelled.is_set():
                 message = await run_in_threadpool(finish, MessageStatus.STOPPED)
+                record_terminal("stopped")
             else:
                 message = await run_in_threadpool(finish, MessageStatus.COMPLETED, result)
+                record_terminal("completed")
             terminal = True
             yield sse_message(project_history_message(message, current.source_ids))
         except (AppError, GenerationUnavailable, SchedulerBusy, GenerationCancelled) as exc:
             terminal_status = MessageStatus.STOPPED if cancelled.is_set() else MessageStatus.FAILED
-            logger.warning(
-                "tutor_turn_failed conversation_id=%s message_id=%s mode=%s status=%s error=%s detail=%s",
-                conversation_id,
-                message_id,
-                mode.value,
-                terminal_status.value,
-                type(exc).__name__,
-                exc.status_code if isinstance(exc, AppError) else type(exc.__cause__).__name__,
-            )
+            record_terminal("stopped" if cancelled.is_set() else "failed")
+            logger.warning("tutor_turn_failed", extra=error_fields(exc))
             message = await run_in_threadpool(finish, terminal_status)
             terminal = True
             yield sse_message(project_history_message(message, frozenset()))
@@ -318,15 +428,8 @@ async def stream_turn(
             # access inside retrieval) must not look like a user Stop nor cut the SSE
             # stream without a terminal event. Only exception types are logged.
             terminal_status = MessageStatus.STOPPED if cancelled.is_set() else MessageStatus.FAILED
-            logger.warning(
-                "tutor_turn_failed conversation_id=%s message_id=%s mode=%s status=%s error=%s detail=%s",
-                conversation_id,
-                message_id,
-                mode.value,
-                terminal_status.value,
-                type(exc).__name__,
-                type(exc.__cause__).__name__,
-            )
+            record_terminal("stopped" if cancelled.is_set() else "failed")
+            logger.warning("tutor_turn_failed", extra=error_fields(exc))
             message = await run_in_threadpool(finish, terminal_status)
             terminal = True
             yield sse_message(project_history_message(message, frozenset()))
@@ -334,4 +437,5 @@ async def stream_turn(
             # A disconnect or failed producer must not leave the turn in STREAMING.
             if not terminal:
                 cancelled.set()
+                record_terminal("stopped")
                 await asyncio.shield(asyncio.to_thread(finish, MessageStatus.STOPPED))

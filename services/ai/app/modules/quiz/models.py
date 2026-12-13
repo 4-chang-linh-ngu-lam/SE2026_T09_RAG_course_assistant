@@ -1,7 +1,17 @@
 from enum import StrEnum
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, Enum, ForeignKey, Index, String, UniqueConstraint, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Enum,
+    ForeignKey,
+    Index,
+    String,
+    UniqueConstraint,
+    false,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -53,9 +63,47 @@ class QuizJob(Base, UUIDPrimaryKey, CreatedAt, UpdatedAt):
     fact_cache: Mapped[dict] = mapped_column(
         JSONB, default=dict, server_default=text("'{}'::jsonb")
     )
+    shortages_json: Mapped[list] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
     completed_items: Mapped[int] = mapped_column(default=0, server_default=text("0"))
     total_items: Mapped[int] = mapped_column(default=0, server_default=text("0"))
     error_code: Mapped[str | None] = mapped_column(String(64))
+    job_mode: Mapped[str] = mapped_column(
+        String(24), default="QUICK_QUIZ", server_default=text("'QUICK_QUIZ'")
+    )
+    blueprint_json: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    exam_critic_json: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+
+
+class QuizUnitFactCache(Base, UUIDPrimaryKey, CreatedAt, UpdatedAt):
+    """Facts extracted for one knowledge unit, shared across jobs and processes.
+
+    ``cache_key`` embeds the extractor version and the unit id, which itself hashes
+    the document version, source, section path and text, so a row can never be
+    replayed onto different evidence.
+    """
+
+    __tablename__ = "quiz_unit_fact_cache"
+    __table_args__ = (
+        UniqueConstraint("cache_key", name="uq_quiz_unit_fact_cache_key"),
+        Index("ix_quiz_unit_fact_cache_doc_ver", "document_version_id"),
+    )
+
+    cache_key: Mapped[str] = mapped_column(String(255))
+    document_version_id: Mapped[UUID]
+    ku_id: Mapped[str] = mapped_column(String(128))
+    extractor_version: Mapped[str] = mapped_column(String(64))
+    is_exercise: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    section_path_json: Mapped[list] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
+    facts_json: Mapped[list] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
+    level_counts_json: Mapped[dict] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
 
 
 class QuizItemDraft(Base, UUIDPrimaryKey, CreatedAt, UpdatedAt):

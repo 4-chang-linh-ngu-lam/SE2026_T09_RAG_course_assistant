@@ -931,3 +931,30 @@ def test_ensure_canonical_cache_retains_all_65_grants_past_lru_eviction(sqlite_d
     )
     assert turn.rendered["status"] == "answered"
     assert unique_answer in turn.rendered["claims"][0]["text"]
+
+
+def test_records_carry_renderable_figures_of_their_page_as_references():
+    grant = _grant("doc")
+    text = "Hình 2 mô tả sơ đồ mạch điện gồm pin, công tắc và bóng đèn mắc nối tiếp nhau."
+    artifact = _artifact(
+        [
+            {"block_id": "t1", "type": "Text", "text": text},
+            {"block_id": "f1", "type": "Picture", "bbox": [100, 100, 400, 300], "caption": "Hình 2"},
+            {"block_id": "icon", "type": "Picture", "bbox": [0, 0, 12, 12]},
+            {"block_id": "gone", "type": "Diagram", "bbox": [0, 0, 300, 300], "excluded": True},
+        ],
+        [{"block_id": "t2", "type": "Text", "text": "Trang sau không có hình nào cả, chỉ có chữ."}],
+    )
+    records = parse_canonical_records(grant, artifact)
+    first = next(r for r in records if "Hình 2" in r["text"])
+    assert first["figures"] == [
+        {
+            "document_id": str(grant.document_id),
+            "document_version_id": str(grant.document_version_id),
+            "block_id": "f1",
+            "page": 1,
+            "caption": "Hình 2",
+            "description": "",
+        }
+    ]
+    assert all("figures" not in r for r in records if "Trang sau" in r["text"])
