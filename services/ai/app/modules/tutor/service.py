@@ -280,7 +280,12 @@ async def read_conversation_messages(
     if "STUDENT" in user.roles:
         if learning is None or user.school_id is None:
             raise AppError(503)
-        await learning.require_tutor_available(user.id, conversation.school_id, correlation_id)
+        try:
+            await learning.require_tutor_available(user.id, conversation.school_id, correlation_id)
+        except AppError as error:
+            if error.code == "ASSESSMENT_LOCK_ACTIVE":
+                return []
+            raise
     source_ids = await history_sources(core, document, user, conversation, correlation_id)
 
     def read() -> list[HistoryMessage]:

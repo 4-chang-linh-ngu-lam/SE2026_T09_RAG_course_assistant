@@ -2312,6 +2312,7 @@ def _export_payload_for_draft(draft: QuizItemDraft, scope: GrantSnapshot) -> dic
     private = {g.source_id: g for g in scope.grants if g.access_scope == "TEACHER_LIBRARY"}
     for source in payload["sources"]:
         if grant := private.get(source["source_id"]):
+            source.pop("quote", None)
             source.update(
                 document_id=str(grant.document_id),
                 document_version_id=str(grant.document_version_id),
