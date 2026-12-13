@@ -37,6 +37,28 @@ def build(handler):
     return adapter, budget
 
 
+def test_reranker_closes_only_http_client_it_owns():
+    adapter, _ = build(lambda _request: httpx.Response(200))
+    injected_client = adapter.client
+    adapter.close()
+    assert not injected_client.is_closed
+    injected_client.close()
+
+    owned = ExternalReranker(
+        endpoint="https://example.test/rerank",
+        api_key="key",
+        model="test-v1",
+        provider="test",
+        max_request_tokens=100,
+        max_documents=10,
+        price_per_million="0.02",
+        budget=Budget(),
+    )
+    owned_client = owned.client
+    owned.close()
+    assert owned_client.is_closed
+
+
 def test_rerank_maps_original_order_and_settles_shared_budget():
     adapter, budget = build(
         lambda request: httpx.Response(
@@ -72,6 +94,7 @@ def test_openrouter_reranker_pins_cohere_without_provider_fallback():
             200,
             json={
                 "model": "cohere/rerank-5-fast",
+                "provider": "Cohere",
                 "usage": {"total_tokens": 5},
                 "results": [
                     {"index": 0, "relevance_score": 0.8},
@@ -97,6 +120,43 @@ def test_openrouter_reranker_pins_cohere_without_provider_fallback():
     scores, _ = adapter.score("question", ["first", "second"])
     np.testing.assert_allclose(scores, [0.8, 0.2])
     assert adapter.identity["routing"] == {"only": ["cohere"], "allow_fallbacks": False}
+
+
+@pytest.mark.parametrize(
+    "response_model",
+    ["rerank-v5.0-fast", "cohere/rerank-5-fast-20261028"],
+)
+def test_openrouter_reranker_accepts_provider_identity_for_pinned_alias(response_model):
+    adapter = ExternalReranker(
+        endpoint="https://openrouter.ai/api/v1/rerank",
+        api_key="key",
+        model="cohere/rerank-5-fast",
+        provider="openrouter",
+        openrouter_provider="cohere",
+        max_request_tokens=100,
+        max_documents=10,
+        price_per_million="0.02",
+        budget=Budget(),
+        client=httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _request: httpx.Response(
+                    200,
+                    json={
+                        "model": response_model,
+                        "provider": "Cohere",
+                        "usage": {"total_tokens": 2},
+                        "results": [{"index": 0, "relevance_score": 0.9}],
+                    },
+                )
+            )
+        ),
+    )
+    try:
+        scores, stats = adapter.score("question", ["candidate"])
+    finally:
+        adapter.close()
+    np.testing.assert_allclose(scores, [0.9])
+    assert stats["response_model"] == response_model
 
 
 def test_openrouter_reranker_rejects_input_larger_than_reserved_token_ceiling():

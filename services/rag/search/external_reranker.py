@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from decimal import ROUND_CEILING, Decimal
 from urllib.parse import urlsplit
 
@@ -69,6 +70,7 @@ class ExternalReranker:
         self.max_request_tokens, self.max_documents = max_request_tokens, max_documents
         self.price, self.budget = price, budget
         self.client = client or httpx.Client(timeout=30, follow_redirects=False)
+        self._owns_client = client is None
         self.identity = {
             "adapter": "indexed-token-reranker-v1",
             "endpoint": endpoint,
@@ -81,6 +83,10 @@ class ExternalReranker:
                 "only": [openrouter_provider],
                 "allow_fallbacks": False,
             }
+
+    def close(self) -> None:
+        if self._owns_client:
+            self.client.close()
 
     def score(self, query, texts, *, batch_size=8):
         del batch_size
@@ -167,8 +173,27 @@ class ExternalReranker:
             {"cost": str(cost), "prompt_tokens": tokens, "completion_tokens": 0},
             provider=self.provider,
         )
-        if body.get("model") != self.model:
-            raise ValueError("Reranker response model differs from configured model")
+        response_model = body.get("model")
+        versioned_openrouter_alias = (
+            self.openrouter_provider is not None
+            and re.fullmatch(re.escape(self.model) + r"-\d{8}", str(response_model)) is not None
+        )
+        cohere_native_alias = (
+            self.endpoint.startswith("https://openrouter.ai/")
+            and self.model == "cohere/rerank-5-fast"
+            and response_model == "rerank-v5.0-fast"
+        )
+        if response_model != self.model and not versioned_openrouter_alias and not cohere_native_alias:
+            safe_model = response_model[:128] if isinstance(response_model, str) else "invalid"
+            raise ValueError(
+                f"Reranker response model differs from configured model: {safe_model}"
+            )
+        response_provider = body.get("provider")
+        if self.openrouter_provider is not None and (
+            not isinstance(response_provider, str)
+            or response_provider.casefold() != self.openrouter_provider.casefold()
+        ):
+            raise ValueError("Reranker response provider differs from pinned provider")
         results = body.get("results")
         if (
             not isinstance(results, list)
@@ -191,4 +216,9 @@ class ExternalReranker:
         )
         if scores.shape != (len(texts),) or not np.isfinite(scores).all():
             raise ValueError("Reranker result scores are invalid")
-        return scores, {"items": len(texts), "input_tokens": tokens}
+        return scores, {
+            "items": len(texts),
+            "input_tokens": tokens,
+            "response_model": response_model,
+            "response_provider": response_provider,
+        }
