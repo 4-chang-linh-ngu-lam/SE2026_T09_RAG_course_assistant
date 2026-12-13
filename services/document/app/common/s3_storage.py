@@ -202,6 +202,42 @@ class S3VolumeStorage:
                 return False
             raise OSError(f"S3 head failed: {type(exc).__name__}") from exc
 
+    def head_object(self, key: str) -> dict | None:
+        normalized = _validate_s3_key(key)
+        try:
+            meta = self.client.head_object(Bucket=self.bucket, Key=normalized)
+        except Exception as exc:
+            if _missing(exc):
+                return None
+            raise OSError(f"S3 head failed: {type(exc).__name__}") from exc
+        sha = (meta.get("Metadata") or {}).get("sha256")
+        return {
+            "Key": normalized,
+            "Size": int(meta.get("ContentLength", 0)),
+            "SHA256": sha,
+            "LastModified": meta.get("LastModified"),
+        }
+
+    def list_objects(self, prefix: str = "") -> list[dict]:
+        clean_prefix = _validate_s3_key(prefix.strip("/")) if prefix.strip("/") else ""
+        token: str | None = None
+        items: list[dict] = []
+        while True:
+            request: dict = {"Bucket": self.bucket, "Prefix": clean_prefix}
+            if token:
+                request["ContinuationToken"] = token
+            try:
+                page = self.client.list_objects_v2(**request)
+            except Exception as exc:
+                raise OSError(f"S3 list failed: {type(exc).__name__}") from exc
+            for obj in page.get("Contents", []) or []:
+                items.append(dict(obj))
+            if not page.get("IsTruncated"):
+                return items
+            token = page.get("NextContinuationToken")
+            if not token:
+                raise OSError("S3 pagination ended without a continuation token")
+
     def delete(self, key: str) -> None:
         normalized = _validate_s3_key(key)
         try:
