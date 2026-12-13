@@ -1,0 +1,96 @@
+{
+  "uid": "lumi-rag-runtime",
+  "title": "Lumi RAG Runtime",
+  "schemaVersion": 39,
+  "version": 2,
+  "refresh": "15s",
+  "time": {"from": "now-1h", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Oldest queued seconds",
+      "gridPos": {"h": 6, "w": 4, "x": 0, "y": 0},
+      "targets": [{"refId": "A", "expr": "rag_oldest_queued_seconds"}]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Index coverage",
+      "gridPos": {"h": 6, "w": 4, "x": 4, "y": 0},
+      "targets": [{"refId": "A", "expr": "rag_index_coverage"}],
+      "fieldConfig": {"defaults": {"unit": "percentunit", "max": 1, "min": 0}, "overrides": []}
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Missing artifacts",
+      "gridPos": {"h": 6, "w": 4, "x": 8, "y": 0},
+      "targets": [{"refId": "A", "expr": "rag_missing_artifacts"}]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Active alerts",
+      "gridPos": {"h": 6, "w": 4, "x": 12, "y": 0},
+      "targets": [{"refId": "A", "expr": "sum(rag_active_alerts)"}]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Retry ratio",
+      "gridPos": {"h": 6, "w": 4, "x": 16, "y": 0},
+      "targets": [{"refId": "A", "expr": "rag_retry_ratio"}],
+      "fieldConfig": {"defaults": {"unit": "percentunit", "max": 1, "min": 0}, "overrides": []}
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Open circuit breakers",
+      "gridPos": {"h": 6, "w": 4, "x": 20, "y": 0},
+      "targets": [{"refId": "A", "expr": "sum(rag_circuit_breaker_open)"}]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Indexing runs by status",
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 6},
+      "targets": [{"refId": "A", "expr": "sum by (status) (rag_jobs_by_status)", "legendFormat": "{{status}}"}]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Worker events per second",
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 6},
+      "targets": [{"refId": "A", "expr": "sum by (event) (rate(rag_worker_events_total[5m]))", "legendFormat": "{{event}}"}]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Index build duration",
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 6},
+      "targets": [
+        {"refId": "A", "expr": "rag_worker_stage_duration_seconds{stage=\"index_build\",quantile=\"0.5\"}", "legendFormat": "p50"},
+        {"refId": "B", "expr": "rag_worker_stage_duration_seconds{stage=\"index_build\",quantile=\"0.95\"}", "legendFormat": "p95"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Answer cache & quota rates",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 14},
+      "targets": [
+        {"refId": "A", "expr": "sum by (outcome) (rate(rag_cache_requests_total[5m]))", "legendFormat": "cache {{outcome}}"},
+        {"refId": "B", "expr": "sum by (outcome) (rate(rag_quota_decisions_total[5m]))", "legendFormat": "quota {{outcome}}"}
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Document versions by status",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 14},
+      "targets": [{"refId": "A", "expr": "sum by (status) (document_versions_by_status)", "legendFormat": "{{status}}"}]
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+groups:
+  - name: lumi-rag-runtime
+    rules:
+      - alert: RagQueueAge
+        expr: rag_oldest_queued_seconds > 300
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Oldest queued AI indexing build exceeds five minutes
+      - alert: RagLeaseExpiry
+        expr: increase(rag_worker_events_total{event="lease_reclaimed"}[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: AI indexing leases are expiring and being reclaimed
+      - alert: RagRetryStorm
+        expr: rag_retry_ratio > 0.2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: AI indexing retry ratio exceeds the baseline threshold
+      - alert: RagMissingArtifacts
+        expr: rag_missing_artifacts > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: Referenced AI index artifacts are missing from object storage
+      - alert: RagIncompleteCoverage
+        expr: rag_index_coverage < 1
+        labels:
+          severity: critical
+        annotations:
+          summary: Terminal indexing runs have incomplete publication coverage
+      - alert: RagCircuitBreakerOpen
+        expr: rag_circuit_breaker_open > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: An upstream serving circuit breaker is currently open

@@ -1,0 +1,27 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+rule_files:
+  - /etc/prometheus/rules.yml
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+scrape_configs:
+  # Local-dev scrape credentials below; override Prometheus config with production secrets before staging/prod deploy.
+  - job_name: lumi-ai-runtime
+    metrics_path: /metrics.prom
+    scheme: http
+    http_headers:
+      X-Service-Key:
+        values: ["local-ai-internal-secret"]
+    static_configs:
+      - targets: ["ai:8001"]
+  - job_name: lumi-document-runtime
+    metrics_path: /metrics.prom
+    scheme: http
+    http_headers:
+      X-Service-Key:
+        values: ["local-internal-secret"]
+    static_configs:
+      - targets: ["document:8001"]
