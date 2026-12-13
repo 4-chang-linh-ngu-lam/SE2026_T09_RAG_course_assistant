@@ -170,11 +170,9 @@ def test_assessment_released_short_essay_never_leaks_rubric(world, monkeypatch):
             "model_answer": model_sample,
         }
     ]
-    ass_path, _ = publish_assessment(
-        world,
-        questions=questions,
-        settings=assessment_settings(results_at=assessment_settings()["closes_at"]),
-    )
+    settings = assessment_settings()
+    settings["results_at"] = settings["closes_at"]
+    ass_path, _ = publish_assessment(world, questions=questions, settings=settings)
     att_path, _ = start_attempt(world, ass_path)
     world.call(
         "PUT",
