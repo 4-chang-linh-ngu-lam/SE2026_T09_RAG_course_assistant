@@ -9,8 +9,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-from pathlib import Path
 import re
+from pathlib import Path
 
 from ..chunking.atomic_io import atomic_write_bytes, atomic_write_text
 
@@ -107,7 +107,16 @@ def save_generation(directory, rows, vectors, profile):
     return manifest
 
 
-def load_generation(directory, *, expected_profile_id=None, expected_rows=None):
+def _read_npy_header(stream, np):
+    version = np.lib.format.read_magic(stream)
+    if version == (1, 0):
+        return np.lib.format.read_array_header_1_0(stream)
+    if version == (2, 0):
+        return np.lib.format.read_array_header_2_0(stream)
+    return np.lib.format._read_array_header(stream, version)
+
+
+def load_generation(directory, *, expected_profile_id=None, expected_rows=None, load_vectors: bool = True):
     """Recheck completion, bytes, ordered source/input identities and vector shape."""
     import numpy as np
     directory = Path(directory)
@@ -131,11 +140,35 @@ def load_generation(directory, *, expected_profile_id=None, expected_rows=None):
         if hashlib.file_digest(vec_stream, "sha256").hexdigest() != manifest["payload_sha256"]["vectors.npy"]:
             raise ValueError("embedding payload checksum mismatch")
         vec_stream.seek(0)
-        vectors = np.load(vec_stream, allow_pickle=False)
-    _validate(rows, vectors, profile)
+        if load_vectors:
+            vectors = np.load(vec_stream, allow_pickle=False)
+        else:
+            vectors = None
+            shape, fortran_order, dtype = _read_npy_header(vec_stream, np)
+            if (
+                fortran_order
+                or dtype != np.dtype(np.float32)
+                or len(shape) != 2
+                or shape[0] != len(rows)
+                or shape[1] <= 0
+                or not isinstance(profile, dict)
+                or profile.get("dimension") != shape[1]
+            ):
+                raise ValueError("invalid embedding vectors header")
+            seen_ids = set()
+            for row in rows:
+                if not isinstance(row, dict) or not isinstance(row.get("chunk_id"), str) or not row["chunk_id"]:
+                    raise ValueError("invalid embedding row metadata")
+                if row["chunk_id"] in seen_ids:
+                    raise ValueError("duplicate embedding row chunk_id")
+                seen_ids.add(row["chunk_id"])
+            vector_dim = shape[1]
+    if load_vectors:
+        _validate(rows, vectors, profile)
+        vector_dim = vectors.shape[1]
     pid = profile_id(profile)
     if (pid != manifest["profile_id"] or manifest["rows"] != len(rows)
-            or manifest["dimension"] != vectors.shape[1] or manifest["dtype"] != "float32"
+            or manifest["dimension"] != vector_dim or manifest["dtype"] != "float32"
             or manifest["ordered_ids_sha256"] != _sha(_json([r["chunk_id"] for r in rows]).encode())
             or manifest.get("grants_authorization") is not False):
         raise ValueError("embedding manifest identity mismatch")

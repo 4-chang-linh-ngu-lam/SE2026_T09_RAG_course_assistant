@@ -9,9 +9,9 @@ import hashlib
 import io
 import json
 import math
-from pathlib import Path
 import threading
 import time
+from pathlib import Path
 
 from ..chunking.atomic_io import atomic_write_bytes
 from ..chunking.token_budget import LocalTokenizer
@@ -110,6 +110,47 @@ def file_sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def read_cached_vector(cache_dir: Path, key: str, validator):
+    """Load and verify an integrity-checked cached embedding vector, or return None."""
+    import numpy as np
+
+    path = cache_dir / f"{key}.npy"
+    metadata_path = path.with_suffix(".json")
+    with _CACHE_LOCK:
+        if not (path.exists() and metadata_path.exists()):
+            return None
+        try:
+            payload = path.read_bytes()
+            metadata = json.loads(metadata_path.read_text("utf-8"))
+            if (
+                metadata == {"key": key, "vector_sha256": hashlib.sha256(payload).hexdigest()}
+                and payload.startswith(b"\x93NUMPY")
+            ):
+                candidate = np.load(io.BytesIO(payload), allow_pickle=False)
+                if validator(candidate):
+                    return candidate
+        except (OSError, ValueError, EOFError):
+            return None
+    return None
+
+
+def write_cached_vector(cache_dir: Path, key: str, vector) -> None:
+    """Atomically persist an embedding vector alongside its SHA-256 sidecar."""
+    import numpy as np
+
+    path = cache_dir / f"{key}.npy"
+    stream = io.BytesIO()
+    np.save(stream, vector, allow_pickle=False)
+    payload = stream.getvalue()
+    metadata_bytes = json.dumps(
+        {"key": key, "vector_sha256": hashlib.sha256(payload).hexdigest()},
+        sort_keys=True,
+    ).encode()
+    with _CACHE_LOCK:
+        atomic_write_bytes(path, payload)
+        atomic_write_bytes(path.with_suffix(".json"), metadata_bytes)
+
+
 class OnnxBgeM3:
     def __init__(
         self,
@@ -206,22 +247,8 @@ class OnnxBgeM3:
                 vectors[index] = cached_in_call[key]
                 cache_hits += 1
                 continue
-            path = cache / (key + ".npy") if cache else None
-            metadata_path = path.with_suffix(".json") if path else None
-            if path and metadata_path:
-                value = None
-                with _CACHE_LOCK:
-                    if path.exists() and metadata_path.exists():
-                        try:
-                            payload = path.read_bytes()
-                            metadata = json.loads(metadata_path.read_text("utf-8"))
-                            if (metadata == {"key": key, "vector_sha256": hashlib.sha256(payload).hexdigest()}
-                                    and payload.startswith(b"\x93NUMPY")):
-                                candidate = np.load(io.BytesIO(payload), allow_pickle=False)
-                                if self._validate(candidate):
-                                    value = candidate
-                        except (OSError, ValueError, EOFError):
-                            value = None
+            if cache:
+                value = read_cached_vector(cache, key, self._validate)
                 if value is not None:
                     vectors[index] = value
                     cached_in_call[key] = value
@@ -230,16 +257,16 @@ class OnnxBgeM3:
             if key in pending_by_key:
                 pending_by_key[key][0].append(index)
             else:
-                pending_by_key[key] = ([index], ids, path)
+                pending_by_key[key] = ([index], ids)
         pending = list(pending_by_key.values())
         # Sorting affects padding only. Write vectors back by their original ID.
         pending.sort(key=lambda item: (len(item[1]), item[0][0]))
         for begin in range(0, len(pending), batch_size):
             batch = pending[begin:begin + batch_size]
-            width = max(len(ids) for _, ids, _ in batch)
+            width = max(len(ids) for _, ids in batch)
             ids_array = np.full((len(batch), width), self.pad, dtype=np.int64)
             mask = np.zeros_like(ids_array)
-            for row, (_, ids, _) in enumerate(batch):
+            for row, (_, ids) in enumerate(batch):
                 ids_array[row, :len(ids)], mask[row, :len(ids)] = ids, 1
             available = {"input_ids": ids_array, "attention_mask": mask,
                          "token_type_ids": np.zeros_like(ids_array)}
@@ -251,23 +278,15 @@ class OnnxBgeM3:
             if not np.isfinite(pooled).all() or np.any(norms <= 1e-12):
                 raise ValueError("invalid BGE CLS output")
             pooled = pooled / norms
-            for row, (indices, _, path) in enumerate(batch):
+            for row, (indices, _) in enumerate(batch):
                 value = pooled[row]
                 if not self._validate(value):
                     raise ValueError("invalid BGE vector")
                 for index in indices:
                     vectors[index] = value
-                if path:
-                    stream = io.BytesIO()
-                    np.save(stream, value, allow_pickle=False)
-                    payload = stream.getvalue()
-                    metadata_bytes = json.dumps(
-                        {"key": path.stem, "vector_sha256": hashlib.sha256(payload).hexdigest()},
-                        sort_keys=True,
-                    ).encode()
-                    with _CACHE_LOCK:
-                        atomic_write_bytes(path, payload)
-                        atomic_write_bytes(path.with_suffix(".json"), metadata_bytes)
+                if cache:
+                    first_key = hashlib.sha256((profile + role + "\0" + texts[indices[0]]).encode()).hexdigest()
+                    write_cached_vector(cache, first_key, value)
             if progress:
                 progress(min(begin + batch_size, len(pending)), len(pending))
         return np.stack(vectors) if vectors else np.empty((0, 1024), dtype=np.float32), {
