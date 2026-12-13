@@ -413,8 +413,9 @@ def _status_facet_probe(query: str) -> str | None:
 MULTIHOP_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["queries", "continue_planning"],
+    "required": ["normalized_query", "queries", "continue_planning"],
     "properties": {
+        "normalized_query": {"type": "string", "maxLength": 512},
         "queries": {
             "type": "array", "maxItems": 3,
             "items": {"type": "string", "minLength": 1, "maxLength": 512},
@@ -499,8 +500,15 @@ example, for “What rank in the US is the city where The Chicks were founded?�
 first query “Where were The Chicks founded?” and set continue_planning=true.
 After evidence identifies Dallas, the next query should ask for Dallas's US
 population rank. Do not issue a second query that still says only “the city
-where The Chicks were founded”. Never answer the question and never invent
-facts. An empty context means the current question is standalone."""
+where The Chicks were founded”. For "normalized_query": if the current question
+contains misspellings, Vietnamese abbreviations/teen-code (e.g. j, ntn, ko, dc,
+ct, pt, mt, sp, hs, qdinh), or missing/partial Vietnamese diacritics, write the
+full cleaned standard-spelling Vietnamese question in "normalized_query" (fixing
+ONLY spelling, diacritics, and abbreviations without changing meaning or inventing
+facts) and leave "queries": [] unless multi-hop decomposition is genuinely needed;
+if the question is already clean standard spelling, return "normalized_query": "".
+Never answer the question and never invent facts. An empty context means the
+current question is standalone."""
 
 FOLLOW_UP_SYSTEM = """You are the second-stage query planner for a Vietnamese
 document-grounded RAG system. The first retrieval pass has returned the
@@ -585,8 +593,10 @@ def _normalize(value: Mapping) -> MultiHopDecision:
 
 
 def _generated_queries(value, *, max_queries, prior_queries=()):
+    allowed_keys = {"queries", "continue_planning", "normalized_query"}
     if (not isinstance(value, Mapping)
-            or set(value) != {"queries", "continue_planning"}
+            or not {"queries", "continue_planning"} <= set(value)
+            or not set(value) <= allowed_keys
             or type(value["continue_planning"]) is not bool):
         raise ValueError("invalid multi-hop planner response")
     queries = value["queries"]
@@ -830,6 +840,14 @@ class GeneratorMultiHopPlanner:
         except (TypeError, ValueError):
             raise ValueError("multi-hop planner returned invalid JSON") from None
         queries, continue_planning = _generated_queries(value, max_queries=self.max_queries)
+        raw_norm = value.get("normalized_query", "")
+        normalized_query = (
+            _clean_planner_query(raw_norm)
+            if isinstance(raw_norm, str) and raw_norm.strip() and len(raw_norm.strip()) <= 512
+            else ""
+        )
+        if normalized_query.casefold() == request.query.strip().casefold():
+            normalized_query = ""
         anchors = (request.query, context_hint)
         queries = tuple(
             cleaned for query in queries
@@ -858,6 +876,17 @@ class GeneratorMultiHopPlanner:
                     and facet_probe not in queries
                     and _planner_query_is_usable(facet_probe, anchors)):
                 queries += (facet_probe,)
+        if not queries and normalized_query:
+            # Keep original query alongside normalized_query (mode="decompose",
+            # requires_synthesis=False unless query itself needs synthesis) so
+            # wrong LLM diacritic guesses never discard original folded-BM25 recall
+            # and never hijack single-hop edu_tutor into reasoned_synthesis.
+            return MultiHopDecision(
+                mode="decompose",
+                queries=(normalized_query,),
+                requires_synthesis=should_synthesize(normalized_query),
+                continue_planning=False,
+            )
         return MultiHopDecision(
             mode="decompose" if queries else "direct",
             queries=queries,
