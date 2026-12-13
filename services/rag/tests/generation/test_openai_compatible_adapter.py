@@ -2,6 +2,7 @@
 
 import io
 import json
+from decimal import Decimal
 
 import pytest
 from rag.generation.contracts.evidence import evidence_items
@@ -585,6 +586,7 @@ def test_openai_compatible_budget_guard_reserves_and_settles_openrouter_usage():
         max_new_tokens=128,
         output_ceiling=256,
         openrouter_provider="deepinfra",
+        openrouter_service_tier="flex",
         openrouter_max_price={"prompt": 0.25, "completion": 1.0},
         budget_guard=budget,
     )
@@ -600,9 +602,12 @@ def test_openai_compatible_budget_guard_reserves_and_settles_openrouter_usage():
         "allow_fallbacks": False,
         "max_price": {"prompt": 0.25, "completion": 1.0},
     }
+    assert captured["body"]["service_tier"] == "flex"
     assert captured["body"]["usage"] == {"include": True}
     assert budget.events[0][0] == "reserve"
     assert budget.events[0][1]["model"] == "vendor/model"
+    assert budget.events[0][1]["prompt_price_per_million"] == Decimal("0.25")
+    assert budget.events[0][1]["completion_price_per_million"] == Decimal("1.0")
     assert budget.events[-1] == (
         "settle",
         "reservation-1",

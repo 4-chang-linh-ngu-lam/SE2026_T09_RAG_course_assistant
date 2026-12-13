@@ -112,6 +112,7 @@ class Settings(BaseSettings):
     llm_openrouter_provider: str | None = Field(
         default=None, max_length=128, pattern=r"^[a-z0-9-]+(?:/[a-z0-9-]+)*$"
     )
+    llm_openrouter_service_tier: Literal["auto", "default", "flex", "priority", "scale"] | None = None
     llm_openrouter_max_prompt_price: Decimal | None = Field(default=None, gt=0, le=Decimal("2.50"))
     llm_openrouter_max_completion_price: Decimal | None = Field(
         default=None, gt=0, le=Decimal("15.00")
@@ -326,6 +327,7 @@ class Settings(BaseSettings):
                 raise ValueError("External LLM inference must use the approved OpenRouter endpoint")
             if not all((
                 self.llm_openrouter_provider,
+                self.llm_openrouter_service_tier,
                 self.llm_openrouter_max_prompt_price,
                 self.llm_openrouter_max_completion_price,
             )):

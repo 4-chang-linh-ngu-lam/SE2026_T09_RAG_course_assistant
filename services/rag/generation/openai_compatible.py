@@ -26,7 +26,9 @@ _RETRY_BACKOFF_SECONDS = (1.0, 2.5, 5.0)
 
 class InferenceBudgetGuard(Protocol):
     def reserve(self, *, max_prompt_tokens: int, max_completion_tokens: int,
-                model: str, provider: str) -> str: ...
+                model: str, provider: str,
+                prompt_price_per_million: Decimal | str | float | None = None,
+                completion_price_per_million: Decimal | str | float | None = None) -> str: ...
     def settle(self, reservation_id: str, usage: Mapping, *, provider: str | None) -> None: ...
     def reject(self, reservation_id: str, *, status_code: int) -> None: ...
     def mark_unknown(self, reservation_id: str, *, reason: str) -> None: ...
@@ -410,6 +412,7 @@ class OpenAICompatibleGenerator:
         timeout: float = 60.0,
         disable_reasoning: bool | None = None,
         openrouter_provider: str | None = None,
+        openrouter_service_tier: str | None = None,
         openrouter_max_price: Mapping[str, float] | None = None,
         budget_guard: InferenceBudgetGuard | None = None,
     ) -> None:
@@ -426,6 +429,11 @@ class OpenAICompatibleGenerator:
             clean_provider: str | None = openrouter_provider.strip()
         else:
             clean_provider = None
+        if openrouter_service_tier is not None and (
+            not is_openrouter
+            or openrouter_service_tier not in {"auto", "default", "flex", "priority", "scale"}
+        ):
+            raise ValueError("OpenRouter service tier is invalid for this endpoint")
         clean_prices = None
         if openrouter_max_price is not None:
             if not is_openrouter or clean_provider is None:
@@ -476,6 +484,7 @@ class OpenAICompatibleGenerator:
         self._api_key = api_key.strip()
         self.model = model.strip()
         self.openrouter_provider = clean_provider
+        self.openrouter_service_tier = openrouter_service_tier
         self.openrouter_max_price = clean_prices
         self.budget_guard = budget_guard
         self.context_tokens = context_tokens
@@ -510,6 +519,10 @@ class OpenAICompatibleGenerator:
         }
         if self.openrouter_provider is not None:
             self.identity["openrouter_provider"] = self.openrouter_provider
+        if self.openrouter_service_tier is not None:
+            self.identity["openrouter_service_tier"] = self.openrouter_service_tier
+        if self.openrouter_max_price is not None:
+            self.identity["openrouter_max_price"] = dict(self.openrouter_max_price)
 
     def __enter__(self) -> Self:
         return self
@@ -616,6 +629,8 @@ class OpenAICompatibleGenerator:
             if self.openrouter_max_price is not None:
                 provider["max_price"] = self.openrouter_max_price
             payload["provider"] = provider
+        if self.openrouter_service_tier is not None:
+            payload["service_tier"] = self.openrouter_service_tier
         if self.budget_guard is not None:
             payload["usage"] = {"include": True}
         if self.disable_reasoning:
@@ -659,6 +674,12 @@ class OpenAICompatibleGenerator:
                         max_completion_tokens=effective_budget,
                         model=self.model,
                         provider=self.openrouter_provider,
+                        prompt_price_per_million=Decimal(
+                            str(self.openrouter_max_price["prompt"])
+                        ),
+                        completion_price_per_million=Decimal(
+                            str(self.openrouter_max_price["completion"])
+                        ),
                     )
                 delay: float | None = None
                 request_timeout = self.timeout

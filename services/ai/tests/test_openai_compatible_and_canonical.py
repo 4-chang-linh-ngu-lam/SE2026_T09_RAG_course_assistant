@@ -29,6 +29,7 @@ def _base_settings(**overrides) -> Settings:
     defaults.update(overrides)
     if defaults["llama_mode"] == "openai_compatible":
         defaults.setdefault("llm_openrouter_provider", "deepinfra")
+        defaults.setdefault("llm_openrouter_service_tier", "flex")
         defaults.setdefault("llm_openrouter_max_prompt_price", "0.25")
         defaults.setdefault("llm_openrouter_max_completion_price", "1.00")
     return Settings(**defaults)
@@ -70,6 +71,7 @@ def test_openai_compatible_settings_read_cloud_run_secret_file_environment(
     monkeypatch.setenv("LLM_API_BASE", "https://openrouter.ai/api/v1")
     monkeypatch.setenv("LLM_API_KEY_FILE", str(key_file))
     monkeypatch.setenv("LLM_OPENROUTER_PROVIDER", "deepinfra")
+    monkeypatch.setenv("LLM_OPENROUTER_SERVICE_TIER", "flex")
     monkeypatch.setenv("LLM_OPENROUTER_MAX_PROMPT_PRICE", "0.25")
     monkeypatch.setenv("LLM_OPENROUTER_MAX_COMPLETION_PRICE", "1.00")
 

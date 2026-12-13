@@ -178,6 +178,7 @@ class RagRuntime:
                             settings.llm_api_base is None
                             or settings.llm_api_key is None
                             or settings.llm_openrouter_provider is None
+                            or settings.llm_openrouter_service_tier is None
                             or settings.llm_openrouter_max_prompt_price is None
                             or settings.llm_openrouter_max_completion_price is None
                             or self.external_budget is None
@@ -193,6 +194,7 @@ class RagRuntime:
                             settings.llm_api_key.get_secret_value(),
                             model=settings.llm_model,
                             openrouter_provider=settings.llm_openrouter_provider,
+                            openrouter_service_tier=settings.llm_openrouter_service_tier,
                             context_tokens=api_context_tokens,
                             max_new_tokens=min(settings.llama_output_ceiling, 1024),
                             output_ceiling=settings.llama_output_ceiling,
