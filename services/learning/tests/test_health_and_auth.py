@@ -116,7 +116,7 @@ def test_postgres_migrations(monkeypatch):
 @pytest.mark.parametrize(
     ("revision", "expected_ready"),
     [
-        ("0006_practice_analytics_and_model_answer", True),
+        ("0006_practice_model_answer", True),
         ("0005_exam_export_jobs", False),
     ],
 )

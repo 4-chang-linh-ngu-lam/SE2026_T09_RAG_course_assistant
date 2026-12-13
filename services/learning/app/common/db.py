@@ -14,7 +14,7 @@ from app.config import Settings
 
 SCHEMA = "learning"
 MIGRATION_LOCK = 41_900_281_059
-SCHEMA_HEAD = "0006_practice_analytics_and_model_answer"
+SCHEMA_HEAD = "0006_practice_model_answer"
 
 JSONBType = JSON().with_variant(postgresql.JSONB(astext_type=None), "postgresql")
 
