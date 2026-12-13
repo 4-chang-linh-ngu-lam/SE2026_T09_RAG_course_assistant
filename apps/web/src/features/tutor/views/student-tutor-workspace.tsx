@@ -108,6 +108,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
   identityRef.current = JSON.stringify([userId, activeClassId, selectedConvId]);
 
   const loadedConvIdsRef = useRef<Set<string>>(new Set());
+  const failedLoadConvIdsRef = useRef<Set<string>>(new Set());
   const loadMessagesAbortRef = useRef<{ convId: string; controller: AbortController } | null>(null);
   const lastTutorDataRef = useRef<StudentTutorWorkspaceData | undefined>(undefined);
   const streamContainerRef = useRef<HTMLDivElement | null>(null);
@@ -126,6 +127,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       loadMessagesAbortRef.current?.controller.abort();
       loadMessagesAbortRef.current = null;
       loadedConvIdsRef.current = new Set();
+      failedLoadConvIdsRef.current = new Set();
       setLoadingConvId(null);
       setStreamingStage(null);
       setPendingUserMessage(null);
@@ -232,7 +234,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
     if (!activeClassId || !selectedConvId || !tutorData || tutorData.isOfficialAssessmentActive) return;
     const targetConv = conversations.find(c => c.id === selectedConvId);
     if (!targetConv) return;
-    if (loadedConvIdsRef.current.has(selectedConvId)) return;
+    if (loadedConvIdsRef.current.has(selectedConvId) || failedLoadConvIdsRef.current.has(selectedConvId)) return;
     if (activeStreamRef.current?.convId === selectedConvId) return;
 
     const listMessages = adapter.tutor.listMessages;
@@ -255,6 +257,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
     void listMessages(capturedClassId, capturedConvId, controller.signal)
       .then(messages => {
         if (controller.signal.aborted || scopeIdRef.current !== capturedScopeId) return;
+        failedLoadConvIdsRef.current.delete(capturedConvId);
         loadedConvIdsRef.current.add(capturedConvId);
         setConvStore(prev => {
           if (prev.scopeId !== capturedScopeId) return prev;
@@ -266,6 +269,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       })
       .catch(err => {
         if (controller.signal.aborted || scopeIdRef.current !== capturedScopeId) return;
+        failedLoadConvIdsRef.current.add(capturedConvId);
         setActionError(errorMessage(err));
         if (
           err instanceof ApiError &&
@@ -294,6 +298,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       setPendingUserMessage(null);
     }
     setActionError(null);
+    failedLoadConvIdsRef.current.delete(convId);
     instantScrollRef.current = true;
     setSelectedConvId(convId);
     if (typeof window !== 'undefined') {

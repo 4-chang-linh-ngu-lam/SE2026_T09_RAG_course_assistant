@@ -40,9 +40,10 @@ const MATH_TOKEN_RE = /\\frac\{[^{}]+\}\{[^{}]+\}|\\sqrt\{[^{}]+\}|\\mathbb\{[^{
 
 function renderMathRuns(segment:string,keyPrefix:string):ReactNode[]{
  const parts:ReactNode[]=[];let last=0;let idx=0;
- MATH_TOKEN_RE.lastIndex=0;
+ const tokenRe=new RegExp(MATH_TOKEN_RE.source,'g');
  let match:RegExpExecArray|null;
- while((match=MATH_TOKEN_RE.exec(segment))!==null){
+ while((match=tokenRe.exec(segment))!==null){
+  if(match[0].length===0){tokenRe.lastIndex+=1;continue;}
   if(match.index>last)parts.push(segment.slice(last,match.index));
   parts.push(<MathFormula key={`${keyPrefix}-m-${idx++}`} value={match[0]}/>);
   last=match.index+match[0].length;

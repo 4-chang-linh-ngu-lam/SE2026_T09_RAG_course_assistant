@@ -1,21 +1,30 @@
 'use client';
-import type { ReactNode } from 'react';
+import React, { memo, type ReactNode } from 'react';
 import { MathFormula } from '@/features/document/reader-content';
 
 const VIETNAMESE_DIACRITICS_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
 
-const INLINE_TOKEN_RE =
-  /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\$(?!\d+(?:[.,]\d+)?\$)([^\s$][^$\n]*?[^\s$]|[^\s$])\$|\\\(([^\n]+?)\\\)|\\frac\{[^{}]+\}\{[^{}]+\}|\\sqrt\{[^{}]+\}|\\mathbb\{[^{}]+\}|\\text\{[^{}]+\}|\\[A-Za-z]+|\([A-Za-z0-9+\-*/\s]+\)\^\{[^{}]+\}|[A-Za-z0-9)\]}]+(?:\^\{[^{}]+\}|_\{[^{}]+\})+)/g;
+const INLINE_TOKEN_PATTERN =
+  '(\\*\\*[^*\\n]+?\\*\\*|`[^`\\n]+?`|\\$(?!\\d+(?:[.,]\\d+)?\\$)([^\\s$][^$\\n]*?[^\\s$]|[^\\s$])\\$|\\\\\\(([^\\n]+?)\\\\\\)|\\\\frac\\{[^{}]+\\}\\{[^{}]+\\}|\\\\sqrt\\{[^{}]+\\}|\\\\mathbb\\{[^{}]+\\}|\\\\text\\{[^{}]+\\}|\\\\[A-Za-z]+|\\([A-Za-z0-9+\\-*/\\s]+\\)\\^\\{[^{}]+\\}|[A-Za-z0-9)\\]}]+(?:\\^\\{[^{}]+\\}|_\\{[^{}]+\\})+)';
 
-function renderInlineSegment(segment: string, keyPrefix: string): ReactNode[] {
+const MAX_INLINE_DEPTH = 4;
+
+function renderInlineSegment(segment: string, keyPrefix: string, depth = 0): ReactNode[] {
+  if (depth >= MAX_INLINE_DEPTH) {
+    return [segment];
+  }
   const nodes: ReactNode[] = [];
   let last = 0;
   let tokenIdx = 0;
-  INLINE_TOKEN_RE.lastIndex = 0;
+  const tokenRe = new RegExp(INLINE_TOKEN_PATTERN, 'g');
 
   let match: RegExpExecArray | null;
-  while ((match = INLINE_TOKEN_RE.exec(segment)) !== null) {
+  while ((match = tokenRe.exec(segment)) !== null) {
     const raw = match[0];
+    if (raw.length === 0) {
+      tokenRe.lastIndex += 1;
+      continue;
+    }
     const start = match.index;
     if (start > last) {
       nodes.push(segment.slice(last, start));
@@ -23,7 +32,7 @@ function renderInlineSegment(segment: string, keyPrefix: string): ReactNode[] {
 
     const key = `${keyPrefix}-${tokenIdx++}`;
     if (raw.startsWith('**') && raw.endsWith('**')) {
-      nodes.push(<strong key={key}>{renderInlineSegment(raw.slice(2, -2), `${key}-b`)}</strong>);
+      nodes.push(<strong key={key}>{renderInlineSegment(raw.slice(2, -2), `${key}-b`, depth + 1)}</strong>);
     } else if (raw.startsWith('`') && raw.endsWith('`')) {
       nodes.push(
         <code key={key} className="tutor-inline-code">
@@ -65,7 +74,7 @@ function renderLinesWithBreaks(lines: string[], keyPrefix: string): ReactNode[] 
 const BULLET_LINE_RE = /^\s*(?:[-*•])\s+(.+)$/;
 const ORDERED_LINE_RE = /^\s*(\d+)[.)]\s+(.+)$/;
 
-export function TutorMessageContent({ content }: { content: string }) {
+export const TutorMessageContent = memo(function TutorMessageContent({ content }: { content: string }) {
   const normalized = content.replace(/\r\n/g, '\n').trim();
   if (!normalized) return null;
 
@@ -122,4 +131,4 @@ export function TutorMessageContent({ content }: { content: string }) {
       })}
     </div>
   );
-}
+});
