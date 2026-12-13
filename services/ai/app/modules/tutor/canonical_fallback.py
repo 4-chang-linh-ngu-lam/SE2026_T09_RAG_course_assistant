@@ -6,16 +6,22 @@ import asyncio
 import itertools
 import math
 import re
+import time
 import unicodedata
 from collections import Counter
+from collections.abc import Callable
+from contextlib import nullcontext
 from functools import lru_cache
+from threading import Event
 from uuid import UUID
 
 from rag.citations.source_quotes import (
     MAX_QUOTED_CHARS,
+    MAX_SENTENCE_UNITS,
     MAX_SNIPPETS,
     MAX_SOURCE_CHARS,
     SourceBoundSchemaError,
+    sentence_unit_enums,
     source_quote_enums,
 )
 from rag.generation.contracts.evidence import evidence_items, slice_record
@@ -24,9 +30,10 @@ from rag.search.retrieval_lexical import accent_fold
 from rag.search.retrieval_plan import terms
 from starlette.concurrency import run_in_threadpool
 
-from app.common.db import Database
-from app.integrations.document_client import ActiveGrant, GrantSnapshot
 import app.modules.indexing.corpora as corpora_mod
+from app.common.db import Database
+from app.common.logging import logger
+from app.integrations.document_client import ActiveGrant, GrantSnapshot
 from app.modules.indexing.corpora import active_corpora
 from app.runtime.rag_runtime import RagRuntime
 
@@ -375,6 +382,53 @@ def _section_at_offset(sections: list[tuple[int, str]], offset: int) -> str | No
     return matched
 
 
+# Same filter as Document's figure endpoint (services/document/.../versions/figures.py):
+# only these blocks can be rendered, so only these may be offered to a quiz item.
+_FIGURE_BLOCK_TYPES = frozenset({"Picture", "PictureGroup", "Diagram", "Chart"})
+_MIN_FIGURE_SIDE = 40.0
+_MAX_FIGURES_PER_PAGE = 6
+
+
+def _figure_text(value: object, limit: int) -> str:
+    return " ".join(str(value).split())[:limit] if isinstance(value, str) else ""
+
+
+def _page_figures(grant: ActiveGrant, artifact: dict) -> dict[int, list[dict]]:
+    """Renderable figure blocks per page, as references (never image bytes)."""
+    by_page: dict[int, list[dict]] = {}
+    for index, page in enumerate(artifact.get("pages") or [], start=1):
+        if not isinstance(page, dict):
+            continue
+        number = _page_number(page, index)
+        for block in page.get("blocks") or []:
+            if not isinstance(block, dict) or block.get("type") not in _FIGURE_BLOCK_TYPES:
+                continue
+            if block.get("excluded") or block.get("excluded_from_content"):
+                continue
+            block_id, box = block.get("block_id"), block.get("bbox")
+            if not isinstance(block_id, str) or not block_id or not isinstance(box, (list, tuple)) or len(box) != 4:
+                continue
+            try:
+                x1, y1, x2, y2 = (float(v) for v in box)
+            except (TypeError, ValueError):
+                continue
+            if x2 - x1 < _MIN_FIGURE_SIDE or y2 - y1 < _MIN_FIGURE_SIDE:
+                continue
+            figures = by_page.setdefault(number, [])
+            if len(figures) < _MAX_FIGURES_PER_PAGE:
+                figures.append(
+                    {
+                        "document_id": str(grant.document_id),
+                        "document_version_id": str(grant.document_version_id),
+                        "block_id": block_id,
+                        "page": number,
+                        "caption": _figure_text(block.get("caption"), 300),
+                        "description": _figure_text(block.get("description"), 400),
+                    }
+                )
+    return by_page
+
+
 def parse_canonical_records(
     grant: ActiveGrant, artifact: dict, *, document_name: str | None = None
 ) -> list[dict]:
@@ -384,6 +438,7 @@ def parse_canonical_records(
     if not page_ranges:
         return []
     titles = _page_titles(artifact)
+    figures_by_page = _page_figures(grant, artifact)
     sections = sorted(
         (sec["start"], sec["title"])
         for entry in page_ranges
@@ -418,6 +473,11 @@ def parse_canonical_records(
                             "page": page_num,
                         }
                     ],
+                    **(
+                        {"figures": [dict(f) for f in figures_by_page[page_num]]}
+                        if figures_by_page.get(page_num)
+                        else {}
+                    ),
                 }
             )
     return records
@@ -439,6 +499,11 @@ def _search_terms(text: str) -> tuple[list[str], list[str], list[str]]:
     folded = [accent_fold(term) for term in exact]
     bigrams = [f"{a} {b}" for a, b in itertools.pairwise(folded)]
     return folded, bigrams, exact
+
+
+def clear_canonical_term_cache() -> None:
+    """Clear process-local canonical term stats (for example after grant revocation)."""
+    _record_term_stats.cache_clear()
 
 
 @lru_cache(maxsize=4096)
@@ -770,6 +835,57 @@ def _score_scope(
 _RRF_K = 60
 
 
+def _insert_or_upgrade_fused(
+    kept: list[dict],
+    per: Counter,
+    record: dict,
+    *,
+    per_source: int,
+) -> bool:
+    """Append non-overlapping record or upgrade an overlapping weaker slice in place."""
+    overlap_idx = next(
+        (idx for idx, other in enumerate(kept) if _overlaps(record, other)),
+        None,
+    )
+    if overlap_idx is not None:
+        existing = kept[overlap_idx]
+        merged_arms = sorted(
+            set(existing.get("_retrieval_arms") or ()) | set(record.get("_retrieval_arms") or ())
+        )
+        ex_cids = existing.get("child_ids") or ()
+        rec_cids = record.get("child_ids") or ()
+        is_richer = (
+            existing.get("source_id") == record.get("source_id")
+            and (
+                len(rec_cids) > len(ex_cids)
+                or (
+                    len(rec_cids) == len(ex_cids)
+                    and len(record.get("text", "")) > len(existing.get("text", ""))
+                    and record.get("level") == "contextualized"
+                    and existing.get("level") != "contextualized"
+                )
+            )
+            and not any(_overlaps(record, other) for pos, other in enumerate(kept) if pos != overlap_idx)
+        )
+        base = dict(record if is_richer else existing)
+        if merged_arms:
+            base["_retrieval_arms"] = merged_arms
+        for meta_key in ("_dense_score", "_compat_profile_id"):
+            if meta_key not in base:
+                fallback_val = existing.get(meta_key) if is_richer else record.get(meta_key)
+                if fallback_val is not None:
+                    base[meta_key] = fallback_val
+        kept[overlap_idx] = base
+        return False
+
+    sid = record["source_id"]
+    if per[sid] >= per_source:
+        return False
+    kept.append(record)
+    per[sid] += 1
+    return True
+
+
 def fuse_ranked_lists(
     ranked_lists: list[list[dict]],
     question: str,
@@ -782,10 +898,10 @@ def fuse_ranked_lists(
     """Merge per-document rankings into one class-wide order.
 
     Each document's retriever ranks only its own text, so its scores are not
-    comparable with another document's. Reciprocal rank fusion combines each
-    record's rank in its own list with its rank under one BM25 shared by all
-    candidates, so a strong passage of one document is not displaced by a
-    weak passage of another. Unindexed lexical pools whose best coverage falls
+    comparable with another document's. However, documents embedded with the
+    same ``compatibility_profile_id`` share a vector space, so their dense
+    cosine scores are directly comparable and act as a cross-document dense arm
+    alongside shared BM25 RRF. Unindexed lexical pools whose best coverage falls
     below ``min_coverage`` (and have no requested page) are rejected, while
     hits from already-indexed dense/hybrid retrievers are preserved so
     multi-document classes do not lose semantic paraphrase matches.
@@ -798,6 +914,28 @@ def fuse_ranked_lists(
             own_rank.append(rank)
     if not pool:
         return []
+
+    # Build comparable cross-document dense ranks per compatibility_profile_id when >= 2 sources share one.
+    dense_rank: dict[int, int] = {}
+    by_compat: dict[str, list[int]] = {}
+    for idx, rec in enumerate(pool):
+        cid = rec.get("_compat_profile_id")
+        dscore = rec.get("_dense_score")
+        if (
+            isinstance(cid, str)
+            and cid
+            and isinstance(dscore, (int, float))
+            and not isinstance(dscore, bool)
+            and math.isfinite(dscore)
+        ):
+            by_compat.setdefault(cid, []).append(idx)
+    for idxs in by_compat.values():
+        distinct_sources = {pool[i].get("source_id") for i in idxs if pool[i].get("source_id")}
+        if len(distinct_sources) >= 2:
+            ordered = sorted(idxs, key=lambda i: (-float(pool[i]["_dense_score"]), own_rank[i], i))
+            for r, idx in enumerate(ordered):
+                dense_rank[idx] = r
+
     rows = _score_scope([pool], question)
     if not _passes_coverage_gate(rows, min_coverage) and not any(
         on_page for _, on_page, _, _, _ in rows
@@ -806,18 +944,12 @@ def fuse_ranked_lists(
             return []
         indexed_indices = sorted(
             (i for i, rec in enumerate(pool) if rec.get("source_id") in indexed_sources),
-            key=lambda i: (own_rank[i], i),
+            key=lambda i: (0 if i in dense_rank else 1, dense_rank.get(i, 0), own_rank[i], i),
         )
         kept: list[dict] = []
         per: Counter = Counter()
         for index in indexed_indices:
-            record = pool[index]
-            if per[record["source_id"]] >= per_source:
-                continue
-            if any(_overlaps(record, other) for other in kept):
-                continue
-            kept.append(record)
-            per[record["source_id"]] += 1
+            _insert_or_upgrade_fused(kept, per, pool[index], per_source=per_source)
             if len(kept) >= limit:
                 break
         return kept
@@ -827,20 +959,18 @@ def fuse_ranked_lists(
         range(len(pool)),
         key=lambda i: (
             not rows[i][1],
-            -(1 / (_RRF_K + own_rank[i]) + 1 / (_RRF_K + shared_rank[i])),
+            -(
+                1 / (_RRF_K + own_rank[i])
+                + 1 / (_RRF_K + shared_rank[i])
+                + (1 / (_RRF_K + dense_rank[i]) if i in dense_rank else 0.0)
+            ),
             i,
         ),
     )
     kept: list[dict] = []
     per: Counter = Counter()
     for index in fused:
-        record = pool[index]
-        if per[record["source_id"]] >= per_source:
-            continue
-        if any(_overlaps(record, other) for other in kept):
-            continue
-        kept.append(record)
-        per[record["source_id"]] += 1
+        _insert_or_upgrade_fused(kept, per, pool[index], per_source=per_source)
         if len(kept) >= limit:
             break
     return kept
@@ -998,29 +1128,82 @@ def _prefix_slice(text: str, cap: int) -> tuple[int, int] | None:
     return _atom_safe_bounds(text, 0, end)
 
 
+def _seed_window_slice(record: dict, cap: int) -> tuple[int, int] | None:
+    """Slice centered on primary seed span so expanded neighbors never evict top seeds."""
+    text = record.get("text", "")
+    span = record.get("_seed_char_span")
+    if (
+        len(text) <= cap
+        or not isinstance(span, (list, tuple))
+        or len(span) != 2
+    ):
+        return None
+    s_a, s_b = span
+    if type(s_a) is not int or type(s_b) is not int or not 0 <= s_a < s_b <= len(text):
+        return None
+    if s_b - s_a <= cap:
+        center = (s_a + s_b) // 2
+        start = max(0, center - cap // 2)
+        end = min(len(text), start + cap)
+        start = max(0, end - cap)
+        if start > s_a:
+            start = s_a
+            end = min(len(text), start + cap)
+        elif end < s_b:
+            end = s_b
+            start = max(0, end - cap)
+    else:
+        start = s_a
+        end = min(len(text), s_a + cap)
+    if start > 0:
+        space = text.find(" ", start, min(s_a, start + 40))
+        if space != -1 and space + 1 <= s_a:
+            start = space + 1
+    if end < len(text):
+        space = text.rfind(" ", max(s_b, end - 40), end)
+        if space >= s_b and space > start:
+            end = space
+    bounds = _atom_safe_bounds(text, start, end) if end > start else None
+    if bounds is None or max(bounds[0], s_a) >= min(bounds[1], s_b):
+        return None
+    return bounds
+
+
 def _candidate_records(record: dict, q_terms: set[str]):
     yield record
     text = record.get("text", "")
     text_len = len(text)
+    seen_slices: set[tuple[int, int]] = set()
     for cap in (1200, 1000, 850, 650, 450, 300):
         if text_len > cap:
+            seed_sl = _seed_window_slice(record, cap)
+            if seed_sl is not None and seed_sl not in seen_slices:
+                seen_slices.add(seed_sl)
+                try:
+                    yield slice_record(record, seed_sl[0], seed_sl[1])
+                except ValueError:
+                    pass
             focused = _best_window_slice(text, q_terms, cap)
-            if focused is not None and focused[0] > 0:
+            if focused is not None and focused[0] > 0 and focused not in seen_slices:
+                seen_slices.add(focused)
                 try:
                     yield slice_record(record, focused[0], focused[1])
                 except ValueError:
                     pass
             prefix = _prefix_slice(text, cap)
-            if prefix is None:
+            if prefix is None or prefix in seen_slices:
                 continue
+            seen_slices.add(prefix)
             try:
                 yield slice_record(record, prefix[0], prefix[1])
             except ValueError:
                 continue
 
 
-def fit_quotable_evidence(records: list[dict], *, question: str = "") -> list[dict]:
-    """Build evidence items fitting within source_quote_enums snippet/char budgets.
+def fit_quotable_evidence(
+    records: list[dict], *, question: str = "", sentence_ids: bool = False
+) -> list[dict]:
+    """Build evidence items fitting within quote/sentence-unit snippet and char budgets.
 
     Records are tried in rank order. When an oversized record must be shortened,
     a query-centered slice is tried before falling back to a prefix slice so
@@ -1031,6 +1214,8 @@ def fit_quotable_evidence(records: list[dict], *, question: str = "") -> list[di
         if question
         else set()
     )
+    enum_fn = sentence_unit_enums if sentence_ids else source_quote_enums
+    snippet_cap = MAX_SENTENCE_UNITS if sentence_ids else MAX_SNIPPETS
     kept: list[dict] = []
     total_source_chars = 0
     total_snippets = 0
@@ -1041,7 +1226,7 @@ def fit_quotable_evidence(records: list[dict], *, question: str = "") -> list[di
             if total_source_chars + text_len > MAX_SOURCE_CHARS:
                 continue
             try:
-                enums = source_quote_enums(evidence_items([candidate]))
+                enums = enum_fn(evidence_items([candidate]))
             except (SourceBoundSchemaError, ValueError):
                 continue
             snippets = next(iter(enums.values()), ())
@@ -1050,7 +1235,7 @@ def fit_quotable_evidence(records: list[dict], *, question: str = "") -> list[di
             snip_count = len(snippets)
             snip_chars = sum(map(len, snippets))
             if (
-                total_snippets + snip_count > MAX_SNIPPETS
+                total_snippets + snip_count > snippet_cap
                 or total_quoted_chars + snip_chars > MAX_QUOTED_CHARS
             ):
                 continue
@@ -1070,13 +1255,17 @@ async def ensure_canonical_cache(
     correlation_id: str,
     *,
     corpora_out: dict[str, list] | None = None,
+    require_encoder: bool = True,
+    deadline: float | None = None,
+    cancelled: Event | None = None,
+    on_fetch_start: Callable[[], None] | None = None,
 ) -> dict[UUID, list[dict]]:
     """Fetch canonical JSON from Document service for active grants lacking a local index.
 
     Returns a turn-local mapping of unindexed grant versions to parsed records so
     LRU evictions on ``runtime`` never drop an active grant before retrieval finishes.
     """
-    if not snapshot.grants:
+    if not snapshot.grants or (cancelled is not None and cancelled.is_set()):
         return {}
     turn_records: dict[UUID, list[dict]] = {}
     missing_ids: list[UUID] = []
@@ -1086,7 +1275,7 @@ async def ensure_canonical_cache(
         if vid in seen_all:
             continue
         seen_all.add(vid)
-        cached = runtime.canonical_records(vid)
+        cached = runtime.canonical_records(vid, snapshot.canonical_sha256(vid))
         if cached:
             turn_records[vid] = cached
         else:
@@ -1103,17 +1292,32 @@ async def ensure_canonical_cache(
     )
 
     def find_indexed_versions() -> set[UUID]:
-        active_fn = (
-            active_corpora
-            if active_corpora is not _DEFAULT_ACTIVE_CORPORA
-            else corpora_mod.active_corpora
-        )
-        found = list(active_fn(database, runtime, pending_scope))
-        if corpora_out is not None and len(pending_scope.grants) == len(snapshot.grants):
-            corpora_out["items"] = found
-        return {grant.document_version_id for grant, _ in found}
+        hold = runtime.hold_models() if hasattr(runtime, "hold_models") else nullcontext()
+        with hold:
+            if (
+                not require_encoder
+                and corpora_out is None
+                and active_corpora is _DEFAULT_ACTIVE_CORPORA
+                and corpora_mod.active_corpora is _DEFAULT_ACTIVE_CORPORA
+            ):
+                return corpora_mod.published_compatible_version_ids(
+                    database, runtime, pending_scope
+                )
+            active_fn = (
+                active_corpora
+                if active_corpora is not _DEFAULT_ACTIVE_CORPORA
+                else corpora_mod.active_corpora
+            )
+            found = list(active_fn(database, runtime, pending_scope))
+            if corpora_out is not None and len(pending_scope.grants) == len(snapshot.grants):
+                corpora_out["items"] = found
+            return {grant.document_version_id for grant, _ in found}
 
-    indexed_versions = await run_in_threadpool(find_indexed_versions)
+    executor = getattr(runtime, "executor", None)
+    if executor is not None and callable(getattr(executor, "run", None)):
+        indexed_versions = await executor.run(find_indexed_versions)
+    else:
+        indexed_versions = await run_in_threadpool(find_indexed_versions)
     pending_grants: list[ActiveGrant] = []
     seen_versions: set[UUID] = set()
     for grant in snapshot.grants:
@@ -1122,19 +1326,27 @@ async def ensure_canonical_cache(
             continue
         seen_versions.add(vid)
         pending_grants.append(grant)
-    if not pending_grants:
+    if not pending_grants or (cancelled is not None and cancelled.is_set()):
         return turn_records
+
+    if on_fetch_start is not None:
+        on_fetch_start()
 
     sem = asyncio.Semaphore(4)
 
     async def fetch_and_parse(grant: ActiveGrant) -> None:
+        if cancelled is not None and cancelled.is_set():
+            return
         async with sem:
-            existing = runtime.canonical_records(grant.document_version_id)
+            if cancelled is not None and cancelled.is_set():
+                return
+            expected_sha256 = snapshot.canonical_sha256(grant.document_version_id)
+            existing = runtime.canonical_records(grant.document_version_id, expected_sha256)
             if existing:
                 turn_records[grant.document_version_id] = existing
                 return
             artifact = await document.canonical_artifact(grant, correlation_id)
-        if not isinstance(artifact, dict):
+        if (cancelled is not None and cancelled.is_set()) or not isinstance(artifact, dict):
             return
         doc_name = (
             document.document_name(grant.document_version_id)
@@ -1146,7 +1358,21 @@ async def ensure_canonical_cache(
         )
         if records:
             turn_records[grant.document_version_id] = records
-            runtime.store_canonical_records(grant.document_version_id, records)
+            # Filed under the digest this turn's grants reported; a newer artifact is
+            # refetched on the next turn, whose grants report the new digest.
+            runtime.store_canonical_records(
+                grant.document_version_id,
+                records,
+                snapshot.canonical_sha256(grant.document_version_id),
+            )
 
-    await asyncio.gather(*(fetch_and_parse(grant) for grant in pending_grants))
+    fetch_all = asyncio.gather(*(fetch_and_parse(grant) for grant in pending_grants))
+    if deadline is not None:
+        fetch_budget = max(0.5, deadline - time.monotonic() - 2.0)
+        try:
+            await asyncio.wait_for(fetch_all, timeout=fetch_budget)
+        except TimeoutError:
+            logger.warning("canonical_cache_fetch_timeout")
+    else:
+        await fetch_all
     return turn_records

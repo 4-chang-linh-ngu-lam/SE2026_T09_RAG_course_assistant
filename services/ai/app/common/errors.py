@@ -8,7 +8,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.common.logging import logger
+from app.common.logging import error_fields, logger
 
 ERRORS = {
     400: ("BAD_REQUEST", "Thông tin gửi lên chưa hợp lệ. Vui lòng kiểm tra lại."),
@@ -44,17 +44,44 @@ class ErrorEnvelope(BaseModel):
 
 
 class AppError(HTTPException):
-    def __init__(self, status_code: int):
+    def __init__(
+        self,
+        status_code: int,
+        *,
+        code: str | None = None,
+        message: str | None = None,
+    ):
         headers = {"WWW-Authenticate": "Bearer"} if status_code == 401 else None
         super().__init__(status_code=status_code, headers=headers)
+        self._code = code
+        self._message = message
+
+    @property
+    def code(self) -> str:
+        return self._code or ERRORS.get(self.status_code, ("HTTP_ERROR", ""))[0]
 
 
-def error_response(correlation_id: str, status: int, headers=None) -> JSONResponse:
-    code, message = ERRORS.get(status, ("HTTP_ERROR", "Đã xảy ra lỗi. Vui lòng thử lại."))
+def error_response(
+    correlation_id: str,
+    status: int,
+    headers=None,
+    *,
+    code: str | None = None,
+    message: str | None = None,
+) -> JSONResponse:
+    default_code, default_message = ERRORS.get(
+        status, ("HTTP_ERROR", "Đã xảy ra lỗi. Vui lòng thử lại.")
+    )
+    resolved_code = code or default_code
+    resolved_message = message if (message and status != 404) else default_message
     return JSONResponse(
         status_code=status,
         content=ErrorEnvelope(
-            error=ErrorDetail(code=code, message=message, correlation_id=UUID(correlation_id))
+            error=ErrorDetail(
+                code=resolved_code,
+                message=resolved_message,
+                correlation_id=UUID(correlation_id),
+            )
         ).model_dump(mode="json"),
         headers={**(headers or {}), "Cache-Control": "no-store"},
     )
@@ -109,8 +136,8 @@ class UnexpectedErrorMiddleware:
 
         try:
             await self.app(scope, receive, track_response)
-        except Exception:  # noqa: BLE001 - final boundary for arbitrary ASGI handler failures
-            logger.error("request_failed")
+        except Exception as exc:  # noqa: BLE001 - final boundary for arbitrary ASGI handler failures
+            logger.error("request_failed", extra=error_fields(exc))
             if not started:
                 response = error_response(scope["state"]["correlation_id"], 500)
                 await response(scope, receive, send)
@@ -124,7 +151,15 @@ def register_error_handlers(app: FastAPI) -> None:
         headers = exc.headers if isinstance(exc, AppError) else None
         if exc.status_code == 405 and exc.headers and "Allow" in exc.headers:
             headers = {"Allow": exc.headers["Allow"]}
-        return error_response(request.state.correlation_id, exc.status_code, headers)
+        code = exc._code if isinstance(exc, AppError) else None
+        message = exc._message if isinstance(exc, AppError) else None
+        return error_response(
+            request.state.correlation_id,
+            exc.status_code,
+            headers,
+            code=code,
+            message=message,
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):

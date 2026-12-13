@@ -96,6 +96,23 @@ export function createLiveAssessment(session: LiveIdentitySession, core: Learnin
   }
   const readDraft = (input: { classId: string; assessmentId: string }, signal?: AbortSignal) =>
     rememberDraft(() => read('assessmentDraft', { pathParams: input, signal }, value => getDraft(value, input)));
+  async function resolveReadySource(input: {
+    classId: string;
+    assessmentId: string;
+    documentId: string;
+    version: number;
+    signal?: AbortSignal;
+  }) {
+    const generation = session.sessionGeneration();
+    const current = cachedDraft?.generation === generation ? cachedDraft.draft : undefined;
+    const draft = current?.classId === input.classId && current.assessmentId === input.assessmentId
+      ? current : await readDraft(input, input.signal);
+    const source = draft.availableSources.find(item => item.accessible &&
+      item.documentId === input.documentId && item.version === input.version);
+    if (!source?.documentVersionId) throw new ApiError('UNAVAILABLE', quizSourceUnavailable, 503);
+    requireLearningSession(session, generation);
+    return { ...source, documentVersionId: source.documentVersionId };
+  }
 
   return {
     readOwnHistory: resultId => read('historyResult', { pathParams: { resultId } }, value => {
@@ -171,19 +188,48 @@ export function createLiveAssessment(session: LiveIdentitySession, core: Learnin
     }, value => getDraft(value, input))),
     newVersion: input => rememberDraft(() => read('newAssessmentVersion', { pathParams: input }, value => getDraft(value, input))),
     async generateQuestions(input) {
-      const generation = session.sessionGeneration();
-      const current = cachedDraft?.generation === generation ? cachedDraft.draft : undefined;
-      const draft = current?.classId === input.classId && current.assessmentId === input.assessmentId
-        ? current : await readDraft(input);
-      const source = draft.availableSources.find(item => item.accessible &&
-        item.documentId === input.documentId && item.version === input.version);
-      if (!source?.documentVersionId) throw new ApiError('UNAVAILABLE', quizSourceUnavailable, 503);
-      requireLearningSession(session, generation);
+      const source = await resolveReadySource(input);
       const items = await ai.generateQuizDrafts({
-        classId: input.classId, documentVersionId: source.documentVersionId, purpose: 'ASSESSMENT_DRAFT', type: input.type,
+        classId: input.classId,
+        documentVersionId: source.documentVersionId,
+        purpose: 'ASSESSMENT_DRAFT',
+        type: input.type,
         count: Math.min(20, Math.max(1, input.count ?? 2)),
+        focusTopic: input.instructions,
+        content: input.content,
+        level: input.level,
+        sectionPaths: input.sectionPaths,
+        explanations: input.explanations,
+        allowFactReuse: input.allowFactReuse,
+        signal: input.signal,
+        onProgress: input.onProgress,
+        onShortages: input.onShortages,
       });
       return items.map(item => item.assessmentQuestion(source));
+    },
+    async listQuizSections(input) {
+      if (!ai.listQuizSections) return [];
+      const source = await resolveReadySource(input);
+      return ai.listQuizSections({
+        classId: input.classId,
+        documentVersionId: source.documentVersionId,
+        content: input.content,
+        signal: input.signal,
+      });
+    },
+    async regenerateQuestion(input) {
+      if (!ai.regenerateQuizDraft) {
+        throw new ApiError('UNAVAILABLE', 'Chức năng sinh lại câu hỏi chưa khả dụng.', 503);
+      }
+      const source = await resolveReadySource(input);
+      const item = await ai.regenerateQuizDraft({
+        classId: input.classId,
+        draftId: input.draftId,
+        type: input.type,
+        instruction: input.instruction,
+        signal: input.signal,
+      });
+      return item.assessmentQuestion(source);
     },
     start: input => read('startAssessment', { pathParams: input }, value => {
       const attemptId = uuid(record(value).attempt_id);

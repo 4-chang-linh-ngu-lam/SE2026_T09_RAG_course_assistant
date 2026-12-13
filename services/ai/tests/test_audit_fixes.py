@@ -12,6 +12,7 @@ import time
 from datetime import UTC, datetime
 from threading import Event
 from types import SimpleNamespace
+from typing import ClassVar
 from uuid import UUID, uuid4
 
 import pytest
@@ -121,7 +122,7 @@ def _turn_runtime(**settings):
     return SimpleNamespace(
         settings=SimpleNamespace(**defaults),
         pipeline=lambda: object(),
-        canonical_records=lambda _vid: [],
+        canonical_records=lambda _vid, _sha=None: [],
     )
 
 
@@ -199,11 +200,11 @@ def test_rerank_scores_children_and_one_long_candidate_does_not_cancel_rerank():
     ordered = generation._rerank_candidates(
         _BudgetReranker(100), "q", candidates, {"s1": retriever}
     )
-    # Unscorable candidate keeps its RRF slot (index 1); the rest are sorted by score.
-    assert ordered[1] is candidates[1]
+    # Scored candidates are ordered by score first; unscorable ones follow in RRF order.
     assert ordered[0] is candidates[2]  # max over children: "đúng đúng" = 2
-    assert ordered[2] is candidates[3]
-    assert ordered[3] is candidates[0]
+    assert ordered[1] is candidates[3]  # "đúng" = 1
+    assert ordered[2] is candidates[0]  # "sai" = 0
+    assert ordered[3] is candidates[1]  # unscorable trails instead of pinning a top slot
 
 
 def test_rerank_runtime_failure_keeps_rrf_order():
@@ -255,7 +256,7 @@ def test_turn_corpora_computed_once_across_retrieval_and_rescue(monkeypatch):
     monkeypatch.setattr(generation, "expand_query", lambda *a, **k: {
         "queries": ["a", "b", "c"], "provenance": []})
     runtime = _turn_runtime()
-    runtime.canonical_records = lambda _vid: []
+    runtime.canonical_records = lambda _vid, _sha=None: []
     runtime.store_query_vectors = lambda _entries: None
     generation.generate_turn(
         "Định lý Pythagore phát biểu thế nào?", TutorMode.QUICK_QA, None, _snapshot(_grant()),
@@ -352,7 +353,7 @@ def _stream(sqlite_db, document, generate):
         cancellations=CancelRegistry(),
         executor=RagExecutor(2, 3),
         settings=SimpleNamespace(ai_stale_operation_seconds=300, ai_dependency_timeout_seconds=3),
-        canonical_records=lambda _vid: [],
+        canonical_records=lambda _vid, _sha=None: [],
     )
     chunks = asyncio.run(_drain(stream_turn(
         sqlite_db, runtime, _Core(), document, _Learning(), user, conversation_id,
@@ -699,7 +700,7 @@ def test_learning_internal_endpoints_bind_deadline_scope(monkeypatch):
     runtime = SimpleNamespace(
         settings=SimpleNamespace(ai_turn_deadline_seconds=12.0),
         pipeline=lambda: FakePipeline(),
-        canonical_records=lambda _vid: [{"page": 1, "text": "Hình vuông có bốn cạnh bằng nhau.", "source_spans": [{"start": 0, "end": 34, "source_start": 0, "source_end": 34}]}],
+        canonical_records=lambda _vid, _sha=None: [{"page": 1, "text": "Hình vuông có bốn cạnh bằng nhau.", "source_spans": [{"start": 0, "end": 34, "source_start": 0, "source_end": 34}]}],
     )
     grant = _grant()
     scope = _snapshot(grant)
@@ -733,9 +734,9 @@ def test_learning_internal_endpoints_bind_deadline_scope(monkeypatch):
 
 def test_indexed_load_quiz_units_caps_tokens_and_ensures_quotable(monkeypatch):
     from rag.citations.source_quotes import source_quote_enums
+    from rag.generation.tasks.quiz.blueprint import parse_quiz_spec
 
     from app.modules.quiz import service as quiz_service
-    from rag.generation.tasks.quiz.blueprint import parse_quiz_spec
 
     grant = _grant("s-idx")
     scope = _snapshot(grant)
@@ -775,7 +776,7 @@ def test_active_source_texts_skips_incompatible_corpus(sqlite_db, tmp_path):
     from app.modules.indexing.corpora import active_source_texts
 
     class StubEncoder:
-        identity = {"adapter": "stub", "dimension": 4, "passage_prefix": ""}
+        identity: ClassVar[dict] = {"adapter": "stub", "dimension": 4, "passage_prefix": ""}
         counter = SimpleNamespace(identity={"kind": "w", "unit": "tokens"}, count=lambda t: max(1, len(t.split())))
 
         def encode(self, texts, **_k):
@@ -852,7 +853,6 @@ def test_worker_index_gc_persists_seen_across_restarts(sqlite_db, tmp_path):
 
 def test_inline_math_atom_safe_and_stream_turn_reuses_prefetched_corpora(sqlite_db, monkeypatch):
     from app.modules.indexing import corpora
-    from app.modules.tutor import canonical_fallback as cf
     from app.modules.tutor.streaming import TurnResult
 
     text = "Mở đầu về công thức nghiệm bậc hai. Giá trị \\$5 và $x = \\frac{-b}{2a}$ cùng $\\text{a}\\\\$ dùng để giải."

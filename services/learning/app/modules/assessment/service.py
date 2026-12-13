@@ -27,6 +27,8 @@ from app.modules.bank.grading_engine import (
     grade_question,
     mask_current_source,
     strip_answer_keys,
+    validate_thpt_short_answer_format,
+    with_visible_blocks,
 )
 from app.modules.bank.models import Activity, ActivityKind, ActivityVersion, VersionStatus
 from app.modules.grading import service as grading
@@ -46,6 +48,30 @@ def create(session: Session, school_id: UUID, class_id: UUID, actor: CurrentUser
         }
 
 
+# Defaults of assessment.schemas.Question. Questions imported before 09/12 (AI exam
+# papers, bank items) were stored without some of them; the editor needs them all.
+_EDITOR_QUESTION_DEFAULTS: dict = {
+    "options": [],
+    "statements": [],
+    "explanation": "",
+    "rubric": "",
+    "model_answer": "",
+    "reviewed": False,
+    "ai_proposed": False,
+    "manual_grading_required": False,
+    "accepted_answers": [],
+    "tolerance": 1e-6,
+    "topic": "",
+}
+
+
+def editor_question(question: dict) -> dict:
+    complete = {**copy.deepcopy(_EDITOR_QUESTION_DEFAULTS), **question}
+    if complete.get("type") == "short_essay":
+        complete["manual_grading_required"] = True
+    return complete
+
+
 def draft_view(activity: Activity, version: ActivityVersion) -> dict:
     return {
         "class_id": activity.class_id,
@@ -54,7 +80,7 @@ def draft_view(activity: Activity, version: ActivityVersion) -> dict:
         "revision": version.revision,
         "version_number": version.version_number,
         "settings": version.settings_json,
-        "questions": version.content_snapshot_json,
+        "questions": [editor_question(q) for q in version.content_snapshot_json or []],
         "status": version.status,
         "rejection_reason": version.rejection_reason,
     }
@@ -138,10 +164,18 @@ def validate_question_key(question: dict) -> None:
             and key.keys() == statements
             and all(isinstance(value, bool) for value in key.values())
         )
+    elif qtype == "short_essay":
+        valid = True
     else:
-        valid = bool(question.get("manual_grading_required")) or (
-            isinstance(key, str) and bool(key)
-        )
+        if bool(question.get("manual_grading_required")):
+            valid = True
+        elif isinstance(key, str) and bool(key):
+            if question.get("answer_format") == "thpt_4char_numeric":
+                valid = validate_thpt_short_answer_format(key)
+            else:
+                valid = True
+        else:
+            valid = False
     if not valid:
         raise AppError(422)
 
@@ -627,26 +661,41 @@ def _expire(session: Session, *, student_id=None, school_id=None, skip_locked: b
     return len(expired)
 
 
-def active_lock(session: Session, student_id: UUID, school_id: UUID) -> bool:
+def active_lock_info(session: Session, student_id: UUID, school_id: UUID) -> dict | None:
     with write_transaction(session):
         lazy_close_expired_attempts(session, student_id=student_id, school_id=school_id)
-        return (
-            session.scalar(
-                select(AssessmentAttempt.id)
-                .where(
-                    AssessmentAttempt.school_id == school_id,
-                    AssessmentAttempt.student_id == student_id,
-                    AssessmentAttempt.status == IN_PROGRESS,
-                    AssessmentAttempt.ends_at > utcnow(),
-                )
-                .limit(1)
+        attempt = session.scalar(
+            select(AssessmentAttempt)
+            .where(
+                AssessmentAttempt.school_id == school_id,
+                AssessmentAttempt.student_id == student_id,
+                AssessmentAttempt.status == IN_PROGRESS,
+                AssessmentAttempt.ends_at > utcnow(),
             )
-            is not None
+            .limit(1)
         )
+        if attempt is None:
+            return None
+        version = session.get(ActivityVersion, attempt.activity_version_id)
+        activity = session.get(Activity, attempt.activity_id)
+        title = str(
+            ((version.settings_json or {}).get("title") if version else None)
+            or (activity.title if activity else "")
+            or ""
+        ).strip()
+        return {
+            "assessment_id": attempt.activity_id,
+            "attempt_id": attempt.id,
+            "title": title,
+        }
+
+
+def active_lock(session: Session, student_id: UUID, school_id: UUID) -> bool:
+    return active_lock_info(session, student_id, school_id) is not None
 
 
 def _public_question(question: dict, grants: GrantSnapshot | None) -> dict:
-    public = strip_answer_keys(question)
+    public = with_visible_blocks(strip_answer_keys(question), grants)
     for field in ("source", "sourceRef"):
         if public.get(field):
             public[field] = mask_current_source(public[field], grants)
@@ -714,7 +763,7 @@ def read_attempt(
 
 def _answer_value_is_valid(question: dict, value) -> bool:
     qtype = question["type"]
-    if qtype == "short_answer":
+    if qtype in {"short_answer", "short_essay"}:
         return isinstance(value, str)
     if qtype in {"true_false", "true_false_4"}:
         return isinstance(value, dict) and value.keys() <= {s["id"] for s in question["statements"]}

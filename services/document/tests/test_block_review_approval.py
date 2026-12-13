@@ -157,3 +157,65 @@ def test_only_the_owner_can_approve_or_read_coverage(client, shared, db_session,
         assert approve.status_code in {403, 404}, (role, approve.text)
         assert coverage.status_code in {403, 404}, (role, coverage.text)
     assert "review_approval" not in _stored(storage, _version(db_session, version_id))
+
+
+def test_approve_blocks_uses_new_key_and_cleans_up_on_commit_rollback(
+    monkeypatch, db_session, shared, storage, client, core
+):
+    doc_id = shared["id"]
+    version_id = _new_version(client, db_session, storage, doc_id, "SUCCESS")
+    before = _version(db_session, version_id)
+    old_key = before.canonical_storage_key
+    old_sha = before.canonical_sha256
+
+    from uuid import uuid4
+    from app.modules.versions.service import approve_version_blocks
+
+    actor = core.users["primary"]
+
+    saved_keys: list[str] = []
+    orig_save = storage.save_bytes
+
+    def tracking_save(key: str, data: bytes, *, expected_sha256: str | None = None) -> str:
+        saved_keys.append(key)
+        return orig_save(key, data, expected_sha256=expected_sha256)
+
+    monkeypatch.setattr(storage, "save_bytes", tracking_save)
+
+    def boom_flush():
+        raise RuntimeError("simulated_commit_failure")
+
+    # Test rollback safety: save succeeds to a new key, then DB fails before commit.
+    with db_session() as session:
+        monkeypatch.setattr(session, "flush", boom_flush)
+        with pytest.raises(RuntimeError, match="simulated_commit_failure"):
+            approve_version_blocks(
+                session,
+                storage,
+                actor,
+                UUID(doc_id),
+                UUID(version_id),
+                uuid4(),
+                approved_block_ids=["b-held"],
+            )
+
+    assert len(saved_keys) == 1
+    assert saved_keys[0] != old_key
+    assert not storage.exists(saved_keys[0])
+    after_fail = _version(db_session, version_id)
+    assert after_fail.canonical_storage_key == old_key
+    assert after_fail.canonical_sha256 == old_sha
+    assert storage.read_bytes(old_key, expected_sha256=old_sha)
+
+    # Normal approval writes to a new immutable storage key (does not overwrite old key).
+    ok = client.post(
+        f"{_url(doc_id, version_id)}/approve-blocks",
+        headers=bearer("primary"),
+        json={"approved_block_ids": ["b-held"]},
+    )
+    assert ok.status_code == 200
+    after_ok = _version(db_session, version_id)
+    assert after_ok.canonical_storage_key != old_key
+    assert after_ok.canonical_sha256 != old_sha
+    assert storage.exists(old_key)
+    assert storage.read_bytes(after_ok.canonical_storage_key, expected_sha256=after_ok.canonical_sha256)

@@ -733,3 +733,13 @@ test('authoring newVersion preserves classSummary, assignment editor merges avai
   assert.equal(examPage.page.draft.authorName, 'Cô Nguyễn Thu Hà');
   assert.equal(examPage.page.draft.availableSources[0]?.accessScope, 'TEACHER_LIBRARY');
 });
+
+test('Learning operations answered by the AI service get the longer timeout', async () => {
+  const { learningOperations, learningOperationTimeoutMs, learningAiTimeoutMs } = await import('../src/lib/api/learning-operations');
+  // Web 30 s > Learning LEARNING_AI_TIMEOUT_SECONDS 25 s > AI AI_INTERNAL_DEADLINE_SECONDS 20 s.
+  assert.equal(learningAiTimeoutMs, 30_000);
+  assert.equal(learningOperationTimeoutMs(learningOperations.explainPracticeMistake), 30_000);
+  assert.equal(learningOperationTimeoutMs(learningOperations.assignmentGradeHint), 30_000);
+  assert.equal(learningOperationTimeoutMs(learningOperations.activities), 15_000);
+  assert.equal(learningOperationTimeoutMs(learningOperations.examExportFile), 30_000);
+});

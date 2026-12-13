@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     ai_mode: Literal["disabled", "http"] = "disabled"
     ai_api_url: AnyHttpUrl | None = None
     ai_service_key: SecretStr | None = Field(default=None, min_length=1)
+    # AI answers explain-mistake/grade-hint within AI_INTERNAL_DEADLINE_SECONDS (20 s); the
+    # web gives these two operations 30 s. The shared 3 s dependency timeout is far too short.
+    learning_ai_timeout_seconds: float = Field(default=25, gt=0, le=120)
 
     document_mode: Literal["disabled", "http", "local_dev"] = "disabled"
     document_api_url: AnyHttpUrl | None = None
@@ -41,6 +44,11 @@ class Settings(BaseSettings):
         "allow_finish_until_ends_at"
     )
     sweeper_interval_seconds: float = Field(default=10.0, gt=0, le=300)
+    latex_compile_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    latex_worker_interval_seconds: float = Field(default=2.0, gt=0, le=60)
+    exam_export_max_artifact_bytes: int = Field(
+        default=50 * 1024 * 1024, ge=1024 * 1024, le=200 * 1024 * 1024
+    )
 
     @field_validator("learning_database_url")
     @classmethod

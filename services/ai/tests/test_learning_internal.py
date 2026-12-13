@@ -438,3 +438,61 @@ def test_explain_mistake_canonical_out_of_bounds_fails_closed_and_multi_window_e
         good_mistake["pinned_evidence"][0]["source_spans"] = [[start, start + len(target_quote)]]
         no_page = client.post(EXPLAIN, json=good_mistake, headers=HEADERS)
         assert no_page.json()["evidence"][0]["quote"] == target_quote
+
+
+def test_learning_endpoints_answer_within_the_internal_deadline(
+    local_app, monkeypatch, scope, mistake, assignment
+):
+    """Learning gives up after LEARNING_AI_TIMEOUT_SECONDS; AI must answer before that.
+
+    A dependency that hangs past the budget yields the approved explanation
+    (explain-mistake) or 503 (grade-hint) instead of an answer nobody reads.
+    """
+    import asyncio
+    import time
+
+    from app.modules.tutor import learning_internal
+
+    app, client = local_app
+    monkeypatch.setattr(learning_internal, "_deadline_seconds", lambda _settings: 0.3)
+
+    async def slow_grants(*_args):
+        await asyncio.sleep(5)
+        return scope
+
+    monkeypatch.setattr(app.state.document, "active_grants", slow_grants)
+    started = time.monotonic()
+    response = client.post(EXPLAIN, json=mistake, headers=HEADERS)
+    assert time.monotonic() - started < 3
+    assert response.status_code == 200
+    assert response.json() == {
+        "explanation": mistake["approved_explanation"],
+        "evidence": [],
+        "fallback": True,
+    }
+
+    async def slow_probe(*_args):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(app.state.runtime, "probe_llama", slow_probe)
+    started = time.monotonic()
+    assert client.post(GRADE_HINT, json=assignment, headers=HEADERS).status_code == 503
+    assert time.monotonic() - started < 3
+
+
+def test_internal_deadline_bounds_the_model_wait(local_app, monkeypatch, mistake):
+    from app.modules.tutor import learning_internal
+
+    app, client = local_app
+    seen = {}
+
+    def fake_explain(_pipeline, **kwargs):
+        seen["wait_timeout"] = kwargs["wait_timeout"]
+        return {"explanation": "Giải thích.", "evidence": [], "fallback": False}
+
+    monkeypatch.setattr(learning_internal, "explain_mistake", fake_explain)
+    monkeypatch.setattr(learning_internal, "_deadline_seconds", lambda _settings: 4.0)
+    monkeypatch.setattr(app.state.runtime, "pipeline", lambda: object())
+    response = client.post(EXPLAIN, json=mistake, headers=HEADERS)
+    assert response.status_code == 200
+    assert 0 < seen["wait_timeout"] <= 4.0

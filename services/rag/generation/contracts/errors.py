@@ -21,6 +21,15 @@ class GenerationUnavailable(RuntimeError):
         self.code = code
 
 
+class TransientGenerationError(OSError):
+    """Transient HTTP error (429/502/503/504) whose backoff wait runs outside scheduler leases."""
+
+    def __init__(self, message: str, *, retry_after: float = 1.0, status_code: int = 429):
+        super().__init__(message)
+        self.retry_after = float(retry_after)
+        self.status_code = int(status_code)
+
+
 MAX_RESPONSE_CHARS = 32_768
 
 

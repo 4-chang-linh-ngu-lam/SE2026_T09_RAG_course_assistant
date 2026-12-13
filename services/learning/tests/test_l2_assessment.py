@@ -153,10 +153,12 @@ def test_ack_conflict_lazy_auto_submit_and_d6(world):
     assert datetime.fromisoformat(started["ends_at"]) == closes_at
     lock_path = "/internal/v1/assessment-lock"
     params = {"user_id": str(world.student.id), "school_id": str(world.core.school_id)}
-    assert world.call("GET", lock_path, headers=INTERNAL, params=params).json() == {
-        **params,
-        "active_official_assessment": True,
-    }
+    lock_res = world.call("GET", lock_path, headers=INTERNAL, params=params).json()
+    assert lock_res["user_id"] == params["user_id"]
+    assert lock_res["school_id"] == params["school_id"]
+    assert lock_res["active_official_assessment"] is True
+    assert lock_res["active_assessment_id"] == path.rsplit("/", 1)[-1]
+    assert lock_res["active_assessment_title"] == "Timed assessment"
     assert not world.call(
         "GET",
         lock_path,

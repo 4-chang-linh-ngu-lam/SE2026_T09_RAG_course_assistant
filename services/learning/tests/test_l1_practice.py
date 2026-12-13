@@ -201,3 +201,71 @@ def test_practice_review_four_types_solutions_and_no_official_grade(world):
     with world.database.SessionLocal() as session:
         assert session.scalar(select(func.count()).select_from(Grade)) == 0
         assert session.get(ActivityVersion, version_id).content_sha256 == before
+
+
+def test_quiz_import_and_masking_preserve_and_redact_evidence_quotes(world):
+    from app.integrations.document_client import ActiveGrant, GrantSnapshot
+    from app.modules.bank.grading_engine import mask_current_source, normalize_ai_item_to_bank
+
+    grant = world.document.grant
+    payload = {
+        "item": {
+            "type": "true_false_4",
+            "context": "Xét chuyển động của ô tô.",
+            "statements": [{"text": f"Mệnh đề {i}", "truth": i % 2 == 0} for i in range(4)],
+        },
+        "sources": [
+            {
+                "source_id": grant.source_id,
+                "document_id": str(grant.document_id),
+                "document_version_id": str(grant.document_version_id),
+                "source_spans": [{"page": 4, "start": 0, "end": 20}],
+                "quote": "Công thức tính vận tốc là v = s / t.",
+                "statement_label": "a",
+                "access_scope": "CLASS_GRANT",
+            },
+            {
+                "source_id": grant.source_id,
+                "document_id": str(grant.document_id),
+                "document_version_id": str(grant.document_version_id),
+                "source_spans": [{"page": 5, "start": 10, "end": 35}],
+                "quote": "Đơn vị vận tốc là km/h.",
+                "statement_label": "b",
+                "access_scope": "CLASS_GRANT",
+            },
+        ],
+    }
+    normalized = normalize_ai_item_to_bank(payload)
+    sref = normalized["source_ref_json"]
+    assert sref["pageNumber"] == 4
+    assert sref["locator"] == "Trang 4"
+    assert len(sref["source_spans"]) == 2
+    assert sref["quotes"] == [
+        {"quote": "Công thức tính vận tốc là v = s / t.", "pageNumber": 4, "statementLabel": "a"},
+        {"quote": "Đơn vị vận tốc là km/h.", "pageNumber": 5, "statementLabel": "b"},
+    ]
+
+    active_grants = GrantSnapshot(
+        class_id=world.core.class_id,
+        school_id=world.core.school_id,
+        grants=(
+            ActiveGrant(
+                document_id=grant.document_id,
+                document_version_id=grant.document_version_id,
+                version_number=grant.version_number,
+                source_id=grant.source_id,
+                title="Vật lí 8",
+                access_scope="CLASS_GRANT",
+            ),
+        ),
+    )
+    visible = mask_current_source(sref, active_grants)
+    assert visible["accessible"] is True
+    assert visible["quotes"] == sref["quotes"]
+
+    revoked = mask_current_source(sref, GrantSnapshot(class_id=world.core.class_id, school_id=world.core.school_id, grants=()))
+    assert revoked["accessible"] is False
+    assert "quotes" not in revoked and "Công thức tính vận tốc" not in str(revoked)
+
+    private_ref = {**sref, "access_scope": "TEACHER_LIBRARY"}
+    assert mask_current_source(private_ref, GrantSnapshot(class_id=world.core.class_id, school_id=world.core.school_id, grants=())) is None

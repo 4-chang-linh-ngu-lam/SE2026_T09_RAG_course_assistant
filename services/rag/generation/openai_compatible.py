@@ -13,6 +13,7 @@ from decimal import Decimal
 from typing import Any, ClassVar, Protocol, Self
 from urllib.parse import urlsplit
 
+from .contracts.errors import TransientGenerationError
 from .runtime.deadline import current_deadline, remaining
 
 try:
@@ -502,6 +503,7 @@ class OpenAICompatibleGenerator:
         self._http_client = (
             httpx.Client(
                 follow_redirects=False,
+                trust_env=False,
                 timeout=self.timeout,
                 limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
             )
@@ -572,6 +574,8 @@ class OpenAICompatibleGenerator:
         max_new_tokens: int | None = None,
         seed: int | None = None,
         timeout: float | None = None,
+        retry_transient: bool = True,
+        transient_attempt: int = 0,
     ) -> dict[str, Any]:
         """One completion. ``timeout`` caps the whole call, retries and backoff included."""
         call_deadline = None
@@ -663,11 +667,23 @@ class OpenAICompatibleGenerator:
             not using_default_opener or client is None or httpx is None
         ):
             raise OSError("Budgeted inference requires the guarded HTTP transport")
+        reservation_id: str | None = None
         if using_default_opener and client is not None and httpx is not None:
             raw: bytes | None = None
             last_status: int | None = None
-            reservation_id: str | None = None
-            for attempt in range(len(_RETRY_BACKOFF_SECONDS) + 1):
+            max_tries = (
+                len(_RETRY_BACKOFF_SECONDS) + 1
+                if self.budget_guard is None and retry_transient
+                else 1
+            )
+            for attempt in range(max_tries):
+                delay: float | None = None
+                request_timeout = self.timeout
+                if call_deadline is not None:
+                    request_timeout = min(self.timeout, call_deadline - time.monotonic())
+                    if request_timeout <= 0:
+                        raise TimeoutError("generation deadline exhausted")
+                attempt_deadline = call_deadline if call_deadline is not None else (time.monotonic() + request_timeout)
                 if self.budget_guard is not None:
                     reservation_id = self.budget_guard.reserve(
                         max_prompt_tokens=self.context_tokens,
@@ -681,13 +697,6 @@ class OpenAICompatibleGenerator:
                             str(self.openrouter_max_price["completion"])
                         ),
                     )
-                delay: float | None = None
-                request_timeout = self.timeout
-                if call_deadline is not None:
-                    request_timeout = min(self.timeout, call_deadline - time.monotonic())
-                    if request_timeout <= 0:
-                        raise TimeoutError("generation deadline exhausted")
-                attempt_deadline = call_deadline if call_deadline is not None else (time.monotonic() + request_timeout)
                 try:
                     with client.stream(
                         "POST",
@@ -712,12 +721,25 @@ class OpenAICompatibleGenerator:
                                     self.budget_guard.mark_unknown(
                                         reservation_id, reason=f"http_{resp.status_code}"
                                     )
+                            if resp.status_code in _TRANSIENT_HTTP_STATUSES and not retry_transient:
+                                raise TransientGenerationError(
+                                    f"HTTP {resp.status_code}",
+                                    retry_after=_retry_delay_seconds(resp, transient_attempt),
+                                    status_code=resp.status_code,
+                                )
                             raise OSError(f"HTTP {resp.status_code}; inference budget held")
-                        if resp.status_code in _TRANSIENT_HTTP_STATUSES and attempt < len(
-                            _RETRY_BACKOFF_SECONDS
-                        ):
-                            last_status = resp.status_code
-                            delay = _retry_delay_seconds(resp, attempt)
+                        if resp.status_code in _TRANSIENT_HTTP_STATUSES:
+                            if not retry_transient:
+                                raise TransientGenerationError(
+                                    f"HTTP {resp.status_code}",
+                                    retry_after=_retry_delay_seconds(resp, transient_attempt),
+                                    status_code=resp.status_code,
+                                )
+                            if attempt < len(_RETRY_BACKOFF_SECONDS):
+                                last_status = resp.status_code
+                                delay = _retry_delay_seconds(resp, attempt)
+                            else:
+                                raise OSError(f"HTTP {resp.status_code}")
                         elif resp.status_code >= 400:
                             raise OSError(f"HTTP {resp.status_code}")
                         else:
@@ -738,6 +760,8 @@ class OpenAICompatibleGenerator:
                                     raise ValueError("generation response byte limit")
                             raw = bytes(chunks)
                             break
+                except TransientGenerationError:
+                    raise
                 except httpx.TimeoutException as exc:
                     if reservation_id is not None:
                         self.budget_guard.mark_unknown(

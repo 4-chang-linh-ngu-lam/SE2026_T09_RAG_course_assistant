@@ -1,0 +1,137 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage{fontspec}
+\IfFontExistsTF{TeX Gyre Termes}{\setmainfont{TeX Gyre Termes}}{\IfFontExistsTF{Times New Roman}{\setmainfont{Times New Roman}}{\setmainfont{Latin Modern Roman}}}
+\newfontfamily\lumisymbol{latinmodern-math.otf} % symbol fallback for characters the text font lacks (font_coverage.json)
+\usepackage[top=1.4cm,bottom=1.8cm,left=1.6cm,right=1.6cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage[version=4]{mhchem}
+\usepackage{icomma} % Vietnamese decimal comma: $5,85$ prints 5,85; $a, b$ keeps its space
+\usepackage{array,tabularx,booktabs}
+\usepackage{graphicx} % question figures: generated fig-<sha16>.png files only
+\usepackage{fancyhdr,lastpage,needspace}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\renewcommand{\footrulewidth}{0.4pt}
+\fancyfoot[C]{\small Trang \thepage/\pageref{LastPage} -- Mã đề thi \textbf{\VAR{form_code}}}
+
+\begin{document}
+
+\noindent
+\begin{tabularx}{\linewidth}{@{}p{0.44\linewidth}X@{}}
+  \centering\textbf{\VAR{header.department_name}} \par
+  \textbf{\underline{\VAR{header.school_name}}} \par
+  \vspace{2pt}
+  {\footnotesize\textit{(Đề kiểm tra có \pageref{LastPage} trang)}}
+  &
+  \centering\textbf{\VAR{header.exam_title}}
+  \BLOCK{if header.academic_year} -- NĂM HỌC \VAR{header.academic_year}\BLOCK{endif} \par
+  \BLOCK{if header.subject_name}\textbf{Môn: \VAR{header.subject_name}}\BLOCK{endif} \par
+  \textit{Thời gian làm bài: \VAR{header.duration_minutes} phút, không kể thời gian phát đề}
+\end{tabularx}
+
+\vspace{6pt}
+\noindent
+\begin{tabularx}{\linewidth}{@{}X r@{}}
+  \textbf{Họ, tên thí sinh:} \dotfill \par
+  \textbf{Số báo danh:} \dotfill
+  &
+  \fbox{\rule[-4pt]{0pt}{18pt}\hspace{4pt}\textbf{Mã đề thi \VAR{form_code}}\hspace{4pt}}
+\end{tabularx}
+\BLOCK{if header.paper_note}
+\par\vspace{3pt}{\small\textit{\VAR{header.paper_note}}}
+\BLOCK{endif}
+\vspace{6pt}
+\hrule
+\vspace{8pt}
+
+\BLOCK{for section in sections}
+\needspace{5\baselineskip}
+\textbf{\VAR{section.title}}
+\BLOCK{if section.instruction}
+\par\textit{\VAR{section.instruction}}
+\BLOCK{endif}
+\par\vspace{4pt}
+
+\BLOCK{for q in section.questions}
+% LUMI_Q_START:\VAR{q.question_id}
+\BLOCK{if q.show_group_header and q.group_stimulus}
+\needspace{5\baselineskip}
+\noindent\fbox{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}{
+\BLOCK{if q.group_title}\textbf{\VAR{q.group_title}}\par\vspace{2pt}\BLOCK{endif}
+\VAR{q.group_stimulus}
+}}
+\par\vspace{5pt}
+\BLOCK{endif}
+\needspace{4\baselineskip}
+\textbf{Câu \VAR{q.number}:} \VAR{q.prompt}
+
+\BLOCK{for blk in q.blocks}
+\BLOCK{if blk.kind == "image"}
+\par\vspace{2pt}
+\begin{center}
+\includegraphics[width=0.62\linewidth,height=6.5cm,keepaspectratio]{\VAR{blk.asset}}
+\BLOCK{if blk.caption}\par{\small\textit{\VAR{blk.caption}}}\BLOCK{endif}
+\end{center}
+\BLOCK{elif blk.kind == "table"}
+\BLOCK{if blk.caption}\par\textbf{\small \VAR{blk.caption}}\BLOCK{endif}
+\par\vspace{2pt}
+\begin{center}
+\begin{tabular}{\VAR{blk.col_spec}}
+\hline
+\BLOCK{if blk.headers}
+\BLOCK{for h in blk.headers}\textbf{\VAR{h}}\BLOCK{if not loop.last} & \BLOCK{endif}\BLOCK{endfor} \\
+\hline
+\BLOCK{endif}
+\BLOCK{for row in blk.rows}
+\BLOCK{for cell in row}\VAR{cell}\BLOCK{if not loop.last} & \BLOCK{endif}\BLOCK{endfor} \\
+\hline
+\BLOCK{endfor}
+\end{tabular}
+\end{center}
+\BLOCK{else}
+\par\textit{\VAR{blk.text}}
+\BLOCK{endif}
+\BLOCK{endfor}
+
+\BLOCK{if q.option_rows}
+\BLOCK{if q.option_cols > 1}
+\vspace{2pt}
+\noindent\begin{tabularx}{\linewidth}{@{}*{\VAR{q.option_cols}}{X}@{}}
+\BLOCK{for row in q.option_rows}
+\BLOCK{for opt in row}
+\BLOCK{if opt.label}\textbf{\VAR{opt.label}.} \VAR{opt.text}\BLOCK{endif}\BLOCK{if not loop.last} & \BLOCK{endif}
+\BLOCK{endfor} \\
+\BLOCK{endfor}
+\end{tabularx}
+\par\vspace{3pt}
+\BLOCK{else}
+\BLOCK{for opt in q.options_flat}
+\par\hspace*{1.2em}\textbf{\VAR{opt.label}.} \VAR{opt.text}
+\BLOCK{endfor}
+\par\vspace{3pt}
+\BLOCK{endif}
+\BLOCK{elif q.statements}
+\BLOCK{for stmt in q.statements}
+\par\hspace*{1.2em}\textbf{\VAR{stmt.label})} \VAR{stmt.text}
+\BLOCK{endfor}
+\par\vspace{3pt}
+\BLOCK{else}
+\par\vspace{4pt}
+\BLOCK{endif}
+% LUMI_Q_END:\VAR{q.question_id}
+
+\BLOCK{endfor}
+\vspace{4pt}
+\BLOCK{endfor}
+
+\begin{center}
+\textbf{--- HẾT ---} \par
+{\small\textit{Thí sinh không được sử dụng tài liệu. Giám thị không giải thích gì thêm.}}
+\end{center}
+
+\end{document}

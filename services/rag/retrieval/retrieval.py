@@ -6,42 +6,117 @@ callback, checked before retrieval and again before returning any source payload
 """
 from __future__ import annotations
 
-from collections import defaultdict
 import copy
-from dataclasses import asdict, dataclass
-from functools import lru_cache
 import hashlib
+import json
 import math
+import re
 import threading
 import time
+import weakref
+from collections import OrderedDict, defaultdict
+from dataclasses import asdict, dataclass
+from functools import _CacheInfo
+from pathlib import Path
 
-from ..chunking.chunking import validate_chunking
 from ..chunking.chunk_views import eligible_with_context
+from ..chunking.chunking import validate_chunking
 from ..chunking.token_budget import memoize_counter
-from ..indexing.embedding_store import load_generation, profile_id
+from ..embedding.bge_embedding import (
+    canary_vectors_compatible,
+    compute_canary_vectors,
+    encoder_identities_compatible,
+)
+from ..indexing.embedding_store import (
+    compatibility_profile_id,
+    load_generation,
+    profile_id,
+)
 from ..indexing.rag_corpus import input_counter
+from ..packing.passage_context import passage_context
 from ..packing.retrieval_context import expand_context
 from ..search.retrieval_bridge import bridge_rankings
-from ..search.retrieval_lexical import FieldedBM25, accent_fold, normalize_vi_orthography
 from ..search.retrieval_diversity import mmr_ids
 from ..search.retrieval_fusion import fuse_rankings
-from ..search.retrieval_probes import augment_fused, probe_candidates
-from ..packing.passage_context import passage_context
-from ..search.retrieval_plan import (
-    SearchRequest, anchors, exercise_anchors, exercise_query_anchors,
-    facet_supported, make_plan, terms, topic_terms,
+from ..search.retrieval_lexical import (
+    FieldedBM25,
+    _accent_fallback_probe_tokens,
+    accent_fold,
+    normalize_vi_orthography,
 )
+from ..search.retrieval_plan import (
+    _PAGE_ANCHOR_LABELS,
+    SearchRequest,
+    anchors,
+    exercise_anchors,
+    exercise_query_anchors,
+    explicit_exercise_query_anchors,
+    facet_supported,
+    make_plan,
+    terms,
+    topic_terms,
+)
+from ..search.retrieval_probes import augment_fused, probe_candidates
 from ..search.text_reranking import PairBudgetError
 
 RETRIEVAL_VERSION = "idp-text-retrieval-2"
 _QUERY_VECTOR_CACHE_LOCK = threading.Lock()
+_SOLVE_BAI_RE = re.compile(
+    r"\b(?:giải|làm|chữa|hướng\s+dẫn(?:\s+giải)?|đáp\s+án|lời\s+giải)\s+bài\s+\d",
+    re.I,
+)
+_LESSON_CUE_RE = re.compile(
+    r"\b(?:lý\s+thuyết|li\s+thuyet|tóm\s+tắt|tom\s+tat|khái\s+niệm|khai\s+niem|"
+    r"định\s+nghĩa|dinh\s+nghia|nội\s+dung|noi\s+dung|kiến\s+thức|kien\s+thuc|"
+    r"ghi\s+nhớ|ghi\s+nho)\b",
+    re.I,
+)
 
 
-_VI_LEVEL_TONE_COMMON = frozenset({
-    "hai", "ba", "cho", "bao", "khi", "sau", "ra", "qua", "ta", "xem",
-    "trong", "theo", "nhau", "hay", "sao", "ai", "em", "anh", "con", "chia",
-    "cao", "xa", "to", "xanh", "ngay", "ngang", "trang", "xong", "xin", "nghe",
-})
+class _LexicalIndexCache:
+    """Bounded LRU lexical index cache using a weak owner reference (no ref cycle)."""
+
+    def __init__(self, owner: "TextRetriever", *, maxsize: int = 4) -> None:
+        self._owner = weakref.ref(owner)
+        self._maxsize = maxsize
+        self._cache: OrderedDict[tuple[frozenset[str], bool], FieldedBM25] = OrderedDict()
+        self._lock = threading.Lock()
+        self._hits = 0
+        self._misses = 0
+
+    def __call__(self, eligible, fold_accents) -> FieldedBM25:
+        owner = self._owner()
+        if owner is None:
+            raise RuntimeError("TextRetriever has been collected")
+        key = (frozenset(eligible), bool(fold_accents))
+        with self._lock:
+            cached = self._cache.get(key)
+            if cached is not None:
+                self._hits += 1
+                self._cache.move_to_end(key)
+                return cached
+        built = owner._build_lexical_index(key[0], key[1])
+        with self._lock:
+            existing = self._cache.get(key)
+            if existing is not None:
+                self._hits += 1
+                self._cache.move_to_end(key)
+                return existing
+            self._misses += 1
+            self._cache[key] = built
+            while len(self._cache) > self._maxsize:
+                self._cache.popitem(last=False)
+            return built
+
+    def cache_info(self) -> _CacheInfo:
+        with self._lock:
+            return _CacheInfo(self._hits, self._misses, self._maxsize, len(self._cache))
+
+    def cache_clear(self) -> None:
+        with self._lock:
+            self._cache.clear()
+            self._hits = 0
+            self._misses = 0
 
 
 def _unaccented_tokens(text: str) -> list[str]:
@@ -49,20 +124,6 @@ def _unaccented_tokens(text: str) -> list[str]:
         tok for tok in terms(text)
         if any(ch.isalpha() for ch in tok) and accent_fold(tok) == tok.casefold()
     ]
-
-
-def _accent_fallback_probe_tokens(text: str) -> tuple[list[str], bool]:
-    alpha = [tok for tok in terms(text) if any(ch.isalpha() for ch in tok)]
-    unaccented = [tok for tok in alpha if accent_fold(tok) == tok.casefold()]
-    if not unaccented:
-        return [], False
-    if len(unaccented) == len(alpha):
-        return unaccented, True
-    suspect = [
-        tok for tok in unaccented
-        if len(tok) >= 3 and tok.casefold() not in _VI_LEVEL_TONE_COMMON
-    ]
-    return suspect, False
 
 
 class AccessChangedError(PermissionError):
@@ -200,7 +261,8 @@ def authorize(callback, known):
 
 class TextRetriever:
     def __init__(self, bundles, *, sources, generation_dir, encoder, chunk_counter,
-                 context_counter=None, config=None, reranker=None, chunk_validation="fast"):
+                 context_counter=None, config=None, reranker=None, chunk_validation="fast",
+                 _copy_bundles: bool = True):
         # "fast" rechecks every span, hash, partition, reference, real token
         # count and eligibility rule; "full" also re-derives each boundary
         # with the splitter. Corpora are fully validated when they are built.
@@ -212,7 +274,8 @@ class TextRetriever:
         self.counter = context_counter or encoder.counter
         if self.counter.identity.get("unit") != "tokens":
             raise ValueError("real tokenizer required for retrieval context budgets")
-        bundles = copy.deepcopy(bundles)
+        if _copy_bundles:
+            bundles = copy.deepcopy(bundles)
         if not isinstance(bundles, list) or not bundles:
             raise ValueError("current source chunk bundles required")
         children, parents, bindings = {}, {}, {}
@@ -238,8 +301,24 @@ class TextRetriever:
                 bindings[cid] = {"chunk_id": cid, "source_id": sid,
                     "source_sha256": bundle["source_text_sha256"], "chunk_export_id": bundle["export_id"]}
         rows, vectors, profile, manifest = load_generation(generation_dir)
-        if profile.get("encoder") != encoder.identity:
+        if not encoder_identities_compatible(profile.get("encoder"), getattr(encoder, "identity", None)):
             raise ValueError("query encoder differs from stored passage profile")
+        stored_canaries = None
+        canary_path = Path(generation_dir) / "canary.json"
+        if canary_path.exists():
+            try:
+                canary_payload = json.loads(canary_path.read_bytes())
+                if isinstance(canary_payload, dict) and isinstance(canary_payload.get("vectors"), list):
+                    stored_canaries = canary_payload["vectors"]
+            except (OSError, ValueError):
+                stored_canaries = []
+        if stored_canaries is None and profile.get("canary_vector") is not None:
+            stored_canaries = profile.get("canary_vector")
+        self._stored_canaries = stored_canaries
+        if self._stored_canaries is not None and not canary_vectors_compatible(
+            self._stored_canaries, compute_canary_vectors(encoder)
+        ):
+            raise ValueError("query encoder canary vector differs from stored passage profile")
         expected_ids = {cid for cid, c in children.items() if c["retrieval_eligible"]}
         if {r["chunk_id"] for r in rows} != expected_ids:
             raise ValueError("index does not cover exactly current eligible chunks")
@@ -270,10 +349,14 @@ class TextRetriever:
         self.row_ids = [r["chunk_id"] for r in rows]
         self.position = {cid: i for i, cid in enumerate(self.row_ids)}
         # Reuse only an identical authorized, eligible and scoped row set.
-        # The bounded cache is local to this immutable corpus generation.
-        self._lexical_index = lru_cache(maxsize=4)(self._build_lexical_index)
+        # _LexicalIndexCache holds only a weakref to self, exposing .cache_info() without a ref cycle.
+        self._lexical_index = _LexicalIndexCache(self, maxsize=2)
         self._path_anchors = {
             cid: anchors(" > ".join(c.get("context_path", c["section_path"])) + " " + c.get("unit_label", ""))
+            for cid, c in children.items()
+        }
+        self._section_path_anchors = {
+            cid: anchors(" > ".join(c["section_path"]))
             for cid, c in children.items()
         }
         self._section_terms = {
@@ -291,6 +374,7 @@ class TextRetriever:
                 self._unit_members[(child["source_id"], child["unit_id"])].append(cid)
         self.vectors, self.profile = vectors, profile
         self.identity = {"version": RETRIEVAL_VERSION, "profile_id": profile_id(profile),
+            "compatibility_profile_id": compatibility_profile_id(profile),
             "ordered_ids_sha256": manifest["ordered_ids_sha256"], "config": asdict(self.config),
             "chunk_counter": copy.deepcopy(chunk_counter.identity),
             "context_counter": copy.deepcopy(self.counter.identity),
@@ -314,13 +398,16 @@ class TextRetriever:
                     or not .999 <= np.linalg.norm(cached) <= 1.001):
                 raise ValueError("invalid cached query vector; refusing mismatched/corrupt search")
             return cached
-        vectors, _ = self.encoder.encode([text], role="query", batch_size=1)
+        encoded = self.encoder.encode([text], role="query", batch_size=1)
+        vectors, enc_stats = encoded if isinstance(encoded, tuple) else (encoded, {})
         if (not isinstance(vectors, np.ndarray) or vectors.shape != (1, self.vectors.shape[1])
                 or vectors.dtype != np.float32 or not np.isfinite(vectors).all()
                 or not .999 <= np.linalg.norm(vectors[0]) <= 1.001):
             raise ValueError("invalid query vector; refusing mismatched/corrupt search")
         if stats is not None:
             stats["computed"] = stats.get("computed", 0) + 1
+            if isinstance(enc_stats, dict) and enc_stats.get("truncated_queries"):
+                stats["truncated"] = stats.get("truncated", 0) + int(enc_stats["truncated_queries"])
         vec = np.array(vectors[0], copy=True)
         vec.setflags(write=False)
         with _QUERY_VECTOR_CACHE_LOCK:
@@ -334,6 +421,28 @@ class TextRetriever:
             cache[key] = vec
         return vec
 
+    def _query_vector_for(self, query, raw_query, cache, stats=None):
+        chosen = query
+        if raw_query and raw_query != query:
+            counter = getattr(self.encoder, "counter", None)
+            max_tokens = getattr(self.encoder, "identity", {}).get("max_input_tokens")
+            if counter is not None and isinstance(max_tokens, int) and max_tokens > 0:
+                try:
+                    if counter.count(query) > max_tokens:
+                        chosen = raw_query
+                        if stats is not None:
+                            stats["dropped_context_hint"] = stats.get("dropped_context_hint", 0) + 1
+                except (ValueError, TypeError):
+                    pass
+        try:
+            return self._query_vector(chosen, cache, stats=stats)
+        except ValueError:
+            if raw_query and chosen != raw_query:
+                if stats is not None:
+                    stats["dropped_context_hint"] = stats.get("dropped_context_hint", 0) + 1
+                return self._query_vector(raw_query, cache, stats=stats)
+            raise
+
     def _collect(self, plan, eligible, lexical, request, depth, cache, folded=None, *,
                  include_trace=True, query_vector_stats=None):
         children = [self.children[cid] for cid in self.row_ids if cid in eligible]
@@ -344,7 +453,7 @@ class TextRetriever:
             raw_query = plan["raw_queries"][qi]
             dense, lex = {}, {}
             if "dense" in self.config.arms:
-                qvec = self._query_vector(query, cache, stats=query_vector_stats)
+                qvec = self._query_vector_for(query, raw_query, cache, stats=query_vector_stats)
                 if len(children) == len(self.row_ids):
                     ids = self.row_ids
                     values = self.vectors @ qvec
@@ -405,14 +514,44 @@ class TextRetriever:
                     arms.extend(("lexical_bridge", qi, ranking[:depth]) for ranking in rankings)
             if "structure" in self.config.arms:
                 wanted = set(plan["query_anchors"][qi])
-                tasks = exercise_query_anchors(wanted)
-                remaining = {anchor for anchor in wanted if not exercise_query_anchors([anchor])}
-                task_matches = [cid for cid in eligible if tasks and tasks <= self._exercise_anchors[cid]
-                                and remaining <= self._path_anchors[cid]]
-                # Prefer an actual numbered exercise over a same-number lesson.
-                matches = task_matches or [cid for cid in eligible if wanted and wanted <= self._path_anchors[cid]]
+                structural_wanted = {a for a in wanted if a[0] not in _PAGE_ANCHOR_LABELS} or wanted
+                explicit_tasks = explicit_exercise_query_anchors(structural_wanted)
+                all_tasks = exercise_query_anchors(structural_wanted)
+                remaining = {a for a in structural_wanted if not exercise_query_anchors([a])}
+                task_matches = [
+                    cid for cid in eligible
+                    if all_tasks and all_tasks <= self._exercise_anchors[cid]
+                    and remaining <= self._path_anchors[cid]
+                ]
+                path_matches = [
+                    cid for cid in eligible
+                    if structural_wanted and structural_wanted <= self._path_anchors[cid]
+                ]
+                if explicit_tasks or _SOLVE_BAI_RE.search(raw_query):
+                    # Explicit exercise anchors ("Bài tập 3", "Câu 2", "Giải bài 2") prefer exercises.
+                    matches = task_matches or path_matches
+                elif all_tasks:
+                    # Prefer lesson matches only when query carries explicit theory cues or matches
+                    # >=2 section topic words; bare "Bài N" keeps exercise precedence.
+                    lesson_matches = [
+                        cid for cid in eligible
+                        if structural_wanted <= self._section_path_anchors[cid]
+                        and self.children[cid].get("unit_kind") != "exercise"
+                    ]
+                    q_topic = {
+                        normalize_vi_orthography(t)
+                        for t in topic_terms(raw_query)
+                        if len(t) >= 2 and not t.isdigit() and t not in {"bài", "bai", "trang", "page"}
+                    }
+                    wants_lesson = bool(lesson_matches) and (
+                        bool(_LESSON_CUE_RE.search(raw_query))
+                        or any(len(q_topic & self._section_terms[cid]) >= 2 for cid in lesson_matches)
+                    )
+                    matches = lesson_matches if wants_lesson else (task_matches or path_matches)
+                else:
+                    matches = path_matches
                 matches.sort(key=lambda cid: (-lex.get(cid, 0), -dense.get(cid, 0), cid))
-                arms.append(("structure", qi, [(cid, float(len(wanted))) for cid in matches[:depth]]))
+                arms.append(("structure", qi, [(cid, float(len(structural_wanted))) for cid in matches[:depth]]))
             if "section" in self.config.arms:
                 raw_wanted = {
                     normalize_vi_orthography(t) for t in topic_terms(raw_query)
@@ -508,21 +647,146 @@ class TextRetriever:
                 try:
                     try:
                         scores, stats = self.reranker.score(query, candidate_texts)
+                        batch_ok = True
                     except PairBudgetError:
+                        batch_ok = False
                         if raw_query and raw_query != query:
-                            scores, stats = self.reranker.score(raw_query, candidate_texts)
+                            try:
+                                scores, stats = self.reranker.score(raw_query, candidate_texts)
+                                used_raw_query = True
+                                batch_ok = True
+                            except PairBudgetError:
+                                batch_ok = False
+                    if batch_ok and time.perf_counter() < deadline:
+                        if (not isinstance(scores, np.ndarray) or scores.shape != (len(head),)
+                                or not np.isfinite(scores).all()):
+                            raise ValueError("invalid reranker output")
+                        rescored = [{**c, "reranker_score": float(s)} for c, s in zip(head, scores)]
+                        rescored.sort(key=lambda c: (-c["reranker_score"], -c["fusion_score"], c["id"]))
+                        ranked = rescored + ranked[config.rerank_limit:]
+                        rerank_trace = {"status": "applied", "count": len(head), "stats": stats}
+                        if used_raw_query:
+                            rerank_trace["used_raw_query"] = True
+                    elif batch_ok:
+                        rerank_trace = {
+                            "status": "skipped_soft_deadline",
+                            "count": 0,
+                            "skipped_deadline": len(head),
+                        }
+                    else:
+                        query_for_single = raw_query if raw_query else query
+                        if query_for_single == raw_query and raw_query != query:
                             used_raw_query = True
-                        else:
-                            raise
-                    if (not isinstance(scores, np.ndarray) or scores.shape != (len(head),)
-                            or not np.isfinite(scores).all()):
-                        raise ValueError("invalid reranker output")
-                    rescored = [{**c, "reranker_score": float(s)} for c, s in zip(head, scores)]
-                    rescored.sort(key=lambda c: (-c["reranker_score"], -c["fusion_score"], c["id"]))
-                    ranked = rescored + ranked[config.rerank_limit:]
-                    rerank_trace = {"status": "applied", "count": len(head), "stats": stats}
-                    if used_raw_query:
-                        rerank_trace["used_raw_query"] = True
+                        single_scores: list[float | None] = [None] * len(candidate_texts)
+                        single_stats: dict = {"items": 0, "max_pair_tokens_observed": 0}
+                        skipped_budget = 0
+                        skipped_deadline = 0
+                        skipped_error = 0
+                        deadline_hit = False
+                        batched_prefilter_done = False
+
+                        fits_fn = getattr(self.reranker, "fits_pair_budget", None)
+                        if callable(fits_fn):
+                            if time.perf_counter() >= deadline:
+                                deadline_hit = True
+                                skipped_deadline = len(candidate_texts)
+                            else:
+                                fitting_indices = [
+                                    idx for idx, txt in enumerate(candidate_texts)
+                                    if fits_fn(query_for_single, txt)
+                                ]
+                                pre_skipped_budget = len(candidate_texts) - len(fitting_indices)
+                                if len(fitting_indices) < 2:
+                                    raise PairBudgetError("too few candidates fit cross-encoder pair budget")
+                                try:
+                                    f_scores, f_stat = self.reranker.score(
+                                        query_for_single, [candidate_texts[idx] for idx in fitting_indices]
+                                    )
+                                    if (not isinstance(f_scores, np.ndarray)
+                                            or f_scores.shape != (len(fitting_indices),)
+                                            or not np.isfinite(f_scores).all()):
+                                        raise ValueError("invalid reranker output")
+                                    if time.perf_counter() >= deadline:
+                                        deadline_hit = True
+                                        skipped_deadline = len(fitting_indices)
+                                        skipped_budget = pre_skipped_budget
+                                    else:
+                                        for pos_i, orig_idx in enumerate(fitting_indices):
+                                            single_scores[orig_idx] = float(f_scores[pos_i])
+                                        skipped_budget = pre_skipped_budget
+                                        single_stats = dict(f_stat) if isinstance(f_stat, dict) else {
+                                            "items": len(fitting_indices),
+                                            "max_pair_tokens_observed": 0,
+                                        }
+                                    batched_prefilter_done = True
+                                except PairBudgetError:
+                                    batched_prefilter_done = False
+
+                        if not batched_prefilter_done and not deadline_hit:
+                            for idx, cand_text in enumerate(candidate_texts):
+                                if time.perf_counter() >= deadline:
+                                    deadline_hit = True
+                                    skipped_deadline = len(candidate_texts) - idx
+                                    break
+                                try:
+                                    s_arr, s_stat = self.reranker.score(query_for_single, [cand_text])
+                                    if time.perf_counter() >= deadline:
+                                        deadline_hit = True
+                                        skipped_deadline = len(candidate_texts) - idx
+                                        break
+                                    if (isinstance(s_arr, np.ndarray) and s_arr.shape == (1,)
+                                            and np.isfinite(s_arr).all()):
+                                        single_scores[idx] = float(s_arr[0])
+                                        single_stats["items"] += 1
+                                        single_stats["max_pair_tokens_observed"] = max(
+                                            single_stats["max_pair_tokens_observed"],
+                                            int((s_stat or {}).get("max_pair_tokens_observed", 0)),
+                                        )
+                                    else:
+                                        skipped_error += 1
+                                except PairBudgetError:
+                                    skipped_budget += 1
+                                except (ValueError, RuntimeError):
+                                    skipped_error += 1
+
+                        scored_indices = [idx for idx, val in enumerate(single_scores) if val is not None]
+                        if len(scored_indices) < 2:
+                            if deadline_hit:
+                                rerank_trace = {
+                                    "status": "skipped_soft_deadline",
+                                    "count": len(scored_indices),
+                                    "skipped_deadline": skipped_deadline,
+                                }
+                                if skipped_budget:
+                                    rerank_trace["skipped_budget"] = skipped_budget
+                                scored_indices = []
+                            else:
+                                raise PairBudgetError("too few candidates fit cross-encoder pair budget")
+                        if scored_indices:
+                            scored_order = sorted(
+                                scored_indices,
+                                key=lambda idx: (-single_scores[idx], -head[idx]["fusion_score"], head[idx]["id"]),
+                            )
+                            scored_rows = [
+                                {**head[idx], "reranker_score": single_scores[idx]}
+                                for idx in scored_order
+                            ]
+                            unscored_rows = [
+                                head[idx] for idx in range(len(head)) if single_scores[idx] is None
+                            ]
+                            ranked = scored_rows + unscored_rows + ranked[config.rerank_limit:]
+                            rerank_trace = {
+                                "status": "applied_partial" if len(scored_indices) < len(head) else "applied",
+                                "count": len(scored_indices),
+                                "skipped_budget": skipped_budget,
+                                "stats": single_stats,
+                            }
+                            if skipped_deadline:
+                                rerank_trace["skipped_deadline"] = skipped_deadline
+                            if skipped_error:
+                                rerank_trace["skipped_error"] = skipped_error
+                            if used_raw_query:
+                                rerank_trace["used_raw_query"] = True
                 except Exception as error:
                     # No score-scale mixing and no silent truncation. The whole
                     # candidate set retains RRF order on a declared fallback.
@@ -652,6 +916,8 @@ class TextRetriever:
             context = extend_continuations(self.bundle, context,
                 allowed_child_ids=packing_allowed if packing_allowed is not None else eligible,
                 counter=self.counter, max_tokens=config.context_tokens)
+        if isinstance(context, dict):
+            context.setdefault("seed_child_ids", list(seed_ids))
         missing = [
             i for i, facet in enumerate(plan["facets"])
             if not facet_supported(facet, context["items"], fold_accents=facet_folds(facet))
@@ -667,14 +933,26 @@ class TextRetriever:
         return ranked, context, missing
 
     def retrieve(self, request: SearchRequest, *, authorize, query_vector_cache: dict | None = None,
-                 skip_rerank: bool = False, include_trace: bool = True):
+                 skip_rerank: bool = False, include_trace: bool = True,
+                 soft_deadline_ms: float | None = None):
         started = time.perf_counter()
         if query_vector_cache is not None and not isinstance(query_vector_cache, dict):
             raise ValueError("query_vector_cache must be a dict")
         if type(skip_rerank) is not bool or type(include_trace) is not bool:
             raise ValueError("skip_rerank and include_trace must be bool")
-        if self.encoder.identity != self.profile["encoder"]:
+        if soft_deadline_ms is not None and (
+            isinstance(soft_deadline_ms, bool)
+            or not isinstance(soft_deadline_ms, (int, float))
+            or not math.isfinite(soft_deadline_ms)
+            or soft_deadline_ms <= 0
+        ):
+            raise ValueError("soft_deadline_ms must be a positive number")
+        if not encoder_identities_compatible(getattr(self.encoder, "identity", None), self.profile.get("encoder")):
             raise ValueError("query encoder profile changed after index binding")
+        if self._stored_canaries is not None and not canary_vectors_compatible(
+            self._stored_canaries, compute_canary_vectors(self.encoder)
+        ):
+            raise ValueError("query encoder canary vector drifted after index binding")
         if (self.reranker.identity if self.reranker else None) != self.identity["reranker"]:
             raise ValueError("reranker profile changed after index binding")
         if asdict(self.config) != self.identity["config"] or self.counter.identity != self.identity["context_counter"]:
@@ -682,14 +960,19 @@ class TextRetriever:
         plan = make_plan(request, decompose_comparisons=self.config.decompose_comparisons,
                          accent_fallback=self.config.accent_fallback)
         allowed = _authorization(authorize, set(self.children))
-        eligible = {cid for cid in allowed if self.children[cid]["retrieval_eligible"]
+        raw_eligible = {cid for cid in allowed if self.children[cid]["retrieval_eligible"]
             and (request.scope_source_ids is None or self.children[cid]["source_id"] in request.scope_source_ids)}
-        scoped_eligible_count = len(eligible)
-        eligible = eligible_with_context(self.children, self.parents, eligible)
+        scoped_eligible_count = len(raw_eligible)
         context_only = {cid for cid in allowed if self.children[cid].get("context_eligible")
             and (request.scope_source_ids is None or self.children[cid]["source_id"] in request.scope_source_ids)}
-        packing_allowed = eligible_with_context(self.children, self.parents, eligible | context_only)
-        deadline = started + self.config.soft_deadline_ms / 1000
+        packing_allowed = eligible_with_context(self.children, self.parents, raw_eligible | context_only)
+        eligible = raw_eligible & packing_allowed
+        effective_soft_deadline_ms = (
+            float(soft_deadline_ms)
+            if soft_deadline_ms is not None
+            else self.config.soft_deadline_ms
+        )
+        deadline = started + effective_soft_deadline_ms / 1000
         trace = {"identity": copy.deepcopy(self.identity) if include_trace else {},
             "query_sha256": _sha(request.query),
             "plan": {"version": plan["version"], "basis": plan["basis"], "query_count": len(plan["queries"]),
@@ -706,7 +989,7 @@ class TextRetriever:
             and ((self.config.accent_fallback and any(_accent_fallback_probe_tokens(q)[0] for q in plan["raw_queries"]))
                  or self.config.lexical_folded_boost > 0.0)) else None
         cache = query_vector_cache if query_vector_cache is not None else {}
-        query_vector_stats = {"computed": 0}
+        query_vector_stats = {"computed": 0, "truncated": 0, "dropped_context_hint": 0}
         ranked = []
         context = {"context": "", "items": [], "budget_count": self.counter.count(""),
             "budget_unit": "tokens", "seed_child_ids": [], "skipped_budget_child_ids": []}
@@ -749,10 +1032,16 @@ class TextRetriever:
                              else "reranker_fallback_fusion")
             elif rerank_status == "skipped_soft_deadline":
                 flags.append("reranker_skipped_soft_deadline")
+            elif rerank_status == "applied_partial":
+                flags.append("rerank_partial_fallback")
+        if query_vector_stats["truncated"] > 0:
+            flags.append("query_truncated_for_embedding")
         if time.perf_counter() >= deadline:
             flags.append("soft_deadline_exceeded")
         trace["total_ms"] = (time.perf_counter() - started) * 1000
         trace["query_embeddings_computed"] = query_vector_stats["computed"]
+        trace["query_embeddings_truncated"] = query_vector_stats["truncated"]
+        trace["query_context_hint_dropped"] = query_vector_stats["dropped_context_hint"]
         return {"version": RETRIEVAL_VERSION, "status": "retrieved_unverified" if context["items"] else "no_context",
             "ranked_child_ids": [c["id"] for c in ranked], "context": context, "flags": flags,
             "trace": trace, "grants_authorization": False, "certifies_answerability": False}

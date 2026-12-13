@@ -72,7 +72,12 @@ def test_service_key_is_scoped_and_errors_are_safe(world):
     world.call("GET", path, expected=401, params=params)
     world.call("GET", path, expected=401, params=params, headers=ANALYTICS)
     result = world.call("GET", path, params=params, headers=INTERNAL)
-    assert result.json() == {**params, "active_official_assessment": False}
+    assert result.json() == {
+        **params,
+        "active_official_assessment": False,
+        "active_assessment_id": None,
+        "active_assessment_title": None,
+    }
     response = world.call(
         "GET",
         path,

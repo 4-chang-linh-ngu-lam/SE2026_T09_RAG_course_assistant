@@ -568,13 +568,6 @@ dialog.practice-preview,
   background: var(--primary-tint, #eff6ff);
 }
 
-.practice-editor-workspace .sticky-toolbar {
-  position: sticky;
-  top: 8px;
-  z-index: 15;
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
-}
-
 .practice-editor-workspace .authoring-progress-wrap {
   display: grid;
   gap: 6px;
@@ -600,6 +593,54 @@ dialog.practice-preview,
   display: grid;
   grid-template-columns: minmax(0, 1fr) 100px;
   gap: 10px;
+}
+
+.practice-editor-workspace .authoring-ai-row.authoring-ai-split {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.practice-editor-workspace .authoring-ai-checks {
+  display: grid;
+  gap: 6px;
+}
+
+.practice-editor-workspace .authoring-ai-checks .authoring-inline-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.practice-editor-workspace .ai-progress-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border, #e2e8f0);
+  background: var(--bg, #f8fafc);
+}
+
+.practice-editor-workspace .ai-progress-box p {
+  margin: 0;
+}
+
+.practice-editor-workspace .proposal-badges,
+.practice-editor-workspace .proposal-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.practice-editor-workspace .proposal-regen-box {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border, #e2e8f0);
+  background: var(--bg, #f8fafc);
 }
 
 .practice-editor-workspace .proposal-list {
@@ -637,7 +678,8 @@ dialog.practice-preview,
 
 @media (max-width: 650px) {
   .teacher-activities-workspace .activity-type-cards,
-  .practice-editor-workspace .authoring-ai-row {
+  .practice-editor-workspace .authoring-ai-row,
+  .practice-editor-workspace .authoring-ai-row.authoring-ai-split {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -105,6 +105,7 @@ Lỗi upload `422`: `details.reason` ∈ `EMPTY_FILE`, `UNSUPPORTED_FILE_TYPE`, 
 | `GET ""` | `read_document_source` | `?format=&search=&limit&cursor` | `200 Page[ClassDocumentSummaryDTO]` |
 | `GET /{document_id}/reader` | `read_document_source` + grant active (hoặc lịch sử cá nhân, xem dưới) | `?version=<int ≥1>` | `200 DocumentReaderDTO` |
 | `GET /{document_id}/download` | Như reader khi còn quyền | `?version=` | `200` stream bytes gốc |
+| `GET /{document_id}/versions/{version_id}/figures/{block_id}` | Như download: `read_document_source` + grant active của lớp, hoặc giáo viên owner (thư viện riêng) | — | `200 image/png`: hình (khối `Picture`/`PictureGroup`/`Diagram`/`Chart`, bbox ≥ 40 pt, không `excluded`) cắt từ PDF gốc ở zoom 2 (cạnh dài ≤ 1600 px). `404` nếu không có quyền, grant đã thu hồi, phiên bản không `SUCCESS`, tài liệu không phải PDF, hoặc khối không phải hình. |
 
 ```jsonc
 // ClassDocumentGrantDTO
@@ -128,6 +129,8 @@ Lỗi upload `422`: `details.reason` ∈ `EMPTY_FILE`, `UNSUPPORTED_FILE_TYPE`, 
 ```
 
 **Khi mất quyền:** `is_source_accessible=false`, `serving_version=viewing_version=null`, `outline=pages=[]`, `document.title="Tài liệu"`, `owner_display_name=null`, `revoked_reason ∈ {DOCUMENT_DELETED, GRANT_REVOKED, CLASS_ACCESS_LOST}`. `notes` vẫn có chữ tự viết của chính người dùng. Không có ghi chú/bookmark mà nguồn chưa từng chia sẻ cho lớp, hoặc Core từ chối `read_own_history`, thì `404`.
+
+**Figure headers:** `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`. Hình dùng cho câu hỏi Learning (luật hình ảnh: đi theo quyền của tài liệu, xem Learning API_CONTRACT); vì không cache, thu hồi chia sẻ có hiệu lực ngay.
 
 **Download headers:** `Content-Type: <mime gốc>`, `Content-Length`, `Content-Disposition: attachment; filename="document.<ext>"; filename*=UTF-8''<tên gốc percent-encoded>`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
 
@@ -180,6 +183,10 @@ Scope `document:read_grants`. Query `school_id?`, `owner_user_id?`.
 
 Scope `document:read_canonical`. Trả **nguyên bytes** `canonical.json` (`application/json`) sau khi kiểm `canonical_sha256`. `404` nếu không có hoặc tài liệu đã xóa. `409` nếu phiên bản chưa `SUCCESS`. `503` nếu storage lỗi hoặc checksum sai.
 
+### 5.2b `GET /internal/v1/documents/{document_id}/versions/{version_id}/figures/{block_id}`
+
+Scope `document:read_canonical`. Cùng PNG như route lớp ở §3 nhưng **không** kiểm grant: chỉ dành cho service đã tự áp quyền (Learning in đề: lọc theo grant lúc tạo job). `404` như §3, trừ phần quyền.
+
 ### 5.3 `POST /internal/v1/documents/locate`
 
 Cần **cả hai** scope.
@@ -188,13 +195,16 @@ Cần **cả hai** scope.
 // Request (extra fields bị từ chối)
 { "class_id", "school_id", "document_version_id",
   "source_id": "1..256 ký tự",
-  "source_spans": [[start, end], ...] }          // 1..32 cặp, 0 ≤ start < end
+  "source_spans": [[start, end], ...],          // 1..32 cặp, 0 ≤ start < end
+  "projection_version": "idp-canonical-projection-2" }  // tùy chọn, 1..64 ký tự
 // Response
 { "class_id", "school_id", "document_version_id", "source_id",
   "location": { "document_name": "≤500", "page": 3 | null, "slide": null, "section": "…" | null } }
 ```
 
-Offset tính trên Markdown chiếu từ Canonical, cùng thuật toán với `services/rag/indexing/canonical_text` (test parity). `404` nếu phiên bản không `SUCCESS`, tài liệu khác trường hoặc đã xóa, hoặc grant `(class_id, document)` không active.
+Offset tính trên Markdown chiếu từ Canonical, cùng thuật toán với `services/rag/indexing/canonical_text` (test parity). `projection_version` là phiên bản phép chiếu bên gọi đã dùng để tính offset; khác `PROJECTION_VERSION` của Document thì trả `409` (hai image build từ hai bản `rag` khác nhau sẽ cho trang sai), bỏ trống thì không kiểm. `404` nếu phiên bản không `SUCCESS`, tài liệu khác trường hoặc đã xóa, hoặc grant `(class_id, document)` không active.
+
+Payload mẫu của hợp đồng với AI nằm ở `services/document/tests/contracts/ai/` (Document sở hữu, `tests/test_ai_contract.py` kiểm khớp với response thật) và `services/ai/tests/contracts/document/locate_request.json` (AI sở hữu, Document kiểm bằng `LocateRequest`).
 
 ---
 

@@ -41,8 +41,12 @@ _PROTECTED_TOKEN = re.compile(
 # complete and closed, so packing may still show them next to an eligible seed.
 SIZE_ONLY_FLAGS = frozenset({"indivisible_text_exceeds_budget", "atomic_block_exceeds_budget",
                              "table_row_exceeds_budget", "table_header_exceeds_budget"})
-_SPLIT_REASONS = SIZE_ONLY_FLAGS | {"breadcrumb_exceeds_budget", "unsupported_math_structure",
-                                    "unsupported_table_structure"}
+_SPLIT_REASONS = SIZE_ONLY_FLAGS | {
+    "table_header_only",
+    "breadcrumb_exceeds_budget",
+    "unsupported_math_structure",
+    "unsupported_table_structure",
+}
 
 
 def _unescaped(text: str, pos: int) -> bool:
@@ -248,6 +252,18 @@ def split_text(text: str, path: list[str], counter, limit: int, *,
                 index -= 1
             if found:
                 break
+        if not text[start:end].strip():
+            if result and result[-1][2] is None and fits(result[-1][0], end):
+                result[-1] = (result[-1][0], end, None)
+                start = end
+                continue
+            next_end = next((b for a, b in protected if a <= end < b), min(len(text), end + 1))
+            while next_end < len(text) and not can_cut(next_end):
+                next_end += 1
+            next_end = min(len(text), next_end)
+            result.append((start, next_end, None if fits(start, next_end) else "indivisible_text_exceeds_budget"))
+            start = next_end
+            continue
         result.append((start, end, None))
         start = end
     return result
@@ -329,8 +345,9 @@ def _table_ranges(parent, counter, limit, table):
         return split_text(text, path, counter, limit), "single_column_text"
     header_end = table["header_end"]
     header = text[:header_end]
+    header_join = "" if header.endswith(("\n", "\r")) else "\n"
     def count(a, b):
-        value = text[a:b] if a == 0 else header + "\n\n" + text[a:b]
+        value = text[a:b] if a == 0 else header + header_join + text[a:b]
         return counter.count(contextualize(path, value))
     if count(0, len(text)) <= limit:
         return [(0, len(text), None)], "table_whole"
@@ -354,7 +371,8 @@ def _table_ranges(parent, counter, limit, table):
             point_index += 1
         else:
             end = points[best]
-            result.append((start, end, None))
+            reason = "table_header_only" if (start == 0 and best == 0) else None
+            result.append((start, end, reason))
             point_index = best + 1
         start = end
     return result, "table_rows"
@@ -429,7 +447,7 @@ def _has_usable_text(text: str) -> bool:
 def _context_eligible(flags, text, unit):
     """Size-only holds or marker-only chunks stay out of search but may be packed next to a seed."""
     return unit == "tokens" and bool(text.strip()) and (
-        (bool(flags) and set(flags) <= SIZE_ONLY_FLAGS)
+        (bool(flags) and set(flags) <= (SIZE_ONLY_FLAGS | {"table_header_only"}))
         or (not flags and not _has_usable_text(text))
     )
 

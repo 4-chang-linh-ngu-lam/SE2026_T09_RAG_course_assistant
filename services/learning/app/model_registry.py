@@ -14,6 +14,7 @@ from app.modules.bank.models import (
     DueOverride,
     QuestionItem,
 )
+from app.modules.exam_export.models import ExamExportJob
 from app.modules.grading.models import Grade, GradeRevision, ScoringAdjustment
 from app.modules.practice.models import PracticeAnswer, PracticeAttempt
 
@@ -28,6 +29,7 @@ __all__ = [
     "AttemptAnswer",
     "AuditEvent",
     "DueOverride",
+    "ExamExportJob",
     "Grade",
     "GradeRevision",
     "IdempotencyRecord",

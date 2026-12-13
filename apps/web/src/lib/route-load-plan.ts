@@ -8,7 +8,7 @@ const featureOwned = new Set([
   's.progress','t.analytics','t.studentAnalytics','a.dataRequests','a.audit','a.reports','a.exports',
   's.assessments','s.assessment','s.examAttempt','s.receipt','s.examResult','t.assessmentEditor','t.assessmentApproval','t.examGrading',
   's.assignments','s.assignment','s.historyResult','t.assignmentEditor','t.gradingQueue','t.assignmentGrading','t.correction','t.correctionApproval',
-  't.practiceEditor',
+  't.practiceEditor', 't.examStudio',
 ]);
 
 export function featureOwnsRead(routeId: string): boolean { return featureOwned.has(routeId); }

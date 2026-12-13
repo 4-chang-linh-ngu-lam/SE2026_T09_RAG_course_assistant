@@ -25,6 +25,7 @@ from app.modules.analytics.router import router as analytics_router
 from app.modules.appeals.router import router as appeals_router
 from app.modules.assessment.router import router as assessment_router
 from app.modules.assignment.router import router as assignment_router
+from app.modules.exam_export.router import router as exam_export_router
 from app.modules.grading.router import router as grading_router
 from app.modules.health.router import router as health_router
 from app.modules.internal.router import router as internal_router
@@ -99,6 +100,7 @@ def create_app(
         practice_router,
         assessment_router,
         assignment_router,
+        exam_export_router,
         grading_router,
         analytics_router,
         appeals_router,

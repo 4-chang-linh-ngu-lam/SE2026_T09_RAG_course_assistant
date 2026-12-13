@@ -785,10 +785,7 @@ dialog.as-wide-dialog,
 }
 
 /* Enhanced Teacher Assessment Authoring */
-.assessment-feature .as-editor-sticky {
-  position: sticky;
-  top: 8px;
-  z-index: 15;
+.assessment-feature .as-editor-header {
   padding: 16px 20px;
   margin-bottom: 16px;
 }
@@ -855,8 +852,61 @@ dialog.as-wide-dialog,
   font-weight: 600;
 }
 
+.as-wide-dialog .as-ai-checks {
+  display: grid;
+  gap: 6px;
+}
+
+.as-wide-dialog .as-ai-progress {
+  margin: 0;
+}
+
+.as-wide-dialog .as-ai-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.as-wide-dialog .as-status.ok {
+  background: var(--success-tint, #dcfce7);
+  color: var(--success, #166534);
+  border-color: var(--success-border, #bbf7d0);
+}
+
+.as-wide-dialog .as-status.warn {
+  background: var(--warning-tint, #fffbeb);
+  color: var(--warning, #92400e);
+  border-color: var(--warning-border, #fde68a);
+}
+
+.as-wide-dialog .as-ai-regen-box {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  margin: 8px 0;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border, #e2e8f0);
+  background: var(--bg, #f8fafc);
+}
+
+.as-result-source {
+  display: grid;
+  gap: 6px;
+}
+
+.as-result-quotes {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--ink-secondary, #334155);
+}
+
 @media (max-width: 640px) {
-  .assessment-feature .as-fields-pair {
+  .assessment-feature .as-fields-pair,
+  .as-wide-dialog .as-fields-pair {
     grid-template-columns: minmax(0, 1fr);
   }
 }

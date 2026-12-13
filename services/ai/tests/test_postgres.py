@@ -116,6 +116,7 @@ def test_online_migration_and_readiness(postgres):
                 "messages",
                 "quiz_item_drafts",
                 "quiz_jobs",
+                "quiz_unit_fact_cache",
                 "tutor_configs",
             ]
         )
@@ -597,15 +598,19 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch):
                     "allowed": class_id == str(klass) and user != admin,
                 },
             )
-        if path == "/api/v1/users/me":
-            user = by_token[request.headers["Authorization"].split(" ", 1)[1]]
+        if path == "/internal/v1/auth/introspect":
+            token = json.loads(request.content)["token"]
+            user = by_token[token]
             return httpx.Response(
                 200,
                 json={
-                    "id": str(user),
-                    "school_id": str(school),
-                    "roles": [roles[user]],
-                    "status": "ACTIVE",
+                    "active": True,
+                    "user": {
+                        "id": str(user),
+                        "school_id": str(school),
+                        "roles": [roles[user]],
+                        "status": "ACTIVE",
+                    },
                 },
             )
         assert path == f"/api/v1/classes/{klass}"
@@ -620,7 +625,6 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch):
         )
 
     settings = Settings(
-        core_jwt_secret=secret,
         core_service_key="core-test",
         ai_internal_service_secret="index-test",
         ai_index_root=tmp_path,
@@ -633,6 +637,7 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch):
         learning_service_key="learning-test",
         learning_active_assessment_path="/internal/test/assessment",
         learning_quiz_export_path="/internal/test/export",
+        ai_inline_quiz_execution=True,
     )
     app = create_app(settings)
     with TestClient(app) as client:
@@ -746,9 +751,20 @@ def test_tutor_api_sse_checks_learning_scope_and_history(http_system, monkeypatc
         response = test.client.post(path, headers=student, json=payload)
         assert response.status_code == 200
         assert response.headers["Content-Type"].startswith("text/event-stream")
-        start, final = (
-            json.loads(frame.split("data: ", 1)[1]) for frame in response.text.strip().split("\n\n")
-        )
+        frames = []
+        for raw_frame in response.text.strip().split("\n\n"):
+            lines = raw_frame.splitlines()
+            ev_name = lines[0].split("event: ", 1)[1]
+            ev_data = json.loads(lines[1].split("data: ", 1)[1])
+            frames.append((ev_name, ev_data))
+        assert frames[0][0] == "start"
+        start = frames[0][1]
+        for ev_name, ev_data in frames[1:-1]:
+            assert ev_name == "status"
+            assert ev_data["message_id"] == start["message_id"]
+            assert ev_data["stage"] in {"retrieving", "generating", "locating"}
+        assert frames[-1][0] == "message"
+        final = frames[-1][1]
         assert start["message_id"] == final["id"]
         return final
 
@@ -772,6 +788,8 @@ def test_tutor_api_sse_checks_learning_scope_and_history(http_system, monkeypatc
     assert "chemical energy" not in masked and "Consider sunlight" not in masked
     test.flags["learning_down"] = True
     assert test.client.post(path, headers=student, json={"text": "More?"}).status_code == 503
+    assert test.client.get(path, headers=student).status_code == 503
+    test.flags["learning_down"] = False
     test.flags["document_down"] = True
     assert test.client.get(path, headers=student).status_code == 200
 

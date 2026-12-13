@@ -5,6 +5,8 @@ from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from rag.indexing.canonical_text import PROJECTION_VERSION
+from starlette.concurrency import run_in_threadpool
 
 from app.common.errors import AppError
 from app.config import Settings
@@ -31,6 +33,9 @@ class GrantSnapshot(BaseModel):
     class_id: UUID
     school_id: UUID
     grants: tuple[ActiveGrant, ...]
+    # (document_version_id, canonical_sha256) as Document reported them; may be partial.
+    # Opaque content tokens: only compared for equality (canonical cache keys).
+    canonical_hashes: tuple[tuple[UUID, str], ...] = ()
 
     @model_validator(mode="after")
     def unique_sources(self) -> "GrantSnapshot":
@@ -41,6 +46,12 @@ class GrantSnapshot(BaseModel):
     @property
     def source_ids(self) -> frozenset[str]:
         return frozenset(grant.source_id for grant in self.grants)
+
+    def canonical_sha256(self, document_version_id: UUID) -> str | None:
+        for version_id, digest in self.canonical_hashes:
+            if version_id == document_version_id:
+                return digest
+        return None
 
 
 class SourceLocation(BaseModel):
@@ -65,6 +76,7 @@ class _DocumentActiveGrantItem(BaseModel):
     serving_version_number: int | None = Field(default=None, ge=1)
     title: str | None = None
     access_scope: Literal["CLASS_GRANT", "TEACHER_LIBRARY"] = "CLASS_GRANT"
+    canonical_sha256: str | None = None
 
 
 class _ActiveGrantsPayload(BaseModel):
@@ -109,6 +121,7 @@ class HttpDocumentClient:
         self.client = client
         self.settings = settings
         self._document_names: OrderedDict[UUID, str] = OrderedDict()
+        self._document_versions: OrderedDict[UUID, int] = OrderedDict()
 
     def _remember_document_name(self, document_version_id: UUID, title: str) -> None:
         self._document_names[document_version_id] = title
@@ -116,11 +129,23 @@ class HttpDocumentClient:
         while len(self._document_names) > self.MAX_CACHED_NAMES:
             self._document_names.popitem(last=False)
 
+    def _remember_document_version(self, document_version_id: UUID, version_number: int) -> None:
+        self._document_versions[document_version_id] = version_number
+        self._document_versions.move_to_end(document_version_id)
+        while len(self._document_versions) > self.MAX_CACHED_NAMES:
+            self._document_versions.popitem(last=False)
+
     def document_name(self, document_version_id: UUID) -> str | None:
         name = self._document_names.get(document_version_id)
         if name is not None:
             self._document_names.move_to_end(document_version_id)
         return name
+
+    def document_version_number(self, document_version_id: UUID) -> int | None:
+        version_number = self._document_versions.get(document_version_id)
+        if version_number is not None:
+            self._document_versions.move_to_end(document_version_id)
+        return version_number
 
     async def active_grants(
         self,
@@ -169,6 +194,10 @@ class HttpDocumentClient:
             for item in payload.items:
                 if item.title:
                     self._remember_document_name(item.serving_version_id, item.title)
+                if item.serving_version_number is not None:
+                    self._remember_document_version(
+                        item.serving_version_id, item.serving_version_number
+                    )
             grants = tuple(
                 ActiveGrant(
                     document_id=item.document_id,
@@ -178,7 +207,14 @@ class HttpDocumentClient:
                 )
                 for item in payload.items
             )
-            return GrantSnapshot(class_id=class_id, school_id=school_id, grants=grants)
+            hashes = tuple(
+                (item.serving_version_id, item.canonical_sha256)
+                for item in payload.items
+                if item.canonical_sha256 is not None
+            )
+            return GrantSnapshot(
+                class_id=class_id, school_id=school_id, grants=grants, canonical_hashes=hashes
+            )
         except ValueError:
             raise AppError(503) from None
 
@@ -216,7 +252,11 @@ class HttpDocumentClient:
                 "document_version_id": str(grant.document_version_id),
                 "source_id": grant.source_id,
                 "source_spans": spans,
+                # The offsets are positions in this projection; Document refuses with 409
+                # when it serves a different one so AI omits page/slide numbers safely.
+                "projection_version": PROJECTION_VERSION,
             },
+            preserve_statuses=(409,),
         )
         if (result.class_id, result.school_id, result.document_version_id, result.source_id) != (
             class_id,
@@ -244,7 +284,7 @@ class HttpDocumentClient:
                 return None
             if response.status_code == 200:
                 try:
-                    payload = response.json()
+                    payload = await run_in_threadpool(response.json)
                 except ValueError as exc:
                     raise AppError(503) from exc
                 if isinstance(payload, dict):

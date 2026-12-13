@@ -80,6 +80,7 @@ class HttpAiClient:
                 ExplainMistakeResponse,
                 method="POST",
                 headers=service_headers(self.settings.ai_service_key, correlation_id),
+                timeout=self.settings.learning_ai_timeout_seconds,
                 payload={
                     "school_id": str(school_id),
                     "class_id": str(class_id),
@@ -118,6 +119,7 @@ class HttpAiClient:
                 GradeHintResponse,
                 method="POST",
                 headers=service_headers(self.settings.ai_service_key, correlation_id),
+                timeout=self.settings.learning_ai_timeout_seconds,
                 payload={
                     "school_id": str(school_id),
                     "class_id": str(class_id),

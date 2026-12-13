@@ -1,5 +1,6 @@
+import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import httpx
 from fastapi import FastAPI
@@ -52,7 +53,10 @@ def create_app(
         if database is not None:
             try:
                 await run_in_threadpool(
-                    recover_stale_state, database, config.ai_stale_operation_seconds
+                    recover_stale_state,
+                    database,
+                    config.ai_stale_operation_seconds,
+                    max_job_recoveries=config.ai_max_job_recoveries,
                 )
             except SQLAlchemyError:
                 database.close()
@@ -65,7 +69,12 @@ def create_app(
                 database.close()
             logger.error("startup_failed")
             raise
-        runtime = RagRuntime(config, external_budget=external_budget)
+        runtime = RagRuntime(
+            config,
+            database=database,
+            process_role="api",
+            external_budget=external_budget,
+        )
         try:
             async with httpx.AsyncClient(
                 timeout=config.ai_dependency_timeout_seconds,
@@ -81,8 +90,26 @@ def create_app(
                     document = local_document or LocalDevDocumentClient({}, {})
                 app.state.document = document
                 app.state.learning = HttpLearningClient(http, config)
+                idle_reaper_task: asyncio.Task[None] | None = None
+                if config.ai_model_idle_unload_seconds > 0:
+                    poll_interval = min(
+                        30.0, max(5.0, config.ai_model_idle_unload_seconds / 2.0)
+                    )
+
+                    async def _idle_model_reaper() -> None:
+                        while True:
+                            await asyncio.sleep(poll_interval)
+                            await run_in_threadpool(runtime.maybe_unload_idle_models)
+
+                    idle_reaper_task = asyncio.create_task(_idle_model_reaper())
                 logger.info("service_started")
-                yield
+                try:
+                    yield
+                finally:
+                    if idle_reaper_task is not None:
+                        idle_reaper_task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await idle_reaper_task
         finally:
             await runtime.close()
             if database is not None:
@@ -107,7 +134,8 @@ def create_app(
     app.include_router(learning_internal_router)
     app.include_router(quiz_router)
     app.include_router(indexing_router)
-    app.include_router(analytics_router)
+    if config.ai_legacy_topic_summary_enabled:
+        app.include_router(analytics_router)
     return app
 
 

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -26,6 +26,123 @@ class RevisionRequest(InputModel):
     expected_revision: int = Field(ge=1)
 
 
+class ExamPaperHeader(InputModel):
+    department_name: str = Field(
+        default="",
+        max_length=200,
+        validation_alias=AliasChoices("department_name", "departmentName"),
+    )
+    school_name: str = Field(
+        default="",
+        max_length=200,
+        validation_alias=AliasChoices("school_name", "schoolName"),
+    )
+    exam_title: str = Field(
+        default="",
+        max_length=255,
+        validation_alias=AliasChoices("exam_title", "examTitle"),
+    )
+    academic_year: str = Field(
+        default="",
+        max_length=64,
+        validation_alias=AliasChoices("academic_year", "academicYear"),
+    )
+    subject_name: str = Field(
+        default="",
+        max_length=120,
+        validation_alias=AliasChoices("subject_name", "subjectName"),
+    )
+    duration_minutes: int | None = Field(
+        default=None,
+        gt=0,
+        le=600,
+        validation_alias=AliasChoices("duration_minutes", "durationMinutes"),
+    )
+    paper_note: str = Field(
+        default="",
+        max_length=500,
+        validation_alias=AliasChoices("paper_note", "paperNote"),
+    )
+
+
+class ExamSectionConfig(InputModel):
+    key: str = Field(min_length=1, max_length=32)
+    title: str = Field(min_length=1, max_length=255)
+    instruction: str = Field(default="", max_length=1000)
+    item_type: Literal[
+        "single_choice",
+        "multiple_choice",
+        "true_false",
+        "short_answer",
+        "short_essay",
+        "mixed",
+    ] = Field(default="mixed", validation_alias=AliasChoices("item_type", "itemType"))
+    points_per_item: FiniteFloat | None = Field(
+        default=None,
+        gt=0,
+        le=9999.99,
+        validation_alias=AliasChoices("points_per_item", "pointsPerItem"),
+    )
+    shuffle_items: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("shuffle_items", "shuffleItems"),
+    )
+    shuffle_options: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("shuffle_options", "shuffleOptions"),
+    )
+
+
+class QuestionGroup(InputModel):
+    id: QuestionId
+    section_key: str = Field(
+        min_length=1,
+        max_length=32,
+        validation_alias=AliasChoices("section_key", "sectionKey"),
+    )
+    title: str = Field(default="", max_length=255)
+    stimulus: str = Field(min_length=1, max_length=12000)
+    source_ref: dict | None = Field(
+        default=None,
+        validation_alias=AliasChoices("source_ref", "sourceRef"),
+    )
+
+
+class ContentBlock(InputModel):
+    kind: Literal["table", "note", "image"]
+    caption: str = Field(default="", max_length=300)
+    headers: list[str] = Field(default_factory=list, max_length=12)
+    rows: list[list[str]] = Field(default_factory=list, max_length=50)
+    text: str = Field(default="", max_length=2000)
+    # kind=image: a reference to a document figure (served by Document with live access).
+    document_id: UUID | None = None
+    document_version_id: UUID | None = None
+    block_id: str | None = Field(default=None, min_length=1, max_length=200)
+    page: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def image_reference(self) -> "ContentBlock":
+        is_image = self.kind == "image"
+        has_ref = None not in (self.document_id, self.document_version_id, self.block_id)
+        if is_image != has_ref:
+            raise ValueError("image blocks need document_id, document_version_id and block_id")
+        return self
+
+
+class MatrixSnapshotRow(InputModel):
+    topic: str = Field(min_length=1, max_length=255)
+    section_key: str = Field(
+        min_length=1,
+        max_length=32,
+        validation_alias=AliasChoices("section_key", "sectionKey"),
+    )
+    cognitive_level: Literal["biet", "hieu", "van_dung"] = Field(
+        validation_alias=AliasChoices("cognitive_level", "cognitiveLevel")
+    )
+    count: int = Field(ge=0, le=200)
+    points: FiniteFloat = Field(ge=0, le=9999.99)
+
+
 class AssessmentSettings(InputModel):
     title: str = Field(min_length=1, max_length=255)
     topic: str = Field(default="", max_length=200)
@@ -43,6 +160,29 @@ class AssessmentSettings(InputModel):
         default=None, validation_alias=AliasChoices("results_at", "resultsAt")
     )
     appeal_window_days: int | None = Field(default=None, ge=1, le=365)
+    exam_format: Literal["STANDARD", "THPT_2025", "HYBRID"] = Field(
+        default="STANDARD",
+        validation_alias=AliasChoices("exam_format", "examFormat"),
+    )
+    paper_header: ExamPaperHeader | None = Field(
+        default=None,
+        validation_alias=AliasChoices("paper_header", "paperHeader"),
+    )
+    sections: list[ExamSectionConfig] = Field(default_factory=list, max_length=10)
+    question_groups: list[QuestionGroup] = Field(
+        default_factory=list,
+        max_length=50,
+        validation_alias=AliasChoices("question_groups", "questionGroups"),
+    )
+    matrix_snapshot: list[MatrixSnapshotRow] = Field(
+        default_factory=list,
+        max_length=200,
+        validation_alias=AliasChoices("matrix_snapshot", "matrixSnapshot"),
+    )
+    scoring_rules: dict[str, Any] = Field(
+        default_factory=dict,
+        validation_alias=AliasChoices("scoring_rules", "scoringRules"),
+    )
 
     @model_validator(mode="after")
     def valid_window(self):
@@ -61,7 +201,14 @@ class Choice(InputModel):
 
 class Question(InputModel):
     id: QuestionId
-    type: Literal["single_choice", "multiple_choice", "true_false", "true_false_4", "short_answer"]
+    type: Literal[
+        "single_choice",
+        "multiple_choice",
+        "true_false",
+        "true_false_4",
+        "short_answer",
+        "short_essay",
+    ]
     prompt: str = Field(min_length=1)
     points: FiniteFloat = Field(gt=0, le=9999.99)
     key: str | list[str] | dict[str, bool] | None = None
@@ -69,6 +216,7 @@ class Question(InputModel):
     statements: list[Choice] = Field(default_factory=list)
     explanation: str = ""
     rubric: str = ""
+    model_answer: str = Field(default="", validation_alias=AliasChoices("model_answer", "modelAnswer"))
     reviewed: bool = Field(default=False, validation_alias=AliasChoices("reviewed", "isReviewed"))
     ai_proposed: bool = Field(
         default=False, validation_alias=AliasChoices("ai_proposed", "aiProposed")
@@ -81,10 +229,40 @@ class Question(InputModel):
     tolerance: FiniteFloat = Field(default=1e-6, ge=0)
     source: dict | None = None
     topic: str = Field(default="", max_length=200)
+    section_key: str | None = Field(
+        default=None,
+        max_length=32,
+        validation_alias=AliasChoices("section_key", "sectionKey"),
+    )
+    group_id: str | None = Field(
+        default=None,
+        max_length=100,
+        validation_alias=AliasChoices("group_id", "groupId"),
+    )
+    cognitive_level: Literal["biet", "hieu", "van_dung"] | None = Field(
+        default=None,
+        validation_alias=AliasChoices("cognitive_level", "cognitiveLevel"),
+    )
+    topic_path: str = Field(
+        default="",
+        max_length=255,
+        validation_alias=AliasChoices("topic_path", "topicPath"),
+    )
+    lock_option_order: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("lock_option_order", "lockOptionOrder"),
+    )
+    answer_format: Literal["text", "thpt_4char_numeric"] | None = Field(
+        default=None,
+        validation_alias=AliasChoices("answer_format", "answerFormat"),
+    )
+    blocks: list[ContentBlock] = Field(default_factory=list, max_length=10)
 
     @model_validator(mode="after")
     def unique_choices(self):
         self.type = normalize_question_type(self.type)
+        if self.type == "short_essay":
+            self.manual_grading_required = True
         for choices in (self.options, self.statements):
             if len({choice.id for choice in choices}) != len(choices):
                 raise ValueError("Duplicate choice")

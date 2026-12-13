@@ -51,7 +51,8 @@ class Settings(BaseSettings):
     core_client_timeout_seconds: float = Field(default=3.0, gt=0)
     ai_api_url: str | None = None
     ai_internal_service_secret: SecretStr | None = None
-    ai_client_timeout_seconds: float = Field(default=60.0, gt=0)
+    # The relay holds the outbox row lock during these short index/revocation calls.
+    ai_client_timeout_seconds: float = Field(default=15.0, gt=0)
     idp_external_ocr_enabled: bool = False
     cors_origins: list[str] = Field(default_factory=list)
 

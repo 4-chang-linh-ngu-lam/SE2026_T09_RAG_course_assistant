@@ -32,6 +32,18 @@ def profile_id(profile):
     return _sha(_json(profile).encode())
 
 
+def compatibility_profile_id(profile):
+    if not isinstance(profile, dict) or not profile:
+        raise ValueError("nonempty encoder profile required")
+    from ..embedding.bge_embedding import compatible_encoder_identity
+
+    reduced = {k: v for k, v in profile.items() if k != "canary_vector"}
+    encoder = reduced.get("encoder")
+    if isinstance(encoder, dict):
+        reduced["encoder"] = compatible_encoder_identity(encoder)
+    return _sha(_json(reduced).encode())
+
+
 def _validate(rows, vectors, profile):
     import numpy as np
     if not isinstance(rows, list) or not rows:
@@ -67,16 +79,29 @@ def save_generation(directory, rows, vectors, profile):
     if directory.exists() and (not directory.is_dir() or any(directory.iterdir())):
         raise ValueError("generation directory must be new or empty")
     directory.mkdir(parents=True, exist_ok=True)
+    dimension = vectors.shape[1]
     stream = io.BytesIO()
     np.save(stream, vectors, allow_pickle=False)
-    payloads = {"vectors.npy": stream.getvalue(), "rows.jsonl":
-                "\n".join(_json(row) for row in rows).encode(), "profile.json": _json(profile).encode()}
-    for name, payload in payloads.items():
-        atomic_write_bytes(directory / name, payload)
+    vec_payload = stream.getvalue()
+    del stream
+    payload_sha256 = {"vectors.npy": _sha(vec_payload)}
+    atomic_write_bytes(directory / "vectors.npy", vec_payload)
+    del vec_payload
+
+    rows_payload = "\n".join(_json(row) for row in rows).encode()
+    payload_sha256["rows.jsonl"] = _sha(rows_payload)
+    atomic_write_bytes(directory / "rows.jsonl", rows_payload)
+    del rows_payload
+
+    profile_payload = _json(profile).encode()
+    payload_sha256["profile.json"] = _sha(profile_payload)
+    atomic_write_bytes(directory / "profile.json", profile_payload)
+    del profile_payload
+
     manifest = {"version": STORE_VERSION, "complete": True, "profile_id": pid,
-        "rows": len(rows), "dimension": vectors.shape[1], "dtype": "float32",
+        "rows": len(rows), "dimension": dimension, "dtype": "float32",
         "ordered_ids_sha256": _sha(_json([r["chunk_id"] for r in rows]).encode()),
-        "payload_sha256": {name: _sha(payload) for name, payload in payloads.items()},
+        "payload_sha256": payload_sha256,
         "grants_authorization": False}
     atomic_write_text(directory / "manifest.json", _json(manifest))
     return manifest
@@ -92,12 +117,21 @@ def load_generation(directory, *, expected_profile_id=None, expected_rows=None):
     names = {"vectors.npy", "rows.jsonl", "profile.json"}
     if set(manifest.get("payload_sha256", {})) != names:
         raise ValueError("invalid embedding payload contract")
-    payloads = {name: (directory / name).read_bytes() for name in names}
-    if any(_sha(payloads[name]) != digest for name, digest in manifest["payload_sha256"].items()):
+    rows_bytes = (directory / "rows.jsonl").read_bytes()
+    if _sha(rows_bytes) != manifest["payload_sha256"]["rows.jsonl"]:
         raise ValueError("embedding payload checksum mismatch")
-    rows = [json.loads(line) for line in payloads["rows.jsonl"].decode("utf-8").split("\n") if line]
-    profile = json.loads(payloads["profile.json"])
-    vectors = np.load(io.BytesIO(payloads["vectors.npy"]), allow_pickle=False)
+    profile_bytes = (directory / "profile.json").read_bytes()
+    if _sha(profile_bytes) != manifest["payload_sha256"]["profile.json"]:
+        raise ValueError("embedding payload checksum mismatch")
+    rows = [json.loads(line) for line in rows_bytes.decode("utf-8").split("\n") if line]
+    del rows_bytes
+    profile = json.loads(profile_bytes)
+    del profile_bytes
+    with (directory / "vectors.npy").open("rb") as vec_stream:
+        if hashlib.file_digest(vec_stream, "sha256").hexdigest() != manifest["payload_sha256"]["vectors.npy"]:
+            raise ValueError("embedding payload checksum mismatch")
+        vec_stream.seek(0)
+        vectors = np.load(vec_stream, allow_pickle=False)
     _validate(rows, vectors, profile)
     pid = profile_id(profile)
     if (pid != manifest["profile_id"] or manifest["rows"] != len(rows)

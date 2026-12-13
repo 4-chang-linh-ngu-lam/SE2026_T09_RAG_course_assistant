@@ -88,14 +88,36 @@ export const learningOperations = {
   createAppeal: operation('POST', classes + '/appeals', [201]),
   resolveAppeal: operation('POST', classes + '/appeals/:appealId/resolve'),
   historyResult: operation('GET', '/history/results/:resultId'),
+
+  createExamExport: operation('POST', classes + '/activities/:activityId/versions/:versionId/exports', [201]),
+  listExamExports: operation('GET', classes + '/activities/:activityId/versions/:versionId/exports'),
+  getExamExport: operation('GET', classes + '/exam-exports/:exportId'),
+  examExportFile: operation('GET', classes + '/exam-exports/:exportId/files/:artifactId', [200], [], 'binary'),
+  lintExamLatex: operation('POST', classes + '/exam-exports/lint'),
 } as const;
 
 export type LearningOperationId = keyof typeof learningOperations;
+
+// Operations Learning answers by calling the AI service. Budgets nest so each caller
+// outlives its callee: web 30 s > Learning LEARNING_AI_TIMEOUT_SECONDS 25 s > AI 20 s.
+export const learningAiTimeoutMs = 30_000;
+const aiBackedOperations: ReadonlySet<LearningOperation> = new Set([
+  learningOperations.explainPracticeMistake,
+  learningOperations.assignmentGradeHint,
+]);
+
+export function learningOperationTimeoutMs(operation: LearningOperation): number {
+  if (aiBackedOperations.has(operation)) return learningAiTimeoutMs;
+  return operation.mode === 'binary' ? 30_000 : 15_000;
+}
 export const learningUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const examArtifactId = /^[A-Za-z0-9_-]{1,64}$/;
 
 // Question IDs are opaque strings in Learning. Reject path separators, control
 // characters and dot segments, and encode the segment before creating a URL.
 function validParameter(name: string, value: string) {
+  if (name === 'artifactId') return examArtifactId.test(value);
   return name === 'questionId'
     ? [...value].length >= 1 && [...value].length <= 100 && value !== '.' && value !== '..' &&
       !/[\\/\u0000-\u001f\u007f]/u.test(value)

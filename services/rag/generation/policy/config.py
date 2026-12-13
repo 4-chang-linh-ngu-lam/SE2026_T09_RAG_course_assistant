@@ -53,6 +53,29 @@ def grade_band(grade) -> str | None:
     return "THCS" if grade <= 9 else "THPT"
 
 
+def sanitize_class_context(class_name: str | None = None, doc_titles=()) -> dict | None:
+    """Bound untrusted class/document metadata for framing-only inclusion in user JSON payloads."""
+    out: dict = {}
+    if isinstance(class_name, str):
+        clean_name = " ".join(class_name.split())[:80].strip()
+        if clean_name:
+            out["class_name"] = clean_name
+    titles: list[str] = []
+    seen: set[str] = set()
+    for raw in doc_titles or ():
+        if not isinstance(raw, str):
+            continue
+        clean_title = " ".join(raw.split())[:80].strip()
+        if clean_title and clean_title.casefold() not in seen:
+            seen.add(clean_title.casefold())
+            titles.append(clean_title)
+            if len(titles) >= 8:
+                break
+    if titles:
+        out["documents"] = titles
+    return out or None
+
+
 def style_instruction(grade) -> str:
     band = grade_band(grade)
     if band == "THCS":
@@ -68,4 +91,26 @@ GUIDANCE_TEXT = {
     "light": "Give a clear hint that names the idea or formula needed, but not the result.",
     "balanced": "Ask a guiding question or point to the relevant idea; do not state the step's result.",
     "strong": "Only ask a short guiding question; never name the result, formula value or final answer.",
+}
+
+
+def tutor_style_instruction(grade) -> str:
+    band = grade_band(grade)
+    if band == "THCS":
+        return (
+            f"Đối tượng: học sinh THCS (lớp {grade}). Dùng câu ngắn gọn, ngôn từ gần gũi, dễ hiểu; "
+            "giải thích ngắn gọn thuật ngữ chuyên môn khi nhắc tới lần đầu."
+        )
+    if band == "THPT":
+        return (
+            f"Đối tượng: học sinh THPT (lớp {grade}). Diễn đạt chính xác, chuẩn thuật ngữ chương trình "
+            "phổ thông và trình bày súc tích, mạch lạc."
+        )
+    return "Đối tượng: học sinh phổ thông (lớp 6–12). Diễn đạt rõ ràng, chuẩn mực và phù hợp lứa tuổi."
+
+
+GUIDANCE_TEXT_VI = {
+    "light": "Đưa gợi ý rõ về hướng làm hoặc công thức cần dùng, tuyệt đối không nêu kết quả.",
+    "balanced": "Đặt câu hỏi gợi mở hoặc chỉ ra ý liên quan trọng tâm; không nêu kết quả của bước.",
+    "strong": "Chỉ đặt câu hỏi gợi mở thật ngắn gọn; không nêu giá trị, công thức thay sẵn hay đáp số.",
 }

@@ -4,14 +4,20 @@ import type { PracticeActivity, PracticeAnswer, PracticeAttemptDetail, PracticeH
 import type { DataAdapter } from './port';
 import type { LiveIdentitySession } from './live-identity';
 import { createLivePracticeAuthoring, practiceQuestion, practiceSource } from './live-practice-authoring';
-import { boolean, dictionary, enumeration, integer, invalid, learningReader, list, number, optional, questionType, readHistoryClass, record, requireLearningSession, text, timestamp, unavailableMessage, uuid, type LearningCore } from './learning-wire';
+import { boolean, dictionary, enumeration, integer, invalid, learningReader, list, nullable, number, optional, questionType, readHistoryClass, record, requireLearningSession, text, timestamp, unavailableMessage, uuid, type LearningCore } from './learning-wire';
 
 const practiceAttemptHref = (path: { classId: string; practiceId: string; attemptId: string }, result = false) =>
   routeHref(result ? 's.practiceResult' : 's.practiceAttempt', path) ?? invalid();
 
 function score(value: unknown) {
   const row = record(value);
-  return { correct: integer(row.correct), total: integer(row.total), percentage: number(row.percentage) };
+  return {
+    correct: integer(row.correct),
+    total: integer(row.total),
+    percentage: number(row.percentage),
+    ...(row.earnedPoints !== undefined ? { earnedPoints: number(row.earnedPoints) } : {}),
+    ...(row.maxPoints !== undefined ? { maxPoints: number(row.maxPoints) } : {}),
+  };
 }
 function history(value: unknown, classId: string): PracticeHistoryItem {
   const row = record(value);
@@ -48,8 +54,16 @@ export function decodePracticeList(value: unknown) {
 function feedback(value: unknown): PracticeQuestionFeedback {
   const row = record(value);
   return {
-    questionId: text(row.questionId), isCorrect: boolean(row.isCorrect), feedbackTitle: text(row.feedbackTitle),
-    explanation: text(row.explanation), sourceReference: optional(row.sourceReference, text),
+    questionId: text(row.questionId),
+    isCorrect: nullable(row.isCorrect, boolean),
+    ...(row.isSelfCheck !== undefined ? { isSelfCheck: boolean(row.isSelfCheck) } : {}),
+    ...(row.score !== undefined ? { score: nullable(row.score, number) } : {}),
+    ...(row.maxScore !== undefined ? { maxScore: number(row.maxScore) } : {}),
+    ...(row.checkCount !== undefined ? { checkCount: integer(row.checkCount) } : {}),
+    ...(row.modelAnswer !== undefined ? { modelAnswer: text(row.modelAnswer) } : {}),
+    feedbackTitle: text(row.feedbackTitle),
+    explanation: text(row.explanation),
+    sourceReference: optional(row.sourceReference, text),
     sourceRef: optional(row.sourceRef, practiceSource),
   };
 }
@@ -85,14 +99,22 @@ function practiceResult(value: unknown): PracticeResultDetail {
   const row = record(value);
   return {
     ...attemptBase(row), attemptNumber: integer(row.attemptNumber, 1), completedAt: timestamp(row.completedAt),
-    durationMinutes: integer(row.durationMinutes), score: score(row.score), correctCount: integer(row.correctCount),
+    durationMinutes: integer(row.durationMinutes), score: score(row.score),
+    ...(row.gradableCount !== undefined ? { gradableCount: integer(row.gradableCount) } : {}),
+    ...(row.selfCheckCount !== undefined ? { selfCheckCount: integer(row.selfCheckCount) } : {}),
+    correctCount: integer(row.correctCount),
     incorrectCount: integer(row.incorrectCount), unansweredCount: integer(row.unansweredCount),
     questions: list(row.questions, value => {
       const item = record(value);
       return {
         id: text(item.id), questionNumber: integer(item.questionNumber, 1), prompt: text(item.prompt),
         type: questionType(item.type), studentAnswerText: text(item.studentAnswerText),
-        correctAnswerText: text(item.correctAnswerText), isCorrect: boolean(item.isCorrect),
+        correctAnswerText: text(item.correctAnswerText),
+        isCorrect: nullable(item.isCorrect, boolean),
+        ...(item.isSelfCheck !== undefined ? { isSelfCheck: boolean(item.isSelfCheck) } : {}),
+        ...(item.score !== undefined ? { score: nullable(item.score, number) } : {}),
+        ...(item.maxScore !== undefined ? { maxScore: number(item.maxScore) } : {}),
+        ...(item.modelAnswer !== undefined ? { modelAnswer: text(item.modelAnswer) } : {}),
         explanation: text(item.explanation), sourceReference: optional(item.sourceReference, text),
         sourceRef: optional(item.sourceRef, practiceSource),
       };

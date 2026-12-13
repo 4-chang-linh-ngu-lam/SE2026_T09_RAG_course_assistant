@@ -1,0 +1,35 @@
+# Opt-in sandboxed XeLaTeX PDF compiler worker for THPT Exam Export.
+#
+#   docker compose -f compose.yaml -f compose.full.yaml -f compose.latex.yaml up -d --build
+#
+services:
+  learning-latex-worker:
+    image: rag-course-learning-latex:local
+    build:
+      context: ./services/learning
+      dockerfile: Dockerfile.latex
+    environment:
+      LEARNING_DATABASE_URL: ${LEARNING_DATABASE_URL:-${DATABASE_URL:-postgresql+psycopg://rag_course:change-me-local-only@db:5432/rag_course}}
+      CORE_API_URL: http://core:8000
+      CORE_JWT_SECRET: ${SECRET_KEY:-}
+      CORE_SERVICE_KEY: ${INTERNAL_SERVICE_SECRET:-}
+      LEARNING_INTERNAL_SERVICE_SECRET: ${LEARNING_INTERNAL_SERVICE_SECRET:-local-learning-internal-secret}
+      AI_MODE: disabled
+      DOCUMENT_MODE: disabled
+      BLOB_STORAGE_DIR: /var/lib/learning-blobs
+      LATEX_COMPILE_TIMEOUT_SECONDS: ${LATEX_COMPILE_TIMEOUT_SECONDS:-30}
+      LATEX_WORKER_INTERVAL_SECONDS: ${LATEX_WORKER_INTERVAL_SECONDS:-2}
+    volumes:
+      - learning_blobs:/var/lib/learning-blobs
+    depends_on:
+      learning-migrate:
+        condition: service_completed_successfully
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1g
+    restart: unless-stopped

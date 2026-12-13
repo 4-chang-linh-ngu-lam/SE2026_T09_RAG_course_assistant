@@ -12,6 +12,7 @@ from ...citations.source_quotes import (
     MIN_QUOTE_CHARS,
     SourceBoundSchemaError,
     non_overlapping_sentence_units,
+    sentence_unit_enums,
     source_quote_enums,
     unavailable_parts,
 )
@@ -27,11 +28,16 @@ __all__ = [
     "resolve",
     "resolve_cite_ids",
     "sentence_id_index",
+    "sentence_quote_enums",
 ]
 
 
 def quote_enums(evidence) -> dict[str, list[str]]:
     return source_quote_enums(evidence)
+
+
+def sentence_quote_enums(evidence) -> dict[str, list[str]]:
+    return sentence_unit_enums(evidence)
 
 
 def sentence_id_index(
@@ -44,7 +50,7 @@ def sentence_id_index(
     """
     if not evidence:
         return [], {}
-    valid_enums = quote_enums(evidence) if enums is None else enums
+    valid_enums = sentence_quote_enums(evidence) if enums is None else enums
     prompt_items: list[dict] = []
     id_map: dict[str, tuple[str, str]] = {}
     for item in evidence:

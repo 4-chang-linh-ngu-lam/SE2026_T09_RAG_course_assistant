@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 from pathlib import Path
 import threading
 import time
@@ -16,6 +17,92 @@ from ..chunking.atomic_io import atomic_write_bytes
 from ..chunking.token_budget import LocalTokenizer
 
 _CACHE_LOCK = threading.Lock()
+RUNTIME_ONLY_IDENTITY_KEYS = frozenset(
+    {
+        "intra_threads",
+        "inter_threads",
+        "cpu_mem_arena",
+        "memory_pattern",
+        "providers",
+    }
+)
+CANARY_TEXTS = (
+    "Hệ thống giáo dục Lumi — vector kiểm chuẩn tiếng Việt.",
+    "Phương trình bậc hai $ax^2 + bx + c = 0$ với $\\Delta = b^2 - 4ac$.",
+    "Photosynthesis converts light energy into chemical energy in chloroplasts.",
+)
+CANARY_TEXT = CANARY_TEXTS[0]
+CANARY_COSINE_MIN = 0.999
+
+
+def compatible_encoder_identity(identity: dict) -> dict:
+    return {k: v for k, v in dict(identity).items() if k not in RUNTIME_ONLY_IDENTITY_KEYS}
+
+
+def encoder_identities_compatible(left: dict | None, right: dict | None) -> bool:
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    return compatible_encoder_identity(left) == compatible_encoder_identity(right)
+
+
+def _normalize_canary_list(value) -> list[list[float]] | None:
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)) and value and isinstance(value[0], (int, float)):
+        return [[float(x) for x in value]]
+    if isinstance(value, (list, tuple)) and value and all(isinstance(row, (list, tuple)) and row for row in value):
+        return [[float(x) for x in row] for row in value]
+    return []
+
+
+def compute_canary_vectors(encoder) -> list[list[float]] | None:
+    if encoder is None:
+        return None
+    cached_multi = getattr(encoder, "_canary_vectors", None)
+    if isinstance(cached_multi, list) and cached_multi:
+        return [list(v) for v in cached_multi]
+    fn_multi = getattr(encoder, "canary_vectors", None)
+    if callable(fn_multi):
+        vecs = _normalize_canary_list(fn_multi())
+        if vecs:
+            return vecs
+    cached_single = getattr(encoder, "_canary_vector", None)
+    if isinstance(cached_single, list) and cached_single:
+        return [list(cached_single)]
+    fn_single = getattr(encoder, "canary_vector", None)
+    if callable(fn_single):
+        vecs = _normalize_canary_list(fn_single())
+        if vecs:
+            return vecs
+    return None
+
+
+def compute_canary_vector(encoder) -> list[float] | None:
+    vecs = compute_canary_vectors(encoder)
+    return list(vecs[0]) if vecs else None
+
+
+def canary_vectors_compatible(stored, current) -> bool:
+    if stored is None or current is None:
+        return True
+    s_vecs = _normalize_canary_list(stored)
+    c_vecs = _normalize_canary_list(current)
+    if not s_vecs or not c_vecs:
+        return False
+    if len(s_vecs) == 1 and len(c_vecs) > 1:
+        c_vecs = [c_vecs[0]]
+    elif len(s_vecs) != len(c_vecs):
+        return False
+    for s_vec, c_vec in zip(s_vecs, c_vecs):
+        if len(s_vec) != len(c_vec) or not s_vec:
+            return False
+        try:
+            dot = sum(float(a) * float(b) for a, b in zip(s_vec, c_vec))
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(dot) or dot < CANARY_COSINE_MIN:
+            return False
+    return True
 
 
 def file_sha256(path):
@@ -37,7 +124,6 @@ class OnnxBgeM3:
     ):
         import numpy as np
         import onnxruntime as ort
-        from tokenizers import Tokenizer
         if type(threads) is not int or not 1 <= threads <= 16:
             raise ValueError("threads must be an integer in 1..16")
         if type(max_tokens) is not int or not 8 <= max_tokens <= 8192:
@@ -49,13 +135,14 @@ class OnnxBgeM3:
             raise ValueError("artifact repo, immutable revision and variant must be declared")
         model_path, tokenizer_path = Path(model_path).resolve(strict=True), Path(tokenizer_path).resolve(strict=True)
         self.np, self.max_tokens = np, max_tokens
-        self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
-        self.tokenizer.no_truncation()
-        self.tokenizer.no_padding()
         self.counter = LocalTokenizer(tokenizer_path)
+        self.tokenizer = self.counter._tokenizer
         self.pad = self.tokenizer.token_to_id("<pad>")
         if self.pad is None:
             raise ValueError("BGE-M3 tokenizer must define <pad>")
+        self.eos = self.tokenizer.token_to_id("</s>") or self.tokenizer.token_to_id("[SEP]")
+        self._canary_vectors: list[list[float]] | None = None
+        self._canary_vector: list[float] | None = None
         options = ort.SessionOptions()
         options.intra_op_num_threads, options.inter_op_num_threads = threads, 1
         options.enable_cpu_mem_arena = cpu_mem_arena
@@ -73,7 +160,17 @@ class OnnxBgeM3:
             "onnxruntime": ort.__version__, "tokenizers": self.counter.identity["runtime_version"],
             "providers": self.session.get_providers(), "intra_threads": threads, "inter_threads": 1,
             "cpu_mem_arena": cpu_mem_arena, "memory_pattern": memory_pattern, "dimension": 1024,
-            "pooling": "cls_l2", "max_input_tokens": max_tokens, "query_prefix": "", "passage_prefix": ""}
+        "pooling": "cls_l2", "max_input_tokens": max_tokens, "query_prefix": "", "passage_prefix": ""}
+
+    def canary_vectors(self) -> list[list[float]]:
+        if self._canary_vectors is None:
+            vectors, _ = self.encode(list(CANARY_TEXTS), role="query", batch_size=len(CANARY_TEXTS))
+            self._canary_vectors = [[float(x) for x in row.tolist()] for row in vectors]
+            self._canary_vector = list(self._canary_vectors[0])
+        return [list(v) for v in self._canary_vectors]
+
+    def canary_vector(self) -> list[float]:
+        return list(self.canary_vectors()[0])
 
     def _validate(self, value):
         np = self.np
@@ -89,16 +186,21 @@ class OnnxBgeM3:
         cache = Path(cache_dir) if cache_dir and (role == "passage" or cache_queries) else None
         if cache:
             cache.mkdir(parents=True, exist_ok=True)
-        profile = json.dumps(self.identity, sort_keys=True, allow_nan=False)
+        profile = json.dumps(compatible_encoder_identity(self.identity), sort_keys=True, allow_nan=False)
         vectors, pending_by_key, counts = [None] * len(texts), {}, []
         cached_in_call = {}
         cache_hits = 0
+        truncated_queries = 0
         started = time.perf_counter()
         for index, text in enumerate(texts):
             ids = self.tokenizer.encode(text, add_special_tokens=True).ids
-            counts.append(len(ids))
             if len(ids) > self.max_tokens:
-                raise ValueError(f"BGE input {index} exceeds {self.max_tokens} tokens; truncation is forbidden")
+                if role != "query":
+                    raise ValueError(f"BGE input {index} exceeds {self.max_tokens} tokens; truncation is forbidden")
+                eos_id = self.eos if self.eos is not None else ids[-1]
+                ids = ids[: self.max_tokens - 1] + [eos_id]
+                truncated_queries += 1
+            counts.append(len(ids))
             key = hashlib.sha256((profile + role + "\0" + text).encode()).hexdigest()
             if key in cached_in_call:
                 vectors[index] = cached_in_call[key]
@@ -171,4 +273,4 @@ class OnnxBgeM3:
         return np.stack(vectors) if vectors else np.empty((0, 1024), dtype=np.float32), {
             "seconds": time.perf_counter() - started, "items": len(texts), "cache_hits": cache_hits,
             "input_tokens": sum(counts), "max_input_tokens_observed": max(counts, default=0),
-            "batch_size": batch_size}
+            "batch_size": batch_size, "truncated_queries": truncated_queries}

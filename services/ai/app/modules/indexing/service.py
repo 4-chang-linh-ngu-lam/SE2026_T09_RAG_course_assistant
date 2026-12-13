@@ -1,3 +1,4 @@
+import re
 import shutil
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -95,6 +96,7 @@ def publish_generation(
         "artifact_path": str(path),
         "error_code": None,
         "retry_after": None,
+        "build_attempts": 0,
     }
     same_generation = model.corpus_generation_id == generation_id
     if expected_generation_id is None:
@@ -132,6 +134,7 @@ REBUILD_NEEDED_ERROR_CODES = (
     "INDEX_UNCONFIGURED",
     "INDEX_NEEDS_REBUILD",
     "INDEX_BUILD_FAILED",
+    "INDEX_RETRIEVER_ERROR",
 )
 
 
@@ -218,6 +221,58 @@ def record_rebuild_needed(
     session.execute(stmt)
 
 
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def request_build(
+    session: Session,
+    document_version_id: UUID,
+    *,
+    document_id: UUID,
+    canonical_sha256: str | None = None,
+    error_code: str = "INDEX_NEEDS_REBUILD",
+    only_if_missing: bool = False,
+) -> None:
+    """Queue a build of the version for ai-worker (``POST /index/build``).
+
+    A version with no row gets a FAILED row (nothing to serve yet). An existing row,
+    READY included, only gets ``build_requested_at``: a READY index keeps serving until
+    the worker publishes the next generation. ``retry_after`` is left alone, since it may
+    be the lease of a build in progress; that build does not clear the newer request,
+    so the worker builds again once it finishes. ``only_if_missing`` queues versions
+    that have no row at all and leaves every other row as it is.
+    """
+    model = IndexedDocumentVersion
+    now = datetime.now(UTC)
+    placeholder = (
+        canonical_sha256
+        if isinstance(canonical_sha256, str) and _SHA256_RE.fullmatch(canonical_sha256)
+        else "0" * 64
+    )
+    incoming = insert(model).values(
+        document_version_id=document_version_id,
+        document_id=document_id,
+        source_sha256=placeholder,
+        status=IndexStatus.FAILED,
+        corpus_generation_id=None,
+        artifact_path=None,
+        error_code=error_code,
+        build_requested_at=now,
+    )
+    if only_if_missing:
+        statement = incoming.on_conflict_do_nothing(index_elements=[model.document_version_id])
+    else:
+        statement = incoming.on_conflict_do_update(
+            index_elements=[model.document_version_id],
+            set_={
+                "document_id": document_id,
+                "build_requested_at": now,
+                "build_attempts": 0,
+            },
+        )
+    session.execute(statement)
+
+
 def mark_generation_needs_rebuild(
     session: Session,
     document_version_id: UUID,
@@ -240,45 +295,186 @@ def mark_generation_needs_rebuild(
             corpus_generation_id=None,
             artifact_path=None,
             error_code=error_code,
+            build_requested_at=datetime.now(UTC),
+            build_attempts=0,
         )
     )
 
 
-def claim_rebuild(database: Database, lease_seconds: int) -> tuple[UUID, UUID, datetime] | None:
+def claim_rebuild(
+    database: Database, lease_seconds: int
+) -> tuple[UUID, UUID, datetime, datetime | None] | None:
+    """Lease the next version to build: requested builds first, then failed ones.
+
+    Returns ``(document_id, document_version_id, lease, build_requested_at)``. The
+    lease is written to ``retry_after``, so no other worker claims the row before it
+    expires; ``build_requested_at`` lets the finisher clear only the request it served.
+    """
     model = IndexedDocumentVersion
     now = datetime.now(UTC)
     with database.SessionLocal.begin() as session:
         row = session.scalar(
             select(model)
             .where(
-                model.status == IndexStatus.FAILED,
-                model.error_code.in_(REBUILD_NEEDED_ERROR_CODES),
+                or_(
+                    model.build_requested_at.is_not(None),
+                    and_(
+                        model.status == IndexStatus.FAILED,
+                        model.error_code.in_(REBUILD_NEEDED_ERROR_CODES),
+                    ),
+                ),
                 model.document_id.is_not(None),
                 or_(model.retry_after.is_(None), model.retry_after <= now),
             )
-            .order_by(model.updated_at, model.document_version_id)
+            .order_by(
+                model.build_requested_at.asc().nulls_last(),
+                model.updated_at,
+                model.document_version_id,
+            )
             .limit(1)
             .with_for_update(skip_locked=True)
         )
         if row is None:
             return None
         row.retry_after = now + timedelta(seconds=lease_seconds)
-        return row.document_id, row.document_version_id, row.retry_after
+        return row.document_id, row.document_version_id, row.retry_after, row.build_requested_at
 
 
-def finish_unbuildable(database: Database, version_id: UUID, lease: datetime, code: str) -> None:
+def _clear_build_request(session: Session, version_id: UUID, requested_at: datetime | None) -> None:
+    # A request that arrived while this build ran has a later timestamp and stays set.
+    if requested_at is None:
+        return
+    model = IndexedDocumentVersion
+    session.execute(
+        update(model)
+        .where(
+            model.document_version_id == version_id,
+            model.build_requested_at == requested_at,
+        )
+        .values(build_requested_at=None)
+    )
+
+
+def _utc_comparable(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=None) if value.tzinfo is not None else value
+
+
+def renew_build_lease(
+    database: Database,
+    version_id: UUID,
+    current_lease: datetime,
+    lease_seconds: int,
+) -> datetime | None:
+    """Extend ``retry_after`` while this worker still holds ``current_lease``."""
+    model = IndexedDocumentVersion
+    new_lease = datetime.now(UTC) + timedelta(seconds=lease_seconds)
+    with database.SessionLocal.begin() as session:
+        updated = session.scalar(
+            update(model)
+            .where(
+                model.document_version_id == version_id,
+                model.retry_after == current_lease,
+            )
+            .values(retry_after=new_lease)
+            .returning(model.retry_after)
+        )
+    return updated
+
+
+def record_build_attempt_failure(
+    database: Database,
+    version_id: UUID,
+    current_lease: datetime | None,
+    *,
+    requested_at: datetime | None = None,
+    max_attempts: int = 5,
+    base_backoff_seconds: int = 60,
+    max_backoff_seconds: int = 3600,
+    permanent: bool = False,
+    error_code: str = "INDEX_BUILD_FAILED",
+) -> bool:
+    """Record a failed claimed build attempt with exponential backoff or terminal exhaustion.
+
+    Returns ``True`` when retries are exhausted (or the failure is permanent) and the
+    pending request has been cleared; returns ``False`` when another retry is scheduled.
+    Never overwrites an existing READY publication.
+    """
+    model = IndexedDocumentVersion
+    now = datetime.now(UTC)
+    with database.SessionLocal.begin() as session:
+        row = session.scalar(
+            select(model).where(model.document_version_id == version_id).with_for_update()
+        )
+        if row is None:
+            return False
+        if (
+            current_lease is not None
+            and row.retry_after is not None
+            and _utc_comparable(row.retry_after) != _utc_comparable(current_lease)
+        ):
+            return False
+        attempts = (row.build_attempts or 0) + 1
+        row.build_attempts = attempts
+        exhausted = permanent or attempts >= max(1, max_attempts)
+        if exhausted:
+            if row.status == IndexStatus.FAILED:
+                row.error_code = error_code if permanent else "INDEX_BUILD_EXHAUSTED"
+            row.retry_after = None
+            _clear_build_request(session, version_id, requested_at)
+            return True
+        delay = min(max_backoff_seconds, base_backoff_seconds * (2 ** (attempts - 1)))
+        if row.status == IndexStatus.FAILED:
+            row.error_code = error_code
+        row.retry_after = now + timedelta(seconds=max(0, delay))
+        return False
+
+
+def complete_build(
+    database: Database, version_id: UUID, lease: datetime, requested_at: datetime | None
+) -> None:
+    """The claimed build published or found the index already current."""
     model = IndexedDocumentVersion
     with database.SessionLocal.begin() as session:
+        _clear_build_request(session, version_id, requested_at)
+        # "already_ready" keeps the READY row, which still carries the lease.
         session.execute(
             update(model)
             .where(
                 model.document_version_id == version_id,
-                model.status == IndexStatus.FAILED,
+                model.status == IndexStatus.READY,
                 model.retry_after == lease,
-                model.error_code.in_(REBUILD_NEEDED_ERROR_CODES),
             )
-            .values(error_code=code, retry_after=None)
+            .values(retry_after=None, build_attempts=0)
         )
+
+
+def finish_unbuildable(
+    database: Database,
+    version_id: UUID,
+    lease: datetime,
+    code: str,
+    requested_at: datetime | None = None,
+) -> None:
+    model = IndexedDocumentVersion
+    with database.SessionLocal.begin() as session:
+        claimed = session.execute(
+            update(model)
+            .where(
+                model.document_version_id == version_id,
+                model.retry_after == lease,
+            )
+            .values(retry_after=None)
+            .returning(model.status)
+        ).scalar_one_or_none()
+        if claimed is None:
+            return  # the lease expired and another worker owns the row now
+        if claimed == IndexStatus.FAILED:
+            session.execute(
+                update(model).where(model.document_version_id == version_id).values(error_code=code)
+            )
+        _clear_build_request(session, version_id, requested_at)
 
 
 def _newest_mtime(directory: Path) -> float:
@@ -353,8 +549,11 @@ def collect_unreferenced_generations(
 
 
 def invalidate_grants(session: Session, runtime: RagRuntime, document_version_id: UUID) -> None:
+    from app.modules.tutor.canonical_fallback import clear_canonical_term_cache
+
     # Authorization is fetched per operation; only derived corpus objects are cached.
     runtime.evict_canonical_records(document_version_id)
+    clear_canonical_term_cache()
     index = session.get(IndexedDocumentVersion, document_version_id)
     if index is not None and index.corpus_generation_id is not None:
         runtime.evict_retriever(index.corpus_generation_id)

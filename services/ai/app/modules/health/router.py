@@ -1,10 +1,12 @@
 from typing import Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
+from app.common.api import ERROR_RESPONSES
+from app.common.auth import verify_internal_service_key
 from app.common.errors import AppError, ErrorEnvelope
 from app.common.logging import logger
 
@@ -45,7 +47,7 @@ async def ready(request: Request) -> ReadinessResponse:
         if state.database is None:
             raise AppError(503)
         await run_in_threadpool(state.database.ping)
-        llama = await state.runtime.probe_llama(state.http)
+        llama = await state.runtime.probe_llama(state.http, use_cache=True)
     except (AppError, SQLAlchemyError):
         logger.warning("dependency_unready")
         raise AppError(503) from None
@@ -53,3 +55,12 @@ async def ready(request: Request) -> ReadinessResponse:
         scheduler=SchedulerSnapshot.model_validate(state.runtime.scheduler.snapshot()),
         llama=llama,
     )
+
+
+@router.get(
+    "/internal/v1/telemetry/tutor",
+    dependencies=[Depends(verify_internal_service_key)],
+    responses=ERROR_RESPONSES,
+)
+async def tutor_telemetry_snapshot(request: Request) -> dict:
+    return request.app.state.runtime.tutor_telemetry.snapshot()

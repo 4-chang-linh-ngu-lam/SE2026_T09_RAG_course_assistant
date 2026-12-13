@@ -1,16 +1,16 @@
 import { ApiError } from './errors';
-import { aiOperationPath, aiOperations, aiStreamTimeoutMs, type AiOperationId } from './ai-operations';
-import { learningOperationPath, learningOperations, type LearningOperationId } from './learning-operations';
+import { aiOperationPath, aiOperations, aiCellRegenerateTimeoutMs, aiProposalTimeoutMs, aiStreamTimeoutMs, type AiOperationId } from './ai-operations';
+import { learningOperationPath, learningOperations, learningOperationTimeoutMs, type LearningOperationId } from './learning-operations';
 import { isExpectedSuccessStatus, operationPath, operationQueryParameters, operations, operationTimeoutMs, type OperationId } from './operations';
 
 export type HttpOptions = { body?: unknown; userId?: string; pathParams?: Record<string, string>; cursor?: string; query?: Record<string, string | number | undefined>; headers?: Record<string, string>; onResponse?: (response: Response) => void; signal?: AbortSignal; timeoutMs?: number };
 export type HttpRequest = (id: OperationId, options?: HttpOptions) => Promise<unknown>;
 export function createHttpClient(getToken: () => string | null, fetcher: typeof fetch = fetch) {
-  function request(id: 'classDocumentDownload', options?: HttpOptions): Promise<Blob>;
+  function request(id: 'classDocumentDownload' | 'classDocumentFigure', options?: HttpOptions): Promise<Blob>;
   function request(id: OperationId, options?: HttpOptions): Promise<unknown>;
   async function request(id: OperationId, options: HttpOptions = {}): Promise<unknown> {
     const [method] = operations[id];
-    const download = id === 'classDocumentDownload';
+    const download = id === 'classDocumentDownload' || id === 'classDocumentFigure';
     const form = options.body instanceof FormData ? options.body : undefined;
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -84,13 +84,13 @@ export function createLearningHttpClient(getToken: () => string | null, fetcher:
       if (value !== undefined) params.set(key, String(value));
     }
     const suffix = params.size ? `?${params}` : '';
-    const headers = new Headers({ Accept: mode === 'binary' ? 'application/octet-stream' : 'application/json' });
+    const headers = new Headers({ Accept: id === 'examExportFile' ? '*/*' : mode === 'binary' ? 'application/octet-stream' : 'application/json' });
     const token = getToken();
     if (token) headers.set('Authorization', `Bearer ${token}`);
     for (const [name, value] of Object.entries(options.headers ?? {})) {
       if (['x-admin-reason', 'idempotency-key', 'x-correlation-id'].includes(name.toLowerCase())) headers.set(name, value);
     }
-    const timeout = AbortSignal.timeout(15000);
+    const timeout = AbortSignal.timeout(learningOperationTimeoutMs(learningOperations[id]));
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     try {
       let body: BodyInit | undefined;
@@ -118,7 +118,11 @@ export function createLearningHttpClient(getToken: () => string | null, fetcher:
       if (mode === 'empty') return undefined;
       try {
         if (mode === 'binary') {
-          if (response.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/octet-stream') throw new Error();
+          const contentType = response.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() ?? '';
+          const allowedBinaryTypes = id === 'examExportFile'
+            ? ['application/octet-stream', 'application/pdf', 'application/zip', 'application/x-zip-compressed']
+            : ['application/octet-stream'];
+          if (!allowedBinaryTypes.includes(contentType)) throw new Error();
           return new Uint8Array(await response.arrayBuffer());
         }
         return await response.json();
@@ -197,7 +201,17 @@ export function createAiHttpClient(getToken: () => string | null, fetcher: typeo
     for (const [name, value] of Object.entries(options.headers ?? {})) {
       if (name.toLowerCase() === 'x-correlation-id') headers.set(name, value);
     }
-    const timeout = AbortSignal.timeout(mode === 'sse' ? aiStreamTimeoutMs : id === 'proposeQuiz' ? 30_000 : 15_000);
+    const extendedAiTimeout =
+      id === 'proposeQuiz' ||
+      id === 'regenerateQuizItem' ||
+      id === 'exportQuizBatch' ||
+      id === 'preflightQuiz' ||
+      id === 'exportExamPaper';
+    const timeout = AbortSignal.timeout(
+      mode === 'sse' ? aiStreamTimeoutMs
+        : id === 'regenerateQuizCell' ? aiCellRegenerateTimeoutMs
+          : extendedAiTimeout ? aiProposalTimeoutMs : 15_000,
+    );
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     try {
       signal.throwIfAborted();

@@ -26,6 +26,10 @@ def is_display_line(line: str) -> bool:
     `$$a$$ và $$b$$` is prose with two formulas, not one display line.
     """
     value = line.strip()
+    if len(value) > 5 and value[-1] in {".", ",", ";", ":"} and (
+        value[:-1].endswith("$$") or value[:-1].endswith(r"\]")
+    ):
+        value = value[:-1].rstrip()
     if len(value) <= 4:
         return False
     if value.startswith("$$") and value.endswith("$$"):
@@ -142,8 +146,9 @@ def parse_text(text: str, *, format: str = "markdown") -> list[dict]:
                 continue
             if lines[i].strip() in {"$$", r"\["}:
                 closing = "$$" if lines[i].strip() == "$$" else r"\]"
-                j = math_end(i + 1, lambda line, c=closing: line.rstrip().endswith(c))
-                closed = j < len(lines) and lines[j].rstrip().endswith(closing)
+                close_re = re.compile(re.escape(closing) + r"[.,;:]?$")
+                j = math_end(i + 1, lambda line, cr=close_re: bool(cr.search(_strip_eol(line).rstrip())))
+                closed = j < len(lines) and bool(close_re.search(_strip_eol(lines[j]).rstrip()))
                 add(i, j + 1 if closed else j, "math", closed=closed)
                 i = j + 1 if closed else j
                 continue

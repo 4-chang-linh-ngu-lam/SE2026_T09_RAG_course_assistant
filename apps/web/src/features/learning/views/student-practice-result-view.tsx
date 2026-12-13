@@ -7,6 +7,7 @@ import type { Role, RouteParams, User, WorkspaceData, PracticeResultQuestionItem
 import { adapter } from '@/lib/data';
 import { setTutorDraft } from '@/lib/draft-store';
 import { StatePanel, Icon } from '@/components/ui';
+import { MathText } from '@/components/math-text';
 
 type Props = {
   route: RouteDefinition;
@@ -75,13 +76,19 @@ export function StudentPracticeResultView({ data, reload, params, user }: Props)
   };
 
   const handleAskLumiQuestion = (q: PracticeResultQuestionItem) => {
-    const prompt = `Chào Lumi, em muốn hỏi về câu ${q.questionNumber}: "${q.prompt}". Em đã chọn "${q.studentAnswerText}" nhưng đáp án đúng là "${q.correctAnswerText}". Em chưa hiểu rõ phần này, Lumi giảng thêm cho em nhé!`;
+    const isSelfCheck = q.isSelfCheck === true || q.isCorrect === null;
+    const reference = q.modelAnswer || q.correctAnswerText;
+    const prompt = isSelfCheck
+      ? `Chào Lumi, em muốn hỏi về câu tự luận ${q.questionNumber}: "${q.prompt}". Câu trả lời của em là "${q.studentAnswerText}"${reference ? ` và đáp án mẫu là "${reference}"` : ''}. Em muốn Lumi góp ý thêm cách trình bày cho chuẩn hơn nhé!`
+      : `Chào Lumi, em muốn hỏi về câu ${q.questionNumber}: "${q.prompt}". Em đã chọn "${q.studentAnswerText}" nhưng đáp án đúng là "${q.correctAnswerText}". Em chưa hiểu rõ phần này, Lumi giảng thêm cho em nhé!`;
     setTutorDraft(user.id, classId, prompt, 'new');
     router.push(`/student/classes/${classId}/tutor?compose=new`);
   };
 
-  const correctQuestions = questions.filter(q => q.isCorrect);
-  const incorrectQuestions = questions.filter(q => !q.isCorrect);
+  const correctQuestions = questions.filter(q => q.isCorrect === true);
+  const incorrectQuestions = questions.filter(q => q.isCorrect === false);
+  const selfCheckQuestions = questions.filter(q => q.isSelfCheck === true || q.isCorrect === null);
+  const selfCheckCount = result.selfCheckCount ?? selfCheckQuestions.length;
 
   const displayedQuestions =
     filterMode === 'incorrect'
@@ -166,6 +173,11 @@ export function StudentPracticeResultView({ data, reload, params, user }: Props)
               <div className="practice-score-label">
                 Câu đúng
               </div>
+              {selfCheckCount > 0 && (
+                <div className="text-xs muted">
+                  (không tính {selfCheckCount} câu tự luận tự đối chiếu vào điểm tự động)
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -271,19 +283,26 @@ export function StudentPracticeResultView({ data, reload, params, user }: Props)
 
       {/* Question Details List */}
       <div className="practice-result-list">
-        {displayedQuestions.map(q => (
+        {displayedQuestions.map(q => {
+          const isSelfCheck = q.isSelfCheck === true || q.isCorrect === null;
+          const isCorrect = q.isCorrect === true;
+          const modelAnswerText = q.modelAnswer || q.correctAnswerText;
+          return (
           <div
             key={q.id}
-            className={`card practice-result-item ${q.isCorrect ? '' : 'is-incorrect'}`}
+            className={`card practice-result-item ${isSelfCheck ? 'is-self-check' : isCorrect ? '' : 'is-incorrect'}`}
           >
             <div className="practice-result-item-head">
               <div className="practice-result-item-badges">
-                <span className={`practice-result-qnum ${q.isCorrect ? 'is-correct' : 'is-incorrect'}`}>
+                <span className={`practice-result-qnum ${isSelfCheck ? 'is-self-check' : isCorrect ? 'is-correct' : 'is-incorrect'}`}>
                   {q.questionNumber}
                 </span>
-                <span className={`practice-result-state ${q.isCorrect ? 'is-correct' : 'is-incorrect'}`}>
-                  {q.isCorrect ? 'Chính xác' : 'Chưa chính xác'}
+                <span className={`practice-result-state ${isSelfCheck ? 'is-self-check' : isCorrect ? 'is-correct' : 'is-incorrect'}`}>
+                  {isSelfCheck ? 'Tự đối chiếu' : isCorrect ? 'Chính xác' : 'Chưa chính xác'}
                 </span>
+                {!isSelfCheck && typeof q.score === 'number' && typeof q.maxScore === 'number' && q.score > 0 && q.score < q.maxScore && (
+                  <span className="badge info">{q.score}/{q.maxScore} điểm</span>
+                )}
               </div>
 
               <button
@@ -296,28 +315,37 @@ export function StudentPracticeResultView({ data, reload, params, user }: Props)
               </button>
             </div>
 
-            <div className="practice-result-prompt">
-              {q.prompt}
-            </div>
+            <MathText as="div" className="practice-result-prompt" text={q.prompt} />
 
-            {/* Student answer vs Correct answer comparison */}
+            {/* Student answer vs Correct answer / Model answer comparison */}
             <div className="practice-answer-compare">
               <div>
                 <span className="practice-answer-label">
                   Câu trả lời của bạn:
                 </span>
-                <strong className={`practice-answer-val ${q.isCorrect ? 'is-correct' : 'is-incorrect'}`}>
-                  {q.studentAnswerText}
+                <strong className={`practice-answer-val ${isSelfCheck ? 'is-self-check' : isCorrect ? 'is-correct' : 'is-incorrect'}`}>
+                  <MathText text={q.studentAnswerText} />
                 </strong>
               </div>
 
-              {!q.isCorrect && (
+              {isSelfCheck && modelAnswerText && (
+                <div>
+                  <span className="practice-answer-label">
+                    Đáp án mẫu tham khảo:
+                  </span>
+                  <strong className="practice-answer-val is-self-check">
+                    <MathText text={modelAnswerText} />
+                  </strong>
+                </div>
+              )}
+
+              {!isSelfCheck && !isCorrect && (
                 <div>
                   <span className="practice-answer-label">
                     Đáp án đúng:
                   </span>
                   <strong className="practice-answer-val is-correct">
-                    {q.correctAnswerText}
+                    <MathText text={q.correctAnswerText} />
                   </strong>
                 </div>
               )}
@@ -325,7 +353,7 @@ export function StudentPracticeResultView({ data, reload, params, user }: Props)
 
             {/* Explanation */}
             <div className="practice-result-explanation">
-              <strong>Giải thích:</strong> {q.explanation}
+              <strong>Giải thích:</strong> <MathText text={q.explanation} />
             </div>
 
             {/* Grounding Source Citation */}
@@ -336,20 +364,34 @@ export function StudentPracticeResultView({ data, reload, params, user }: Props)
                     <span>Nguồn: Tài liệu không còn khả dụng</span>
                   </span>
                 ) : (
-                  <Link
-                    href={`/student/classes/${classId}/documents/${q.sourceRef.documentId}?version=${q.sourceRef.versionNumber}&page=${q.sourceRef.pageNumber ?? 1}`}
-                    className="button outline source-reference-link"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <Icon name="book" />
-                    <span>{q.sourceRef.displayText || q.sourceReference || 'Xem tài liệu nguồn của lớp'}</span>
-                  </Link>
+                  <>
+                    <Link
+                      href={`/student/classes/${classId}/documents/${q.sourceRef.documentId}?version=${q.sourceRef.versionNumber}&page=${q.sourceRef.pageNumber ?? 1}`}
+                      className="button outline source-reference-link"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <Icon name="book" />
+                      <span>{q.sourceRef.displayText || q.sourceReference || 'Xem tài liệu nguồn của lớp'}</span>
+                    </Link>
+                    {q.sourceRef.quotes && q.sourceRef.quotes.length > 0 && (
+                      <ul className="practice-result-quotes">
+                        {q.sourceRef.quotes.map((entry, idx) => (
+                          <li key={`${entry.statementLabel ?? ''}:${idx}`}>
+                            {entry.statementLabel && <strong>Ý {entry.statementLabel}: </strong>}
+                            “{entry.quote}”
+                            {entry.pageNumber ? ` (Trang ${entry.pageNumber})` : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
                 )}
               </div>
             )}
           </div>
-        ))}
+        );
+        })}
       </div>
     </div>
   );

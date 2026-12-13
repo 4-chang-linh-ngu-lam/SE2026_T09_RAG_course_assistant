@@ -5,7 +5,7 @@ COPY services/document/app ./app
 RUN pip wheel --no-cache-dir --wheel-dir /wheels .
 
 FROM python:3.12-slim AS runtime
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 IDP_PACKAGE_PATH=/srv
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 IDP_PACKAGE_PATH=/srv MALLOC_ARENA_MAX=2
 # Debian Trixie renamed the GLib runtime package.
 RUN apt-get update \
     && glib_package=libglib2.0-0 \

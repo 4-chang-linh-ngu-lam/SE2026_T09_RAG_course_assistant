@@ -8,6 +8,11 @@ from sqlalchemy.orm import sessionmaker
 from app.model_registry import load_metadata
 
 
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
 def create_sqlite_schema(engine) -> None:
     """Create an isolated copy of AI tables in SQLite without mutating Base.metadata."""
     clone = MetaData(schema=load_metadata().schema)

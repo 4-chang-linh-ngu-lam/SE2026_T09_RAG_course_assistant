@@ -1,18 +1,22 @@
 import { ApiError } from '../api/errors';
 import type { AssessmentAnswer, AssessmentAttempt, AssessmentDraft, AssessmentQuestion, AssessmentReceipt, AssessmentResult, AssessmentSettings, AssessmentSource, AssessmentSummary, PublicAssessmentQuestion } from '../assessment';
-import { boolean, dictionary, enumeration, integer, invalid, list, nullable, number, optional, questionType, record, text, timestamp, uuid } from './learning-wire';
+import { boolean, dictionary, enumeration, encodeQuestionBlocks, evidenceQuotes, firstSpanPage, integer, invalid, list, nullable, number, optional, questionBlocks, questionType, record, text, timestamp, uuid } from './learning-wire';
 import { decodeAppeal, gradeHistory } from './live-grading';
 
 function assessmentSource(value: unknown, editor: boolean): AssessmentSource | undefined {
   const row = record(value);
   const documentId = row.documentId ?? row.document_id ?? row.id;
   if (documentId == null || documentId === '') return undefined;
+  const pageNumber = optional(row.pageNumber ?? row.page_number, value => integer(value, 1)) ?? firstSpanPage(row.source_spans);
+  const quotes = evidenceQuotes(row.quotes);
   return {
     ...(editor ? { wire: row } : {}),
     documentId: uuid(documentId), title: text(row.documentTitle ?? row.title ?? ''),
     version: integer(row.version ?? row.versionNumber ?? row.version_number ?? 1, 1),
     locator: text(row.locator ?? ''),
     accessible: row.accessible === true || row.isAccessible === true,
+    ...(pageNumber !== undefined ? { pageNumber } : {}),
+    ...(quotes ? { quotes } : {}),
     ...(editor ? {
       documentVersionId: optional(row.document_version_id ?? row.documentVersionId, uuid),
       sourceId: optional(row.source_id ?? row.sourceId, text),
@@ -28,7 +32,8 @@ export function publicQuestion(value: unknown, editor = false): PublicAssessment
   const row = record(value);
   const type = questionType(row.type);
   const source = row.source == null ? undefined : assessmentSource(row.source, editor);
-  const base = { id: text(row.id), prompt: text(row.prompt), points: number(row.points), source };
+  const blocks = optional(row.blocks, questionBlocks);
+  const base = { id: text(row.id), prompt: text(row.prompt), points: number(row.points), source, ...(blocks?.length ? { blocks } : {}) };
   if (type === 'single_choice' || type === 'multiple_choice') {
     return { ...base, type, options: list(row.options, value => editor ? choice(value) : publicChoice(value)) };
   }
@@ -51,15 +56,23 @@ export function answer(value: unknown, expectedId: string): AssessmentAnswer {
   if (row.question_id !== expectedId) return invalid();
   return { questionId: expectedId, value: answerValue(row.value) };
 }
+// THPT exam structure the editor does not edit but must send back unchanged on save.
+const EXAM_FIELDS = ['section_key', 'group_id', 'cognitive_level', 'topic_path', 'answer_format', 'lock_option_order'] as const;
 export function editorQuestion(value: unknown): AssessmentQuestion {
   const row = record(value);
+  const examFields = Object.fromEntries(EXAM_FIELDS.filter(key => row[key] != null).map(key => [key, row[key]]));
   return {
+    ...(Object.keys(examFields).length ? { examFields } : {}),
     ...publicQuestion(row, true),
     key: row.key === null ? '' : answerValue(row.key),
-    explanation: text(row.explanation), rubric: text(row.rubric),
-    reviewed: boolean(row.reviewed), aiProposed: boolean(row.ai_proposed),
-    manualGradingRequired: boolean(row.manual_grading_required), acceptedAnswers: list(row.accepted_answers, text),
-    tolerance: number(row.tolerance), topic: text(row.topic),
+    // Optional on the wire (Question schema defaults): questions imported before these
+    // fields were always written must still open in the editor.
+    explanation: optional(row.explanation, text) ?? '', rubric: optional(row.rubric, text) ?? '',
+    modelAnswer: optional(row.model_answer ?? row.modelAnswer, text) ?? '',
+    reviewed: optional(row.reviewed, boolean) ?? false, aiProposed: optional(row.ai_proposed, boolean) ?? false,
+    manualGradingRequired: optional(row.manual_grading_required, boolean) ?? row.type === 'short_essay',
+    acceptedAnswers: optional(row.accepted_answers, value => list(value, text)) ?? [],
+    tolerance: optional(row.tolerance, number) ?? 1e-6, topic: optional(row.topic, text) ?? '',
   };
 }
 function dateValue(value: string) {
@@ -82,10 +95,12 @@ export function encodeQuestion(question: AssessmentQuestion) {
     key: question.key === '' ? null : question.key,
     options: question.type === 'single_choice' || question.type === 'multiple_choice' ? question.options : [],
     statements: question.type === 'true_false' ? question.statements : [],
-    explanation: question.explanation, rubric: question.rubric, reviewed: question.reviewed,
+    explanation: question.explanation, rubric: question.rubric, model_answer: question.modelAnswer ?? '', reviewed: question.reviewed,
     ai_proposed: question.aiProposed, manual_grading_required: question.manualGradingRequired,
     accepted_answers: question.acceptedAnswers, tolerance: question.tolerance, topic: question.topic,
     source: question.source?.wire ?? question.source ?? null,
+    ...(question.examFields ?? {}),
+    ...(question.blocks?.length ? { blocks: encodeQuestionBlocks(question.blocks) } : {}),
   };
 }
 
@@ -104,7 +119,9 @@ export function decodeDraft(value: unknown): AssessmentDraft {
   const revision = integer(row.revision, 1);
   const status = enumeration(row.status, 'DRAFT', 'PENDING_APPROVAL', 'PUBLISHED');
   return {
-    classId: uuid(row.class_id), assessmentId: uuid(row.assessment_id), revision, status,
+    classId: uuid(row.class_id), assessmentId: uuid(row.assessment_id),
+    versionId: optional(row.version_id, uuid),
+    revision, status,
     versionNumber: integer(row.version_number, 1),
     settings: Object.keys(config).length === 0 && status === 'DRAFT'
       ? { title: '', code: '', opensAt: '', closesAt: '', durationMinutes: 0, maxAttempts: 1, gradingPolicy: 'BEST', resultsAt: '' }

@@ -1,10 +1,12 @@
 import json
+from contextlib import suppress
 from datetime import datetime
 from typing import Any, BinaryIO
 from uuid import UUID, uuid4
 
 from fastapi import UploadFile
 from pydantic import ValidationError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.common.audit import AuditMetadata, record_audit
@@ -245,16 +247,18 @@ def _apply_block_review_approval(
 
 def _save_updated_canonical(
     storage: StorageBackend, version: DocumentVersion, artifact: dict[str, Any]
-) -> None:
+) -> str:
     if not version.canonical_storage_key:
         raise AppError(409, "Phiên bản chưa có dữ liệu đọc.")
     payload = json.dumps(artifact, ensure_ascii=False).encode("utf-8")
+    new_key = f"canonical/{version.document_id}/{version.id}/{uuid4().hex}.json"
     try:
-        version.canonical_sha256 = storage.save_bytes(
-            version.canonical_storage_key, payload
-        )
+        checksum = storage.save_bytes(new_key, payload)
     except OSError as exc:
         raise AppError(503) from exc
+    version.canonical_storage_key = new_key
+    version.canonical_sha256 = checksum
+    return new_key
 
 
 def accept_version(
@@ -268,49 +272,58 @@ def accept_version(
     approve_held_blocks: bool = False,
     approved_block_ids: list[str] | None = None,
 ) -> DocumentVersionDTO:
-    with transaction(session):
-        document = require_owned_document(session, document_id, actor, lock=True)
-        version = get_version_by_id(session, document_id, version_id, lock=True)
-        if version is None:
-            raise AppError(404)
-        if version.processing_status != "NEEDS_REVIEW":
-            raise AppError(409, "Chỉ có thể chấp nhận phiên bản đang ở trạng thái cần rà soát.")
-        _, artifact = read_canonical(storage, version)
-        try:
-            projection = project_canonical(artifact, version.file_type)
-        except (KeyError, TypeError, AttributeError, ValidationError, ValueError) as exc:
-            raise AppError(503) from exc
-        if not projection.pages:
-            raise AppError(409, "Phiên bản chưa có dữ liệu đọc.")
-        now = utc_now()
-        if approve_held_blocks or approved_block_ids is not None:
-            approved_count = _apply_block_review_approval(
-                artifact,
+    written_canonical_key: str | None = None
+    try:
+        with transaction(session):
+            document = require_owned_document(session, document_id, actor, lock=True)
+            version = get_version_by_id(session, document_id, version_id, lock=True)
+            if version is None:
+                raise AppError(404)
+            if version.processing_status != "NEEDS_REVIEW":
+                raise AppError(409, "Chỉ có thể chấp nhận phiên bản đang ở trạng thái cần rà soát.")
+            _, artifact = read_canonical(storage, version)
+            try:
+                projection = project_canonical(artifact, version.file_type)
+            except (KeyError, TypeError, AttributeError, ValidationError, ValueError) as exc:
+                raise AppError(503) from exc
+            if not projection.pages:
+                raise AppError(409, "Phiên bản chưa có dữ liệu đọc.")
+            now = utc_now()
+            if approve_held_blocks or approved_block_ids is not None:
+                approved_count = _apply_block_review_approval(
+                    artifact,
+                    actor_id=actor.id,
+                    now=now,
+                    approve_held_blocks=approve_held_blocks,
+                    approved_block_ids=approved_block_ids,
+                )
+                if approved_count > 0:
+                    written_canonical_key = _save_updated_canonical(storage, version, artifact)
+            version.processing_status = "SUCCESS"
+            version.acceptance_mode = "OWNER_ACCEPTED"
+            version.accepted_by_user_id = actor.id
+            version.accepted_at = version.updated_at = document.updated_at = now
+            record_audit(
+                session,
+                school_id=document.school_id,
                 actor_id=actor.id,
-                now=now,
-                approve_held_blocks=approve_held_blocks,
-                approved_block_ids=approved_block_ids,
+                action="DOCUMENT_VERSION_ACCEPTED",
+                target_type="document_version",
+                target_id=version.id,
+                correlation_id=correlation_id,
+                metadata=AuditMetadata(version_number=version.version_number),
             )
-            if approved_count > 0:
-                _save_updated_canonical(storage, version, artifact)
-        version.processing_status = "SUCCESS"
-        version.acceptance_mode = "OWNER_ACCEPTED"
-        version.accepted_by_user_id = actor.id
-        version.accepted_at = version.updated_at = document.updated_at = now
-        record_audit(
-            session,
-            school_id=document.school_id,
-            actor_id=actor.id,
-            action="DOCUMENT_VERSION_ACCEPTED",
-            target_type="document_version",
-            target_id=version.id,
-            correlation_id=correlation_id,
-            metadata=AuditMetadata(version_number=version.version_number),
-        )
-        record_version_published(session, version, document.school_id, now)
-        session.flush()
-        dto = version_dto(version, get_serving_version(session, document_id))
-        dto.tutor_coverage = TutorCoverageDTO.model_validate(canonical_tutor_coverage(artifact))
+            record_version_published(session, version, document.school_id, now)
+            session.flush()
+            dto = version_dto(version, get_serving_version(session, document_id))
+            dto.tutor_coverage = TutorCoverageDTO.model_validate(canonical_tutor_coverage(artifact))
+    except Exception as exc:
+        if written_canonical_key is not None and (
+            not isinstance(exc, DBAPIError) or not exc.connection_invalidated
+        ):
+            with suppress(OSError):
+                storage.delete(written_canonical_key)
+        raise
     return dto
 
 
@@ -344,40 +357,49 @@ def approve_version_blocks(
         raise AppError(
             422, "Vui lòng chọn ít nhất một đoạn hoặc xác nhận toàn bộ đoạn cần rà soát."
         )
-    with transaction(session):
-        document = require_owned_document(session, document_id, actor, lock=True)
-        version = get_version_by_id(session, document_id, version_id, lock=True)
-        if version is None:
-            raise AppError(404)
-        if version.processing_status not in {"NEEDS_REVIEW", "SUCCESS"}:
-            raise AppError(409, "Chỉ có thể xác nhận đoạn trên phiên bản đã có dữ liệu đọc.")
-        _, artifact = read_canonical(storage, version)
-        now = utc_now()
-        approved_count = _apply_block_review_approval(
-            artifact,
-            actor_id=actor.id,
-            now=now,
-            approve_held_blocks=approve_held_blocks,
-            approved_block_ids=approved_block_ids,
-        )
-        if approved_count > 0:
-            _save_updated_canonical(storage, version, artifact)
-            version.updated_at = document.updated_at = now
-        record_audit(
-            session,
-            school_id=document.school_id,
-            actor_id=actor.id,
-            action="DOCUMENT_VERSION_BLOCKS_APPROVED",
-            target_type="document_version",
-            target_id=version.id,
-            correlation_id=correlation_id,
-            metadata=AuditMetadata(version_number=version.version_number),
-        )
-        if approved_count > 0 and version.processing_status == "SUCCESS":
-            record_version_published(session, version, document.school_id, now)
-        session.flush()
-        dto = version_dto(version, get_serving_version(session, document_id))
-        dto.tutor_coverage = TutorCoverageDTO.model_validate(canonical_tutor_coverage(artifact))
+    written_canonical_key: str | None = None
+    try:
+        with transaction(session):
+            document = require_owned_document(session, document_id, actor, lock=True)
+            version = get_version_by_id(session, document_id, version_id, lock=True)
+            if version is None:
+                raise AppError(404)
+            if version.processing_status not in {"NEEDS_REVIEW", "SUCCESS"}:
+                raise AppError(409, "Chỉ có thể xác nhận đoạn trên phiên bản đã có dữ liệu đọc.")
+            _, artifact = read_canonical(storage, version)
+            now = utc_now()
+            approved_count = _apply_block_review_approval(
+                artifact,
+                actor_id=actor.id,
+                now=now,
+                approve_held_blocks=approve_held_blocks,
+                approved_block_ids=approved_block_ids,
+            )
+            if approved_count > 0:
+                written_canonical_key = _save_updated_canonical(storage, version, artifact)
+                version.updated_at = document.updated_at = now
+            record_audit(
+                session,
+                school_id=document.school_id,
+                actor_id=actor.id,
+                action="DOCUMENT_VERSION_BLOCKS_APPROVED",
+                target_type="document_version",
+                target_id=version.id,
+                correlation_id=correlation_id,
+                metadata=AuditMetadata(version_number=version.version_number),
+            )
+            if approved_count > 0 and version.processing_status == "SUCCESS":
+                record_version_published(session, version, document.school_id, now)
+            session.flush()
+            dto = version_dto(version, get_serving_version(session, document_id))
+            dto.tutor_coverage = TutorCoverageDTO.model_validate(canonical_tutor_coverage(artifact))
+    except Exception as exc:
+        if written_canonical_key is not None and (
+            not isinstance(exc, DBAPIError) or not exc.connection_invalidated
+        ):
+            with suppress(OSError):
+                storage.delete(written_canonical_key)
+        raise
     return dto
 
 

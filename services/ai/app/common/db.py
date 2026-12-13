@@ -12,7 +12,7 @@ from app.common.errors import AppError
 from app.config import Settings
 
 SCHEMA = "ai"
-AI_SCHEMA_REVISION = "0004_external_ai_budget_ledger"
+AI_SCHEMA_REVISION = "0008_ai_merge_budget_index"
 MIGRATION_LOCK = 41_900_281_055
 
 

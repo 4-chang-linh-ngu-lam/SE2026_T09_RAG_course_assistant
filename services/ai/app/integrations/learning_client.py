@@ -1,4 +1,4 @@
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID
 
 import httpx
@@ -13,6 +13,8 @@ class AssessmentDecision(BaseModel):
     user_id: UUID
     school_id: UUID
     active_official_assessment: StrictBool
+    active_assessment_id: UUID | None = None
+    active_assessment_title: str | None = None
 
 
 class QuizExportReceipt(BaseModel):
@@ -20,6 +22,37 @@ class QuizExportReceipt(BaseModel):
     school_id: UUID
     idempotency_key: UUID
     learning_item_id: UUID
+
+
+class BankCoverageTopicEntry(BaseModel):
+    topic: str
+    type: str
+    count: int
+
+
+class BankRecentText(BaseModel):
+    item_id: UUID
+    text: str
+
+
+class BankCoverageResponse(BaseModel):
+    school_id: UUID
+    class_id: UUID
+    total_items: int
+    by_type: dict[str, int]
+    by_topic_type: list[BankCoverageTopicEntry]
+    recent_texts: list[BankRecentText]
+
+
+class ExamPaperImportReceipt(BaseModel):
+    class_id: UUID
+    school_id: UUID
+    idempotency_key: UUID
+    activity_id: UUID
+    version_id: UUID
+    target_kind: Literal["ASSESSMENT", "PRACTICE"]
+    question_count: int
+    learning_item_ids: list[UUID]
 
 
 class LearningPort(Protocol):
@@ -35,6 +68,24 @@ class LearningPort(Protocol):
         approved_payload: dict,
         correlation_id: str,
     ) -> QuizExportReceipt: ...
+
+    async def get_bank_coverage(
+        self,
+        class_id: UUID,
+        school_id: UUID,
+        correlation_id: str,
+        *,
+        limit_recent_texts: int = 200,
+    ) -> BankCoverageResponse: ...
+
+    async def export_exam_paper(
+        self,
+        class_id: UUID,
+        school_id: UUID,
+        idempotency_key: UUID,
+        payload: dict,
+        correlation_id: str,
+    ) -> ExamPaperImportReceipt: ...
 
 
 class HttpLearningClient:
@@ -61,7 +112,13 @@ class HttpLearningClient:
         if (decision.user_id, decision.school_id) != (user_id, school_id):
             raise AppError(503)
         if decision.active_official_assessment:
-            raise AppError(403)
+            title = (decision.active_assessment_title or "").strip()
+            msg = (
+                f'Trợ lý AI tạm khóa vì bạn đang làm bài kiểm tra chính thức "{title}".'
+                if title
+                else "Trợ lý AI tạm khóa trong thời gian bạn đang làm bài kiểm tra chính thức."
+            )
+            raise AppError(403, code="ASSESSMENT_LOCK_ACTIVE", message=msg)
 
     async def export_quiz_item(
         self,
@@ -92,6 +149,66 @@ class HttpLearningClient:
             class_id,
             school_id,
             draft_id,
+        ):
+            raise AppError(503)
+        return receipt
+
+    async def get_bank_coverage(
+        self,
+        class_id: UUID,
+        school_id: UUID,
+        correlation_id: str,
+        *,
+        limit_recent_texts: int = 200,
+    ) -> BankCoverageResponse:
+        if type(limit_recent_texts) is not int or not 0 <= limit_recent_texts <= 500:
+            raise AppError(422)
+        coverage = await request_model(
+            self.client,
+            self.settings.learning_api_url,
+            self.settings.learning_bank_coverage_path,
+            BankCoverageResponse,
+            headers=self._headers(correlation_id),
+            method="POST",
+            payload={
+                "school_id": str(school_id),
+                "class_id": str(class_id),
+                "limit_recent_texts": limit_recent_texts,
+            },
+        )
+        if (coverage.class_id, coverage.school_id) != (class_id, school_id):
+            raise AppError(503)
+        return coverage
+
+    async def export_exam_paper(
+        self,
+        class_id: UUID,
+        school_id: UUID,
+        idempotency_key: UUID,
+        payload: dict,
+        correlation_id: str,
+    ) -> ExamPaperImportReceipt:
+        headers = self._headers(correlation_id)
+        receipt = await request_model(
+            self.client,
+            self.settings.learning_api_url,
+            self.settings.learning_exam_paper_import_path,
+            ExamPaperImportReceipt,
+            headers={**headers, "Idempotency-Key": str(idempotency_key)},
+            method="POST",
+            payload={
+                **payload,
+                "class_id": str(class_id),
+                "school_id": str(school_id),
+                "idempotency_key": str(idempotency_key),
+            },
+            expected_statuses=(200, 201),
+            preserve_statuses=(400, 403, 404, 409, 422),
+        )
+        if (receipt.class_id, receipt.school_id, receipt.idempotency_key) != (
+            class_id,
+            school_id,
+            idempotency_key,
         ):
             raise AppError(503)
         return receipt

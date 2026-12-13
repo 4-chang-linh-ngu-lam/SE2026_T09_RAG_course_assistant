@@ -1,6 +1,6 @@
 import json
 from datetime import timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from conftest import INTERNAL_KEY, bearer, class_documents
@@ -221,3 +221,113 @@ def test_outbox_relay_notifies_ai_and_retries_on_failure(
     assert len(paths) == 4
     build_bodies = [body for path, body, _ in calls if path.endswith("/index/build")]
     assert build_bodies[-1] == {"document_id": str(doc_id), "canonical_sha256": "a" * 64}
+
+
+def test_events_for_ai_wait_until_ai_is_configured(db_session, core):
+    """A worker without AI configured used to mark index events published: lost for good."""
+    document_id, version_id = uuid4(), uuid4()
+    with db_session() as session:
+        record_outbox_event(
+            session,
+            "document.version.published",
+            document_id,
+            1,
+            {"document_id": document_id, "version_id": version_id, "canonical_sha256": "a" * 64},
+        )
+        record_outbox_event(
+            session, "document.grant.changed", core.class_id, 1, {"document_id": document_id}
+        )
+        session.commit()
+
+    unconfigured = build_outbox_publisher(Settings(ai_api_url=None), db_session)
+    assert relay_outbox_events(db_session, publisher=unconfigured) == 1
+    with db_session() as session:
+        events = {e.event_type: e for e in session.scalars(select(OutboxEvent))}
+        held = events["document.version.published"]
+        assert held.published_at is None
+        assert held.last_error_code == "OUTBOX_CONSUMER_UNCONFIGURED"
+        assert events["document.grant.changed"].published_at is not None
+        held.available_at = utc_now() - timedelta(seconds=1)  # backoff elapsed
+        session.commit()
+
+    calls = []
+
+    def ai(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(202)
+
+    config = Settings(ai_api_url="http://ai.test", ai_internal_service_secret="ai-secret")
+    with httpx.Client(transport=httpx.MockTransport(ai)) as http:
+        publisher = build_outbox_publisher(config, db_session, http_client=http)
+        assert relay_outbox_events(db_session, publisher=publisher) == 1
+    assert calls == [f"/internal/v1/document-versions/{version_id}/index/build"]
+
+
+def test_internal_locate_caches_projected_page_ranges_and_invalidates_on_sha_change(
+    client, core, upload, db_session, storage, monkeypatch
+):
+    from app.modules.grants.service import clear_locate_cache
+
+    clear_locate_cache()
+    up_resp = upload(title="Giải tích 12 Cache")
+    assert up_resp.status_code == 201, up_resp.text
+    doc = up_resp.json()
+    version_id = doc["latest_version"]["id"]
+    _store_multipage_canonical(db_session, storage, version_id, file_type="PDF")
+
+    grant_resp = client.post(
+        f"{class_documents(core.class_id)}/grants",
+        json={"document_id": doc["id"]},
+        headers=bearer("primary"),
+    )
+    assert grant_resp.status_code == 201
+
+    read_calls = 0
+    orig_read = storage.read_bytes
+
+    def counting_read(key: str, *, expected_sha256: str | None = None):
+        nonlocal read_calls
+        if str(key).startswith("canonical/"):
+            read_calls += 1
+        return orig_read(key, expected_sha256=expected_sha256)
+
+    monkeypatch.setattr(storage, "read_bytes", counting_read)
+
+    page1_len = len("## Chương 1. Mở đầu\n\nTrang đầu giới thiệu tổng quan.")
+    p2_heading_len = len("## Bài 2. Định lý chính")
+    body_start = page1_len + 2 + p2_heading_len + 2
+    payload = {
+        "class_id": str(core.class_id),
+        "school_id": str(core.school_id),
+        "document_version_id": version_id,
+        "source_id": version_id,
+        "source_spans": [[body_start, body_start + 18]],
+    }
+    for _ in range(3):
+        resp = client.post("/internal/v1/documents/locate", json=payload, headers=INTERNAL_KEY)
+        assert resp.status_code == 200
+        assert resp.json()["location"]["page"] == 2
+    assert read_calls == 1
+
+    # Changing canonical_sha256 invalidates cache entry automatically.
+    with db_session() as session:
+        ver = session.get(DocumentVersion, UUID(version_id))
+        updated_canonical = {
+            "schema_version": "idp-canonical-1",
+            "pages": [
+                {"page_number": 5, "blocks": [{"type": "Text", "text": "Trang năm mới cập nhật nội dung."}]},
+            ],
+        }
+        ver.canonical_sha256 = storage.save_bytes(
+            ver.canonical_storage_key, json.dumps(updated_canonical, ensure_ascii=False).encode()
+        )
+        session.commit()
+
+    resp2 = client.post(
+        "/internal/v1/documents/locate",
+        json={**payload, "source_spans": [[0, 10]]},
+        headers=INTERNAL_KEY,
+    )
+    assert resp2.status_code == 200
+    assert resp2.json()["location"]["page"] == 5
+    assert read_calls == 2

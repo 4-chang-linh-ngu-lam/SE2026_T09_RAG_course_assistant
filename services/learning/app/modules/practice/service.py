@@ -14,12 +14,15 @@ from app.integrations.ai_client import AiPort
 from app.integrations.core_client import CurrentUser
 from app.integrations.document_client import DocumentPort, GrantSnapshot
 from app.integrations.document_client import optional_grants as _optional_grants
+from app.modules.assessment import service as assessment_service
 from app.modules.bank.grading_engine import (
     canonical_content_sha256,
     grade_question,
     mask_current_source,
     normalize_question_type,
     strip_answer_keys,
+    validate_thpt_short_answer_format,
+    with_visible_blocks,
 )
 from app.modules.bank.models import (
     Activity,
@@ -39,6 +42,8 @@ def _bank_item_to_practice_question(item: QuestionItem) -> dict[str, Any]:
         "type": item.type,
         "prompt": item.prompt,
         "explanation": item.explanation,
+        "rubric": item.rubric,
+        "modelAnswer": item.model_answer,
         "points": float(item.default_points),
         "topic": item.topic,
         "isReviewed": True,
@@ -46,6 +51,8 @@ def _bank_item_to_practice_question(item: QuestionItem) -> dict[str, Any]:
     }
     if item.source_ref_json:
         base["sourceRef"] = item.source_ref_json
+    if body.get("blocks"):
+        base["blocks"] = body["blocks"]
     if item.type == "single_choice":
         base["options"] = body.get("options", [])
         base["correctOptionId"] = key.get("correct_option_id", "")
@@ -60,6 +67,8 @@ def _bank_item_to_practice_question(item: QuestionItem) -> dict[str, Any]:
             {**stmt, "isCorrect": bool(truths.get(stmt["id"], False))}
             for stmt in body.get("statements", [])
         ]
+    elif item.type == "short_essay":
+        base["manualGradingRequired"] = True
     else:
         base["expectedAnswer"] = key.get("expected_answer", "")
         base["acceptedAnswers"] = key.get("accepted_answers", [])
@@ -157,8 +166,18 @@ def _validate_practice_question(q: dict[str, Any]) -> None:
             stmt_ids.append(sid)
         if len(set(stmt_ids)) != len(stmt_ids):
             raise AppError(422, "INVALID_STATEMENTS")
+    elif qtype == "short_essay":
+        return
     else:
-        if not bool(q.get("manualGradingRequired")) and not str(q.get("expectedAnswer") or "").strip():
+        expected_answer = str(q.get("expectedAnswer") or "").strip()
+        if not bool(q.get("manualGradingRequired")) and not expected_answer:
+            raise AppError(422, "INVALID_QUESTION_KEY")
+        answer_fmt = q.get("answerFormat") or q.get("answer_format")
+        if (
+            answer_fmt == "thpt_4char_numeric"
+            and not bool(q.get("manualGradingRequired"))
+            and not validate_thpt_short_answer_format(expected_answer)
+        ):
             raise AppError(422, "INVALID_QUESTION_KEY")
 
 
@@ -235,6 +254,7 @@ def _editor_snapshot(
             "title": draft_title,
             "topic": draft_topic,
             "versionLabel": f"Phiên bản {version.version_number} ({'Bản nháp' if is_draft else 'Đã công bố'})",
+            "versionId": str(version.id),
             "currentVersionNumber": version.version_number,
             "isDraft": is_draft,
             "questions": questions,
@@ -245,7 +265,7 @@ def _editor_snapshot(
         },
         "revision": str(version.revision),
         "defaultPoints": 1,
-        "questionTypes": ["single_choice", "multiple_choice", "true_false", "short_answer"],
+        "questionTypes": ["single_choice", "multiple_choice", "true_false", "short_answer", "short_essay"],
     }
 
 
@@ -880,7 +900,7 @@ async def get_practice_attempt_detail(
     grants = await _optional_grants(document, class_id, school_id, correlation_id)
     public_questions = []
     for raw_q in version.content_snapshot_json or []:
-        pub = strip_answer_keys(raw_q)
+        pub = with_visible_blocks(strip_answer_keys(raw_q), grants)
         if pub.get("sourceRef"):
             masked = mask_current_source(pub["sourceRef"], grants)
             pub["sourceRef"] = masked
@@ -982,6 +1002,28 @@ def save_practice_attempt_draft(
     return {"saved_at": now.isoformat()}
 
 
+def _raise_if_assessment_locked(session: Session, student_id: UUID, school_id: UUID) -> None:
+    lock = assessment_service.active_lock_info(session, student_id, school_id)
+    if lock is not None:
+        title = lock.get("title") or ""
+        msg = (
+            f'Bạn đang làm bài kiểm tra chính thức "{title}", nên không thể kiểm tra đáp án hoặc xem gợi ý lúc này.'
+            if title
+            else None
+        )
+        raise AppError(403, "ASSESSMENT_LOCK_ACTIVE", message=msg)
+
+
+def _practice_feedback_title(outcome) -> str:
+    if outcome.is_self_check:
+        return "Tự đối chiếu đáp án mẫu"
+    if outcome.is_correct:
+        return "Chính xác!"
+    if outcome.score is not None and outcome.score > 0:
+        return f"Đúng một phần ({outcome.score:g}/{outcome.max_score:g} điểm)"
+    return "Chưa chính xác"
+
+
 async def check_practice_answer(
     session: Session,
     *,
@@ -995,6 +1037,7 @@ async def check_practice_answer(
     document: DocumentPort,
     correlation_id: str,
 ) -> dict[str, Any]:
+    _raise_if_assessment_locked(session, student_id, school_id)
     with transaction(session):
         attempt = session.scalar(
             select(PracticeAttempt)
@@ -1023,19 +1066,6 @@ async def check_practice_answer(
             scoring_rules=(version.settings_json or {}).get("scoring_rules"),
             official=False,
         )
-        feedback: dict[str, Any] = {
-            "questionId": question_id,
-            "isCorrect": outcome.is_correct,
-            "feedbackTitle": "Chính xác!" if outcome.is_correct else "Chưa chính xác",
-            "explanation": str(question.get("explanation") or "")
-            or (
-                f"Đáp án đúng: {outcome.correct_answer_text}"
-                if outcome.correct_answer_text
-                else "Hãy đối chiếu lại nội dung bài học."
-            ),
-            "sourceRef": question.get("sourceRef"),
-            "sourceReference": question.get("sourceReference"),
-        }
         now = utcnow()
         row = session.scalar(
             select(PracticeAnswer).where(
@@ -1043,6 +1073,34 @@ async def check_practice_answer(
                 PracticeAnswer.question_id == question_id,
             )
         )
+        existing_checks = int(row.check_count or 0) if row is not None else 0
+        next_checks = existing_checks + 1
+        if outcome.is_self_check:
+            explanation_text = (
+                outcome.correct_answer_text
+                or str(question.get("explanation") or "")
+                or "Hãy tự đối chiếu bài làm với kiến thức bài học."
+            )
+        else:
+            explanation_text = str(question.get("explanation") or "") or (
+                f"Đáp án đúng: {outcome.correct_answer_text}"
+                if outcome.correct_answer_text
+                else "Hãy đối chiếu lại nội dung bài học."
+            )
+        feedback: dict[str, Any] = {
+            "questionId": question_id,
+            "isCorrect": outcome.is_correct,
+            "isSelfCheck": outcome.is_self_check,
+            "score": outcome.score,
+            "maxScore": outcome.max_score,
+            "checkCount": next_checks,
+            "feedbackTitle": _practice_feedback_title(outcome),
+            "explanation": explanation_text,
+            "sourceRef": question.get("sourceRef"),
+            "sourceReference": question.get("sourceReference"),
+        }
+        if outcome.is_self_check:
+            feedback["modelAnswer"] = outcome.correct_answer_text
         if row is None:
             session.add(
                 PracticeAnswer(
@@ -1051,14 +1109,25 @@ async def check_practice_answer(
                     answer_json=answer,
                     is_checked=True,
                     is_correct=outcome.is_correct,
+                    score=outcome.score,
+                    max_score=outcome.max_score,
+                    check_count=1,
+                    first_check_correct=outcome.is_correct,
+                    first_check_score=outcome.score,
                     feedback_json=feedback,
                     updated_at=now,
                 )
             )
         else:
+            if existing_checks == 0:
+                row.first_check_correct = outcome.is_correct
+                row.first_check_score = outcome.score
+            row.check_count = next_checks
             row.answer_json = answer
             row.is_checked = True
             row.is_correct = outcome.is_correct
+            row.score = outcome.score
+            row.max_score = outcome.max_score
             row.feedback_json = feedback
             row.updated_at = now
         attempt.last_saved_at = now
@@ -1086,6 +1155,7 @@ async def explain_practice_mistake(
     document: DocumentPort,
     correlation_id: str,
 ) -> dict[str, Any]:
+    _raise_if_assessment_locked(session, student_id, school_id)
     attempt = session.scalar(
         select(PracticeAttempt).where(
             PracticeAttempt.id == attempt_id,
@@ -1109,9 +1179,14 @@ async def explain_practice_mistake(
             PracticeAnswer.question_id == question_id,
         )
     )
-    if ans is None or not ans.is_checked or ans.is_correct:
+    if ans is None or not ans.is_checked or ans.is_correct is not False:
         raise AppError(409)
-    outcome = grade_question(question, ans.answer_json, official=False)
+    outcome = grade_question(
+        question,
+        ans.answer_json,
+        scoring_rules=(version.settings_json or {}).get("scoring_rules"),
+        official=False,
+    )
     misconception = ""
     if question.get("type") == "single_choice":
         chosen_id = str((ans.answer_json or {}).get("singleChoiceValue") or "")
@@ -1184,6 +1259,7 @@ def finish_practice_attempt(
                     "percentage": float(attempt.score_percentage or 0),
                 },
             }
+        scoring_rules = (version.settings_json or {}).get("scoring_rules")
         questions = list(version.content_snapshot_json or [])
         answers_map = {
             row.question_id: row
@@ -1192,29 +1268,85 @@ def finish_practice_attempt(
             )
         }
         correct_count = 0
+        gradable_total = 0
+        self_check_count = 0
+        earned_points = 0.0
+        max_gradable_points = 0.0
+        first_check_correct_count = 0
+        first_check_earned_points = 0.0
+        question_outcomes: list[dict[str, Any]] = []
+        now = utcnow()
         for q in questions:
             qid = str(q["id"])
             row = answers_map.get(qid)
-            if row is None:
-                continue
             outcome = grade_question(
                 q,
-                row.answer_json,
-                scoring_rules=(version.settings_json or {}).get("scoring_rules"),
+                row.answer_json if row is not None else None,
+                scoring_rules=scoring_rules,
                 official=False,
             )
-            row.is_checked = True
-            row.is_correct = outcome.is_correct
-            if outcome.is_correct:
-                correct_count += 1
-        total = len(questions)
-        pct = round((correct_count / total) * 100.0, 2) if total > 0 else 0.0
-        now = utcnow()
+            if outcome.is_self_check:
+                self_check_count += 1
+                if row is not None:
+                    row.is_checked = True
+                    row.is_correct = None
+                    row.score = None
+                    row.max_score = outcome.max_score
+                continue
+
+            gradable_total += 1
+            max_gradable_points += float(outcome.max_score)
+            if row is not None:
+                if int(row.check_count or 0) == 0:
+                    row.check_count = 1
+                    row.first_check_correct = outcome.is_correct
+                    row.first_check_score = outcome.score
+                row.is_checked = True
+                row.is_correct = outcome.is_correct
+                row.score = outcome.score
+                row.max_score = outcome.max_score
+                earned_points += float(outcome.score or 0.0)
+                if outcome.is_correct:
+                    correct_count += 1
+                fc_correct = bool(row.first_check_correct)
+                fc_score = float(row.first_check_score or 0.0)
+                if fc_correct:
+                    first_check_correct_count += 1
+                first_check_earned_points += fc_score
+                question_outcomes.append(
+                    {
+                        "question_id": qid,
+                        "topic": str(q.get("topic") or activity.topic or ""),
+                        "type": normalize_question_type(str(q["type"])),
+                        "first_check_correct": fc_correct,
+                        "first_check_score": round(fc_score, 4),
+                        "max_score": round(float(outcome.max_score), 4),
+                        "check_count": int(row.check_count or 1),
+                    }
+                )
+            else:
+                question_outcomes.append(
+                    {
+                        "question_id": qid,
+                        "topic": str(q.get("topic") or activity.topic or ""),
+                        "type": normalize_question_type(str(q["type"])),
+                        "first_check_correct": False,
+                        "first_check_score": 0.0,
+                        "max_score": round(float(outcome.max_score), 4),
+                        "check_count": 0,
+                    }
+                )
+        pct = round((earned_points / max_gradable_points) * 100.0, 2) if max_gradable_points > 0 else 0.0
+        first_check_pct = (
+            round((first_check_earned_points / max_gradable_points) * 100.0, 2)
+            if max_gradable_points > 0
+            else 0.0
+        )
         attempt.status = PracticeAttemptStatus.COMPLETED
         attempt.completed_at = now
         attempt.last_saved_at = now
         attempt.correct_count = correct_count
-        attempt.total_count = total
+        attempt.total_count = gradable_total
         attempt.score_percentage = pct
         # Rule D8: Practice emits its own evidence event and NEVER writes to learning.grades.
         record_outbox_event(
@@ -1232,8 +1364,13 @@ def finish_practice_attempt(
                 "attempt_id": str(attempt.id),
                 "topic": activity.topic,
                 "correct_count": correct_count,
-                "total_count": total,
+                "total_count": gradable_total,
+                "gradable_count": gradable_total,
+                "self_check_count": self_check_count,
                 "score_percentage": pct,
+                "first_check_correct_count": first_check_correct_count,
+                "first_check_score_percentage": first_check_pct,
+                "question_outcomes": question_outcomes,
                 "completed_at": now.isoformat(),
             },
         )
@@ -1241,7 +1378,7 @@ def finish_practice_attempt(
         "attempt_id": str(attempt.id),
         "result_href": f"/student/classes/{class_id}/practice/{practice_id}/attempts/{attempt.id}/result",
         "completed_at": now.isoformat(),
-        "score": {"correct": correct_count, "total": total, "percentage": pct},
+        "score": {"correct": correct_count, "total": gradable_total, "percentage": pct},
     }
 
 
@@ -1278,48 +1415,66 @@ async def get_practice_result_detail(
         )
     }
     grants = await _optional_grants(document, class_id, school_id, correlation_id)
+    scoring_rules = (version.settings_json or {}).get("scoring_rules")
     result_items = []
-    correct_cnt = incorrect_cnt = unanswered_cnt = 0
+    correct_cnt = incorrect_cnt = unanswered_cnt = self_check_cnt = gradable_total = 0
+    earned_points = max_gradable_points = 0.0
     for idx, q in enumerate(version.content_snapshot_json or [], 1):
         qid = str(q["id"])
         row = answers_map.get(qid)
         outcome = grade_question(
             q,
             row.answer_json if row else None,
-            scoring_rules=(version.settings_json or {}).get("scoring_rules"),
+            scoring_rules=scoring_rules,
             official=False,
         )
-        if row is None or not outcome.student_answer_text:
-            unanswered_cnt += 1
-        elif outcome.is_correct:
-            correct_cnt += 1
+        if outcome.is_self_check:
+            self_check_cnt += 1
+            if row is None or not outcome.student_answer_text:
+                unanswered_cnt += 1
         else:
-            incorrect_cnt += 1
+            gradable_total += 1
+            max_gradable_points += float(outcome.max_score)
+            earned_points += float(outcome.score or 0.0)
+            if row is None or not outcome.student_answer_text:
+                unanswered_cnt += 1
+            elif outcome.is_correct:
+                correct_cnt += 1
+            else:
+                incorrect_cnt += 1
         sref = mask_current_source(q.get("sourceRef"), grants)
         source_reference = (
             q.get("sourceReference")
             if (not q.get("sourceRef") or (sref and sref.get("accessible")))
             else None
         )
-        result_items.append(
-            {
-                "id": qid,
-                "questionNumber": idx,
-                "prompt": str(q.get("prompt") or ""),
-                "type": normalize_question_type(str(q["type"])),
-                "studentAnswerText": outcome.student_answer_text,
-                "correctAnswerText": outcome.correct_answer_text,
-                "isCorrect": outcome.is_correct,
-                "explanation": str(q.get("explanation") or ""),
-                "sourceReference": source_reference,
-                "sourceRef": sref,
-            }
+        explanation_text = (
+            (outcome.correct_answer_text or str(q.get("explanation") or ""))
+            if outcome.is_self_check
+            else str(q.get("explanation") or "")
         )
+        item_view: dict[str, Any] = {
+            "id": qid,
+            "questionNumber": idx,
+            "prompt": str(q.get("prompt") or ""),
+            "type": normalize_question_type(str(q["type"])),
+            "studentAnswerText": outcome.student_answer_text,
+            "correctAnswerText": outcome.correct_answer_text,
+            "isCorrect": outcome.is_correct,
+            "isSelfCheck": outcome.is_self_check,
+            "score": outcome.score,
+            "maxScore": outcome.max_score,
+            "explanation": explanation_text,
+            "sourceReference": source_reference,
+            "sourceRef": sref,
+        }
+        if outcome.is_self_check:
+            item_view["modelAnswer"] = outcome.correct_answer_text
+        result_items.append(item_view)
     completed_at = ensure_utc(attempt.completed_at or attempt.last_saved_at)
     started_at = ensure_utc(attempt.started_at)
     duration_min = max(1, int((completed_at - started_at).total_seconds() // 60))
-    total = len(result_items)
-    pct = round((correct_cnt / total) * 100.0, 2) if total > 0 else 0.0
+    pct = round((earned_points / max_gradable_points) * 100.0, 2) if max_gradable_points > 0 else 0.0
     return {
         "attemptId": str(attempt.id),
         "practiceId": str(practice_id),
@@ -1333,7 +1488,15 @@ async def get_practice_result_detail(
         "completedAt": completed_at.astimezone(UTC).isoformat(),
         "startedAt": started_at.astimezone(UTC).isoformat(),
         "durationMinutes": duration_min,
-        "score": {"correct": correct_cnt, "total": total, "percentage": pct},
+        "score": {
+            "correct": correct_cnt,
+            "total": gradable_total,
+            "percentage": pct,
+            "earnedPoints": round(earned_points, 2),
+            "maxPoints": round(max_gradable_points, 2),
+        },
+        "gradableCount": gradable_total,
+        "selfCheckCount": self_check_cnt,
         "correctCount": correct_cnt,
         "incorrectCount": incorrect_cnt,
         "unansweredCount": unanswered_cnt,

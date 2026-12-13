@@ -397,6 +397,11 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
         pathParams: { classId, documentId }, query: version !== undefined ? { version } : undefined,
       }), classId, documentId, version));
     },
+    async loadClassFigure(classId, figure) {
+      return session.authenticated(request => request('classDocumentFigure', {
+        pathParams: { classId, documentId: figure.documentId, versionId: figure.documentVersionId, blockId: figure.blockId },
+      }));
+    },
     async downloadClassDocument(classId, documentId, version) {
       return session.authenticated(async request => {
         let filename: string | undefined;

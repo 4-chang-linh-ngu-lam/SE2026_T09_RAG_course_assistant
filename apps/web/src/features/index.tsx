@@ -23,6 +23,7 @@ import { Feature as Administration } from './administration';
 const Document = dynamic(() => import('./document').then(m => m.Feature));
 const Tutor = dynamic(() => import('./tutor').then(m => m.Feature));
 const Learning = dynamic(() => import('./learning').then(m => m.Feature));
+const ExamStudio = dynamic(() => import('./exam-studio').then(m => m.ExamStudioFeature));
 const Intelligence = dynamic(() => import('./intelligence').then(m => m.IntelligenceFeature));
 const intelligenceRoutes = new Set(['s.progress','t.analytics','t.studentAnalytics','a.dataRequests','a.audit','a.reports','a.exports']);
 
@@ -164,6 +165,19 @@ export function FeatureEntry(props: Props) {
   if (assignmentRoutes.has(id)) return <Assignment {...props}/>;
   if (classroomAdminRoutes.has(id)) return <ClassroomAdmin {...props}/>;
   if (accountRoutes.has(id)) return <Accounts {...props}/>;
+
+  if (id === 't.examStudio') {
+    return (
+      <ExamStudio
+        route={props.route}
+        data={props.data}
+        role={props.role}
+        reload={props.reload}
+        params={props.params}
+        user={props.user}
+      />
+    );
+  }
 
   // Learning owned routes (Stage 3)
   if (

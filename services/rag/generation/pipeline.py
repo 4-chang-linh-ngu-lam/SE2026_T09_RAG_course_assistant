@@ -18,14 +18,35 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .contracts.citations import SourceBoundSchemaError
-from .contracts.errors import ContractError, GenerationUnavailable, parse_json_object
+from .contracts.errors import (
+    ContractError,
+    GenerationUnavailable,
+    TransientGenerationError,
+    parse_json_object,
+)
 from .contracts.evidence import evidence_fingerprint, sentence_cut, truncate_item
 from .contracts.schema_subset import SchemaViolation, check
-from .runtime.budget import TRIM_DROP_TAIL, TRIM_NONE, TRIM_SENTENCES, BudgetError, BudgetPlanner
-from .runtime.deadline import MIN_CALL_SECONDS, DeadlineExceeded, current_deadline, deadline_scope
+from .runtime.budget import (
+    TRIM_DROP_TAIL,
+    TRIM_NONE,
+    TRIM_SENTENCES,
+    BudgetError,
+    BudgetPlanner,
+)
+from .runtime.deadline import (
+    MIN_CALL_SECONDS,
+    DeadlineExceeded,
+    current_deadline,
+    deadline_scope,
+)
 from .runtime.provenance import generation_record, sha256_json
 from .runtime.sampling import SamplingProfile, derive_seed
-from .runtime.scheduler import P0_INTERACTIVE, SchedulerBusy, SlotCancelled, SlotScheduler
+from .runtime.scheduler import (
+    P0_INTERACTIVE,
+    SchedulerBusy,
+    SlotCancelled,
+    SlotScheduler,
+)
 
 
 class GenerationCancelled(RuntimeError):
@@ -54,6 +75,7 @@ class TaskSpec:
     max_attempts: int = 1
     trim: str = TRIM_DROP_TAIL
     min_evidence: int = 1
+    retry_hint: Callable[[str], str | None] | None = None
 
     def __post_init__(self):
         if not self.name or not self.version or not 16 <= self.max_new_tokens <= 2048 or not 1 <= self.max_attempts <= 5:
@@ -71,12 +93,16 @@ class RunContext:
     wait_timeout: float | None
     cancelled: Any = None
     deadline: float | None = None
+    dependent_provenance: list = field(default_factory=list)
 
     def run(self, spec: TaskSpec, task_input: dict, evidence, *, seed: int | None = None):
         """Run a dependent task (judge, solver) at the caller's priority and absolute deadline."""
-        return self.pipeline.run(spec, task_input, evidence, seed=seed, priority=self.priority,
-                                 wait_timeout=self.wait_timeout, cancelled=self.cancelled,
-                                 deadline=self.deadline)
+        sub = self.pipeline.run(spec, task_input, evidence, seed=seed, priority=self.priority,
+                                wait_timeout=self.wait_timeout, cancelled=self.cancelled,
+                                deadline=self.deadline)
+        self.dependent_provenance.extend(sub.provenance)
+        self.dependent_provenance.extend(sub.dependent_provenance)
+        return sub
 
 
 @dataclass
@@ -93,6 +119,7 @@ class TaskResult:
     dropped_evidence_ids: tuple = ()
     truncated_evidence_ids: tuple = ()
     provenance: list = field(default_factory=list)
+    dependent_provenance: list = field(default_factory=list)
 
 
 class GroundedTaskPipeline:
@@ -106,6 +133,9 @@ class GroundedTaskPipeline:
             params = {}
         self._generator_takes_timeout = "timeout" in params or any(
             p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        self._generator_takes_retry_transient = (
+            "retry_transient" in params and "transient_attempt" in params
+        ) or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
     def _time_left(self, deadline: float | None) -> float | None:
         """Seconds left before ``deadline``; raises once a call can no longer finish."""
@@ -158,6 +188,9 @@ class GroundedTaskPipeline:
                                            reserved_output, trim=spec.trim, min_items=spec.min_evidence)
         except BudgetError:
             result.error_code = "prompt_over_budget"
+            return result
+        except SourceBoundSchemaError:
+            result.error_code = "evidence_not_quotable"
             return result
         except TimeoutError as error:
             if deadline is not None and time.monotonic() >= deadline - MIN_CALL_SECONDS:
@@ -217,8 +250,8 @@ class GroundedTaskPipeline:
                     else:
                         result.error_code = "prompt_over_budget"
                         return result
-                    messages = spec.build_messages(task_input, ev)
                     try:
+                        messages = spec.build_messages(task_input, ev)
                         schema = spec.build_schema(task_input, ev)
                     except SourceBoundSchemaError:
                         result.error_code = "evidence_not_quotable"
@@ -230,38 +263,92 @@ class GroundedTaskPipeline:
         result.dropped_evidence_ids, result.truncated_evidence_ids = tuple(dropped_ids), tuple(truncated_ids)
         identity = getattr(self.generator, "identity", {}) or {}
 
+        last_error_code: str | None = None
+        budget_limit = self.planner.available(reserved_output)
         for attempt in range(spec.max_attempts):
             if cancelled is not None and cancelled.is_set():
                 raise GenerationCancelled()
-            call_seed = (base_seed + attempt) & 0x7FFFFFFF
-            left = self._time_left(deadline)
-            slot_timeout = wait_timeout if left is None else (
-                left if wait_timeout is None else min(wait_timeout, left))
-            try:
-                with self.scheduler.slot(priority, slot_timeout, cancelled=cancelled) as lease:
-                    if cancelled is not None and cancelled.is_set():
-                        raise GenerationCancelled()
-                    left = self._time_left(deadline)
-                    call_kwargs = {"profile": spec.profile, "max_new_tokens": spec.max_new_tokens,
-                                   "seed": call_seed}
-                    if left is not None and self._generator_takes_timeout:
-                        call_kwargs["timeout"] = left
+            attempt_messages = messages
+            attempt_prompt_tokens = prompt_tokens
+            if attempt > 0 and last_error_code and spec.retry_hint is not None:
+                hint = spec.retry_hint(last_error_code)
+                if hint:
+                    if messages and messages[0].get("role") == "system":
+                        candidate_messages = [
+                            {**messages[0], "content": f"{messages[0]['content']}\n\nRETRY FEEDBACK: {hint}"},
+                            *messages[1:],
+                        ]
+                    else:
+                        candidate_messages = [{"role": "system", "content": f"RETRY FEEDBACK: {hint}"}, *messages]
                     try:
-                        raw = self.generator.generate(messages, schema, **call_kwargs)
+                        with deadline_scope(deadline):
+                            if hasattr(self.generator, "count_request_tokens"):
+                                cand_tokens = self.generator.count_request_tokens(
+                                    candidate_messages, schema
+                                )
+                            else:
+                                cand_tokens = self.planner.count_messages(candidate_messages)
+                        if cand_tokens <= budget_limit:
+                            attempt_messages = candidate_messages
+                            attempt_prompt_tokens = cand_tokens
                     except TimeoutError as error:
                         if deadline is not None and time.monotonic() >= deadline - MIN_CALL_SECONDS:
                             raise DeadlineExceeded() from error
+                    except OSError:
+                        pass
+            call_seed = (base_seed + attempt) & 0x7FFFFFFF
+            raw = None
+            total_wait = 0.0
+            for transient_try in range(4):
+                if cancelled is not None and cancelled.is_set():
+                    raise GenerationCancelled()
+                left = self._time_left(deadline)
+                slot_timeout = wait_timeout if left is None else (
+                    left if wait_timeout is None else min(wait_timeout, left))
+                try:
+                    with self.scheduler.slot(priority, slot_timeout, cancelled=cancelled) as lease:
+                        total_wait += lease.waited_seconds
+                        if cancelled is not None and cancelled.is_set():
+                            raise GenerationCancelled()
+                        left = self._time_left(deadline)
+                        call_kwargs = {"profile": spec.profile, "max_new_tokens": spec.max_new_tokens,
+                                       "seed": call_seed}
+                        if left is not None and self._generator_takes_timeout:
+                            call_kwargs["timeout"] = left
+                        if self._generator_takes_retry_transient:
+                            call_kwargs["retry_transient"] = False
+                            call_kwargs["transient_attempt"] = transient_try
+                        try:
+                            raw = self.generator.generate(attempt_messages, schema, **call_kwargs)
+                        except TransientGenerationError:
+                            raise
+                        except TimeoutError as error:
+                            if deadline is not None and time.monotonic() >= deadline - MIN_CALL_SECONDS:
+                                raise DeadlineExceeded() from error
+                            raise GenerationUnavailable() from error
+                        except (OSError, ValueError) as error:
+                            raise GenerationUnavailable() from error
+                    break
+                except TransientGenerationError as error:
+                    if transient_try >= 3:
                         raise GenerationUnavailable() from error
-                    except (OSError, ValueError) as error:
-                        raise GenerationUnavailable() from error
-            except SlotCancelled:
-                raise GenerationCancelled() from None
-            except SchedulerBusy:
-                if deadline is not None and slot_timeout == left and time.monotonic() >= deadline - MIN_CALL_SECONDS:
-                    raise DeadlineExceeded() from None
-                raise
+                    delay = max(0.0, float(error.retry_after))
+                    if deadline is not None and time.monotonic() + delay >= deadline - MIN_CALL_SECONDS:
+                        raise DeadlineExceeded() from error
+                    if cancelled is not None and hasattr(cancelled, "wait"):
+                        if cancelled.wait(delay):
+                            raise GenerationCancelled() from None
+                    elif delay > 0:
+                        time.sleep(delay)
+                except SlotCancelled:
+                    raise GenerationCancelled() from None
+                except SchedulerBusy:
+                    if deadline is not None and slot_timeout == left and time.monotonic() >= deadline - MIN_CALL_SECONDS:
+                        raise DeadlineExceeded() from None
+                    raise
             result.attempts = attempt + 1
             flags, code, value = [], None, None
+            context: RunContext | None = None
             try:
                 if raw.get("finish_reason") != "stop":
                     raise ContractError("generation_not_complete")
@@ -281,16 +368,20 @@ class GroundedTaskPipeline:
                         raise ContractError(verdict.reject)
             except ContractError as error:
                 code = error.code
+            dep_calls = list(context.dependent_provenance) if context is not None else []
+            if dep_calls:
+                result.dependent_provenance.extend(dep_calls)
             result.provenance.append(generation_record(
-                task=spec.name, task_version=spec.version, schema=schema, messages=messages,
+                task=spec.name, task_version=spec.version, schema=schema, messages=attempt_messages,
                 evidence_fingerprint=fingerprint, generator_identity=identity,
                 sampling=spec.profile.describe(call_seed), max_new_tokens=spec.max_new_tokens,
                 attempt=attempt + 1, raw=raw, outcome="ok" if code is None else "rejected",
-                error_code=code, flags=flags, waited_seconds=lease.waited_seconds,
-                prompt_tokens=prompt_tokens))
+                error_code=code, flags=flags, waited_seconds=total_wait,
+                prompt_tokens=attempt_prompt_tokens, dependent_calls=dep_calls))
             if code is None:
                 result.ok, result.value, result.flags, result.error_code = True, value, sorted(set(flags)), None
                 return result
+            last_error_code = code
             result.error_code, result.flags = code, sorted(set(flags))
         return result
 

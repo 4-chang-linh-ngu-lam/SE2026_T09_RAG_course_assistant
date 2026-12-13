@@ -9,15 +9,15 @@ are never used as knowledge (§5.7).
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
 import hashlib
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from ...contracts.evidence import concat_records, sentence_cut, slice_record
 from ....search.retrieval_lexical import FieldedBM25, accent_fold
 from ....search.retrieval_plan import terms
+from ...contracts.evidence import concat_records, sentence_cut, slice_record
 
 KU_VERSION = "quiz-ku-1"
 
@@ -184,6 +184,46 @@ def is_exercise_record(record: dict) -> bool:
         return False
     cleaned = _LEADING_SECTION_INDEX_RE.sub("", leaf).strip()
     return cleaned in _EXERCISE_HEADING_EXACT or bool(_EXERCISE_HEADING_RE.fullmatch(cleaned))
+
+
+def _is_exercise_heading(segment) -> bool:
+    leaf = " ".join(unicodedata.normalize("NFC", str(segment)).casefold().split())
+    cleaned = _LEADING_SECTION_INDEX_RE.sub("", leaf).strip()
+    return bool(cleaned) and (cleaned in _EXERCISE_HEADING_EXACT or bool(_EXERCISE_HEADING_RE.fullmatch(cleaned)))
+
+
+def exercise_owner_label(unit: KnowledgeUnit) -> str:
+    """Label of the lesson an exercise belongs to: the nearest non-exercise heading."""
+    for segment in reversed(unit.section_path):
+        if not _is_exercise_heading(segment):
+            return str(segment)
+    return str(unit.section_path[-1]) if unit.section_path else ""
+
+
+def resolve_exercise_units(units: Sequence[KnowledgeUnit], topic) -> list[KnowledgeUnit]:
+    """Exercise units for a matrix row: exact section match, then accent-folded heading match.
+
+    There is no broad fallback: a row about one lesson never receives another
+    lesson's exercises.
+    """
+    exercises = [u for u in units if u.exercise]
+    exact = [u for u in exercises if section_matches(u, topic)]
+    if exact:
+        return exact
+    topic_text = topic if isinstance(topic, str) else " ".join(str(part) for part in topic)
+    topic_fold = _norm_folded(topic_text)
+    if not topic_fold:
+        return []
+    matched = []
+    for unit in exercises:
+        for segment in unit.section_path:
+            seg_fold = _norm_folded(str(segment))
+            if not seg_fold or seg_fold in _GENERIC_SECTION_FOLDED or _is_exercise_heading(segment):
+                continue
+            if topic_fold in seg_fold or (len(seg_fold) >= 4 and seg_fold in topic_fold):
+                matched.append(unit)
+                break
+    return matched
 
 
 def _is_toc_unit(unit: KnowledgeUnit) -> bool:

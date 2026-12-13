@@ -296,7 +296,6 @@ def wire(core_server, database, tmp_path):
         ai_internal_service_secret=AI_KEY,
         ai_environment="local_dev",
         document_mode="local_dev",
-        core_jwt_secret=JWT_KEY,
         core_api_url="http://core.test",
         core_service_key=CORE_KEY,
         llama_mode="disabled",
@@ -770,7 +769,7 @@ def test_ai_core_tutor_config_and_learning_d6_lock_wire(wire):
     assert updated == {**values, "version": 1}
     assert wire.call("GET", config_path, wire.primary, client=wire.ai_http).json() == updated
     assert any(
-        r.request.url.path == "/api/v1/users/me" and r.status_code == 200
+        r.request.url.path == "/internal/v1/auth/introspect" and r.status_code == 200
         for r in wire.core_responses
     )
     assert any(
@@ -815,6 +814,8 @@ def test_ai_learning_d6_lock_and_quiz_export_wire(wire):
         "user_id": str(wire.student.id),
         "school_id": str(wire.core.school_id),
         "active_official_assessment": True,
+        "active_assessment_id": path.rsplit("/", 1)[-1],
+        "active_assessment_title": "Timed assessment",
     }
     submit_attempt(wire, attempt)
     assert wire.run(tutor, wire.student.id, wire.core.school_id, correlation) is None
@@ -851,6 +852,129 @@ def test_ai_learning_d6_lock_and_quiz_export_wire(wire):
     with wire.core.sessions.begin() as db:
         db.get(wire.core.users, wire.primary.id).session_version = 2
     wire.call("GET", wire.base + "/grading", wire.primary, expected=401)
+
+
+def test_ai_exam_paper_export_and_bank_coverage_wire(wire):
+    """AI's real exam-paper builder against Learning's real import (extra="forbid").
+
+    Replaces trust in the hand-written mirrors of Learning's schemas that the AI
+    service's own tests use: a field renamed on either side fails here.
+    """
+    ai_quiz_service = import_module("wire_ai.modules.quiz.service")
+    ai_current_user = import_module("wire_ai.integrations.core_client").CurrentUser
+    document = wire.ai.document
+    source_id = "textbook-source"
+    wire.ai.app.state.document = document.LocalDevDocumentClient(
+        {
+            (wire.core.school_id, wire.core.class_id): document.GrantSnapshot(
+                class_id=wire.core.class_id,
+                school_id=wire.core.school_id,
+                grants=(
+                    document.ActiveGrant(
+                        document_id=uuid4(), document_version_id=uuid4(), source_id=source_id
+                    ),
+                ),
+            )
+        },
+        {},
+    )
+    evidence = [{"source_id": source_id, "source_spans": [{"start": 0, "end": 24}]}]
+    drafts = [
+        (
+            "r0-0",
+            "biet",
+            {
+                "type": "single_choice",
+                "stem": "Đạo hàm của hàm số $y = x^2$ là",
+                "correct_answer": "$2x$",
+                "distractors": [{"text": "$x$"}, {"text": "$x^2$"}, {"text": "$2$"}],
+                "explanation": "Áp dụng công thức $(x^n)' = n x^{n-1}$.",
+                "evidence": evidence,
+            },
+        ),
+        (
+            "r1-0",
+            "hieu",
+            {
+                "type": "true_false_4",
+                "context": "Xét hàm số $y = x^3 - 3x$.",
+                "statements": [
+                    {"text": f"Mệnh đề {index}", "truth": index % 2 == 0, "evidence": evidence}
+                    for index in range(4)
+                ],
+            },
+        ),
+    ]
+    job_id = uuid4()
+    with wire.ai.db.SessionLocal.begin() as ai_db:
+        ai_db.add(
+            wire.ai.quiz.QuizJob(
+                id=job_id,
+                school_id=wire.core.school_id,
+                class_id=wire.core.class_id,
+                requested_by=wire.primary.id,
+                status=wire.ai.quiz.JobStatus.COMPLETED,
+                spec_json={"purpose": "PRACTICE", "grade": 12, "scope": []},
+                blueprint_json={"preset_id": "thpt_2025_toan", "duration_minutes": 90},
+                completed_items=len(drafts),
+                total_items=len(drafts),
+            )
+        )
+        for seed, (slot_id, level, item) in enumerate(drafts, start=1):
+            ai_db.add(
+                wire.ai.quiz.QuizItemDraft(
+                    quiz_job_id=job_id,
+                    slot_id=slot_id,
+                    status=wire.ai.quiz.DraftStatus.ACCEPTED,
+                    level=level,
+                    seed=seed,
+                    reviewer_id=wire.primary.id,
+                    item_json=item,
+                    slot_meta_json={"type": item["type"]},
+                )
+            )
+
+    teacher = ai_current_user(
+        id=wire.primary.id,
+        school_id=wire.core.school_id,
+        roles=("LECTURER",),
+        status="ACTIVE",
+    )
+    correlation = str(uuid4())
+    receipt = wire.run(
+        ai_quiz_service.export_exam_paper,
+        wire.ai.db,
+        wire.ai.app.state.core,
+        wire.ai.app.state.document,
+        wire.ai.client,
+        teacher,
+        wire.core.class_id,
+        job_id,
+        title="Đề kiểm tra giữa kì",
+        correlation_id=correlation,
+    )
+    imported = wire.learning_responses[-1]
+    assert imported.request.url.path == "/internal/v1/exam-papers/import"
+    assert imported.status_code == 201, imported.text
+    assert receipt.target_kind == "ASSESSMENT"
+    assert receipt.question_count == len(drafts)
+    assert (receipt.class_id, receipt.school_id) == (wire.core.class_id, wire.core.school_id)
+    with wire.ai.db.SessionLocal() as ai_db:
+        rows = ai_db.scalars(
+            select(wire.ai.quiz.QuizItemDraft).where(
+                wire.ai.quiz.QuizItemDraft.quiz_job_id == job_id
+            )
+        ).all()
+        assert {str(row.learning_item_id) for row in rows} == {
+            str(item_id) for item_id in receipt.learning_item_ids
+        }
+
+    coverage = wire.run(
+        wire.ai.client.get_bank_coverage, wire.core.class_id, wire.core.school_id, correlation
+    )
+    assert wire.learning_responses[-1].request.url.path == "/internal/v1/bank/coverage"
+    assert coverage.total_items >= len(drafts)
+    assert {"single_choice", "true_false"} <= set(coverage.by_type)
 
 
 def test_learning_ai_explanation_and_hint_wire_with_disabled_llama(wire):

@@ -27,12 +27,11 @@ out/
 .vscode/
 .idea/
 .DS_Store
+desktop.ini
+Thumbs.db
 
 # Local UI demo; never publish with the product source.
 /demo-ui/
-
-# Windows/Drive folder metadata.
-desktop.ini
 
 # Local dotfiles and tools. Keep project configuration templates.
 .*
@@ -56,3 +55,12 @@ desktop.ini
 /docs/deepdoc/**/*.patch
 /services/rag/parser/
 /services/rag/colab/
+
+# Personal assignment submission and prompts stay local.
+/BT3_23001878_VT-033.pdf
+/MASTER_PROMPT_VT033_LOCAL_FIRST_23001878.md
+/docs/assignments/VT-033/ai-main-prompt.md
+
+# Local agent scratch and SSH tunnels stay out of version control.
+.local/
+tmp/

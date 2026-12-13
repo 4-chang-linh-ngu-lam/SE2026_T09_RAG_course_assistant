@@ -1,6 +1,6 @@
 import { findOperation, operationQueryParameters, operationTimeoutMs, operationUpstream } from './operations';
-import { findLearningOperation } from './learning-operations';
-import { aiStreamTimeoutMs, findAiOperation } from './ai-operations';
+import { findLearningOperation, learningOperationTimeoutMs } from './learning-operations';
+import { aiCellRegenerateTimeoutMs, aiProposalTimeoutMs, aiStreamTimeoutMs, findAiOperation } from './ai-operations';
 
 type OriginResolver = () => string | undefined;
 type UpstreamResolvers = { core: OriginResolver; document?: OriginResolver };
@@ -46,7 +46,8 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
     for (const key of operationQueryParameters[operation] ?? []) {
       if (incoming.searchParams.has(key)) target.searchParams.set(key, incoming.searchParams.get(key)!);
     }
-    const download = operation === 'classDocumentDownload';
+    // Binary pass-through: original files and question figures (PNG) from Document.
+    const download = operation === 'classDocumentDownload' || operation === 'classDocumentFigure';
     const headers = new Headers({ Accept: download ? '*/*' : 'application/json' });
     if (download) headers.set('Accept-Encoding', 'identity');
     const requestHeaders = ['authorization', 'content-type', 'origin', 'referer', 'x-correlation-id'];
@@ -64,7 +65,7 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
       const responseHeaders = new Headers({ 'Cache-Control': 'no-store' });
       const allowedHeaders = ['content-type', 'x-correlation-id', 'retry-after', 'x-token-delivery-status'];
       if (download) {
-        allowedHeaders.push('content-disposition');
+        if (operation === 'classDocumentDownload') allowedHeaders.push('content-disposition');
         const encoding = upstream.headers.get('content-encoding');
         if (!encoding || encoding === 'identity') allowedHeaders.push('content-length');
       }
@@ -127,7 +128,7 @@ export function createLearningProxy(
       const body = operation.method === 'GET' ? undefined : await request.arrayBuffer();
       const upstream = await fetcher(target, {
         method: operation.method, headers, body, cache: 'no-store', redirect: 'manual',
-        signal: AbortSignal.any([request.signal, AbortSignal.timeout(15000)]),
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(learningOperationTimeoutMs(operation))]),
       });
       if (upstream.status >= 300 && upstream.status < 400) {
         await upstream.body?.cancel();
@@ -139,7 +140,7 @@ export function createLearningProxy(
         'X-Content-Type-Options': 'nosniff',
       });
       const forwarded = ['content-type', 'x-correlation-id', 'retry-after'];
-      if (operation.mode === 'binary') forwarded.push('content-disposition', 'x-content-type-options');
+      if (operation.mode === 'binary') forwarded.push('content-disposition', 'content-length', 'x-content-type-options');
       for (const name of forwarded) {
         const value = upstream.headers.get(name);
         if (value) responseHeaders.set(name, value);
@@ -187,7 +188,15 @@ export function createAiProxy(
     if (mode === 'sse') headers.set('Accept', 'text/event-stream');
 
     try {
-      const timeout = mode === 'sse' ? aiStreamTimeoutMs : id === 'proposeQuiz' ? 30_000 : 15_000;
+      const extendedAiTimeout =
+        id === 'proposeQuiz' ||
+        id === 'regenerateQuizItem' ||
+        id === 'exportQuizBatch' ||
+        id === 'preflightQuiz' ||
+        id === 'exportExamPaper';
+      const timeout = mode === 'sse' ? aiStreamTimeoutMs
+        : id === 'regenerateQuizCell' ? aiCellRegenerateTimeoutMs
+          : extendedAiTimeout ? aiProposalTimeoutMs : 15_000;
       const upstream = await fetcher(target, {
         method, headers, body: method === 'GET' ? undefined : await request.arrayBuffer(),
         cache: 'no-store', redirect: 'manual',

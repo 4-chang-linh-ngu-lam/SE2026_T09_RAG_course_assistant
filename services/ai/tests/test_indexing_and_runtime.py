@@ -115,7 +115,7 @@ def test_index_build_skips_gracefully_when_embedding_unconfigured(sqlite_db):
             json={"document_id": str(doc_id)},
             headers={"X-Service-Key": "ai-internal-secret"},
         )
-        assert resp.status_code == 204
+        assert resp.status_code == 202
         assert resp.headers["X-Index-Build-Status"] == "skipped_unconfigured"
         assert not app.state.runtime.has_canonical_records(ver_id)
         assert ver_id in app.state.runtime.versions_needing_rebuild()
@@ -125,6 +125,7 @@ def test_index_build_skips_gracefully_when_embedding_unconfigured(sqlite_db):
             assert row.status == IndexStatus.FAILED
             assert row.error_code == "INDEX_UNCONFIGURED"
             assert row.document_id == doc_id
+            assert row.build_requested_at is not None
 
 
 def test_index_build_publishes_corpus_and_loads_active_retriever(sqlite_db, tmp_path, monkeypatch):
@@ -177,13 +178,14 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(sqlite_db, tmp_
             json={"document_id": str(doc_id), "canonical_sha256": "b" * 64},
             headers={"X-Service-Key": "ai-internal-secret"},
         )
-        assert resp.status_code == 204
+        assert resp.status_code == 202
 
         with sqlite_db.SessionLocal() as session:
             row = session.get(IndexedDocumentVersion, ver_id)
             assert row is not None
             assert row.status == IndexStatus.READY
             assert row.corpus_generation_id is not None
+            assert row.build_requested_at is None  # built after the response, then cleared
 
         snapshot = GrantSnapshot(
             class_id=class_id,
@@ -214,7 +216,7 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(sqlite_db, tmp_
                 json={"document_id": str(doc_id), "canonical_sha256": "b" * 64},
                 headers={"X-Service-Key": "ai-internal-secret"},
             )
-            assert response.status_code == 204
+            assert response.status_code == 202
             with sqlite_db.SessionLocal() as session:
                 current = session.get(IndexedDocumentVersion, ver_id)
                 return current.corpus_generation_id, current.artifact_path
@@ -574,7 +576,7 @@ def test_index_build_prewarms_retriever_cache_and_detects_manifest_edit(
             json={"document_id": str(doc_id)},
             headers={"X-Service-Key": "ai-internal-secret"},
         )
-        assert resp.status_code == 204
+        assert resp.status_code == 202
         with sqlite_db.SessionLocal() as session:
             gen_id = session.get(IndexedDocumentVersion, ver_id).corpus_generation_id
         assert gen_id in app.state.runtime._retrievers
@@ -717,8 +719,8 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
             json={"document_id": str(doc_id)},
             headers={"X-Service-Key": "ai-internal-secret"},
         )
-        assert resp1.status_code == 204
-        assert resp1.headers["X-Index-Build-Status"] == "published"
+        assert resp1.status_code == 202
+        assert resp1.headers["X-Index-Build-Status"] == "queued"
         with sqlite_db.SessionLocal() as session:
             gen_a = session.get(IndexedDocumentVersion, ver_id).corpus_generation_id
 
@@ -730,8 +732,8 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
             json={"document_id": str(doc_id)},
             headers={"X-Service-Key": "ai-internal-secret"},
         )
-        assert resp2.status_code == 204
-        assert resp2.headers["X-Index-Build-Status"] == "published"
+        assert resp2.status_code == 202
+        assert resp2.headers["X-Index-Build-Status"] == "queued"
         with sqlite_db.SessionLocal() as session:
             row_b = session.get(IndexedDocumentVersion, ver_id)
             gen_b = row_b.corpus_generation_id
@@ -766,4 +768,234 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
                 assert rebuilt.retry_after is None
         finally:
             client.portal.call(worker_runtime.close)
+            client.portal.call(http.aclose)
+
+
+def test_canonical_cache_refetches_when_document_reports_a_new_digest(sqlite_db):
+    """ai-worker never sees grant-invalidation; the digest from active-grants
+    is what tells it that a version's canonical changed (held blocks approved)."""
+    runtime = RagRuntime(_base_settings(ai_database_url=None))
+    grant = ActiveGrant(document_id=uuid4(), document_version_id=uuid4(), source_id="s-1")
+    vid = grant.document_version_id
+    content = {"text": "Nội dung cũ trước khi duyệt."}
+    fetches: list[str] = []
+
+    class DocumentPort:
+        async def canonical_artifact(self, _grant: ActiveGrant, correlation_id: str) -> dict:
+            fetches.append(correlation_id)
+            return {
+                "schema_version": "idp-canonical-1",
+                "pages": [
+                    {"page_number": 1, "blocks": [{"type": "Text", "text": content["text"]}]}
+                ],
+            }
+
+        def document_name(self, _version_id):
+            return "Tài liệu"
+
+    def snapshot(digest: str | None) -> GrantSnapshot:
+        hashes = ((vid, digest),) if digest is not None else ()
+        return GrantSnapshot(
+            class_id=uuid4(), school_id=uuid4(), grants=(grant,), canonical_hashes=hashes
+        )
+
+    async def run():
+        try:
+            first = await ensure_canonical_cache(
+                sqlite_db, runtime, DocumentPort(), snapshot("a" * 64), "c1"
+            )
+            assert "cũ" in first[vid][0]["text"]
+            await ensure_canonical_cache(
+                sqlite_db, runtime, DocumentPort(), snapshot("a" * 64), "c2"
+            )
+            # A Document that does not report a digest still reuses the cache.
+            await ensure_canonical_cache(sqlite_db, runtime, DocumentPort(), snapshot(None), "c3")
+            assert fetches == ["c1"]
+
+            content["text"] = "Nội dung mới đã được giáo viên duyệt."
+            fresh = await ensure_canonical_cache(
+                sqlite_db, runtime, DocumentPort(), snapshot("b" * 64), "c4"
+            )
+            assert fetches == ["c1", "c4"]
+            assert "mới" in fresh[vid][0]["text"]
+            assert "mới" in runtime.canonical_records(vid, "b" * 64)[0]["text"]
+            # Records filed under another digest are stale: dropped, never served.
+            assert runtime.canonical_records(vid, "a" * 64) == []
+            assert not runtime.has_canonical_records(vid)
+        finally:
+            await runtime.close()
+
+    asyncio.run(run())
+
+
+def test_build_requests_queue_versions_and_keep_ready_rows_serving(sqlite_db):
+    from app.modules.indexing.service import (
+        claim_rebuild,
+        complete_build,
+        finish_unbuildable,
+        request_build,
+    )
+
+    doc, new_ver, ready_ver, generation = uuid4(), uuid4(), uuid4(), uuid4()
+    with sqlite_db.SessionLocal.begin() as session:
+        session.add(
+            IndexedDocumentVersion(
+                document_version_id=ready_ver,
+                document_id=doc,
+                status=IndexStatus.READY,
+                corpus_generation_id=generation,
+                artifact_path=f"/index/{generation}",
+                source_sha256="c" * 64,
+            )
+        )
+    with sqlite_db.SessionLocal.begin() as session:
+        request_build(session, new_ver, document_id=doc, canonical_sha256="a" * 64)
+        request_build(session, ready_ver, document_id=doc, canonical_sha256="b" * 64)
+    with sqlite_db.SessionLocal() as session:
+        queued = session.get(IndexedDocumentVersion, new_ver)
+        assert queued.status == IndexStatus.FAILED
+        assert queued.error_code == "INDEX_NEEDS_REBUILD"
+        assert queued.source_sha256 == "a" * 64
+        assert queued.build_requested_at is not None
+        serving = session.get(IndexedDocumentVersion, ready_ver)
+        assert serving.status == IndexStatus.READY
+        assert serving.corpus_generation_id == generation
+        assert serving.build_requested_at is not None
+
+    claims = {}
+    for _ in range(2):
+        claim = claim_rebuild(sqlite_db, 60)
+        assert claim is not None
+        claims[claim[1]] = claim
+    assert set(claims) == {new_ver, ready_ver}
+    assert claim_rebuild(sqlite_db, 60) is None  # both are leased
+
+    # Document republishes while the READY version is being rebuilt: that newer
+    # request survives the completion of the build that started before it.
+    with sqlite_db.SessionLocal.begin() as session:
+        request_build(session, ready_ver, document_id=doc)
+    _, _, lease, requested_at = claims[ready_ver]
+    complete_build(sqlite_db, ready_ver, lease, requested_at)
+    with sqlite_db.SessionLocal() as session:
+        serving = session.get(IndexedDocumentVersion, ready_ver)
+        assert serving.build_requested_at is not None and serving.retry_after is None
+
+    _, _, lease, requested_at = claims[new_ver]
+    finish_unbuildable(sqlite_db, new_ver, lease, "INDEX_SOURCE_UNAVAILABLE", requested_at)
+    with sqlite_db.SessionLocal() as session:
+        done = session.get(IndexedDocumentVersion, new_ver)
+        assert done.error_code == "INDEX_SOURCE_UNAVAILABLE"
+        assert done.build_requested_at is None and done.retry_after is None
+
+    again = claim_rebuild(sqlite_db, 60)
+    assert again is not None and again[1] == ready_ver
+    complete_build(sqlite_db, ready_ver, again[2], again[3])
+    assert claim_rebuild(sqlite_db, 60) is None
+
+    # A later publish event queues the unbuildable version again.
+    with sqlite_db.SessionLocal.begin() as session:
+        request_build(session, new_ver, document_id=doc)
+    retried = claim_rebuild(sqlite_db, 60)
+    assert retried is not None and retried[1] == new_ver
+
+
+def test_granted_version_without_index_row_is_queued_for_the_worker(sqlite_db):
+    """A lost publish event no longer leaves a version unindexed for good."""
+    runtime = RagRuntime(_base_settings(ai_database_url=None))
+    grant = ActiveGrant(document_id=uuid4(), document_version_id=uuid4(), source_id="s-1")
+    vid = grant.document_version_id
+    snapshot = GrantSnapshot(
+        class_id=uuid4(), school_id=uuid4(), grants=(grant,), canonical_hashes=((vid, "d" * 64),)
+    )
+    try:
+        assert list(active_corpora(sqlite_db, runtime, snapshot)) == []
+        with sqlite_db.SessionLocal.begin() as session:
+            row = session.get(IndexedDocumentVersion, vid)
+            assert row.status == IndexStatus.FAILED
+            assert row.error_code == "INDEX_NEEDS_REBUILD"
+            assert row.document_id == grant.document_id
+            assert row.source_sha256 == "d" * 64
+            assert row.build_requested_at is not None
+            # The worker found the source unusable: later turns leave the row alone.
+            row.error_code = "INDEX_EMPTY_SOURCE"
+            row.build_requested_at = None
+        assert list(active_corpora(sqlite_db, runtime, snapshot)) == []
+        with sqlite_db.SessionLocal() as session:
+            row = session.get(IndexedDocumentVersion, vid)
+            assert row.error_code == "INDEX_EMPTY_SOURCE" and row.build_requested_at is None
+    finally:
+        asyncio.run(runtime.close())
+
+
+def test_index_build_without_inline_execution_waits_for_the_worker(
+    sqlite_db, tmp_path, monkeypatch
+):
+    doc_id, ver_id = uuid4(), uuid4()
+    index_root = tmp_path / "index"
+    canonical = {
+        "schema_version": "idp-canonical-1",
+        "pages": [
+            {
+                "page_number": 1,
+                "blocks": [{"type": "Text", "text": "Lực ma sát cản trở chuyển động tương đối."}],
+            }
+        ],
+    }
+
+    def doc_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/internal/v1/documents/{doc_id}/versions/{ver_id}/canonical":
+            return httpx.Response(200, json=canonical)
+        return httpx.Response(404)
+
+    settings = _base_settings(
+        ai_database_url=None,
+        ai_inline_quiz_execution=False,
+        document_mode="http",
+        document_api_url="http://document.test",
+        document_service_key="doc-secret",
+        ai_index_root=index_root,
+        ai_embedding_model_path=tmp_path / "model.onnx",
+        ai_embedding_tokenizer_path=tmp_path / "tokenizer.json",
+        ai_embedding_repo="BAAI/bge-m3",
+        ai_embedding_revision="rev1",
+        ai_embedding_variant="fp16",
+    )
+    monkeypatch.setattr(RagRuntime, "encoder", lambda self: _StubEncoder())
+    index_root.mkdir()
+    app = create_app(settings)
+    with TestClient(app) as client:
+        http = httpx.AsyncClient(transport=httpx.MockTransport(doc_handler))
+        app.state.database = sqlite_db
+        app.state.document = HttpDocumentClient(http, settings)
+        try:
+            for _ in range(2):  # a retried event does not start a second build
+                resp = client.post(
+                    f"/internal/v1/document-versions/{ver_id}/index/build",
+                    json={"document_id": str(doc_id), "canonical_sha256": "e" * 64},
+                    headers={"X-Service-Key": "ai-internal-secret"},
+                )
+                assert resp.status_code == 202
+                assert resp.headers["X-Index-Build-Status"] == "queued"
+            with sqlite_db.SessionLocal() as session:
+                row = session.get(IndexedDocumentVersion, ver_id)
+                assert row.status == IndexStatus.FAILED and row.build_requested_at is not None
+            assert not list(index_root.iterdir())  # nothing was built inside the request
+
+            worker_runtime = RagRuntime(settings)
+            try:
+                client.portal.call(
+                    retry_next_index, sqlite_db, worker_runtime, app.state.document, "worker"
+                )
+                client.portal.call(
+                    retry_next_index, sqlite_db, worker_runtime, app.state.document, "worker"
+                )
+            finally:
+                client.portal.call(worker_runtime.close)
+            with sqlite_db.SessionLocal() as session:
+                row = session.get(IndexedDocumentVersion, ver_id)
+                assert row.status == IndexStatus.READY
+                assert row.build_requested_at is None and row.retry_after is None
+            generations = [p for p in index_root.iterdir() if p.is_dir()]
+            assert len(generations) == 1
+        finally:
             client.portal.call(http.aclose)

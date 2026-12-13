@@ -1,0 +1,72 @@
+name: AI CI
+on:
+  pull_request:
+    paths:
+      - 'services/ai/**'
+      - 'services/rag/**'
+      - 'docs/architect/microservices-v1/ai/**'
+      - '.github/workflows/ai-ci.yml'
+  push:
+    branches: [main, 'feature/**', 'feat/**', 'fix/**', 'codex/**']
+    paths:
+      - 'services/ai/**'
+      - 'services/rag/**'
+      - '.github/workflows/ai-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ai-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: ai_ci
+          POSTGRES_USER: ai_ci
+          POSTGRES_PASSWORD: ci-only-${{ github.run_id }}-${{ github.run_attempt }}
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ai_ci -d ai_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      AI_DATABASE_URL: postgresql+psycopg://ai_ci:ci-only-${{ github.run_id }}-${{ github.run_attempt }}@localhost:5432/ai_ci
+      AI_TEST_DATABASE_URL: postgresql+psycopg://ai_ci:ci-only-${{ github.run_id }}-${{ github.run_attempt }}@localhost:5432/ai_ci
+    defaults:
+      run:
+        working-directory: services/ai
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e '.[dev,rag]'
+      - name: Lint
+        run: ruff check app tests
+      - name: Apply migrations and detect drift
+        run: |
+          python -m alembic upgrade head
+          python -m alembic check
+          python -m alembic heads --verbose
+      - name: Full AI pytest suite (including PostgreSQL 16 tests)
+        run: pytest -q --junitxml=test-results.xml
+      - name: Run Tutor production mock eval
+        run: python tools/eval_tutor_production.py --mode mock
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-test-evidence
+          path: services/ai/test-results.xml
+          if-no-files-found: warn
+  ai-docker-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build AI Docker image
+        run: docker build -t rag-course-ai:ci -f services/ai/Dockerfile services

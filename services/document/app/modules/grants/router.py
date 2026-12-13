@@ -27,6 +27,7 @@ from app.modules.grants.schemas import (
 from app.modules.grants.service import (
     active_grants,
     canonical_artifact,
+    document_figure,
     document_reader,
     grant_document,
     list_class_documents,
@@ -110,7 +111,9 @@ def download(
     actor: Actor,
     version: VersionQuery = None,
 ) -> StreamingResponse:
-    serving = require_live_source(session, core, actor, class_id, document_id)
+    serving = require_live_source(
+        session, core, actor, class_id, document_id, allow_owner_library=True
+    )
     viewing = select_viewing_version(session, document_id, serving, version)
     filename = viewing.original_filename
     # The fallback is ASCII and the RFC 5987 value contains no raw header metacharacters.
@@ -131,6 +134,31 @@ def download(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+_FIGURE_HEADERS = {
+    # Access follows the live grant: never let a browser or proxy reuse a revoked figure.
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+}
+
+
+@router.get("/{document_id}/versions/{version_id}/figures/{block_id}")
+def figure(
+    class_id: UUID,
+    document_id: UUID,
+    version_id: UUID,
+    block_id: str,
+    session: Db,
+    core: Core,
+    storage: Storage,
+    actor: Actor,
+) -> Response:
+    """A figure printed with a question: same access as reading the document in this class."""
+    require_live_source(session, core, actor, class_id, document_id, allow_owner_library=True)
+    png = document_figure(session, storage, document_id, version_id, block_id)
+    return Response(png, media_type="image/png", headers=_FIGURE_HEADERS)
 
 
 @internal_router.get("/classes/{class_id}/documents/active-grants")
@@ -155,6 +183,17 @@ def internal_canonical(
     return Response(
         canonical_artifact(session, storage, document_id, version_id), media_type="application/json"
     )
+
+
+@internal_router.get("/documents/{document_id}/versions/{version_id}/figures/{block_id}")
+def internal_figure(
+    document_id: UUID, version_id: UUID, block_id: str, session: Db, storage: Storage, scopes: InternalScopes
+) -> Response:
+    """Figure bytes for a service that has already applied the grant rules (exam PDF export)."""
+    if "document:read_canonical" not in scopes:
+        raise AppError(403)
+    png = document_figure(session, storage, document_id, version_id, block_id)
+    return Response(png, media_type="image/png", headers=_FIGURE_HEADERS)
 
 
 @internal_router.post("/documents/locate")

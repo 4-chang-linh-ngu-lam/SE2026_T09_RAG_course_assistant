@@ -12,6 +12,7 @@ import { previewAccountStore } from './accounts';
 import { createAccountsPort } from './accounts';
 import { createAssignmentPort } from './assignment';
 import { createAssessmentPort } from './assessment';
+import { createMockExamExportPort, createMockExamStudioPort } from './exam-studio';
 import type { DataAdapter } from '../../src/lib/data/port';
 import type {
   BookmarkItem,
@@ -346,7 +347,7 @@ function validatePracticeAnswer(
         throw new ApiError('VALIDATION_ERROR', 'Vui lòng hoàn thành toàn bộ các mệnh đề Đúng/Sai trước khi kiểm tra.', 400);
       }
     }
-  } else if (question.type === 'short_answer') {
+  } else if (question.type === 'short_answer' || question.type === 'short_essay') {
     if (answer.singleChoiceValue !== undefined || answer.multipleChoiceValues !== undefined || answer.trueFalseValues !== undefined) {
       throw new ApiError('VALIDATION_ERROR', 'Hình dạng câu trả lời không khớp với loại câu hỏi trả lời ngắn.', 400);
     }
@@ -431,6 +432,8 @@ function validateQuestionForPublication(q: PracticeQuestion): void {
     if (!q.expectedAnswer || !q.expectedAnswer.trim()) {
       throw new ApiError('VALIDATION_ERROR', 'Câu hỏi tự luận ngắn phải có đáp án mong đợi.', 400);
     }
+  } else if (q.type === 'short_essay') {
+    // Manual essay grading allows empty expectedAnswer.
   } else {
     throw new ApiError('VALIDATION_ERROR', 'Loại câu hỏi không được hỗ trợ.', 400);
   }
@@ -578,6 +581,8 @@ export const adapter: DataAdapter = {
   accounts: auditedPort(createAccountsPort(previewContext), previewContext, 'account', ['updateAccount','assignLegacyUsername','inviteStaff','revokeInvitation','resendInvitation','confirmImport']),
   assignment: assignmentPort,
   assessment: assessmentPort,
+  examStudio: createMockExamStudioPort(previewContext),
+  examExport: createMockExamExportPort(previewContext),
   fixtureSignature: fixtureCanary,
   identity: {
     async restore() { if (!current) return null; try { return structuredClone(signedIn()); } catch { current = null; return null; } },
@@ -904,6 +909,9 @@ export const adapter: DataAdapter = {
         totalPages: content.totalPages,
         pages: structuredClone(content.pageContents),
       };
+    },
+    async loadClassFigure() {
+      throw new ApiError('NOT_FOUND', 'Bản xem trước chưa có hình minh hoạ từ tài liệu.', 404);
     },
     async downloadClassDocument(classId, documentId, version) {
       const user = signedIn();

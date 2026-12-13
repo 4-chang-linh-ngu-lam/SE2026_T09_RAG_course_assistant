@@ -1,6 +1,6 @@
 # Kiến trúc Microservices v1
 
-**Trạng thái:** CẬP NHẬT ĐỒNG BỘ 4/5 SERVICES (`Core`, `Document`, `AI`, `Learning` ĐÃ TRIỂN KHAI; `Learner Intelligence` PROPOSED) · **Ngày:** 2026-11-22
+**Trạng thái:** CẬP NHẬT ĐỒNG BỘ 4/5 SERVICES (`Core`, `Document`, `AI`, `Learning` ĐÃ TRIỂN KHAI; `Learner Intelligence` PROPOSED; đã đồng bộ code quyết định nghiệp vụ 2026-12-13 & P0-1..P0-7) · **Ngày:** 2026-12-13
 
 ## 1. Cấu trúc và stack
 **Một Monorepo**, năm Microservices. Next.js Web (`apps/web`) gọi các API có phiên bản qua BFF proxy tách miền (`/api/v1/*` định tuyến theo operation cho Core/Document, `/api/ai/v1/*` cho AI, `/api/learning/v1/*` cho Learning). Bốn backend service đang chạy đều dùng Python 3.12, FastAPI, PostgreSQL 16 (SQLAlchemy 2 / Alembic cô lập schema `core`, `document`, `ai`, `learning`), Docker Compose (`compose.yaml` + `compose.full.yaml`).
@@ -45,16 +45,26 @@ flowchart LR
 ## 4. Luồng chính
 1. Admin cấp Student và tạo roster lớp hành chính → Core đồng bộ ghi danh AUTO hoặc quản lý MANUAL → thông báo; không có join code trong MVP.
 2. Lecturer chia sẻ tài liệu ở Document → xử lý phiên bản → AI chỉ truy hồi nguồn có grant hiện hành và lớp có quyền.
-3. AI Tutor gắn lớp, trích dẫn nguồn tin cậy hoặc nói rõ thiếu căn cứ; archived không hỏi AI mới.
-4. Learning lưu đề/attempt/grade/deadline, AI không quyết định điểm chính thức; phát event sửa điểm cho Learner Intelligence.
+3. AI Tutor gắn lớp, trích dẫn nguồn tin cậy hoặc nói rõ thiếu căn cứ; mặc định tắt kiến thức chung (`GD-02`, nếu giáo viên bật thì cho phép trả lời độc lập có gắn nhãn ngoài tài liệu lớp); `QUICK_QA` bài tập chỉ hướng dẫn, `STEP_BY_STEP` chỉ mở lời giải sau N lần thử hợp lệ (`GD-06`); archived không hỏi AI mới.
+4. Learning lưu đề/attempt/grade/deadline, AI không quyết định điểm chính thức; hỗ trợ 5 loại câu hỏi D2 (gồm `true_false_4` THPT 2025 và `short_essay` tách `model_answer`/`grading_rubric`); phát event sửa điểm cho Learner Intelligence.
 5. Learner Intelligence chỉ kết luận có bằng chứng; ẩn thống kê AI Tutor nhóm nhỏ theo O6.
 
 ## 5. Phạm vi thiết kế & Hiện trạng từng service
 - **Core (`services/core`):** [DESIGN](core/DESIGN.md), [API](core/API_CONTRACT.md), [FOLDER_STRUCTURE](core/FOLDER_STRUCTURE.md) — đã triển khai đầy đủ G1–G2 và bổ sung `manage_class_documents`, `POST /internal/v1/auth/introspect`, `PUT /internal/v1/calendar/learning-deadlines`, `POST /internal/v1/notifications/learning-events`.
 - **Document (`services/document`):** [ADR-002](ADR-002-document-service.md), [DESIGN](document/DESIGN.md), [API](document/API_CONTRACT.md), [EVENT_CONTRACT](document/EVENT_CONTRACT.md), [FOLDER_STRUCTURE](document/FOLDER_STRUCTURE.md) — đã triển khai P0/P1 (uploads, IDP worker 5 định dạng, `/accept`, grants, reader/notes/bookmarks, `active-grants`, `/canonical`, outbox).
-- **AI (`services/ai` + `services/rag`):** [DESIGN](ai/DESIGN.md), [API](ai/API_CONTRACT.md), [FOLDER_STRUCTURE](ai/FOLDER_STRUCTURE.md), [RAG engine DESIGN](rag/DESIGN.md) — đã triển khai Tutor 2 chế độ, TutorConfig, Quiz proposals/jobs/export, D6/explain/grade-hint, worker phục hồi treo/retry export, `HttpDocumentClient` tương thích `ActiveGrantsResponse`; còn mở consumer tự động hóa outbox `document.version.published` → `/canonical` và benchmark `QAS-06` trên GGUF thật.
+- **AI (`services/ai` + `services/rag`):** [DESIGN](ai/DESIGN.md), [API](ai/API_CONTRACT.md), [FOLDER_STRUCTURE](ai/FOLDER_STRUCTURE.md), [RAG engine DESIGN](rag/DESIGN.md) — đã triển khai Tutor 2 chế độ, TutorConfig, Quiz proposals/jobs/export, D6/explain/grade-hint, worker phục hồi treo/retry export, `HttpDocumentClient` tương thích `ActiveGrantsResponse`. Document worker relay outbox sang AI (`document.version.published` → `POST /index/build`, trả `202` và ai-worker build; thu hồi/xóa → `grant-invalidation`); phiên bản đang được cấp quyền mà AI chưa có dòng index được AI tự xếp hàng build. Còn mở benchmark `QAS-06` trên GGUF thật.
 - **Learning (`services/learning`):** [DESIGN](learning/DESIGN.md), [API](learning/API_CONTRACT.md), [EVENT_CONTRACT](learning/EVENT_CONTRACT.md), [FOLDER_STRUCTURE](learning/FOLDER_STRUCTURE.md) — đã triển khai L0–L4 (Practice, Assessment, Assignment, Grading/Appeals/`M4`), đồng bộ deadline/notification sang Core, `HttpDocumentClient` đọc `ActiveGrantsResponse` từ Document, và `HttpAiClient` cho giải thích/gợi ý chấm; còn mở chạy PG16 đầy đủ trên DB live và benchmark `QAS-05`.
 - **Learner Intelligence:** [TASK-020](../../../tasks/TASK-020-learner-intelligence-service.md) — vẫn ở giai đoạn `G5` (`PENDING / DEFERRED`).
+
+### Phụ thuộc vận hành giữa các service
+| Phụ thuộc | Khi bên được gọi lỗi hoặc chậm |
+|---|---|
+| AI Tutor & Practice → Learning `assessment-lock` (D6, LD-06) | Fail closed đã chốt 2026-12-13: Learning không trả lời thì AI trả `503` (không mở Tutor khi chưa xác minh được không có bài kiểm tra chính thức). **Đã đồng bộ code 2026-12-13:** khóa toàn bộ trợ giúp AI tích hợp (lượt Tutor mới, đọc lịch sử chat cũ `GET /messages`, Practice `check`/`explain-mistake`) và trả kèm mã `ASSESSMENT_LOCK_ACTIVE` + `active_assessment_id`/`active_assessment_title` để UI báo rõ bài thi đang khóa cho học sinh. |
+| Learning → AI `explain-mistake` / `assignment/grade-hint` | Hạn chót lồng nhau: Web `30 s` > Learning `LEARNING_AI_TIMEOUT_SECONDS` (`25 s`) > AI `AI_INTERNAL_DEADLINE_SECONDS` (`20 s`). Quá hạn: giải thích quay về lời giải thích đã duyệt; gợi ý chấm trả `503`. **Phạm vi MVP `grade-hint` chốt 2026-12-13 (`D5`/`F1`):** chỉ đọc đề bài + `submission_note` (hiển thị giới hạn trên UI); đọc tệp PDF/ảnh thuộc hậu MVP. |
+| Document worker → AI `index/build`, `grant-invalidation` | AI trả ngay (`202`/`204`); timeout `AI_CLIENT_TIMEOUT_SECONDS` (`15 s`), lỗi thì sự kiện ở lại outbox và retry có backoff. Worker chưa cấu hình AI giữ nguyên các sự kiện dành cho AI (`OUTBOX_CONSUMER_UNCONFIGURED`) đến khi có worker cấu hình AI. |
+| AI → Document `locate` | Gửi `projection_version`; lệch phiên bản chiếu thì Document trả `409` và trích dẫn không có số trang, không gắn sai trang. |
+
+Test hợp đồng chạy thật: `services/learning/tests/test_cross_service_wire.py` (Learning ↔ AI ↔ Core, nạp app thật trong cùng tiến trình) và cặp `services/document/tests/test_ai_contract.py` ↔ `services/ai/tests/test_document_contract.py` (payload mẫu do bên phát sở hữu, mỗi bên kiểm bằng model của mình).
 
 [Business Rules](../BUSINESS_RULES.md) · [ADR-001](ADR-001.md) · [ADR-002](ADR-002-document-service.md) · [Roadmap](IMPLEMENTATION_ROADMAP.md).
 
@@ -63,8 +73,8 @@ Phạm vi MVP: lớp chính khóa THCS/THPT (khối 6–12). `Student`/`Lecturer
 
 - **Core:** lớp môn học gắn môn, khối, năm học, lớp hành chính (nếu có); ghi danh AUTO/MANUAL do Admin quản lý, không dùng mã tham gia lớp; học sinh không tự rời lớp chính khóa. Classroom Admin/access, Social và Notification có triển khai; tích hợp Learning và mapping School legacy còn pending. Notification worker là process riêng dùng cùng image/schema Core, không phải microservice thứ sáu.
 - **Document:** tài liệu và quyền chia sẻ tiếp tục theo lớp môn học; có thể lọc theo khối/môn qua metadata Core, không suy diễn quyền truy cập từ metadata.
-- **AI:** hướng dẫn theo khối lớp, có giới hạn hỗ trợ trong kiểm tra chính thức; truy hồi và trích dẫn vẫn theo quyền hiện hành.
-- **Learning:** Practice/Assessment/Assignment giữ phân biệt điểm; giáo viên chính phê duyệt công bố Assessment và sửa/hủy kết quả nhạy cảm; giáo viên phối hợp được chấm bài theo phân công.
+- **AI:** hướng dẫn theo khối lớp, tách biệt hướng dẫn bài tập khỏi cờ xem lời giải (`GD-06`), kiến thức chung có nhãn phân biệt (`GD-02`), khóa toàn diện trong kiểm tra chính thức (`D6`); truy hồi và trích dẫn vẫn theo quyền hiện hành; endpoint `topic-summary` cũ (`F3`/`K5` risk) đã tắt mặc định sau `AI_LEGACY_TOPIC_SUMMARY_ENABLED=false` (`404`, `P0-6`).
+- **Learning:** Practice/Assessment/Assignment giữ phân biệt điểm; hỗ trợ 5 loại câu hỏi `D2` (`model_answer` vs `grading_rubric` cho `short_essay`), Practice tự đối chiếu `short_essay` và lưu lần check đầu cho analytics (`D3`/`E3`/`J2`); giáo viên chính có thể tự công bố Assessment kèm audit (`LD-09`) nhưng sửa điểm đã công bố giữ `SELF_APPROVAL_FORBIDDEN` (lớp 1 GV chuyển Admin ngoại lệ `I6`); giáo viên phối hợp được chấm bài theo phân công.
 - **Learner Intelligence:** phân tích theo bằng chứng, diễn đạt hỗ trợ học tập, tránh nhãn bất lợi đối với học sinh.
 
 Việc triển khai yêu cầu cập nhật Core Design/API, migration và contract test; không xem ghi chú này là bằng chứng chức năng đã chạy.

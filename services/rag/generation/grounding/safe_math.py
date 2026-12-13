@@ -89,6 +89,22 @@ def normalise_expression(text: str) -> str:
     return _replace_decimal_commas(text)
 
 
+def _normalize_number_text(text) -> str:
+    """Normalise Vietnamese/English decimal and thousands formatting into standard float text."""
+    raw = str(text).strip().replace("−", "-").replace("\u00a0", "").replace(" ", "")
+    if re.fullmatch(r"-?[1-9]\d{0,2}(\.\d{3})+,\d+", raw):      # 1.000.000,5 or 1.000,5
+        return raw.replace(".", "").replace(",", ".")
+    if re.fullmatch(r"-?[1-9]\d{0,2}(\.\d{3}){2,}", raw):         # 1.000.000 (unambiguous >=2 groups)
+        return raw.replace(".", "")
+    if re.fullmatch(r"-?[1-9]\d{0,2}(,\d{3})+\.\d+", raw):       # 1,000.5 or 1,000,000.5
+        return raw.replace(",", "")
+    if re.fullmatch(r"-?[1-9]\d{0,2}(,\d{3}){2,}", raw):         # 1,000,000 (unambiguous >=2 groups)
+        return raw.replace(",", "")
+    if re.fullmatch(r"-?\d+,\d+([eE][+-]?\d+)?", raw):           # 3,5 or 0,125
+        return raw.replace(",", ".")
+    return raw
+
+
 def parse_number(text) -> float:
     """Parse a numeric answer written either way ("3,5" or "3.5"; "1 000")."""
     if isinstance(text, bool):
@@ -96,19 +112,24 @@ def parse_number(text) -> float:
     if isinstance(text, (int, float)):
         value = float(text)
     else:
-        raw = str(text).strip().replace("−", "-").replace(" ", "").replace(" ", "")
-        if re.fullmatch(r"-?\d{1,3}(\.\d{3})+(,\d+)?", raw):      # 1.000.000,5
-            raw = raw.replace(".", "").replace(",", ".")
-        elif re.fullmatch(r"-?\d+,\d+", raw):                      # 3,5
-            raw = raw.replace(",", ".")
-        elif re.fullmatch(r"-?\d{1,3}(,\d{3})+(\.\d+)?", raw):    # 1,000,000.5
-            raw = raw.replace(",", "")
-        if not re.fullmatch(r"-?\d+(\.\d+)?([eE]-?\d+)?", raw):
+        raw = _normalize_number_text(text)
+        if not re.fullmatch(r"-?\d+(\.\d+)?([eE][+-]?\d+)?", raw):
             raise MathError("not a number")
         value = float(raw)
     if not math.isfinite(value):
         raise MathError("not finite")
     return value
+
+
+def has_operation(expression: str) -> bool:
+    """Return whether ``expression`` evaluates a binary operator or math function (not a bare literal)."""
+    if not isinstance(expression, str) or not expression.strip() or len(expression) > MAX_EXPRESSION_CHARS:
+        return False
+    try:
+        tree = ast.parse(normalise_expression(expression), mode="eval")
+    except SyntaxError:
+        return False
+    return any(isinstance(node, (ast.BinOp, ast.Call)) for node in ast.walk(tree))
 
 
 def evaluate(expression: str) -> float:

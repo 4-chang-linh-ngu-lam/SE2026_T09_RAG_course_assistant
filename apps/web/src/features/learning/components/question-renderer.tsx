@@ -11,6 +11,8 @@ import type {
   ShortAnswerQuestion,
 } from '@/lib/domain';
 import { Icon } from '@/components/ui';
+import { MathText } from '@/components/math-text';
+import { QuestionBlocks } from '@/components/question-blocks';
 
 type Props = {
   question: PracticeQuestion;
@@ -67,7 +69,7 @@ export function QuestionRenderer({
     });
   };
 
-  const handleShortAnswer = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleShortAnswer = (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (readOnly || !onAnswerChange) return;
     onAnswerChange({
       questionId: question.id,
@@ -125,9 +127,8 @@ export function QuestionRenderer({
         )}
       </div>
 
-      <div className="qr-prompt">
-        {question.prompt}
-      </div>
+      <MathText as="div" className="qr-prompt" text={question.prompt} />
+      <QuestionBlocks blocks={question.blocks} />
 
       {question.sourceRef && (
         <div className="qr-source-wrap">
@@ -161,7 +162,7 @@ export function QuestionRenderer({
                   onChange={() => handleSingleChoice(opt.id)}
                 />
                 <span className="qr-option-label">{opt.label}.</span>
-                <span className="qr-option-text">{opt.text}</span>
+                <MathText className="qr-option-text" text={opt.text} />
               </label>
             );
           })}
@@ -194,7 +195,7 @@ export function QuestionRenderer({
                   onChange={() => handleMultipleChoice(opt.id)}
                 />
                 <span className="qr-option-label">{opt.label}.</span>
-                <span className="qr-option-text">{opt.text}</span>
+                <MathText className="qr-option-text" text={opt.text} />
               </label>
             );
           })}
@@ -224,7 +225,7 @@ export function QuestionRenderer({
                   <tr key={stmt.id}>
                     <td className="qr-tf-stmt">
                       <strong>{stmt.label})</strong>
-                      <span>{stmt.text}</span>
+                      <MathText text={stmt.text} />
                     </td>
                     <td className="qr-tf-cell">
                       <label className={`qr-tf-choice${readOnly ? ' is-readonly' : ''}`}>
@@ -281,38 +282,79 @@ export function QuestionRenderer({
         </div>
       )}
 
-      {/* Immediate Feedback Card */}
-      {feedback && (
-        <div
-          data-testid="feedback-card"
-          className={`qr-feedback ${feedback.isCorrect ? 'is-correct' : 'is-incorrect'}`}
-        >
-          <div className="qr-feedback-header">
-            <span className="qr-feedback-icon" aria-hidden="true">
-              {feedback.isCorrect ? '✓' : '✕'}
-            </span>
-            <span className="qr-feedback-title">
-              {feedback.feedbackTitle}
-            </span>
-          </div>
-
-          <p className="qr-feedback-explanation">
-            {feedback.explanation}
-          </p>
-
-          {feedback.sourceRef && (
-            <div className="qr-feedback-source">
-              {renderSourceLink(feedback.sourceRef, true)}
-            </div>
-          )}
-
-          {feedback.pedagogicalHint && (
-            <div className="qr-feedback-hint">
-              <strong>Gợi ý từ Lumi:</strong> {feedback.pedagogicalHint}
-            </div>
-          )}
+      {/* Short Essay Form */}
+      {question.type === 'short_essay' && (
+        <div className="qr-short-answer">
+          <label
+            htmlFor={shortAnswerId}
+            className="qr-short-answer-label"
+          >
+            Nhập câu trả lời tự luận:
+          </label>
+          <textarea
+            id={shortAnswerId}
+            rows={4}
+            className="input qr-short-answer-input"
+            placeholder="Trình bày câu trả lời của bạn..."
+            value={answer?.shortAnswerValue ?? ''}
+            disabled={readOnly}
+            onChange={handleShortAnswer}
+          />
         </div>
       )}
+
+      {/* Immediate Feedback Card */}
+      {feedback && (() => {
+        const isSelfCheck = feedback.isSelfCheck === true || feedback.isCorrect === null;
+        const isCorrect = feedback.isCorrect === true;
+        const showPartialScore =
+          !isSelfCheck &&
+          typeof feedback.score === 'number' &&
+          typeof feedback.maxScore === 'number' &&
+          feedback.score > 0 &&
+          feedback.score < feedback.maxScore;
+        return (
+          <div
+            data-testid="feedback-card"
+            className={`qr-feedback ${isSelfCheck ? 'is-self-check' : isCorrect ? 'is-correct' : 'is-incorrect'}`}
+          >
+            <div className="qr-feedback-header">
+              <span className="qr-feedback-icon" aria-hidden="true">
+                {isSelfCheck ? 'ℹ' : isCorrect ? '✓' : '✕'}
+              </span>
+              <span className="qr-feedback-title">
+                {feedback.feedbackTitle}
+              </span>
+              {showPartialScore && (
+                <span className="badge info">
+                  Điểm câu này: {feedback.score}/{feedback.maxScore}
+                </span>
+              )}
+            </div>
+
+            {isSelfCheck && feedback.modelAnswer && (
+              <div className="qr-feedback-model-answer">
+                <strong>Đáp án mẫu để tự đối chiếu:</strong>{' '}
+                <MathText as="span" text={feedback.modelAnswer} />
+              </div>
+            )}
+
+            <MathText as="p" className="qr-feedback-explanation" text={feedback.explanation} />
+
+            {feedback.sourceRef && (
+              <div className="qr-feedback-source">
+                {renderSourceLink(feedback.sourceRef, true)}
+              </div>
+            )}
+
+            {feedback.pedagogicalHint && (
+              <div className="qr-feedback-hint">
+                <strong>Gợi ý từ Lumi:</strong> {feedback.pedagogicalHint}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

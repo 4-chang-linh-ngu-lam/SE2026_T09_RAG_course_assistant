@@ -63,14 +63,17 @@ def _make_harness(sqlite_db, monkeypatch, tmp_path):
     pipeline_calls: list[tuple[str, dict]] = []
 
     def upstream(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/users/me":
+        if request.url.path == "/internal/v1/auth/introspect":
             return httpx.Response(
                 200,
                 json={
-                    "id": str(student_id),
-                    "school_id": str(school_id),
-                    "roles": ["STUDENT"],
-                    "status": "ACTIVE",
+                    "active": True,
+                    "user": {
+                        "id": str(student_id),
+                        "school_id": str(school_id),
+                        "roles": ["STUDENT"],
+                        "status": "ACTIVE",
+                    },
                 },
             )
         if request.url.path == f"/api/v1/classes/{class_id}":
@@ -149,7 +152,6 @@ def _make_harness(sqlite_db, monkeypatch, tmp_path):
         return httpx.Response(404)
 
     settings = Settings(
-        core_jwt_secret=JWT_SECRET,
         core_service_key=CORE_KEY,
         core_api_url="http://core.test",
         document_mode="http",
@@ -161,6 +163,7 @@ def _make_harness(sqlite_db, monkeypatch, tmp_path):
         learning_service_key=LEARN_KEY,
         learning_active_assessment_path="/internal/test/assessment",
         ai_index_root=tmp_path,
+        ai_inline_quiz_execution=True,
     )
     app = create_app(settings)
 
@@ -395,6 +398,11 @@ def test_multiturn_condense_masks_revoked_quotes_and_persists_metadata(
             "state": "HINT",
             "step": 1,
             "total_steps": 1,
+            "allow_solution_reveal": True,
+            "valid_attempts": 0,
+            "hint_reveal_after": 3,
+            "attempts_until_reveal": 3,
+            "can_reveal_solution": False,
         }
 
         with h.db.SessionLocal() as session:
@@ -668,7 +676,16 @@ def test_step_side_questions_hints_config_and_terminal_summaries(sqlite_db, monk
             )
         )
         assert side_evt[-1][1]["rendered"]["status"] == "insufficient_evidence"
-        assert side_evt[-1][1]["rendered"]["step"] == {"state": "HINT", "step": 1, "total_steps": 1}
+        assert side_evt[-1][1]["rendered"]["step"] == {
+            "state": "HINT",
+            "step": 1,
+            "total_steps": 1,
+            "allow_solution_reveal": True,
+            "valid_attempts": 0,
+            "hint_reveal_after": 3,
+            "attempts_until_reveal": 3,
+            "can_reveal_solution": False,
+        }
         with h.db.SessionLocal() as session:
             conv = session.get(Conversation, conv_uuid)
             assert conv is not None and conv.step_session_json is not None
@@ -689,6 +706,11 @@ def test_step_side_questions_hints_config_and_terminal_summaries(sqlite_db, monk
             "state": "HINT",
             "step": 1,
             "total_steps": 1,
+            "allow_solution_reveal": True,
+            "valid_attempts": 0,
+            "hint_reveal_after": 3,
+            "attempts_until_reveal": 3,
+            "can_reveal_solution": False,
         }
         with h.db.SessionLocal() as session:
             conv = session.get(Conversation, conv_uuid)
@@ -720,6 +742,15 @@ def test_step_side_questions_hints_config_and_terminal_summaries(sqlite_db, monk
                     u2, headers=h2.headers, json={"text": "Tính A", "mode": "STEP_BY_STEP"}
                 )
             )
+            blocked_rev = _sse_events(
+                h2.client.post(
+                    u2, headers=h2.headers, json={"operation": "REVEAL", "mode": "STEP_BY_STEP"}
+                )
+            )
+            assert blocked_rev[-1][1]["status"] == "FAILED"
+            with h2.db.SessionLocal.begin() as session:
+                conv2 = session.get(Conversation, UUID(c2))
+                conv2.step_session_json = {**conv2.step_session_json, "valid_attempts": 3}
             rev = _sse_events(
                 h2.client.post(
                     u2, headers=h2.headers, json={"operation": "REVEAL", "mode": "STEP_BY_STEP"}
@@ -987,14 +1018,10 @@ def test_exercise_and_conceptual_routing_and_recent_history_context(
         assert [name for name, _ in h.pipeline_calls] == ["qa.step_plan"]
         assert r1[-1][1]["rendered"]["step"]["state"] == "HINT"
 
-        # Reveal so the session finishes
-        _sse_events(
-            h.client.post(
-                msg_url,
-                headers=h.headers,
-                json={"operation": "REVEAL", "mode": "STEP_BY_STEP"},
-            )
-        )
+        # Mark the step session finished so the follow-up tests QUICK_QA routing with history.
+        with h.db.SessionLocal.begin() as session:
+            conv = session.get(Conversation, UUID(conv_id))
+            conv.step_session_json = {**conv.step_session_json, "state": "REVEALED"}
 
         # 2) Follow-up "C_1 C_2 tính như nào" -> routes to QUICK_QA even if condense returns EXERCISE_HELP,
         #    and passes recent conversation context into qa.quick context_hint.
@@ -1159,11 +1186,9 @@ def test_p2_exercise_without_keyword_fallbacks_and_five_gate_soft_landing(
         assert r1[-1][1]["rendered"]["step"]["state"] == "HINT"
 
         # Finish step session so next test starts cleanly
-        _sse_events(
-            h.client.post(
-                msg_url, headers=h.headers, json={"operation": "REVEAL", "mode": "STEP_BY_STEP"}
-            )
-        )
+        with h.db.SessionLocal.begin() as session:
+            conv = session.get(Conversation, UUID(conv_id))
+            conv.step_session_json = {**conv.step_session_json, "state": "REVEALED"}
 
         # 2) When step_plan fails with generation_not_complete, fall back to qa.quick(guidance_only=True)
         scenarios["step_plan_fail"] = True

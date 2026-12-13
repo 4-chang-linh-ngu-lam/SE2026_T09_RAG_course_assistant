@@ -6,6 +6,7 @@ import { ApiError } from '../src/lib/api/errors';
 import { createAiHttpClient } from '../src/lib/api/http';
 import { createAiProxy } from '../src/lib/api/proxy';
 import { createLiveAi } from '../src/lib/data/live-ai';
+import { createLiveExamStudio } from '../src/lib/data/live-exam-studio';
 import { createLiveAssessment } from '../src/lib/data/live-assessment';
 import { createLiveCore } from '../src/lib/data/live-core';
 import { createLiveIdentitySession } from '../src/lib/data/live-identity';
@@ -15,7 +16,7 @@ const classId = randomUUID(), conversationId = randomUUID(), otherConversationId
 const messageId = randomUUID(), jobId = randomUUID(), draftId = randomUUID(), documentId = randomUUID();
 const documentVersionId = randomUUID(), assessmentId = randomUUID(), practiceId = randomUUID(), attemptId = randomUUID();
 const userId = randomUUID(), schoolId = randomUUID();
-const pathParams = { classId, conversationId, messageId, jobId, draftId };
+const pathParams = { classId, conversationId, messageId, jobId, draftId, rowIndex: '0' };
 const now = new Date().toISOString();
 const classPath = `/classes/${classId}`;
 const configPath = classPath + '/tutor/config';
@@ -32,7 +33,7 @@ const start = event('start', { message_id: messageId }, '\r\n');
 const streamHeaders = { 'Content-Type': 'text/event-stream; charset=utf-8' };
 const parts = (path: string) => path.slice(1).split('/');
 
-test('AI proxy forwards only the fifteen contracted operations, query keys and headers', async () => {
+test('AI proxy forwards only the contracted operations, query keys and headers', async () => {
   const calls: { url: URL; init?: RequestInit }[] = [];
   let responseStatus = 200;
   let responseType = 'application/json';
@@ -73,7 +74,7 @@ test('AI proxy forwards only the fifteen contracted operations, query keys and h
     for (const name of ['Origin', 'Cookie', 'X-Service-Key']) assert.equal(forwarded.get(name), null);
     assert.equal(await response.text(), '{}');
   }
-  assert.equal(calls.length, 15);
+  assert.equal(calls.length, 24);
 });
 
 test('AI proxy rejects unlisted routes, traversal, invalid UUIDs, CSRF and broken upstreams', async () => {
@@ -86,6 +87,9 @@ test('AI proxy rejects unlisted routes, traversal, invalid UUIDs, CSRF and broke
   const req = (method = 'GET', origin?: string) => new Request(web, { method, headers: origin ? { Origin: origin } : {} });
   for (const path of ['/health/ready', '/internal/v1/explain-mistake', '/classes/../tutor/config',
     '/classes/%2e%2e/tutor/config', '/classes/%2F/tutor/config', '/classes/not-a-uuid/tutor/config',
+    `/classes/${classId}/quiz/jobs/${jobId}/cells/-1/regenerate`,
+    `/classes/${classId}/quiz/jobs/${jobId}/cells/01/regenerate`,
+    `/classes/${classId}/quiz/jobs/${jobId}/cells/abc/regenerate`,
     `/classes/${classId}\n/tutor/config`, '/classes/\\/tutor/config', configPath + '/']) {
     assert.equal((await proxy(req(), parts(path))).status, 404);
   }
@@ -178,7 +182,7 @@ const assistant = {
   ] },
 };
 
-test('student workspace loads owned history, masks revoked citations, selects only listed conversations and shows D6', async () => {
+test('student workspace loads owned history, masks revoked citations and selects only listed conversations', async () => {
   const unknownId = randomUUID();
   const h = harness({
     [listKey]: () => Response.json([conversation(), conversation(otherConversationId)]),
@@ -186,7 +190,7 @@ test('student workspace loads owned history, masks revoked citations, selects on
       { id: randomUUID(), role: 'USER', content: 'Giúp em giải bài này', status: 'COMPLETED', created_at: now }, assistant,
     ]),
     [aiKey('GET', `/tutor/conversations/${otherConversationId}/messages`)]: () => Response.json([]),
-    [lockKey]: () => Response.json({ items: [{ id: assessmentId, active_attempt_id: attemptId, title: 'Bài kiểm tra' }] }),
+    [lockKey]: () => Response.json({ items: [] }),
   });
   const result = await h.ai.workspace.load('s.tutor', { classId, conversationId: unknownId });
   assert.equal(result.kind, 'ready');
@@ -194,9 +198,7 @@ test('student workspace loads owned history, masks revoked citations, selects on
   const tutor = result.tutorWorkspace!;
   assert.equal(tutor.activeConversationId, conversationId);
   assert.equal(tutor.classHasSources, true);
-  assert.equal(tutor.isOfficialAssessmentActive, true);
-  assert.equal(tutor.assessmentTitle, 'Bài kiểm tra');
-  assert.equal(tutor.assessmentHref, `/student/classes/${classId}/assessments/${assessmentId}/attempts/${attemptId}`);
+  assert.equal(tutor.isOfficialAssessmentActive, false);
   const [user, response] = tutor.conversations[0].messages;
   assert.equal(user.role, 'user');
   assert.equal(user.content, 'Giúp em giải bài này');
@@ -215,6 +217,32 @@ test('student workspace loads owned history, masks revoked citations, selects on
   assert.equal(fresh.kind === 'ready' && fresh.tutorWorkspace?.activeConversationId, null);
   assert.equal(h.calls.filter(call => call.includes('/messages')).length, 2);
   assert.ok(h.calls.every(call => !call.includes(unknownId)));
+});
+
+test('D6 lock skips Tutor history loading and handles 403 ASSESSMENT_LOCK_ACTIVE gracefully', async () => {
+  const lockedByList = harness({
+    [listKey]: () => Response.json([conversation()]),
+    [historyKey]: () => errorResponse(403, 'ASSESSMENT_LOCK_ACTIVE'),
+    [lockKey]: () => Response.json({ items: [{ id: assessmentId, active_attempt_id: attemptId, title: 'Bài kiểm tra' }] }),
+  });
+  const res1 = await lockedByList.ai.workspace.load('s.tutor', { classId });
+  assert.equal(res1.kind, 'ready');
+  if (res1.kind !== 'ready') return;
+  assert.equal(res1.tutorWorkspace?.isOfficialAssessmentActive, true);
+  assert.equal(res1.tutorWorkspace?.assessmentTitle, 'Bài kiểm tra');
+  assert.equal(res1.tutorWorkspace?.assessmentHref, `/student/classes/${classId}/assessments/${assessmentId}/attempts/${attemptId}`);
+  assert.equal(lockedByList.calls.filter(call => call.includes('/messages')).length, 0);
+
+  const lockedCrossClass = harness({
+    [listKey]: () => Response.json([conversation()]),
+    [historyKey]: () => errorResponse(403, 'ASSESSMENT_LOCK_ACTIVE'),
+    [lockKey]: () => Response.json({ items: [] }),
+  });
+  const res2 = await lockedCrossClass.ai.workspace.load('s.tutor', { classId });
+  assert.equal(res2.kind, 'ready');
+  if (res2.kind !== 'ready') return;
+  assert.equal(res2.tutorWorkspace?.isOfficialAssessmentActive, true);
+  assert.deepEqual(res2.tutorWorkspace?.conversations[0].messages, []);
 });
 
 test('Tutor history tolerates unavailable Learning and exposes unavailable AI', async () => {
@@ -270,6 +298,34 @@ test('Tutor creates conversations and decodes split SSE events and terminal outc
   status = 'COMPLETED';
   operation = 'HINT';
   await h.ai.tutor.sendMessage({ ...input, operation: 'HINT' });
+});
+
+test('Tutor SSE forwards retrieving/generating/locating status frames and ignores unknown stages', async () => {
+  const h = harness({
+    [sendKey]: async () => {
+      const payload = new TextEncoder().encode(
+        start +
+          event('status', { message_id: messageId, stage: 'retrieving' }) +
+          event('status', { message_id: messageId, stage: 'verifying' }) +
+          event('status', { message_id: messageId, stage: 'generating' }) +
+          event('status', { message_id: messageId, stage: 'locating' }) +
+          event('message', { ...assistant, status: 'COMPLETED' }),
+      );
+      return new Response(payload, { headers: streamHeaders });
+    },
+  });
+  const stages: string[] = [];
+  const complete = await h.ai.tutor.sendMessage({
+    classId,
+    conversationId,
+    content: 'Câu hỏi',
+    mode: 'QUICK_QA',
+    onStatus: stage => {
+      stages.push(stage);
+    },
+  });
+  assert.equal(complete.id, messageId);
+  assert.deepEqual(stages, ['retrieving', 'generating', 'locating']);
 });
 
 for (const early of [true, false]) {
@@ -390,22 +446,23 @@ const practicePath = classPath + `/practices/${practiceId}/editor`;
 const assessmentPath = classPath + `/assessments/${assessmentId}/draft`;
 const quizJobs = quizPath + '/jobs';
 function quizHarness(type: keyof typeof itemByType, purpose: 'PRACTICE' | 'ASSESSMENT_DRAFT',
-  result: 'usable' | 'revoked' | 'failed' = 'usable', proposedCount?: number) {
+  result: 'usable' | 'revoked' | 'failed' = 'usable', proposedCount?: number, focusTopic?: string) {
   let polls = 0;
   const count = purpose === 'PRACTICE' ? 1 : 2;
   const section = ['Đại số', 'Tổng'];
   const scope = [{ document_version_id: documentVersionId }];
+  const focus = focusTopic ? { focus_topic: focusTopic } : {};
   const item = { ...itemByType[type], evidence: [{ source_id: sourceId, source_spans: [{ start: 2, end: 10 }] }] };
   return harness({
     [learningKey('GET', practicePath)]: () => Response.json(practiceEditor),
     [learningKey('GET', assessmentPath)]: () => Response.json(assessmentDraft),
     [aiKey('POST', quizPath + '/proposals')]: async req => {
-      assert.deepEqual(await req.json(), { purpose, scope, total: count });
+      assert.deepEqual(await req.json(), { purpose, scope, total: count, ...focus });
       return Response.json(Array.from({ length: proposedCount ?? count }, (_, i) => ({ section, level: 'biet',
         type: i === 0 ? 'short_answer' : 'single_choice', count: 1 })));
     },
     [aiKey('POST', quizJobs)]: async req => {
-      assert.deepEqual(await req.json(), { purpose, scope, matrix: [{ section, level: 'biet', type: item.type, count }] });
+      assert.deepEqual(await req.json(), { purpose, scope, matrix: [{ section, level: 'biet', type: item.type, count }], ...focus });
       return Response.json({ id: jobId, status: 'QUEUED' }, { status: 202 });
     },
     [aiKey('GET', quizJobs + '/' + jobId)]: () => Response.json({
@@ -441,8 +498,16 @@ for (const type of Object.keys(itemByType) as (keyof typeof itemByType)[]) {
     assert.equal(question.source?.sourceId, sourceId);
     assert.equal(question.source?.documentVersionId, documentVersionId);
     assert.deepEqual(question.source?.wire?.source_spans, [{ start: 2, end: 10 }]);
-    if (question.type === 'single_choice') assert.equal(question.key, 'opt-1');
-    if (question.type === 'multiple_choice') assert.deepEqual(question.key, ['opt-1', 'opt-2']);
+    if (question.type === 'single_choice') {
+      assert.equal(question.options.find(o => o.id === question.key)?.text, itemByType.single_choice.correct_answer);
+    }
+    if (question.type === 'multiple_choice') {
+      const keySet = new Set(Array.isArray(question.key) ? question.key : []);
+      assert.deepEqual(
+        question.options.filter(o => keySet.has(o.id)).map(o => o.text).sort(),
+        [...itemByType.multiple_choice.correct_answers].sort(),
+      );
+    }
     if (question.type === 'true_false') assert.deepEqual(question.key, { 'stmt-1': true, 'stmt-2': false, 'stmt-3': false, 'stmt-4': true });
     if (question.type === 'short_answer') {
       assert.equal(question.key, '0.5');
@@ -452,6 +517,43 @@ for (const type of Object.keys(itemByType) as (keyof typeof itemByType)[]) {
     assert.equal(a.calls.filter(call => call === aiKey('GET', quizJobs + '/' + jobId)).length, 2);
   });
 }
+
+test('single_choice AI batch distributes correct options across A, B, C, D positions', async () => {
+  let polls = 0;
+  const section = ['Đại số', 'Tổng'];
+  const batchItems = [1, 2, 3, 4].map(n => ({
+    id: randomUUID(),
+    item: {
+      type: 'single_choice',
+      stem: `Câu hỏi ${n}?`,
+      correct_answer: `Đúng ${n}`,
+      distractors: [{ text: `Sai ${n}a` }, { text: `Sai ${n}b` }, { text: `Sai ${n}c` }],
+      evidence: [{ source_id: sourceId, source_spans: [{ start: 0, end: 5 }] }],
+    },
+  }));
+  const h = harness({
+    [learningKey('GET', assessmentPath)]: () => Response.json(assessmentDraft),
+    [aiKey('POST', quizPath + '/proposals')]: () => Response.json([{ section, level: 'biet', type: 'single_choice', count: 4 }]),
+    [aiKey('POST', quizJobs)]: () => Response.json({ id: jobId, status: 'QUEUED' }, { status: 202 }),
+    [aiKey('GET', quizJobs + '/' + jobId)]: () => Response.json({
+      id: jobId, class_id: classId, status: ++polls === 1 ? 'RUNNING' : 'COMPLETED',
+    }),
+    [aiKey('GET', quizJobs + '/' + jobId + '/items')]: () => Response.json(batchItems),
+  }, ['LECTURER']);
+  const questions = await h.assessment.generateQuestions({
+    classId, assessmentId, documentId, version: 2, type: 'single_choice', instructions: '', count: 4,
+  });
+  assert.equal(questions.length, 4);
+  const keys = questions.map(q => q.key);
+  assert.equal(new Set(keys).size, 4);
+  assert.deepEqual([...keys].sort(), ['opt-1', 'opt-2', 'opt-3', 'opt-4']);
+  questions.forEach((q, idx) => {
+    assert.equal(q.type, 'single_choice');
+    if (q.type === 'single_choice') {
+      assert.equal(q.options.find(o => o.id === q.key)?.text, batchItems[idx].item.correct_answer);
+    }
+  });
+});
 
 test('AI quiz surfaces failed jobs and revoked items without inventing a question', async () => {
   for (const scenario of ['failed', 'revoked'] as const) {
@@ -472,6 +574,49 @@ test('Assessment uses its loaded source and fills the requested matrix count whe
   });
   assert.equal(result.length, 1);
   assert.equal(h.calls.filter(call => call === learningKey('GET', assessmentPath)).length, 1);
+});
+
+test('Teacher focus topic is normalised and sent with both the proposal and the quiz job', async () => {
+  const a = quizHarness('single_choice', 'ASSESSMENT_DRAFT', 'usable', undefined, 'Định lí Pythagore trong tam giác vuông');
+  const questions = await a.assessment.generateQuestions({
+    classId, assessmentId, documentId, version: 2, type: 'single_choice',
+    instructions: '  Định lí Pythagore' + String.fromCharCode(10) + ' trong   tam giác vuông ',
+  });
+  assert.equal(questions.length, 1);
+  const p = quizHarness('single_choice', 'PRACTICE', 'usable', undefined, 'lực ma sát');
+  const proposed = await p.practice.propose({
+    classId, practiceId, sourceId: documentId, sourceVersion: 2, type: 'single_choice', expectedRevision: '1', focusTopic: 'lực ma sát',
+  });
+  assert.equal(proposed.id, draftId);
+  const tooLong = quizHarness('single_choice', 'PRACTICE');
+  await assert.rejects(tooLong.ai.generateQuizDrafts({ classId, documentVersionId, type: 'single_choice', purpose: 'PRACTICE',
+    count: 1, focusTopic: 'x'.repeat(301) }), { code: 'BAD_REQUEST', status: 400 });
+  assert.ok(tooLong.calls.every(call => !call.includes('/quiz/')));
+});
+
+test('Exercise content asks for exercise rows and keeps their source in the job matrix', async () => {
+  const scope = [{ document_version_id: documentVersionId }];
+  const row = { section: 'Bài 2. Vận tốc', level: 'van_dung', count: 1 };
+  const item = { ...itemByType.short_answer, evidence: [{ source_id: sourceId, source_spans: [{ start: 2, end: 10 }] }] };
+  const h = harness({
+    [aiKey('POST', quizPath + '/proposals')]: async req => {
+      assert.deepEqual(await req.json(), { purpose: 'PRACTICE', scope, total: 1, content: 'exercise' });
+      return Response.json([{ ...row, type: 'single_choice', source: 'exercise' }]);
+    },
+    [aiKey('POST', quizJobs)]: async req => {
+      assert.deepEqual(await req.json(), {
+        purpose: 'PRACTICE', scope, content: 'exercise', matrix: [{ ...row, type: 'short_answer', source: 'exercise' }],
+      });
+      return Response.json({ id: jobId, status: 'QUEUED' }, { status: 202 });
+    },
+    [aiKey('GET', quizJobs + '/' + jobId)]: () => Response.json({ id: jobId, class_id: classId, status: 'COMPLETED' }),
+    [aiKey('GET', quizJobs + '/' + jobId + '/items')]: () => Response.json([{ id: draftId, item: { ...item, source: 'exercise' } }]),
+  }, ['LECTURER']);
+  const drafts = await h.ai.generateQuizDrafts({ classId, documentVersionId, type: 'short_answer', purpose: 'PRACTICE',
+    count: 1, content: 'exercise' });
+  assert.equal(drafts.length, 1);
+  await assert.rejects(h.ai.generateQuizDrafts({ classId, documentVersionId, type: 'true_false', purpose: 'PRACTICE',
+    count: 1, content: 'mixed' }), { code: 'BAD_REQUEST', status: 400 });
 });
 
 test('AI quiz polling is abortable before fetching items', async () => {
@@ -707,4 +852,536 @@ test('AI quiz handles manual short answers, error_code status mapping, malformed
       (err: unknown) => err instanceof ApiError && err.code === errorCode && err.status === expectedStatus,
     );
   }
+});
+
+test('Quiz supports section discovery, level/option overrides, live progress/shortages, abort cancel, and regenerate with instruction', async () => {
+  let polls = 0;
+  let cancelledJobs = 0;
+  let reviewCalls = 0;
+  const item = {
+    ...itemByType.single_choice,
+    stem: 'Câu hỏi đã kiểm chứng.',
+    evidence: [{ source_id: sourceId, source_spans: [{ page: 4, start: 2, end: 10 }] }],
+  };
+  const regeneratedItem = {
+    ...itemByType.single_choice,
+    stem: 'Câu hỏi mới sau khi chỉnh sửa?',
+    evidence: [{ source_id: sourceId, source_spans: [{ page: 5, start: 0, end: 8 }] }],
+  };
+
+  const h = harness({
+    [learningKey('GET', practicePath)]: () => Response.json(practiceEditor),
+    [learningKey('GET', assessmentPath)]: () => Response.json(assessmentDraft),
+    [aiKey('POST', quizPath + '/sections')]: async req => {
+      assert.deepEqual(await req.json(), { scope: [{ document_version_id: documentVersionId }], content: 'theory' });
+      return Response.json([
+        {
+          document_version_id: documentVersionId,
+          section_path: ['Chương 1', 'Bài 2'],
+          label: 'Chương 1 > Bài 2',
+          theory_units: 3,
+          exercise_units: 1,
+        },
+      ]);
+    },
+    [aiKey('POST', quizPath + '/proposals')]: async req => {
+      assert.deepEqual(await req.json(), {
+        purpose: 'PRACTICE',
+        scope: [{ document_version_id: documentVersionId, section_paths: [['Chương 1', 'Bài 2']] }],
+        total: 2,
+        content: 'mixed',
+        options: { explanations: false, allow_fact_reuse: true },
+      });
+      return Response.json([
+        { section: ['Chương 1', 'Bài 2'], level: 'biet', type: 'short_answer', count: 1 },
+        { section: ['Chương 1', 'Bài 2'], level: 'hieu', type: 'single_choice', count: 1 },
+      ]);
+    },
+    [aiKey('POST', quizJobs)]: async req => {
+      assert.deepEqual(await req.json(), {
+        purpose: 'PRACTICE',
+        scope: [{ document_version_id: documentVersionId, section_paths: [['Chương 1', 'Bài 2']] }],
+        content: 'mixed',
+        options: { explanations: false, allow_fact_reuse: true },
+        matrix: [{ section: ['Chương 1', 'Bài 2'], level: 'van_dung', type: 'single_choice', count: 2 }],
+      });
+      return Response.json({ id: jobId, status: 'QUEUED' }, { status: 202 });
+    },
+    [aiKey('GET', quizJobs + '/' + jobId)]: () => Response.json({
+      id: jobId,
+      class_id: classId,
+      status: ++polls === 1 ? 'RUNNING' : 'COMPLETED',
+      completed_items: polls === 1 ? 1 : 2,
+      total_items: 2,
+      shortages: polls === 1 ? [] : [{ row_index: 0, section: ['Chương 1', 'Bài 2'], type: 'single_choice', level: 'van_dung', requested: 2, filled: 1 }],
+      error_code: null,
+    }),
+    [aiKey('GET', quizJobs + '/' + jobId + '/items')]: () => Response.json([
+      {
+        id: draftId,
+        slot_id: 'r0-0',
+        status: 'FLAGGED',
+        level: 'van_dung',
+        flags: ['exercise_variant'],
+        source: 'exercise',
+        regenerations: 0,
+        form_index: 1,
+        duplicate_of: null,
+        item,
+      },
+    ]),
+    [aiKey('POST', quizPath + `/items/${draftId}/review`)]: async req => {
+      reviewCalls += 1;
+      assert.deepEqual(await req.json(), { decision: 'regenerate' });
+      // First regenerate marks it REGENERATE; second test tolerates 409 when already REGENERATE.
+      return reviewCalls === 1
+        ? Response.json({ status: 'REGENERATE' })
+        : Response.json({ error: { code: 'CONFLICT', message: 'already marked' } }, { status: 409 });
+    },
+    [aiKey('POST', quizPath + `/items/${draftId}/regenerate`)]: async req => {
+      assert.deepEqual(await req.json(), { instruction: 'Đổi số liệu đơn giản hơn' });
+      return Response.json({
+        id: draftId,
+        slot_id: 'r0-0',
+        status: 'PASSED',
+        level: 'van_dung',
+        flags: [],
+        source: 'exercise',
+        regenerations: 1,
+        form_index: 1,
+        duplicate_of: null,
+        item: regeneratedItem,
+      });
+    },
+  }, ['LECTURER']);
+
+  await h.practice.load({ classId, practiceId });
+  const sections = await h.practice.listQuizSections!({ classId, sourceId: documentId, sourceVersion: 2, content: 'theory' });
+  assert.equal(sections.length, 1);
+  assert.deepEqual(sections[0].sectionPath, ['Chương 1', 'Bài 2']);
+  assert.equal(sections[0].theoryUnits, 3);
+
+  const stages: string[] = [];
+  let shortageCount = 0;
+  const batch = await h.practice.proposeBatch!({
+    classId,
+    practiceId,
+    expectedRevision: '1',
+    sourceId: documentId,
+    sourceVersion: 2,
+    type: 'single_choice',
+    count: 2,
+    content: 'mixed',
+    level: 'van_dung',
+    sectionPaths: [['Chương 1', 'Bài 2']],
+    explanations: false,
+    allowFactReuse: true,
+    onProgress: p => stages.push(`${p.stage}:${p.completedItems}/${p.totalItems}`),
+    onShortages: s => { shortageCount = s.length; },
+  });
+  assert.ok(stages.includes('proposing:0/2'));
+  assert.ok(stages.includes('running:1/2'));
+  assert.equal(shortageCount, 1);
+  assert.equal(batch[0].aiMeta?.status, 'FLAGGED');
+  assert.deepEqual(batch[0].aiMeta?.flags, ['exercise_variant']);
+  assert.equal(batch[0].aiMeta?.source, 'exercise');
+
+  const regenPractice = await h.practice.regenerateProposal!({
+    classId,
+    practiceId,
+    expectedRevision: '1',
+    draftId,
+    sourceId: documentId,
+    sourceVersion: 2,
+    type: 'single_choice',
+    instruction: 'Đổi số liệu đơn giản hơn',
+  });
+  assert.equal(regenPractice.question.prompt, 'Câu hỏi mới sau khi chỉnh sửa?');
+  assert.equal(regenPractice.aiMeta?.status, 'PASSED');
+  assert.equal(regenPractice.aiMeta?.regenerations, 1);
+
+  await h.assessment.load('t.assessmentEditor', { classId, assessmentId });
+  const assessSections = await h.assessment.listQuizSections!({ classId, assessmentId, documentId, version: 2, content: 'theory' });
+  assert.equal(assessSections.length, 1);
+  const regenAssessment = await h.assessment.regenerateQuestion!({
+    classId,
+    assessmentId,
+    draftId,
+    documentId,
+    version: 2,
+    type: 'single_choice',
+    instruction: 'Đổi số liệu đơn giản hơn',
+  });
+  assert.equal(regenAssessment.prompt, 'Câu hỏi mới sau khi chỉnh sửa?');
+  assert.equal(regenAssessment.aiMeta?.regenerations, 1);
+
+  // AbortSignal during polling automatically fires POST /quiz/jobs/:jobId/cancel
+  const ac = new AbortController();
+  const cancelHarness = harness({
+    [learningKey('GET', practicePath)]: () => Response.json(practiceEditor),
+    [aiKey('POST', quizPath + '/proposals')]: () => Response.json([{ section: ['Chương 1'], level: 'biet', count: 1 }]),
+    [aiKey('POST', quizJobs)]: () => Response.json({ id: jobId, status: 'QUEUED' }, { status: 202 }),
+    [aiKey('GET', quizJobs + '/' + jobId)]: () => {
+      ac.abort();
+      return Response.json({ id: jobId, class_id: classId, status: 'RUNNING', completed_items: 0, total_items: 1 });
+    },
+    [aiKey('POST', quizJobs + '/' + jobId + '/cancel')]: () => {
+      cancelledJobs += 1;
+      return Response.json({ cancelled: true, status: 'FAILED' });
+    },
+  }, ['LECTURER']);
+  await assert.rejects(
+    cancelHarness.practice.propose({ classId, practiceId, expectedRevision: '1', sourceId: documentId, sourceVersion: 2, type: 'single_choice', signal: ac.signal }),
+  );
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(cancelledJobs, 1);
+});
+
+test('Quiz drafts extract verbatim evidence quotes and statement labels for Practice and Assessment', async () => {
+  let polls = 0;
+  const tfItem = {
+    type: 'true_false_4',
+    context: 'Xét chuyển động của một vật.',
+    explanation: 'Dựa vào định nghĩa vận tốc.',
+    statements: [
+      { text: 'Vận tốc bằng quãng đường chia thời gian.', truth: true, evidence: [{ source_id: sourceId, quote: 'Công thức tính vận tốc là v = s / t.', source_spans: [{ page: 4, start: 0, end: 36 }] }] },
+      { text: 'Đơn vị vận tốc là m/s.', truth: true, evidence: [{ source_id: sourceId, quote: 'Đơn vị thường dùng là m/s và km/h.', source_spans: [{ page: 5, start: 0, end: 34 }] }] },
+      { text: 'Vận tốc luôn âm.', truth: false, evidence: [{ source_id: sourceId, quote: 'Công thức tính vận tốc là v = s / t.', source_spans: [{ page: 4, start: 0, end: 36 }] }] },
+      { text: 'Quãng đường đo bằng giây.', truth: false, evidence: [{ source_id: sourceId, quote: 'Thời gian đo bằng giây.', source_spans: [{ page: 6, start: 0, end: 24 }] }] },
+    ],
+  };
+
+  const h = harness({
+    [learningKey('GET', practicePath)]: () => Response.json(practiceEditor),
+    [learningKey('GET', assessmentPath)]: () => Response.json(assessmentDraft),
+    [aiKey('POST', quizPath + '/proposals')]: () => Response.json([{ section: 'Bài 2', level: 'hieu', count: 1 }]),
+    [aiKey('POST', quizJobs)]: () => Response.json({ id: jobId, status: 'QUEUED' }, { status: 202 }),
+    [aiKey('GET', quizJobs + '/' + jobId)]: () => Response.json({
+      id: jobId, class_id: classId, status: ++polls === 1 ? 'RUNNING' : 'COMPLETED', completed_items: 1, total_items: 1, shortages: [], error_code: null,
+    }),
+    [aiKey('GET', quizJobs + '/' + jobId + '/items')]: () => Response.json([
+      { id: draftId, slot_id: 'r0-0', status: 'PASSED', level: 'hieu', flags: [], source: 'theory', regenerations: 0, form_index: 1, duplicate_of: null, item: tfItem },
+    ]),
+  }, ['LECTURER']);
+
+  await h.practice.load({ classId, practiceId });
+  const proposal = await h.practice.propose({ classId, practiceId, expectedRevision: '1', sourceId: documentId, sourceVersion: 2, type: 'true_false' });
+  assert.equal(proposal.question.sourceRef?.pageNumber, 4);
+  assert.equal(proposal.question.sourceRef?.locator, 'Trang 4');
+  assert.deepEqual(proposal.question.sourceRef?.quotes, [
+    { quote: 'Công thức tính vận tốc là v = s / t.', pageNumber: 4, statementLabel: 'a' },
+    { quote: 'Đơn vị thường dùng là m/s và km/h.', pageNumber: 5, statementLabel: 'b' },
+    { quote: 'Công thức tính vận tốc là v = s / t.', pageNumber: 4, statementLabel: 'c' },
+    { quote: 'Thời gian đo bằng giây.', pageNumber: 6, statementLabel: 'd' },
+  ]);
+
+  polls = 0;
+  const [question] = await h.assessment.generateQuestions({ classId, assessmentId, documentId, version: 2, type: 'true_false', instructions: '', count: 1 });
+  assert.equal(question.source?.pageNumber, 4);
+  assert.equal(question.source?.quotes?.length, 4);
+  assert.equal(question.source?.quotes?.[1].statementLabel, 'b');
+  assert.equal(question.source?.quotes?.[1].pageNumber, 5);
+
+  // Verify saved quotes round-trip through practiceSource & decodeDraft/assessmentSource decoders.
+  const reloadedPracticeHarness = harness({
+    [learningKey('GET', practicePath)]: () => Response.json({
+      ...practiceEditor,
+      editor: {
+        ...practiceEditor.editor,
+        questions: [{ ...proposal.question }],
+      },
+    }),
+    [learningKey('GET', assessmentPath)]: () => Response.json({
+      ...assessmentDraft,
+      questions: [{
+        id: question.id,
+        type: question.type,
+        prompt: question.prompt,
+        points: question.points,
+        key: question.key,
+        options: [],
+        statements: question.type === 'true_false' ? question.statements.map((s, i) => ({ ...s, label: String.fromCharCode(97 + i) })) : [],
+        explanation: question.explanation,
+        rubric: question.rubric,
+        reviewed: false,
+        ai_proposed: true,
+        manual_grading_required: false,
+        accepted_answers: [],
+        tolerance: 0,
+        topic: '',
+        source: question.source?.wire,
+      }],
+    }),
+  }, ['LECTURER']);
+
+  const loadedPractice = await reloadedPracticeHarness.practice.load({ classId, practiceId });
+  assert.equal(loadedPractice.editor.questions[0].sourceRef?.pageNumber, 4);
+  assert.equal(loadedPractice.editor.questions[0].sourceRef?.quotes?.length, 4);
+
+  const loadedAssessment = await reloadedPracticeHarness.assessment.load('t.assessmentEditor', { classId, assessmentId });
+  assert.equal(loadedAssessment.kind, 'ready');
+  if (loadedAssessment.kind === 'ready' && loadedAssessment.page.type === 'editor') {
+    assert.equal(loadedAssessment.page.draft.questions[0].source?.pageNumber, 4);
+    assert.equal(loadedAssessment.page.draft.questions[0].source?.quotes?.[3].statementLabel, 'd');
+  }
+});
+
+test('live Exam Studio loads presets and sources, runs preflight, regenerates cells, and exports exam papers', async () => {
+  const versionIdExport = randomUUID();
+  const itemUuid = randomUUID();
+  const regenDraftId = randomUUID();
+  const presetPayload = [{
+    id: 'thpt_2025_toan',
+    label: 'Toán THPT 2025',
+    description: 'Cấu trúc chuẩn',
+    duration_minutes: 90,
+    exam_format: 'THPT_2025',
+    scoring_rules: { true_false_mode: 'tiered_2025' },
+    total_items: 22,
+    total_points: 10,
+    sections: [{
+      section_key: 'PART_1',
+      title: 'PHẦN I',
+      item_type: 'single_choice',
+      ai_item_type: 'single_choice',
+      count: 12,
+      points_per_item: 0.25,
+      shuffle_items: true,
+      shuffle_options: true,
+    }],
+  }];
+  const sourcesPayload = [{
+    document_id: documentId,
+    document_version_id: documentVersionId,
+    source_id: sourceId,
+    title: 'Giải tích 12',
+    version_number: 2,
+    access_scope: 'TEACHER_LIBRARY',
+  }];
+  const jobView = {
+    id: jobId,
+    class_id: classId,
+    status: 'COMPLETED',
+    completed_items: 2,
+    total_items: 2,
+    shortages: [],
+    error_code: null,
+    created_at: now,
+    updated_at: now,
+    job_mode: 'THPT_EXAM',
+    blueprint: { preset_id: 'thpt_2025_toan' },
+    exam_critic: {
+      total_items: 2,
+      usable_items: 2,
+      flagged_items: 0,
+      rejected_items: 0,
+      total_points: 1.5,
+      points_by_section: { PART_1: 1.5 },
+      counts_by_section: { PART_1: 2 },
+      counts_by_level: { biet: 1, hieu: 1, van_dung: 0 },
+      key_positions: { A: 1, B: 1 },
+      key_distribution_skewed: false,
+      latex_issue_slots: [],
+      thpt_numeric_issue_slots: [],
+      duplicate_slots: [],
+      shortage_count: 0,
+      warnings: [],
+      flags_by_slot: {},
+    },
+  };
+  const h = harness({
+    [aiKey('GET', quizPath + '/presets')]: () => Response.json(presetPayload),
+    [aiKey('GET', quizPath + '/sources')]: () => Response.json(sourcesPayload),
+    [aiKey('GET', quizJobs)]: () => Response.json([jobView]),
+    [aiKey('POST', quizPath + '/preflight')]: async request => {
+      const body = await request.json();
+      assert.equal(body.job_mode, 'THPT_EXAM');
+      assert.equal(body.include_bank_coverage, true);
+      return Response.json({
+        rows: [{
+          row_index: 0,
+          section: ['Chương 1'],
+          section_key: 'PART_1',
+          type: 'single_choice',
+          level: 'biet',
+          source: 'theory',
+          requested: 2,
+          points_per_item: 0.25,
+          available_units: 6,
+          content_rich_units: 5,
+          cached_units: 4,
+          uncached_units: 2,
+          cached_facts_total: 8,
+          cached_facts_by_level: { biet: 4, hieu: 2, van_dung: 2 },
+          bank_candidates: 1,
+          status: 'ok',
+          estimated_extract_calls: 0,
+          estimated_item_calls: 6,
+        }],
+        summary: {
+          total_requested: 2,
+          total_points: 0.5,
+          points_by_section: { PART_1: 0.5 },
+          scoped_units_total: 6,
+          cached_units_total: 4,
+          uncached_units_total: 2,
+          estimated_llm_calls: 6,
+          has_hard_shortage: false,
+          ready_to_generate: true,
+          bank_total_items: 1,
+        },
+      });
+    },
+    [aiKey('POST', quizJobs)]: () => Response.json({ id: jobId, status: 'QUEUED' }, { status: 202 }),
+    [aiKey('GET', quizJobs + '/' + jobId)]: () => Response.json(jobView),
+    [aiKey('GET', quizJobs + '/' + jobId + '/items')]: () => Response.json([
+      { id: draftId, slot_id: 'r0-0', status: 'PASSED', level: 'biet', item: itemByType.single_choice, review_reason: null, learning_item_id: null, flags: [], source: 'theory', regenerations: 0, form_index: 1, duplicate_of: null, row_index: 0, section_key: 'PART_1', points: 0.25, answer_format: 'text' },
+    ]),
+    [aiKey('POST', quizJobs + '/' + jobId + '/cells/0/regenerate')]: async request => {
+      assert.deepEqual(await request.json(), { instruction: 'Đổi câu khó hơn' });
+      return Response.json([
+        { id: regenDraftId, slot_id: 'r0-0', status: 'PASSED', level: 'biet', item: itemByType.single_choice, review_reason: null, learning_item_id: null, flags: [], source: 'theory', regenerations: 1, form_index: 1, duplicate_of: null, row_index: 0, section_key: 'PART_1', points: 0.25, answer_format: 'text' },
+      ]);
+    },
+    [aiKey('POST', quizJobs + '/' + jobId + '/review-batch')]: () => Response.json({ updated: 1, results: [{ draft_id: regenDraftId, ok: true, status: 'ACCEPTED', error_code: null }] }),
+    [aiKey('POST', quizJobs + '/' + jobId + '/export-paper')]: async request => {
+      const body = await request.json();
+      assert.equal(body.target_kind, 'ASSESSMENT');
+      return Response.json({
+        class_id: classId,
+        school_id: schoolId,
+        idempotency_key: jobId,
+        activity_id: assessmentId,
+        version_id: versionIdExport,
+        target_kind: 'ASSESSMENT',
+        question_count: 1,
+        learning_item_ids: [itemUuid],
+      });
+    },
+  }, ['LECTURER']);
+
+  const studio = createLiveExamStudio(h.session, createLiveCore(h.session));
+  const ctx = await studio.loadContext(classId);
+  assert.equal(ctx.presets[0].id, 'thpt_2025_toan');
+  assert.equal(ctx.sources[0].accessScope, 'TEACHER_LIBRARY');
+
+  const preflight = await studio.preflight({
+    classId,
+    purpose: 'ASSESSMENT_DRAFT',
+    subject: 'Toán',
+    documentVersionIds: [documentVersionId],
+    content: 'theory',
+    matrix: [{ section: ['Chương 1'], sectionKey: 'PART_1', type: 'single_choice', level: 'biet', count: 2, source: 'theory', points: 0.25 }],
+  });
+  assert.equal(preflight.summary.readyToGenerate, true);
+
+  const created = await studio.createExamJob({
+    classId,
+    purpose: 'ASSESSMENT_DRAFT',
+    subject: 'Toán',
+    documentVersionIds: [documentVersionId],
+    content: 'theory',
+    matrix: [{ section: ['Chương 1'], sectionKey: 'PART_1', type: 'single_choice', level: 'biet', count: 2, source: 'theory', points: 0.25 }],
+  });
+  assert.equal(created.id, jobId);
+
+  const loadedJob = await studio.getExamJob({ classId, jobId });
+  assert.equal(loadedJob.examCritic?.totalPoints, 1.5);
+
+  const regenCell = await studio.regenerateCell({ classId, jobId, rowIndex: 0, instruction: 'Đổi câu khó hơn' });
+  assert.equal(regenCell[0].regenerations, 1);
+
+  const batch = await studio.reviewBatch({ classId, jobId, draftIds: [regenDraftId], decision: 'accept' });
+  assert.equal(batch.updated, 1);
+
+  const receipt = await studio.exportExamPaper({ classId, jobId, targetKind: 'ASSESSMENT', title: 'Đề thi thử THPT' });
+  assert.equal(receipt.activityId, assessmentId);
+  assert.equal(receipt.editHref, `/teacher/classes/${classId}/assessments/${assessmentId}/edit`);
+});
+
+test('decodeMessage preserves C1 claim basis/label, C3 partial notice/missingParts, refusal knowledgeType, and allowSolutionReveal', async () => {
+  const mixedId = randomUUID();
+  const partialId = randomUUID();
+  const refusalId = randomUUID();
+  const h = harness({
+    [listKey]: () => Response.json([conversation()]),
+    [historyKey]: () =>
+      Response.json([
+        {
+          id: mixedId,
+          role: 'ASSISTANT',
+          status: 'COMPLETED',
+          mode: 'STEP_BY_STEP',
+          created_at: now,
+          rendered: {
+            status: 'answered',
+            step: { state: 'HINT', step: 1, total_steps: 3, allow_solution_reveal: false },
+            claims: [
+              { text: 'Theo tài liệu, f(x) liên tục trên [a, b].', basis: 'source', citations: [citation] },
+              {
+                text: 'Vì f liên tục nên có thể áp dụng định lý giá trị trung gian.',
+                basis: 'general',
+                label: 'Kiến thức chung (không trích từ tài liệu lớp)',
+                citations: [],
+              },
+            ],
+            missing_parts: [],
+          },
+        },
+        {
+          id: partialId,
+          role: 'ASSISTANT',
+          status: 'COMPLETED',
+          mode: 'QUICK_QA',
+          created_at: now,
+          rendered: {
+            status: 'partially_answered',
+            notice: 'Tài liệu của lớp chỉ trả lời được một phần câu hỏi.',
+            claims: [{ text: 'Phần 1 có trong giáo trình.', basis: 'source', citations: [citation] }],
+            missing_parts: ['Phần 2 về ứng dụng thực tế chưa được nêu trong tài liệu.'],
+          },
+        },
+        {
+          id: refusalId,
+          role: 'ASSISTANT',
+          status: 'COMPLETED',
+          mode: 'QUICK_QA',
+          created_at: now,
+          rendered: {
+            status: 'insufficient_evidence',
+            notice: 'Tài liệu của lớp không có đủ căn cứ để trả lời câu hỏi này.',
+            claims: [],
+            missing_parts: ['Toàn bộ câu hỏi chưa có căn cứ.'],
+          },
+        },
+      ]),
+    [lockKey]: () => Response.json({ items: [] }),
+  });
+
+  const result = await h.ai.workspace.load('s.tutor', { classId, conversationId });
+  assert.equal(result.kind, 'ready');
+  if (result.kind !== 'ready') return;
+  const [mixed, partial, refusal] = result.tutorWorkspace!.conversations[0].messages;
+
+  assert.equal(mixed.content, 'Theo tài liệu, f(x) liên tục trên [a, b].\n\nVì f liên tục nên có thể áp dụng định lý giá trị trung gian.');
+  assert.equal(mixed.knowledgeType, 'CLASS_SOURCE');
+  assert.equal(mixed.allowSolutionReveal, false);
+  assert.deepEqual(mixed.claims, [
+    { text: 'Theo tài liệu, f(x) liên tục trên [a, b].', basis: 'source' },
+    {
+      text: 'Vì f liên tục nên có thể áp dụng định lý giá trị trung gian.',
+      basis: 'general',
+      label: 'Kiến thức chung (không trích từ tài liệu lớp)',
+    },
+  ]);
+
+  assert.equal(partial.answerStatus, 'partially_answered');
+  assert.equal(partial.notice, 'Tài liệu của lớp chỉ trả lời được một phần câu hỏi.');
+  assert.deepEqual(partial.missingParts, ['Phần 2 về ứng dụng thực tế chưa được nêu trong tài liệu.']);
+  assert.equal(partial.knowledgeType, 'CLASS_SOURCE');
+
+  assert.equal(refusal.answerStatus, 'insufficient_evidence');
+  assert.equal(refusal.knowledgeType, undefined);
+  assert.equal(refusal.content, 'Tài liệu của lớp không có đủ căn cứ để trả lời câu hỏi này.');
+  assert.deepEqual(refusal.missingParts, ['Toàn bộ câu hỏi chưa có căn cứ.']);
 });

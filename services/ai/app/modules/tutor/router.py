@@ -140,6 +140,7 @@ async def history(
         user,
         conversation_id,
         api.correlation_id,
+        learning=api.learning,
         limit=limit,
     )
 
@@ -203,6 +204,7 @@ async def send_message(
             database=db,
             config=policy,
             grade=klass.grade_level,
+            class_name=klass.name,
             operation=payload.operation,
         ),
         record_question=takes_text and payload.retry_of_message_id is None,

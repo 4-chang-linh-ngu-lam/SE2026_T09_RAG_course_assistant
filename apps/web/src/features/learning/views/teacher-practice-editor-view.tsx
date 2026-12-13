@@ -3,17 +3,40 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {useGuardedRouter as useRouter} from '@/components/unsaved-changes';
 import type { RouteDefinition } from '@/config/routes';
-import type { PracticeQuestion, QuestionType, Role, RouteParams, User, WorkspaceData } from '@/lib/domain';
+import type {
+  PracticeQuestion,
+  QuestionType,
+  QuizContent,
+  QuizJobProgress,
+  QuizLevel,
+  QuizSectionSummary,
+  QuizShortage,
+  Role,
+  RouteParams,
+  User,
+  WorkspaceData,
+} from '@/lib/domain';
+import {
+  QUIZ_CONTENT_LABELS,
+  QUIZ_FLAG_LABELS,
+  QUIZ_LEVEL_LABELS,
+  quizContentAllows,
+  quizStageLabel,
+  summarizeQuizShortages,
+} from '@/lib/domain';
 import type { PracticeAiProposal, PracticeDraftContent, PracticeEditorSnapshot } from '@/lib/practice-authoring';
 import { adapter } from '@/lib/data';
 import {useClassSummary} from '@/components/class-summary-context';
-import { ApiError, errorMessage } from '@/lib/api/errors';
+import { ApiError, errorMessage, isAbortError } from '@/lib/api/errors';
 import { draftStore } from '@/lib/draft-store';
 import { Dialog, ErrorNotice, StatePanel, useUnsavedChanges } from '@/components/ui';
-import { ClassSourcePreviewDialog, type SourcePreviewRequest } from '@/features/document/class-source-preview';
+import { ClassSourcePreviewDialog, QuestionEvidenceBox, type SourcePreviewRequest } from '@/features/document/class-source-preview';
+import { ExamPdfExportPanel } from '@/features/exam-studio/components/exam-pdf-export-panel';
 import { QuestionRenderer } from '../components/question-renderer';
 import { answerKeyText, blankQuestion, QuestionFields, questionValidationIssue, QUESTION_LABELS } from '../components/question-fields';
 import './practice-authoring.css';
+import { MathText } from '@/components/math-text';
+import { QuestionBlocks } from '@/components/question-blocks';
 
 type Props = { route: RouteDefinition; data: WorkspaceData | null; role: Role; reload(): void; params: RouteParams; user: User };
 type Cached = { revision: string; content: PracticeDraftContent; selectedId: string };
@@ -51,6 +74,7 @@ export function TeacherPracticeEditorView({ params, user }: Props) {
   const [busy, setBusy] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const [preview, setPreview] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [removeOpen, setRemoveOpen] = useState(false);
@@ -59,6 +83,19 @@ export function TeacherPracticeEditorView({ params, user }: Props) {
   const [sourceId, setSourceId] = useState('');
   const [proposalType, setProposalType] = useState<QuestionType>('short_answer');
   const [proposalCount, setProposalCount] = useState(1);
+  const [proposalFocus, setProposalFocus] = useState('');
+  const [proposalContent, setProposalContent] = useState<QuizContent>('theory');
+  const [proposalLevel, setProposalLevel] = useState<'auto' | QuizLevel>('auto');
+  const [sections, setSections] = useState<QuizSectionSummary[]>([]);
+  const [selectedSectionKey, setSelectedSectionKey] = useState('');
+  const [explanationsEnabled, setExplanationsEnabled] = useState(true);
+  const [allowFactReuse, setAllowFactReuse] = useState(false);
+  const [aiProgress, setAiProgress] = useState<QuizJobProgress | null>(null);
+  const [aiShortages, setAiShortages] = useState<QuizShortage[]>([]);
+  const [regenDraftId, setRegenDraftId] = useState<string | null>(null);
+  const [regenInstruction, setRegenInstruction] = useState('');
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const proposalTypeAllowed = quizContentAllows(proposalContent, proposalType);
   const [proposals, setProposals] = useState<PracticeAiProposal[]>([]);
   const [sourcePreview, setSourcePreview] = useState<SourcePreviewRequest | null>(null);
   const draftKey = `${user.id}:practice-editor:${scope.classId}:${scope.practiceId}`;
@@ -79,7 +116,7 @@ export function TeacherPracticeEditorView({ params, user }: Props) {
       setSelectedId(cached?.selectedId ?? value.editor.questions[0]?.id ?? '');
       if (cached && cached.revision !== value.revision) { setBlocked(true); setError('Bản nháp trên máy chủ đã thay đổi. Bản đang soạn vẫn được giữ trong phiên; hãy đối chiếu trước khi lưu.'); }
     }).catch(err => { if (generation.current === token) setError(errorMessage(err)); });
-    return () => { controller.abort();++generation.current; };
+    return () => { controller.abort(); aiAbortRef.current?.abort(); ++generation.current; };
   }, [identity]);
 
   useEffect(() => {
@@ -133,16 +170,41 @@ export function TeacherPracticeEditorView({ params, user }: Props) {
   const isDraft = Boolean(snapshot?.editor.isDraft);
   const editable = isDraft && !blocked;
   const canPublish = Boolean(isDraft && snapshot?.editor.canPublish && total > 0 && !dirty && !blocked);
-  const reviewableQuestions = (content?.questions ?? []).filter(q => !q.isReviewed && !questionValidationIssue(q));
+  const reviewableQuestions = (content?.questions ?? []).filter(q => !q.isReviewed && q.aiMeta?.status !== 'FLAGGED' && !questionValidationIssue(q));
+  const flaggedUnreviewedCount = (content?.questions ?? []).filter(q => !q.isReviewed && q.aiMeta?.status === 'FLAGGED').length;
   const sources = snapshot?.editor.availableClassSources ?? [];
   const classSources = sources.filter(s => s.accessScope !== 'TEACHER_LIBRARY');
   const librarySources = sources.filter(s => s.accessScope === 'TEACHER_LIBRARY');
   const selectedSource = sources.find(s => `${s.id}@${s.version}` === sourceId || s.id === sourceId);
-  const openSource = (documentId: string, version: number, page?: number) => setSourcePreview({ classId: scope.classId, documentId, version, page });
+  const selectedSection = sections.find(section => JSON.stringify(section.sectionPath) === selectedSectionKey);
+
+  useEffect(() => {
+    setSections([]);
+    setSelectedSectionKey('');
+    if (!selectedSource?.isReady || !adapter.practiceAuthoring.listQuizSections) return;
+    const controller = new AbortController();
+    void adapter.practiceAuthoring.listQuizSections({
+      classId: scope.classId,
+      sourceId: selectedSource.id,
+      sourceVersion: selectedSource.version,
+      content: proposalContent,
+      signal: controller.signal,
+    }).then(items => {
+      if (!controller.signal.aborted) setSections(items);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [scope.classId, selectedSource?.id, selectedSource?.version, selectedSource?.isReady, proposalContent]);
+
+  const openSource = (
+    documentId: string,
+    version: number,
+    page?: number,
+    extra?: { accessScope?: 'CLASS_GRANT' | 'TEACHER_LIBRARY'; highlightQuote?: string },
+  ) => setSourcePreview({ classId: scope.classId, documentId, version, page, ...extra });
   if (!snapshot || !content) return <StatePanel busy={!error} title={error ? 'Chưa thể mở bản soạn thảo' : 'Đang mở bản soạn thảo…'} message={error ?? undefined}><Link href={`/teacher/classes/${scope.classId}/activities`} className="button">Về hoạt động học tập</Link></StatePanel>;
 
   return <div className="practice-editor-workspace">
-    <div className="authoring-toolbar card sticky-toolbar">
+    <div className="authoring-toolbar card">
       <div className="authoring-toolbar-meta">
         <Link href={`/teacher/classes/${scope.classId}/activities`}>← Quay lại</Link>
         <p className="muted">{snapshot.editor.className} · {snapshot.editor.versionLabel}</p>
@@ -163,6 +225,7 @@ export function TeacherPracticeEditorView({ params, user }: Props) {
         })}>+ Tạo phiên bản mới</button>}
         <button id="ux-practice-save" className="button" disabled={busy || !editable || !dirty} onClick={() => void action(async () => { await saveCurrent(); setNotice('Đã lưu đúng nội dung bản nháp.'); })}>Lưu bản nháp</button>
         <button id="ux-practice-preview" className="button" disabled={busy || !total} onClick={() => setPreview(true)}>Xem trước</button>
+        {total > 0 && <button id="ux-practice-latex-export" className="button" disabled={busy} onClick={() => setExportOpen(true)}>Xuất PDF LaTeX</button>}
         <button className="button" disabled={busy} onClick={() => setReviewOpen(true)}>Rà soát bài luyện tập</button>
         <button id="ux-practice-publish" className="button primary" disabled={busy || !canPublish} onClick={() => setPublishOpen(true)}>Công bố bài luyện tập</button>
       </div>
@@ -180,7 +243,7 @@ export function TeacherPracticeEditorView({ params, user }: Props) {
           {editable && reviewableQuestions.length > 0 && <button className="button small primary" type="button" onClick={() => void action(async () => {
             let current = await saveCurrent();
             const token = generation.current;
-            const ids = current.editor.questions.filter(q => !q.isReviewed && !questionValidationIssue(q)).map(q => q.id);
+            const ids = current.editor.questions.filter(q => !q.isReviewed && q.aiMeta?.status !== 'FLAGGED' && !questionValidationIssue(q)).map(q => q.id);
             let approvedCount = 0;
             try {
               for (const id of ids) {
@@ -192,14 +255,28 @@ export function TeacherPracticeEditorView({ params, user }: Props) {
             }
             if (generation.current === token) setNotice(`Đã duyệt nhanh ${approvedCount}/${ids.length} câu hỏi hợp lệ.`);
           })}>Duyệt tất cả câu hợp lệ ({reviewableQuestions.length})</button>}
+          {editable && flaggedUnreviewedCount > 0 && <p className="notice warning">Có {flaggedUnreviewedCount} câu AI gắn cờ cần giáo viên rà soát riêng — không nằm trong nút duyệt nhanh.</p>}
           <p className="muted">Bản nháp mới không thay đổi nội dung học sinh đang làm.</p>
         </aside>
         <section className="card question-edit-panel">{question ? <>
           <div className="section-heading"><h2>Câu hỏi {selectedIndex + 1}</h2><span className={`badge ${question.isReviewed ? 'success' : 'warning'}`}>{question.isReviewed ? 'Đã duyệt nháp' : 'Cần duyệt'}</span></div>
           <QuestionFields question={question} index={selectedIndex} onChange={updateQuestion} points={snapshot.defaultPoints} types={snapshot.questionTypes}/>
-          {question.sourceRef && (question.sourceRef.accessScope === 'TEACHER_LIBRARY'
-            ? <span className="badge info">Nguồn từ Thư viện cá nhân (ẩn với học sinh)</span>
-            : <button className="button small" type="button" onClick={() => openSource(question.sourceRef!.documentId, question.sourceRef!.versionNumber, question.sourceRef!.pageNumber)}>Đọc nguồn: {question.sourceRef.displayText || question.sourceRef.documentTitle}</button>)}
+          {question.sourceRef && (
+            <QuestionEvidenceBox
+              title={question.sourceRef.displayText || question.sourceRef.documentTitle}
+              version={question.sourceRef.versionNumber}
+              locator={question.sourceRef.locator}
+              pageNumber={question.sourceRef.pageNumber}
+              quotes={question.sourceRef.quotes}
+              accessScope={question.sourceRef.accessScope}
+              onPreview={(page, highlightQuote) =>
+                openSource(question.sourceRef!.documentId, question.sourceRef!.versionNumber, page, {
+                  accessScope: question.sourceRef!.accessScope,
+                  highlightQuote,
+                })
+              }
+            />
+          )}
           <div className="actions">
             <button className="button" type="button" disabled={selectedIndex === 0} onClick={() => moveQuestion(-1)}>↑ Lên trên</button>
             <button className="button" type="button" disabled={selectedIndex === total - 1} onClick={() => moveQuestion(1)}>↓ Xuống dưới</button>
@@ -217,49 +294,198 @@ export function TeacherPracticeEditorView({ params, user }: Props) {
         <aside className="card authoring-ai">
           <h2>✧ Trợ lý Lumi</h2>
           <label>Nguồn tài liệu sinh câu hỏi
-            <select className="input" value={sourceId} onChange={e => { setSourceId(e.target.value); setProposals([]); }}>
+            <select className="input" value={sourceId} onChange={e => { setSourceId(e.target.value); setProposals([]); setAiShortages([]); setRegenDraftId(null); }}>
               <option value="">Chọn nguồn đã sẵn sàng</option>
               {classSources.length > 0 && <optgroup label="Tài liệu đã chia sẻ với lớp">{classSources.map(s => <option key={`${s.id}:${s.version}`} value={`${s.id}@${s.version}`} disabled={!s.isReady}>{s.title} · v{s.version}{s.isReady ? '' : ' · Chưa sẵn sàng'}</option>)}</optgroup>}
               {librarySources.length > 0 && <optgroup label="Thư viện cá nhân (học sinh không thấy)">{librarySources.map(s => <option key={`${s.id}:${s.version}`} value={`${s.id}@${s.version}`} disabled={!s.isReady}>{s.title} · v{s.version}{s.isReady ? '' : ' · Chưa sẵn sàng'}</option>)}</optgroup>}
             </select>
           </label>
-          {selectedSource && (selectedSource.accessScope === 'TEACHER_LIBRARY'
-            ? <span className="badge info">Thư viện cá nhân · học sinh không thấy tên hoặc file gốc</span>
-            : <button className="button small" type="button" onClick={() => openSource(selectedSource.id, selectedSource.version)}>Đọc nguồn đã chọn</button>)}
+          {selectedSource && (
+            <div className="actions">
+              <button
+                className="button small"
+                type="button"
+                onClick={() => openSource(selectedSource.id, selectedSource.version, undefined, { accessScope: selectedSource.accessScope })}
+              >
+                Đọc nguồn đã chọn
+              </button>
+              {selectedSource.accessScope === 'TEACHER_LIBRARY' && (
+                <span className="badge info">Thư viện cá nhân · học sinh không thấy tên hoặc file gốc</span>
+              )}
+            </div>
+          )}
           <div className="authoring-ai-row">
-            <label>Loại câu hỏi<select className="input" value={proposalType} onChange={e => { const type = snapshot.questionTypes.find(t => t === e.target.value); if (type) setProposalType(type); }}>{snapshot.questionTypes.map(type => <option key={type} value={type}>{QUESTION_LABELS[type]}</option>)}</select></label>
+            <label>Loại câu hỏi<select className="input" value={proposalType} onChange={e => { const type = snapshot.questionTypes.find(t => t === e.target.value); if (type) setProposalType(type); }}>{snapshot.questionTypes.map(type => <option key={type} value={type} disabled={!quizContentAllows(proposalContent, type)}>{QUESTION_LABELS[type]}</option>)}</select></label>
             <label>Số lượng (1–10)<input className="input" type="number" min={1} max={10} value={proposalCount} onChange={e => setProposalCount(Math.min(10, Math.max(1, Number(e.target.value) || 1)))}/></label>
           </div>
-          <button className="button ai" type="button" disabled={!selectedSource?.isReady || !editable} onClick={() => void action(async () => {
+          <div className="authoring-ai-row authoring-ai-split">
+            <label>Nội dung câu hỏi
+              <select className="input" value={proposalContent} onChange={e => { const content = e.target.value as QuizContent; setProposalContent(content); if (!quizContentAllows(content, proposalType)) setProposalType('short_answer'); }}>
+                {(Object.keys(QUIZ_CONTENT_LABELS) as QuizContent[]).map(content => <option key={content} value={content}>{QUIZ_CONTENT_LABELS[content]}</option>)}
+              </select>
+            </label>
+            <label>Mức độ
+              <select className="input" value={proposalLevel} onChange={e => setProposalLevel(e.target.value as 'auto' | QuizLevel)}>
+                <option value="auto">Tự động phân bổ</option>
+                {(Object.keys(QUIZ_LEVEL_LABELS) as QuizLevel[]).map(lvl => <option key={lvl} value={lvl}>{QUIZ_LEVEL_LABELS[lvl]}</option>)}
+              </select>
+            </label>
+          </div>
+          {sections.length > 0 && <label>Chương / Mục (tuỳ chọn)
+            <select className="input" value={selectedSectionKey} onChange={e => setSelectedSectionKey(e.target.value)}>
+              <option value="">Toàn bộ tài liệu</option>
+              {sections.map(section => {
+                const key = JSON.stringify(section.sectionPath);
+                const units = proposalContent === 'exercise' ? section.exerciseUnits : proposalContent === 'theory' ? section.theoryUnits : section.theoryUnits + section.exerciseUnits;
+                return <option key={key} value={key}>{section.label}{units > 0 ? ` (${units} đoạn)` : ''}</option>;
+              })}
+            </select>
+          </label>}
+          {proposalContent !== 'theory' && <p className="muted">AI viết bài mới cùng dạng với bài tập trong sách (đổi số liệu) và tự kiểm tra đáp án bằng phép tính. Chỉ hỗ trợ Một đáp án và Trả lời ngắn; hãy kiểm tra kỹ trước khi duyệt.</p>}
+          <label>Trọng tâm cần chú ý (tuỳ chọn)
+            <textarea className="input" rows={2} maxLength={300} value={proposalFocus} placeholder="Ví dụ: định luật II Newton, phần bài tập vận dụng về lực ma sát" onChange={e => setProposalFocus(e.target.value)}/>
+          </label>
+          <div className="authoring-ai-checks">
+            <label className="authoring-inline-check"><input type="checkbox" checked={explanationsEnabled} onChange={e => setExplanationsEnabled(e.target.checked)}/>Kèm lời giải thích</label>
+            <label className="authoring-inline-check"><input type="checkbox" checked={allowFactReuse} onChange={e => setAllowFactReuse(e.target.checked)}/>Khai thác nhiều góc độ nếu bài ngắn</label>
+          </div>
+          <button className="button ai" type="button" disabled={busy || !selectedSource?.isReady || !editable || !proposalTypeAllowed} onClick={() => void action(async () => {
             const saved = await saveCurrent();
             const token = generation.current;
             const count = Math.min(10, Math.max(1, proposalCount));
-            const items = count > 1 && adapter.practiceAuthoring.proposeBatch
-              ? await adapter.practiceAuthoring.proposeBatch({ ...scope, expectedRevision: saved.revision, sourceId: selectedSource!.id, sourceVersion: selectedSource!.version, type: proposalType, count })
-              : [await adapter.practiceAuthoring.propose({ ...scope, expectedRevision: saved.revision, sourceId: selectedSource!.id, sourceVersion: selectedSource!.version, type: proposalType })];
-            if (generation.current === token) setProposals(items);
+            const controller = new AbortController();
+            aiAbortRef.current = controller;
+            setAiShortages([]);
+            setRegenDraftId(null);
+            const common = {
+              ...scope,
+              expectedRevision: saved.revision,
+              sourceId: selectedSource!.id,
+              sourceVersion: selectedSource!.version,
+              type: proposalType,
+              focusTopic: proposalFocus,
+              content: proposalContent,
+              level: proposalLevel === 'auto' ? undefined : proposalLevel,
+              sectionPaths: selectedSection ? [selectedSection.sectionPath] : undefined,
+              explanations: explanationsEnabled,
+              allowFactReuse,
+              signal: controller.signal,
+              onProgress: (p: QuizJobProgress) => { if (generation.current === token) setAiProgress(p); },
+              onShortages: (s: QuizShortage[]) => { if (generation.current === token) setAiShortages(s); },
+            };
+            try {
+              const items = count > 1 && adapter.practiceAuthoring.proposeBatch
+                ? await adapter.practiceAuthoring.proposeBatch({ ...common, count })
+                : [await adapter.practiceAuthoring.propose(common)];
+              if (generation.current === token) setProposals(items);
+            } catch (err) {
+              if (isAbortError(err)) {
+                if (generation.current === token) setNotice('Đã hủy quá trình sinh câu hỏi AI.');
+                return;
+              }
+              throw err;
+            } finally {
+              if (aiAbortRef.current === controller) aiAbortRef.current = null;
+              if (generation.current === token) setAiProgress(null);
+            }
           })}>Đề xuất {proposalCount > 1 ? `${proposalCount} câu hỏi` : 'câu hỏi'}</button>
+          {aiProgress && <div className="ai-progress-box" role="status">
+            <p className="muted">{quizStageLabel(aiProgress)}</p>
+            <button className="button small" type="button" onClick={() => aiAbortRef.current?.abort()}>Hủy sinh</button>
+          </div>}
+          {aiShortages.length > 0 && <p className="notice warning">{summarizeQuizShortages(aiShortages)}</p>}
           {proposals.length > 0 && <div className="proposal-list">
             {proposals.length > 1 && <div className="actions"><button className="button small primary" type="button" onClick={() => {
-              const appended = proposals.map(item => ({ ...item.question, isReviewed: false }));
+              const appended = proposals.map(item => ({ ...item.question, isReviewed: false, ...(item.aiMeta ? { aiMeta: item.aiMeta } : {}) }));
               setContent({ ...content, questions: [...content.questions, ...appended] });
               setSelectedId(appended[0].id);
               setProposals([]);
             }}>Thêm tất cả vào bản nháp ({proposals.length})</button><button className="button small" type="button" onClick={() => setProposals([])}>Xóa gợi ý</button></div>}
-            {proposals.map(item => <div key={item.id} className="proposal-card">
-              <span className="badge warning">Chờ giáo viên rà soát</span>
-              <p>{item.question.prompt}</p>
-              <p><strong>Đáp án dự kiến:</strong> {answerKeyText(item.question)}</p>
-              {item.question.explanation && <p>{item.question.explanation}</p>}
-              <div className="actions">
-                <button className="button small primary" type="button" onClick={() => {
-                  setContent({ ...content, questions: [...content.questions, { ...item.question, isReviewed: false }] });
-                  setSelectedId(item.question.id);
-                  setProposals(prev => prev.filter(p => p.id !== item.id));
-                }}>Thêm vào bản nháp và sửa</button>
-                <button className="button small" type="button" onClick={() => setProposals(prev => prev.filter(p => p.id !== item.id))}>Loại gợi ý</button>
-              </div>
-            </div>)}
+            {proposals.map(item => {
+              const meta = item.aiMeta;
+              const statusBadge = meta?.status === 'ACCEPTED' || meta?.status === 'EDITED_ACCEPTED'
+                ? <span className="badge success">Giáo viên đã duyệt</span>
+                : meta?.status === 'PASSED'
+                  ? <span className="badge info">Đạt kiểm tra tự động (chờ GV duyệt)</span>
+                  : meta?.status === 'FLAGGED'
+                    ? <span className="badge warning">Cần kiểm tra kỹ</span>
+                    : <span className="badge warning">Chờ giáo viên rà soát</span>;
+              return <div key={item.id} className="proposal-card">
+                <div className="proposal-badges">
+                  {statusBadge}
+                  {meta && <span className="badge">{QUIZ_LEVEL_LABELS[meta.level]}</span>}
+                  {meta?.source === 'exercise' && <span className="badge info">Biến thể bài tập</span>}
+                  {meta && meta.regenerations > 0 && <span className="badge">Sinh lại lần {meta.regenerations}</span>}
+                </div>
+                {meta && meta.flags.length > 0 && <div className="proposal-flags">
+                  {meta.flags.map(flag => <span key={flag} className="badge warning">{QUIZ_FLAG_LABELS[flag] ?? flag}</span>)}
+                </div>}
+                <MathText as="p" text={item.question.prompt} />
+                <QuestionBlocks blocks={item.question.blocks} />
+                <p><strong>Đáp án dự kiến:</strong> <MathText text={answerKeyText(item.question)} /></p>
+                {item.question.explanation && <MathText as="p" text={item.question.explanation} />}
+                {item.question.sourceRef && (
+                  <QuestionEvidenceBox
+                    title={item.question.sourceRef.displayText || item.question.sourceRef.documentTitle}
+                    version={item.question.sourceRef.versionNumber}
+                    locator={item.question.sourceRef.locator}
+                    pageNumber={item.question.sourceRef.pageNumber}
+                    quotes={item.question.sourceRef.quotes}
+                    accessScope={item.question.sourceRef.accessScope}
+                    onPreview={(page, highlightQuote) =>
+                      openSource(item.question.sourceRef!.documentId, item.question.sourceRef!.versionNumber, page, {
+                        accessScope: item.question.sourceRef!.accessScope,
+                        highlightQuote,
+                      })
+                    }
+                  />
+                )}
+                {regenDraftId === item.id && <div className="proposal-regen-box">
+                  <input
+                    className="input"
+                    type="text"
+                    maxLength={300}
+                    placeholder="Ghi chú sửa (tuỳ chọn), vd: đổi số liệu dễ hơn"
+                    value={regenInstruction}
+                    onChange={e => setRegenInstruction(e.target.value)}
+                  />
+                  <div className="actions">
+                    <button className="button small primary" type="button" disabled={busy} onClick={() => void action(async () => {
+                      if (!adapter.practiceAuthoring.regenerateProposal) return;
+                      const saved = await saveCurrent();
+                      const token = generation.current;
+                      const replacement = await adapter.practiceAuthoring.regenerateProposal({
+                        ...scope,
+                        expectedRevision: saved.revision,
+                        draftId: item.aiMeta!.draftId,
+                        sourceId: item.sourceId,
+                        sourceVersion: item.sourceVersion,
+                        type: item.question.type,
+                        instruction: regenInstruction,
+                      });
+                      if (generation.current === token) {
+                        setProposals(prev => prev.map(p => p.id === item.id ? replacement : p));
+                        setRegenDraftId(null);
+                        setRegenInstruction('');
+                      }
+                    })}>Tạo lại câu này</button>
+                    <button className="button small" type="button" disabled={busy} onClick={() => { setRegenDraftId(null); setRegenInstruction(''); }}>Đóng</button>
+                  </div>
+                </div>}
+                <div className="actions">
+                  <button className="button small primary" type="button" onClick={() => {
+                    setContent({ ...content, questions: [...content.questions, { ...item.question, isReviewed: false, ...(item.aiMeta ? { aiMeta: item.aiMeta } : {}) }] });
+                    setSelectedId(item.question.id);
+                    setProposals(prev => prev.filter(p => p.id !== item.id));
+                  }}>Thêm vào bản nháp và sửa</button>
+                  {adapter.practiceAuthoring.regenerateProposal && meta && <button className="button small" type="button" disabled={busy} onClick={() => {
+                    setRegenDraftId(prev => prev === item.id ? null : item.id);
+                    setRegenInstruction('');
+                  }}>Sinh lại câu này</button>}
+                  <button className="button small" type="button" onClick={() => setProposals(prev => prev.filter(p => p.id !== item.id))}>Loại gợi ý</button>
+                </div>
+              </div>;
+            })}
             <p className="muted">Sau khi thêm, giáo viên duyệt câu hỏi trong bản nháp trước khi công bố.</p>
           </div>}
         </aside>
@@ -271,5 +497,24 @@ export function TeacherPracticeEditorView({ params, user }: Props) {
     <Dialog open={removeOpen} title="Xóa câu hỏi khỏi bản nháp?" onClose={() => setRemoveOpen(false)}><p>Câu hỏi chỉ được xóa khỏi bản đang soạn.</p><button className="button danger" onClick={() => { const next = content.questions.filter(q => q.id !== selectedId); setContent({ ...content, questions: next }); setSelectedId(next[Math.min(selectedIndex, next.length - 1)]?.id ?? ''); setRemoveOpen(false); }}>Xóa câu hỏi</button></Dialog>
     <Dialog open={replaceOpen} title="Đối chiếu bản nháp" onClose={() => setReplaceOpen(false)}><p>Bản đang soạn vẫn được giữ. Chỉ thay bằng nội dung trên máy chủ khi bạn đã đối chiếu xong.</p>{remote && <div className="card"><strong>{remote.editor.title}</strong><p>{remote.editor.questions.length} câu · {remote.editor.reviewedCount} đã duyệt</p></div>}<div className="actions"><button className="button" onClick={() => setReplaceOpen(false)}>Giữ bản đang soạn</button><button className="button primary" onClick={() => { if (remote) adopt(remote); setReplaceOpen(false); setError(null); }}>Dùng bản trên máy chủ</button></div></Dialog>
     <ClassSourcePreviewDialog request={sourcePreview} onClose={() => setSourcePreview(null)}/>
+    <Dialog open={exportOpen} onClose={() => setExportOpen(false)} title="Xuất bài luyện tập PDF & Mã nguồn LaTeX" className="practice-preview">
+      <ExamPdfExportPanel
+        classId={scope.classId}
+        activityId={scope.practiceId}
+        versionId={snapshot.editor.versionId}
+        questionsForLint={content.questions.map(item => ({
+          id: item.id,
+          type: item.type,
+          prompt: item.prompt,
+          explanation: item.explanation ?? '',
+          rubric: 'rubric' in item ? (item.rubric ?? '') : '',
+          options: 'options' in item ? item.options : [],
+          statements: 'statements' in item ? item.statements : [],
+        }))}
+        defaultHeader={{ examName: content.title, subjectName: content.topic }}
+        disabled={isDraft && (dirty || !snapshot.editor.canPublish || reviewed < total)}
+        disabledReason={dirty ? 'Lưu các thay đổi bản nháp trước khi xuất PDF.' : isDraft && reviewed < total ? 'Cần duyệt đủ tất cả câu hỏi trước khi xuất PDF (Quy tắc D1).' : undefined}
+      />
+    </Dialog>
   </div>;
 }

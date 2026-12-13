@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 from ..embedding.bge_embedding import file_sha256
 
@@ -23,8 +24,13 @@ class OnnxCrossEncoder:
         if not isinstance(provenance, dict) or any(not isinstance(provenance.get(k), str)
                 or not provenance[k] for k in ("repo", "revision", "variant")):
             raise ValueError("pinned artifact provenance required")
+        model_path = Path(model_path).resolve(strict=True)
+        tokenizer_path = Path(tokenizer_path).resolve(strict=True)
         self.np, self.max_tokens = np, max_tokens
-        self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        try:
+            self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        except Exception as error:
+            raise ValueError("invalid cross-encoder tokenizer") from error
         self.tokenizer.no_padding()
         self.tokenizer.no_truncation()
         self.pad = self.tokenizer.token_to_id("<pad>")
@@ -45,6 +51,13 @@ class OnnxCrossEncoder:
             {k: provenance[k] for k in ("repo", "revision", "variant")}, "onnxruntime": ort.__version__,
             "tokenizers": tokenizers.__version__, "threads": threads, "max_pair_tokens": max_tokens,
             "score": "raw_single_logit_not_probability", "cpu_mem_arena": False, "memory_pattern": False}
+
+    def fits_pair_budget(self, query: str, text: str) -> bool:
+        """Return whether ``(query, text)`` fits ``self.max_tokens`` without truncation."""
+        if not isinstance(query, str) or not query.strip() or not isinstance(text, str) or not text.strip():
+            return False
+        encoded = self.tokenizer.encode(query, text, add_special_tokens=True)
+        return len(encoded.ids) <= self.max_tokens
 
     def score(self, query, texts, *, batch_size=8):
         np = self.np

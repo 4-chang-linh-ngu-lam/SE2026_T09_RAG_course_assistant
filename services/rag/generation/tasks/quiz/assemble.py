@@ -49,9 +49,13 @@ def assemble(drafts, *, seed: int) -> list[dict]:
                                       for i, s in enumerate(item["statements"])])
         elif item["type"] == "short_essay":
             layout.update(stem=item["stem"], rubric=item["rubric"])
+            if item.get("model_answer"):
+                layout["model_answer"] = item["model_answer"]
         else:
             layout.update(stem=item["stem"], answer=item["answer"])
         layout["explanation"] = item.get("explanation", "")
+        if item.get("blocks"):
+            layout["blocks"] = [dict(block) if isinstance(block, dict) else block for block in item["blocks"]]
         out.append(layout)
     return out
 

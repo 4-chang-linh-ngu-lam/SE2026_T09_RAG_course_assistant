@@ -5,6 +5,7 @@ import {useGuardedRouter as useRouter} from '@/components/unsaved-changes';
 import type { RouteDefinition } from '@/config/routes';
 import type { Role, RouteParams, User, WorkspaceData, PracticeAnswer, PracticeQuestionFeedback, PracticeAttemptDetail } from '@/lib/domain';
 import { adapter } from '@/lib/data';
+import { errorMessage } from '@/lib/api/errors';
 import { draftStore, getAttemptDraft, setAttemptDraft, clearAttemptDraft } from '@/lib/draft-store';
 import { Icon, StatePanel, Dialog, useUnsavedChanges } from '@/components/ui';
 import { formatDateTimeVi } from '@/lib/format';
@@ -26,6 +27,7 @@ const QUESTION_TYPE_LABELS: Record<string, string> = {
   multiple_choice: 'Nhiều ĐA',
   true_false: 'Đúng / Sai',
   short_answer: 'Trả lời ngắn',
+  short_essay: 'Tự luận ngắn',
 };
 
 export function StudentPracticeAttemptView({ data, reload, params, user }: Props) {
@@ -559,7 +561,7 @@ export function StudentPracticeAttemptView({ data, reload, params, user }: Props
     persistScopedDraft(currentIndexRef.current, updated, nextFeedbacks, undefined, 'pending');
 
     // Queue save via SaveController
-    saveControllerRef.current?.queueSave(updated, currentQuestion?.type === 'short_answer' ? 200 : 0);
+    saveControllerRef.current?.queueSave(updated, currentQuestion?.type === 'short_answer' || currentQuestion?.type === 'short_essay' ? 200 : 0);
   };
 
   const handleCheckAnswer = () => {
@@ -664,8 +666,7 @@ export function StudentPracticeAttemptView({ data, reload, params, user }: Props
         setSaveStatus(areAnswerMapsEqual(lastAckedAnswersRef.current, answersRef.current) ? 'Đã lưu: Vừa xong' : 'Chưa lưu lên máy chủ');
       } catch (err: unknown) {
         if (!isMountedRef.current || checkAnswerGenerationRef.current !== checkGen) return;
-        const message = err instanceof Error ? err.message : 'Không thể kiểm tra câu trả lời.';
-        setActionError(message);
+        setActionError(errorMessage(err));
       } finally {
         if (isMountedRef.current && checkAnswerGenerationRef.current === checkGen) {
           setIsCheckingAnswer(false);
@@ -950,10 +951,13 @@ export function StudentPracticeAttemptView({ data, reload, params, user }: Props
                 const isComplete = isAnswerComplete(q, answers[q.id]);
                 const fb = feedbacks[q.id];
                 const typeLabel = QUESTION_TYPE_LABELS[q.type] ?? 'Câu hỏi';
+                const isSelfCheckFb = Boolean(fb && (fb.isSelfCheck || fb.isCorrect === null));
                 const stateClass = fb
-                  ? fb.isCorrect
-                    ? 'is-correct'
-                    : 'is-incorrect'
+                  ? isSelfCheckFb
+                    ? 'is-answered'
+                    : fb.isCorrect
+                      ? 'is-correct'
+                      : 'is-incorrect'
                   : isComplete
                     ? 'is-answered'
                     : 'is-unanswered';
@@ -969,7 +973,9 @@ export function StudentPracticeAttemptView({ data, reload, params, user }: Props
                       <strong>{idx + 1}</strong> {typeLabel}
                     </span>
                     {fb ? (
-                      <span className="practice-palette-state">{fb.isCorrect ? '✓ Đúng' : '✕ Sai'}</span>
+                      <span className="practice-palette-state">
+                        {isSelfCheckFb ? 'Tự đối chiếu' : fb.isCorrect ? '✓ Đúng' : '✕ Sai'}
+                      </span>
                     ) : isComplete ? (
                       <span className="practice-palette-state">Đã làm</span>
                     ) : (

@@ -13,7 +13,9 @@ from .span_mapping import quote_spans
 
 MIN_QUOTE_CHARS = 3
 MAX_QUOTE_CHARS = 160
+MAX_MATH_UNIT_CHARS = 512
 MAX_SNIPPETS = 256
+MAX_SENTENCE_UNITS = 256
 MAX_QUOTED_CHARS = 32_768
 MAX_SOURCE_CHARS = 256_000
 WINDOW_OVERLAP_CHARS = 32
@@ -243,28 +245,86 @@ def _sentence_and_clause_ranges(text: str):
                 yield clause_start, clause_end
 
 
-def _window_slices(text: str, start: int, end: int):
+def _window_tokens(
+    text: str,
+    start: int,
+    end: int,
+    *,
+    math_spans: tuple[tuple[int, int], ...] | list[tuple[int, int]] = (),
+    max_chars: int = MAX_QUOTE_CHARS,
+) -> list[tuple[int, int]]:
     words = [(match.start(), match.end()) for match in _WORD.finditer(text, start, end)]
+    if not words or not math_spans:
+        return words
+    relevant = [
+        (max(start, ma), min(end, mb))
+        for ma, mb in math_spans
+        if max(start, ma) < min(end, mb)
+    ]
+    if not relevant:
+        return words
+
+    tokens: list[tuple[int, int]] = []
+    wi, si = 0, 0
+    while wi < len(words):
+        wa, wb = words[wi]
+        while si < len(relevant) and relevant[si][1] <= wa:
+            si += 1
+        if si < len(relevant) and wa < relevant[si][1] and relevant[si][0] < wb:
+            ma, mb = relevant[si]
+            last_w = wi
+            while last_w + 1 < len(words) and words[last_w + 1][0] < mb:
+                last_w += 1
+            ta = min(wa, ma)
+            tb = max(mb, words[last_w][1])
+            if tb - ta <= max_chars:
+                tokens.append((ta, tb))
+            elif "\n" in text[ta:tb]:
+                cursor = ta
+                for raw_line in text[ta:tb].splitlines(keepends=True):
+                    la, lb = _trim_bounds(text, cursor, cursor + len(raw_line))
+                    if la < lb:
+                        tokens.append((la, lb))
+                    cursor += len(raw_line)
+            else:
+                tokens.extend(words[wi : last_w + 1])
+            wi = last_w + 1
+            si += 1
+        else:
+            tokens.append((wa, wb))
+            wi += 1
+    return tokens
+
+
+def _window_slices(
+    text: str,
+    start: int,
+    end: int,
+    *,
+    math_spans: tuple[tuple[int, int], ...] | list[tuple[int, int]] = (),
+    max_chars: int = MAX_QUOTE_CHARS,
+):
+    words = _window_tokens(text, start, end, math_spans=math_spans, max_chars=max_chars)
     if not words:
         return
     index = 0
     while index < len(words):
         window_start = words[index][0]
-        if words[index][1] - window_start > MAX_QUOTE_CHARS:
+        if words[index][1] - window_start > max_chars:
             # An unbroken token cannot be cited under this schema. Preserve
             # the exact windows around it without truncating the token.
             index += 1
             continue
         window_end_index = index
         while (window_end_index + 1 < len(words)
-               and words[window_end_index + 1][1] - window_start <= MAX_QUOTE_CHARS):
+               and words[window_end_index + 1][1] - window_start <= max_chars):
             window_end_index += 1
         window_end = words[window_end_index][1]
         yield window_start, window_end
         if window_end_index == len(words) - 1:
             break
         next_word_start, next_word_end = words[window_end_index + 1]
-        if next_word_end - next_word_start > MAX_QUOTE_CHARS:
+        if next_word_end - next_word_start > max_chars:
             index = window_end_index + 1
             continue
 
@@ -300,11 +360,12 @@ def _snippets_with_ranges(text: str) -> list[tuple[str, int, int]]:
 def _snippet_ranges(text: str) -> list[tuple[str, int, int]]:
     snippets: list[tuple[str, int, int]] = []
     seen: set[str] = set()
+    math_spans = _math_spans(text)
     for segment_start, segment_end in _sentence_and_clause_ranges(text):
         if segment_end - segment_start <= MAX_QUOTE_CHARS:
             slices = [(segment_start, segment_end)]
         else:
-            slices = _window_slices(text, segment_start, segment_end)
+            slices = _window_slices(text, segment_start, segment_end, math_spans=math_spans)
         for start, end in slices:
             quote = text[start:end]
             if not MIN_QUOTE_CHARS <= len(quote) <= MAX_QUOTE_CHARS:
@@ -340,6 +401,54 @@ def non_overlapping_sentence_units(text: str) -> list[tuple[str, int, int]]:
     return [(text[a:b], a, b) for quote, a, b in _sentence_units(masked) if text[a:b] == quote]
 
 
+def _long_math_spans_in_range(
+    math_spans: list[tuple[int, int]], start: int, end: int
+) -> list[tuple[int, int]]:
+    return [
+        (max(start, ma), min(end, mb))
+        for ma, mb in math_spans
+        if max(start, ma) < min(end, mb) and MAX_QUOTE_CHARS < (mb - ma) <= MAX_MATH_UNIT_CHARS
+    ]
+
+
+def _sentence_slices_with_math(
+    text: str, start: int, end: int, math_spans: list[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    if end - start <= MAX_QUOTE_CHARS:
+        return [(start, end)]
+    long_math = _long_math_spans_in_range(math_spans, start, end)
+    if not long_math:
+        return list(_window_slices(text, start, end, math_spans=math_spans))
+    if end - start <= MAX_MATH_UNIT_CHARS:
+        return [(start, end)]
+    slices: list[tuple[int, int]] = []
+    cursor = start
+    for ma, mb in long_math:
+        pa, pb = _trim_bounds(text, cursor, ma)
+        if pa < pb:
+            if pb - pa <= MAX_QUOTE_CHARS:
+                slices.append((pa, pb))
+            else:
+                slices.extend(_window_slices(text, pa, pb, math_spans=math_spans))
+        slices.append((ma, mb))
+        cursor = mb
+    ta, tb = _trim_bounds(text, cursor, end)
+    if ta < tb:
+        if tb - ta <= MAX_QUOTE_CHARS:
+            slices.append((ta, tb))
+        else:
+            slices.extend(_window_slices(text, ta, tb, math_spans=math_spans))
+    return slices
+
+
+def _slice_max_chars(start: int, end: int, math_spans: list[tuple[int, int]]) -> int:
+    return (
+        MAX_MATH_UNIT_CHARS
+        if _long_math_spans_in_range(math_spans, start, end)
+        else MAX_QUOTE_CHARS
+    )
+
+
 def _sentence_units(text: str) -> list[tuple[str, int, int]]:
     units: list[tuple[str, int, int]] = []
     seen: set[str] = set()
@@ -350,13 +459,9 @@ def _sentence_units(text: str) -> list[tuple[str, int, int]]:
         start, end = _trim_bounds(text, raw_start, raw_end)
         if start >= end:
             continue
-        if end - start <= MAX_QUOTE_CHARS:
-            slices = [(start, end)]
-        else:
-            slices = _window_slices(text, start, end)
-        for s_start, s_end in slices:
+        for s_start, s_end in _sentence_slices_with_math(text, start, end, math_spans):
             quote = text[s_start:s_end]
-            if not MIN_QUOTE_CHARS <= len(quote) <= MAX_QUOTE_CHARS:
+            if not MIN_QUOTE_CHARS <= len(quote) <= _slice_max_chars(s_start, s_end, math_spans):
                 continue
             if not any(ch.isalnum() for ch in quote):
                 continue
@@ -366,7 +471,10 @@ def _sentence_units(text: str) -> list[tuple[str, int, int]]:
     if not units:
         start, end = _trim_bounds(text, 0, len(text))
         quote = text[start:end]
-        if MIN_QUOTE_CHARS <= len(quote) <= MAX_QUOTE_CHARS and any(ch.isalnum() for ch in quote):
+        if (
+            MIN_QUOTE_CHARS <= len(quote) <= _slice_max_chars(start, end, math_spans)
+            and any(ch.isalnum() for ch in quote)
+        ):
             units.append((quote, start, end))
     return units
 
@@ -462,6 +570,74 @@ def source_quote_enums(evidence) -> dict[str, list[str]]:
     if not quotes_by_id:
         raise SourceBoundSchemaError("no_eligible_quote_snippet")
     return quotes_by_id
+
+
+def _filter_span_covered(source_text: str, record: object, ranges: list[tuple[str, int, int]]) -> list[str]:
+    if isinstance(record, Mapping) and "source_spans" in record:
+        try:
+            valid_spans = _validate_record_spans(source_text, record)
+        except ValueError:
+            return []
+        mapped: list[str] = []
+        for quote, q_start, q_end in ranges:
+            if _span_covers_range(source_text, valid_spans, q_start, q_end):
+                mapped.append(quote)
+                continue
+            try:
+                quote_spans({"text": source_text, "record": record}, quote)
+            except ValueError:
+                continue
+            mapped.append(quote)
+        return mapped
+    return [quote for quote, _, _ in ranges]
+
+
+def sentence_unit_enums(evidence) -> dict[str, list[str]]:
+    """Return bounded non-overlapping sentence-unit candidates for Sentence-ID v2 prompts."""
+    if not isinstance(evidence, (list, tuple)) or not evidence:
+        raise SourceBoundSchemaError("evidence_records_required")
+
+    total_source_chars = 0
+    total_units = 0
+    total_quoted_chars = 0
+    seen_ids = set()
+    units_by_id: dict[str, list[str]] = {}
+    for item in evidence:
+        if not isinstance(item, Mapping):
+            raise SourceBoundSchemaError("evidence_record_must_be_an_object")
+        item_id, source_text = _record_text(item)
+        if item_id in seen_ids:
+            raise SourceBoundSchemaError(f"duplicate_evidence_id:{item_id}")
+        seen_ids.add(item_id)
+        total_source_chars += len(source_text)
+        if total_source_chars > MAX_SOURCE_CHARS:
+            raise SourceBoundSchemaError("source_work_budget_exceeded")
+
+        record = item.get("record")
+        units = _filter_span_covered(
+            source_text, record, non_overlapping_sentence_units(source_text)
+        )
+        if not units:
+            fallback_candidates = _filter_span_covered(
+                source_text, record, _snippets_with_ranges(source_text)
+            )
+            for candidate in fallback_candidates:
+                if any(ch.isalnum() for ch in candidate) and not any(
+                    candidate in chosen or chosen in candidate for chosen in units
+                ):
+                    units.append(candidate)
+        if not units:
+            continue
+        total_units += len(units)
+        total_quoted_chars += sum(map(len, units))
+        if total_units > MAX_SENTENCE_UNITS:
+            raise SourceBoundSchemaError("sentence_unit_budget_exceeded")
+        if total_quoted_chars > MAX_QUOTED_CHARS:
+            raise SourceBoundSchemaError("quoted_character_budget_exceeded")
+        units_by_id[item_id] = units
+    if not units_by_id:
+        raise SourceBoundSchemaError("no_eligible_quote_snippet")
+    return units_by_id
 
 
 def source_bound_schema(evidence):

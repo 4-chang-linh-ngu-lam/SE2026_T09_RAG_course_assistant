@@ -5,8 +5,27 @@ import { decodeMutation } from '../api/decoders';
 import { ApiError } from '../api/errors';
 import type { AiHttpRequest } from '../api/http';
 import { assessmentAttemptHref, type AssessmentQuestion, type AssessmentSource } from '../assessment';
-import type { CitationItem, HistoryClassData, PracticeQuestion, QuestionType, TeacherTutorInstructionConfig, TutorConversation, TutorMessage, WorkspaceData } from '../domain';
-import { boolean, enumeration, integer, learningReader, list, nullable, number, optional, optionalServiceRead, readHistoryClass, record, text, timestamp, uuid } from './learning-wire';
+import type {
+  CitationItem,
+  EvidenceQuote,
+  HistoryClassData,
+  PracticeQuestion,
+  QuestionType,
+  QuizContent,
+  QuizDraftMetadata,
+  QuizDraftStatus,
+  QuizJobProgress,
+  QuizLevel,
+  QuizSectionSummary,
+  QuizShortage,
+  TeacherTutorInstructionConfig,
+  TutorClaim,
+  TutorConversation,
+  TutorMessage,
+  WorkspaceData,
+} from '../domain';
+import { quizContentAllows } from '../domain';
+import { boolean, enumeration, evidenceQuotes, firstSpanPage, integer, learningReader, list, nullable, number, optional, optionalServiceRead, readHistoryClass, record, text, timestamp, uuid } from './learning-wire';
 import type { LearningCore } from './learning-wire';
 import type { LiveDocumentContext } from './live-document';
 import type { LiveIdentitySession } from './live-identity';
@@ -82,16 +101,53 @@ function decodeMessage(value: unknown, classId: string, conversationId: string):
       });
     }
   }
-  const claimText = claims.map(claim => optional(claim.text, text)?.trim()).filter(Boolean).join('\n\n');
-  const notice = optional(rendered?.notice, text);
+  const decodedClaims: TutorClaim[] = [];
+  for (const claim of claims) {
+    const claimBody = optional(claim.text, text)?.trim();
+    if (!claimBody) continue;
+    const basis = enumeration(claim.basis, 'source', 'general');
+    const label = optional(claim.label, text)?.trim();
+    decodedClaims.push({
+      text: claimBody,
+      basis,
+      ...(label ? { label } : {}),
+    });
+  }
+  const answerStatus = optional(rendered?.status, value =>
+    enumeration(value, 'answered', 'partially_answered', 'insufficient_evidence', 'source_access_revoked'),
+  );
+  const missingParts = list(rendered?.missing_parts ?? [], text)
+    .map(part => part.trim())
+    .filter(Boolean);
+  const allowSolutionReveal = optional(step?.allow_solution_reveal, boolean);
+  const validAttempts = optional(step?.valid_attempts, integer);
+  const hintRevealAfter = optional(step?.hint_reveal_after, v => integer(v, 1));
+  const attemptsUntilReveal = optional(step?.attempts_until_reveal, integer);
+  const canRevealSolution = optional(step?.can_reveal_solution, boolean);
+  const claimText = decodedClaims.map(claim => claim.text).join('\n\n');
+  const notice = optional(rendered?.notice, text)?.trim();
   const fallback = status === 'STOPPED' ? 'Câu trả lời đã dừng trước khi hoàn tất.'
     : status === 'FAILED' ? 'Lumi chưa thể trả lời. Bạn có thể thử lại.' : '';
+  const knowledgeType = decodedClaims.some(claim => claim.basis === 'source')
+    ? ('CLASS_SOURCE' as const)
+    : decodedClaims.some(claim => claim.basis === 'general')
+      ? ('GENERAL_KNOWLEDGE' as const)
+      : undefined;
   return {
     ...base, role: 'assistant', content: claimText || notice || fallback, citations,
+    ...(decodedClaims.length > 0 ? { claims: decodedClaims } : {}),
+    ...(answerStatus ? { answerStatus } : {}),
+    ...(notice ? { notice } : {}),
+    ...(missingParts.length > 0 ? { missingParts } : {}),
+    ...(allowSolutionReveal !== undefined ? { allowSolutionReveal } : {}),
+    ...(validAttempts !== undefined ? { validAttempts } : {}),
+    ...(hintRevealAfter !== undefined ? { hintRevealAfter } : {}),
+    ...(attemptsUntilReveal !== undefined ? { attemptsUntilReveal } : {}),
+    ...(canRevealSolution !== undefined ? { canRevealSolution } : {}),
     stepNumber: optional(step?.step, integer), totalSteps: optional(step?.total_steps, integer),
     ...(stepState ? { stepState } : {}),
     isIncomplete: status === 'STOPPED', isFailed: status === 'FAILED', isStreaming: status === 'STREAMING',
-    knowledgeType: claims.some(claim => claim.basis === 'source') ? 'CLASS_SOURCE' : 'GENERAL_KNOWLEDGE',
+    ...(knowledgeType ? { knowledgeType } : {}),
   };
 }
 
@@ -127,16 +183,52 @@ type QuizInput = {
   purpose: 'PRACTICE' | 'ASSESSMENT_DRAFT';
   type: QuestionType;
   count: number;
+  /** Teacher's optional focus ("chú trọng phần …"); a ranking hint, never a wider scope. */
+  focusTopic?: string;
+  /** Lesson facts (default), exercise variants or both; exercise rows allow one-answer/short-answer only. */
+  content?: QuizContent;
+  /** Optional target cognitive level (`biet`, `hieu`, `van_dung`) selected by the teacher. */
+  level?: QuizLevel;
+  /** Optional chapter/section paths within the selected document version. */
+  sectionPaths?: string[][];
+  /** Include AI explanations with generated questions (default true). */
+  explanations?: boolean;
+  /** Allow reusing facts when the selected source/section is short (default false). */
+  allowFactReuse?: boolean;
+  onProgress?: (progress: QuizJobProgress) => void;
+  onShortages?: (shortages: QuizShortage[]) => void;
   signal?: AbortSignal;
 };
 
-function proposalMatrix(value: unknown, type: string, total: number) {
+type QuizSectionsInput = {
+  classId: string;
+  documentVersionId: string;
+  content?: QuizContent;
+  signal?: AbortSignal;
+};
+
+type RegenerateQuizInput = {
+  classId: string;
+  draftId: string;
+  type: QuestionType;
+  instruction?: string;
+  signal?: AbortSignal;
+};
+
+export const QUIZ_FOCUS_TOPIC_MAX = 300;
+export const QUIZ_INSTRUCTION_MAX = 300;
+const QUIZ_JOB_TIMEOUT_MS = 180_000;
+
+function proposalMatrix(value: unknown, type: string, total: number, levelOverride?: QuizLevel) {
   const matrix = list(value, entry => {
     const row = record(entry);
+    const source = row.source == null ? 'theory' : enumeration(row.source, 'theory', 'exercise');
+    const proposedLevel = enumeration(row.level, 'biet', 'hieu', 'van_dung');
     return {
       section: Array.isArray(row.section) ? list(row.section, nonEmpty) : nonEmpty(row.section),
-      level: enumeration(row.level, 'biet', 'hieu', 'van_dung'),
+      level: levelOverride ?? proposedLevel,
       count: integer(row.count, 1), type,
+      ...(source === 'exercise' ? { source } : {}),
     };
   });
   if (!matrix.length) throw new ApiError('UNAVAILABLE', 'AI chưa tìm được nội dung để sinh câu hỏi từ nguồn này.', 503);
@@ -144,10 +236,10 @@ function proposalMatrix(value: unknown, type: string, total: number) {
   if (proposed > total) return invalid();
   // AI can propose fewer slots when the source has few facts. The job may return fewer usable drafts.
   matrix[0].count += total - proposed;
-  // Overriding the item type can collapse cells that originally differed only by type.
+  // Overriding the item type or level can collapse cells that originally differed only by that field.
   const cells = new Map<string, (typeof matrix)[number]>();
   for (const row of matrix) {
-    const key = JSON.stringify([row.section, row.level]);
+    const key = JSON.stringify([row.section, row.level, row.source ?? 'theory']);
     const existing = cells.get(key);
     if (existing) existing.count += row.count;
     else cells.set(key, row);
@@ -160,7 +252,36 @@ function nonEmpty(value: unknown) {
   return result || invalid();
 }
 
-function decodeQuizItem(id: string, item: Record<string, unknown>, type: QuestionType, points: number) {
+function hashString(value: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function shuffleDeterministic<T>(items: readonly T[], seed: number): T[] {
+  const copy = [...items];
+  let state = (seed >>> 0) || 1;
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    const j = (state >>> 0) % (i + 1);
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function decodeQuizItem(
+  id: string,
+  item: Record<string, unknown>,
+  type: QuestionType,
+  points: number,
+  batchIndex = 0,
+  batchSeed = 0,
+) {
   if (item.type !== (type === 'true_false' ? 'true_false_4' : type)) return invalid();
   const base = { id, prompt: nonEmpty(item.stem ?? item.context ?? item.prompt), points, explanation: optional(item.explanation, text) ?? '' };
   const practice = { ...base, isAiProposed: true, isReviewed: false };
@@ -169,8 +290,30 @@ function decodeQuizItem(id: string, item: Record<string, unknown>, type: Questio
     const correct = type === 'single_choice' ? [nonEmpty(item.correct_answer)] : list(item.correct_answers, nonEmpty);
     const distractors = list(item.distractors, value => nonEmpty(typeof value === 'string' ? value : record(value).text));
     if (correct.length < (type === 'single_choice' ? 1 : 2) || !distractors.length) return invalid();
-    const options = [...correct, ...distractors].map((text, index) => ({ id: `opt-${index + 1}`, label: String.fromCharCode(65 + index), text }));
-    const correctIds = options.slice(0, correct.length).map(option => option.id);
+    let options: { id: string; label: string; text: string }[];
+    let correctIds: string[];
+    if (type === 'single_choice') {
+      const shuffledDistractors = shuffleDeterministic(distractors, hashString(id) ^ 0x9e3779b9);
+      const total = shuffledDistractors.length + 1;
+      const targetPos = ((batchSeed + batchIndex) >>> 0) % total;
+      const ordered = [
+        ...shuffledDistractors.slice(0, targetPos),
+        correct[0],
+        ...shuffledDistractors.slice(targetPos),
+      ];
+      options = ordered.map((text, index) => ({ id: `opt-${index + 1}`, label: String.fromCharCode(65 + index), text }));
+      correctIds = [options[targetPos].id];
+    } else {
+      const tagged = shuffleDeterministic(
+        [
+          ...correct.map(text => ({ text, isCorrect: true })),
+          ...distractors.map(text => ({ text, isCorrect: false })),
+        ],
+        hashString(id),
+      );
+      options = tagged.map((entry, index) => ({ id: `opt-${index + 1}`, label: String.fromCharCode(65 + index), text: entry.text }));
+      correctIds = options.filter((_, index) => tagged[index].isCorrect).map(option => option.id);
+    }
     return {
       practice: type === 'single_choice'
         ? { ...practice, type, options, correctOptionId: correctIds[0] }
@@ -190,6 +333,13 @@ function decodeQuizItem(id: string, item: Record<string, unknown>, type: Questio
         key: Object.fromEntries(statements.map(statement => [statement.id, statement.isCorrect])) },
     };
   }
+  if (type === 'short_essay') {
+    const modelAnswer = optional(item.model_answer ?? item.expected_answer, text)?.trim() ?? '';
+    return {
+      practice: { ...practice, type, modelAnswer, expectedAnswer: modelAnswer, rubric: assessment.rubric, manualGradingRequired: true },
+      assessment: { ...assessment, type, modelAnswer, key: modelAnswer, manualGradingRequired: true },
+    };
+  }
   const answer = optional(item.answer, record);
   const manualGradingRequired = !answer && item.manual_grading_required === true;
   const rawExpected = answer?.value ?? answer?.canonical ?? item.expected_answer;
@@ -203,48 +353,140 @@ function decodeQuizItem(id: string, item: Record<string, unknown>, type: Questio
   };
 }
 
-function quizDraft(id: string, item: Record<string, unknown>, type: QuestionType) {
-  const decoded = decodeQuizItem(id, item, type, 1);
+function decodeShortage(value: unknown): QuizShortage {
+  const row = record(value);
+  return {
+    rowIndex: integer(row.row_index, 0),
+    section: Array.isArray(row.section) ? list(row.section, nonEmpty) : nonEmpty(row.section),
+    type: text(row.type),
+    level: enumeration(row.level, 'biet', 'hieu', 'van_dung'),
+    requested: integer(row.requested, 0),
+    filled: integer(row.filled, 0),
+  };
+}
+
+function decodeDraftMeta(id: string, row: Record<string, unknown>): QuizDraftMetadata | undefined {
+  if (row.slot_id == null && row.status == null && row.level == null && row.flags == null) {
+    return undefined;
+  }
+  const status: QuizDraftStatus = row.status == null
+    ? 'GENERATED'
+    : enumeration(
+        row.status,
+        'GENERATED',
+        'PASSED',
+        'FLAGGED',
+        'REJECTED_AUTO',
+        'ACCEPTED',
+        'EDITED_ACCEPTED',
+        'REJECTED',
+        'REGENERATE',
+        'EXPORT_PENDING',
+        'EXPORTED',
+        'BLOCKED',
+      );
+  return {
+    draftId: id,
+    slotId: row.slot_id == null ? id : text(row.slot_id),
+    status,
+    level: row.level == null ? 'hieu' : enumeration(row.level, 'biet', 'hieu', 'van_dung'),
+    flags: row.flags == null ? [] : list(row.flags, text),
+    source: row.source == null ? 'theory' : enumeration(row.source, 'theory', 'exercise'),
+    regenerations: row.regenerations == null ? 0 : integer(row.regenerations, 0),
+    formIndex: row.form_index == null ? 1 : integer(row.form_index, 1),
+    duplicateOf: row.duplicate_of == null ? null : text(row.duplicate_of),
+    rowIndex: row.row_index == null ? undefined : integer(row.row_index, 0),
+    sectionKey: optional(row.section_key, text),
+    points: optional(row.points, number),
+    answerFormat: optional(row.answer_format, v => enumeration(v, 'text', 'thpt_4char_numeric')),
+  };
+}
+
+function decodeQuizSection(value: unknown): QuizSectionSummary {
+  const row = record(value);
+  return {
+    documentVersionId: uuid(row.document_version_id),
+    sectionPath: list(row.section_path, nonEmpty),
+    label: nonEmpty(row.label),
+    theoryUnits: integer(row.theory_units, 0),
+    exerciseUnits: integer(row.exercise_units, 0),
+  };
+}
+
+function quizDraft(
+  id: string,
+  item: Record<string, unknown>,
+  type: QuestionType,
+  batchIndex = 0,
+  batchSeed = 0,
+  meta?: QuizDraftMetadata,
+) {
+  const decoded = decodeQuizItem(id, item, type, 1, batchIndex, batchSeed);
   const evidence = [
-    ...list(item.evidence ?? [], record),
-    ...list(item.statements ?? [], value => list(record(value).evidence ?? [], record)).flat(),
+    ...list(item.evidence ?? [], record).map(citation => ({ citation, statementLabel: undefined as string | undefined })),
+    ...list(item.statements ?? [], record).flatMap((statement, index) =>
+      list(statement.evidence ?? [], record).map(citation => ({
+        citation,
+        statementLabel: String.fromCharCode(97 + index),
+      })),
+    ),
   ];
   const sourceFields = (source: AssessmentSource) => {
-    const spans = evidence.filter(citation => citation.source_id === source.sourceId)
-      .flatMap(citation => list(citation.source_spans ?? [], record));
-    const pageNumber = spans.map(span => span.page).find((page): page is number => typeof page === 'number' && Number.isInteger(page) && page >= 1);
+    const matching = evidence.filter(({ citation }) => citation.source_id === source.sourceId);
+    const spans = matching.flatMap(({ citation }) => list(citation.source_spans ?? [], record));
+    const pageNumber = firstSpanPage(spans);
     const locator = source.locator || (pageNumber ? `Trang ${pageNumber}` : '');
+    const quotes = evidenceQuotes(matching.map(({ citation, statementLabel }) => {
+      const citationSpans = list(citation.source_spans ?? [], record);
+      const citationPage = firstSpanPage(citationSpans);
+      return {
+        quote: citation.quote,
+        ...(citationPage !== undefined ? { pageNumber: citationPage } : {}),
+        ...(statementLabel ? { statementLabel } : {}),
+      };
+    }));
     return {
       pageNumber,
+      quotes,
       wire: {
         document_id: source.documentId,
         document_version_id: source.documentVersionId,
         source_id: source.sourceId,
         source_spans: spans,
         locator,
+        ...(pageNumber !== undefined ? { pageNumber } : {}),
+        ...(quotes ? { quotes } : {}),
         ...(source.accessScope ? { access_scope: source.accessScope } : {}),
       },
     };
   };
   return {
     id,
+    meta,
     practiceQuestion(source: AssessmentSource, points: number): PracticeQuestion {
-      const { pageNumber, wire } = sourceFields(source);
+      const { pageNumber, quotes, wire } = sourceFields(source);
       const sourceRef = {
         ...wire, documentId: source.documentId, documentTitle: source.title,
         versionNumber: source.version, locator: wire.locator, displayText: source.title,
         isAccessible: source.accessible,
         ...(pageNumber !== undefined ? { pageNumber } : {}),
+        ...(quotes ? { quotes } : {}),
         ...(source.accessScope ? { accessScope: source.accessScope } : {}),
       };
-      return { ...decoded.practice, points, sourceRef };
+      return { ...decoded.practice, points, sourceRef, ...(meta ? { aiMeta: meta } : {}) };
     },
     assessmentQuestion(source: AssessmentSource): AssessmentQuestion {
-      const { wire } = sourceFields(source);
+      const { pageNumber, quotes, wire } = sourceFields(source);
+      const effectivePage = pageNumber ?? source.pageNumber;
+      const effectiveQuotes: EvidenceQuote[] | undefined = quotes ?? source.quotes;
       return {
         ...decoded.assessment,
+        ...(meta ? { aiMeta: meta } : {}),
         source: {
-          ...source, locator: wire.locator,
+          ...source,
+          locator: wire.locator,
+          ...(effectivePage !== undefined ? { pageNumber: effectivePage } : {}),
+          ...(effectiveQuotes ? { quotes: effectiveQuotes } : {}),
           wire: { ...source.wire, ...wire, title: source.title, version: source.version, locator: wire.locator, accessible: source.accessible },
         },
       };
@@ -287,11 +529,27 @@ type LiveAiOptions = QuizOptions & { documentContext?: LiveDocumentContext };
 const quizFailureMessages: Record<string, string> = {
   NO_USABLE_UNITS: 'Tài liệu đã chọn chưa có đoạn nội dung phù hợp để sinh câu hỏi AI.',
   SOURCE_ACCESS_REVOKED: 'Quyền truy cập tài liệu nguồn đã thay đổi trong lúc AI xử lý.',
+  JOB_CANCELLED: 'Đã hủy quá trình sinh câu hỏi theo yêu cầu.',
   QUIZ_JOB_FAILED: 'AI không thể sinh câu hỏi từ nguồn đã chọn.',
 };
 
 export async function generateQuizDrafts(
-  { classId, documentVersionId, purpose, type, count, signal }: QuizInput,
+  {
+    classId,
+    documentVersionId,
+    purpose,
+    type,
+    count,
+    focusTopic,
+    content = 'theory',
+    level,
+    sectionPaths,
+    explanations = true,
+    allowFactReuse = false,
+    onProgress,
+    onShortages,
+    signal,
+  }: QuizInput,
   session: LiveIdentitySession,
   { pollDelayMs = 250 }: QuizOptions = {},
 ) {
@@ -302,20 +560,42 @@ export async function generateQuizDrafts(
   const read = aiReader(session);
   const generation = session.sessionGeneration();
   const pathParams = { classId };
-  const scope = [{ document_version_id: documentVersionId }];
+  const normalizedSections = (sectionPaths ?? [])
+    .map(path => path.map(part => part.trim()).filter(Boolean))
+    .filter(path => path.length > 0);
+  const scope = [{
+    document_version_id: documentVersionId,
+    ...(normalizedSections.length > 0 ? { section_paths: normalizedSections } : {}),
+  }];
+  const focus = (focusTopic ?? '').replace(/\s+/g, ' ').trim();
+  if (focus.length > QUIZ_FOCUS_TOPIC_MAX) {
+    throw new ApiError('BAD_REQUEST', `Trọng tâm sinh câu hỏi tối đa ${QUIZ_FOCUS_TOPIC_MAX} ký tự.`, 400);
+  }
+  if (!quizContentAllows(content, type)) {
+    throw new ApiError('BAD_REQUEST', 'Câu hỏi từ bài tập chỉ hỗ trợ dạng Một đáp án hoặc Trả lời ngắn.', 400);
+  }
+  const focusField = { ...(focus ? { focus_topic: focus } : {}), ...(content !== 'theory' ? { content } : {}) };
+  const optionsPayload: Record<string, boolean> = {};
+  if (explanations === false) optionsPayload.explanations = false;
+  if (allowFactReuse === true) optionsPayload.allow_fact_reuse = true;
+  const optionsField = Object.keys(optionsPayload).length > 0 ? { options: optionsPayload } : {};
   const aiType = type === 'true_false' ? 'true_false_4' : type;
-  const matrix = await read('proposeQuiz', { pathParams, body: { purpose, scope, total: count }, signal },
-    value => proposalMatrix(value, aiType, count));
+
+  onProgress?.({ stage: 'proposing', completedItems: 0, totalItems: count });
+  const matrix = await read('proposeQuiz', { pathParams, body: { purpose, scope, total: count, ...focusField, ...optionsField }, signal },
+    value => proposalMatrix(value, aiType, count, level));
   checkSession(session, generation);
-  const jobId = await read('createQuizJob', { pathParams, body: { purpose, scope, matrix }, signal }, value => {
+  const jobId = await read('createQuizJob', { pathParams, body: { purpose, scope, matrix, ...focusField, ...optionsField }, signal }, value => {
     const row = record(value);
     enumeration(row.status, 'QUEUED');
     return uuid(row.id);
   });
+  onProgress?.({ stage: 'queued', completedItems: 0, totalItems: count });
 
-  const deadline = AbortSignal.timeout(90_000);
+  const deadline = AbortSignal.timeout(QUIZ_JOB_TIMEOUT_MS);
   const pollSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const jobParams = { classId, jobId };
+  let finished = false;
   try {
     while (true) {
       checkSession(session, generation);
@@ -324,11 +604,24 @@ export async function generateQuizDrafts(
         if (uuid(row.id) !== jobId || uuid(row.class_id) !== classId) return invalid();
         return {
           status: enumeration(row.status, 'QUEUED', 'RUNNING', 'COMPLETED', 'FAILED'),
+          completedItems: row.completed_items == null ? undefined : integer(row.completed_items, 0),
+          totalItems: row.total_items == null ? undefined : integer(row.total_items, 0),
+          shortages: row.shortages == null ? [] : list(row.shortages, decodeShortage),
           errorCode: row.error_code == null ? null : text(row.error_code),
         };
       });
-      if (job.status === 'COMPLETED') break;
+      if (job.status === 'COMPLETED') {
+        finished = true;
+        if (job.shortages.length > 0) onShortages?.(job.shortages);
+        onProgress?.({
+          stage: 'loading',
+          completedItems: job.completedItems ?? count,
+          totalItems: job.totalItems ?? count,
+        });
+        break;
+      }
       if (job.status === 'FAILED') {
+        finished = true;
         const code = job.errorCode || 'QUIZ_JOB_FAILED';
         throw new ApiError(
           code,
@@ -336,19 +629,32 @@ export async function generateQuizDrafts(
           code === 'SOURCE_ACCESS_REVOKED' ? 403 : 502,
         );
       }
+      onProgress?.({
+        stage: job.status === 'QUEUED' ? 'queued' : 'running',
+        completedItems: job.completedItems ?? 0,
+        totalItems: job.totalItems ?? count,
+      });
       await pollDelay(pollDelayMs, pollSignal);
     }
   } catch (error) {
+    if (!finished && signal?.aborted && session.sessionGeneration() === generation) {
+      void read('cancelQuizJob', { pathParams: jobParams }, () => true).catch(() => undefined);
+    }
     if (deadline.aborted && !signal?.aborted) throw new ApiError('QUIZ_JOB_TIMEOUT', 'AI chưa sinh xong câu hỏi trong thời gian chờ.', 504);
     throw error;
   }
   checkSession(session, generation);
+  const batchSeed = hashString(jobId);
   return read('listQuizJobItems', { pathParams: jobParams, signal }, value => {
+    let draftIndex = 0;
     const drafts = list(value, entry => {
       const row = record(entry);
       if (row.item === null) return null;
       try {
-        return quizDraft(uuid(row.id), record(row.item), type);
+        const id = uuid(row.id);
+        const decoded = quizDraft(id, record(row.item), type, draftIndex, batchSeed, decodeDraftMeta(id, row));
+        draftIndex += 1;
+        return decoded;
       } catch (error) {
         if (error instanceof ApiError && error.code === 'CONTRACT_MISMATCH') return null;
         throw error;
@@ -357,6 +663,69 @@ export async function generateQuizDrafts(
     if (!drafts.length) throw new ApiError('UNAVAILABLE', 'AI không trả về câu hỏi có thể dùng từ nguồn hiện tại.', 503);
     return drafts;
   });
+}
+
+export async function listQuizSections(
+  { classId, documentVersionId, content = 'mixed', signal }: QuizSectionsInput,
+  session: LiveIdentitySession,
+): Promise<QuizSectionSummary[]> {
+  signal?.throwIfAborted();
+  const read = aiReader(session);
+  const generation = session.sessionGeneration();
+  const sections = await read(
+    'listQuizSections',
+    {
+      pathParams: { classId },
+      body: {
+        scope: [{ document_version_id: documentVersionId }],
+        ...(content !== 'mixed' ? { content } : {}),
+      },
+      signal,
+    },
+    value => list(value, decodeQuizSection),
+  );
+  checkSession(session, generation);
+  return sections;
+}
+
+export async function regenerateQuizDraft(
+  { classId, draftId, type, instruction, signal }: RegenerateQuizInput,
+  session: LiveIdentitySession,
+) {
+  signal?.throwIfAborted();
+  const cleanInstruction = (instruction ?? '').replace(/\s+/g, ' ').trim();
+  if (cleanInstruction.length > QUIZ_INSTRUCTION_MAX) {
+    throw new ApiError('BAD_REQUEST', `Yêu cầu chỉnh sửa tối đa ${QUIZ_INSTRUCTION_MAX} ký tự.`, 400);
+  }
+  const read = aiReader(session);
+  const generation = session.sessionGeneration();
+  try {
+    await read(
+      'reviewQuizItem',
+      { pathParams: { classId, draftId }, body: { decision: 'regenerate' }, signal },
+      () => true,
+    );
+  } catch (error) {
+    // Allow retrying regeneration when the draft is already marked REGENERATE.
+    if (!(error instanceof ApiError && error.status === 409)) throw error;
+  }
+  checkSession(session, generation);
+  return read(
+    'regenerateQuizItem',
+    {
+      pathParams: { classId, draftId },
+      body: cleanInstruction ? { instruction: cleanInstruction } : {},
+      signal,
+    },
+    value => {
+      const row = record(value);
+      if (row.item === null) {
+        throw new ApiError('UNAVAILABLE', 'AI không thể sinh lại câu hỏi này từ nguồn hiện tại.', 503);
+      }
+      const id = uuid(row.id);
+      return quizDraft(id, record(row.item), type, 0, hashString(draftId), decodeDraftMeta(id, row));
+    },
+  );
 }
 
 export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCore, 'readClass'>, options: LiveAiOptions = {}) {
@@ -443,6 +812,23 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
                 if (messageId) invalid();
                 messageId = decodeAi(value => uuid(record(value).message_id), data);
                 markStarted(messageId);
+              }
+              if (event === 'status' && input.onStatus) {
+                const payload = typeof data === 'object' && data !== null && !Array.isArray(data)
+                  ? (data as Record<string, unknown>)
+                  : null;
+                if (!payload) return;
+                if (
+                  typeof payload.message_id === 'string' &&
+                  messageId &&
+                  payload.message_id.toLowerCase() !== messageId
+                ) {
+                  return;
+                }
+                const stage = payload.stage;
+                if (stage === 'retrieving' || stage === 'generating' || stage === 'locating') {
+                  input.onStatus(stage);
+                }
               }
               if (event === 'message') {
                 const message = decodeAi(value => decodeMessage(value, classId, conversationId), data);
@@ -564,14 +950,24 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
         checkSession(session, generation);
         const active = params.compose === 'new' ? undefined
           : conversations.find(conversation => conversation.id === params.conversationId) ?? conversations[0];
-        if (active) {
-          active.messages = await read('listTutorMessages', { pathParams: { conversationId: active.id }, signal },
-            value => list(value, item => decodeMessage(item, classId, active.id)));
-          active.preview = active.messages.at(-1)?.content ?? '';
+        const resolvedLock = { ...lock };
+        if (active && !resolvedLock.isOfficialAssessmentActive) {
+          try {
+            active.messages = await read('listTutorMessages', { pathParams: { conversationId: active.id }, signal },
+              value => list(value, item => decodeMessage(item, classId, active.id)));
+            active.preview = active.messages.at(-1)?.content ?? '';
+          } catch (error) {
+            if (error instanceof ApiError && (error.code === 'ASSESSMENT_LOCK_ACTIVE' || error.status === 403)) {
+              resolvedLock.isOfficialAssessmentActive = true;
+              active.messages = [];
+            } else {
+              throw error;
+            }
+          }
         }
         checkSession(session, generation);
         return { kind: 'ready', classSummary, tutorWorkspace: {
-          classSummary, conversations, activeConversationId: active?.id ?? null, ...lock, classHasSources, classDocuments,
+          classSummary, conversations, activeConversationId: active?.id ?? null, ...resolvedLock, classHasSources, classDocuments,
           citations: active?.messages.filter(message => message.role === 'assistant').at(-1)?.citations ?? [], quickNotes,
         } };
       } catch (error) {
@@ -581,7 +977,14 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
     },
   };
 
-  return { tutor, workspace, generateQuizDrafts: (input: QuizInput) => generateQuizDrafts(input, session, options) };
+  return {
+    tutor,
+    workspace,
+    generateQuizDrafts: (input: QuizInput) => generateQuizDrafts(input, session, options),
+    listQuizSections: (input: QuizSectionsInput) => listQuizSections(input, session),
+    regenerateQuizDraft: (input: RegenerateQuizInput) => regenerateQuizDraft(input, session),
+  };
 }
 
-export type LiveQuizGenerator = Pick<ReturnType<typeof createLiveAi>, 'generateQuizDrafts'>;
+export type LiveQuizGenerator = Pick<ReturnType<typeof createLiveAi>, 'generateQuizDrafts'> &
+  Partial<Pick<ReturnType<typeof createLiveAi>, 'listQuizSections' | 'regenerateQuizDraft'>>;

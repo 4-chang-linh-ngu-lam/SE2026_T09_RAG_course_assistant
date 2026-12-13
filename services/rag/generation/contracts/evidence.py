@@ -87,6 +87,18 @@ def concat_records(records, separator: str = "\n\n") -> dict:
                id="+".join(str(r.get("id", "")) for r in records))
     if warnings:
         out["source_quality_warnings"] = warnings
+    # Figures printed on the joined pages (quiz items may show one); keep each once.
+    figures, seen = [], set()
+    for record in records:
+        for fig in record.get("figures") or []:
+            key = (fig.get("document_version_id"), fig.get("block_id"))
+            if key not in seen:
+                seen.add(key)
+                figures.append(copy.deepcopy(fig))
+    if figures:
+        out["figures"] = figures
+    else:
+        out.pop("figures", None)
     return out
 
 

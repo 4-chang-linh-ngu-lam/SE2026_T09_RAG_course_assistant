@@ -21,6 +21,8 @@ services:
     restart: "no"
   ai:
     <<: *ai
+    environment:
+      AI_INLINE_QUIZ_EXECUTION: ${AI_INLINE_QUIZ_EXECUTION:-false}
     depends_on:
       ai-migrate:
         condition: service_completed_successfully
@@ -34,6 +36,8 @@ services:
   ai-worker:
     <<: *ai
     command: ["python", "-m", "app.background_worker"]
+    environment:
+      AI_WORKER_LLM_SLOTS: ${AI_WORKER_LLM_SLOTS:-}
     depends_on:
       ai-migrate:
         condition: service_completed_successfully

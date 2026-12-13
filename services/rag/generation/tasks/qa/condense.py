@@ -17,7 +17,7 @@ from ...runtime.budget import TRIM_NONE
 from ...runtime.sampling import GROUNDED_QA
 from ...runtime.scheduler import P0_INTERACTIVE
 
-VERSION = "qa-condense-1"
+VERSION = "qa-condense-2"
 INTENTS = ("DOC_QUESTION", "EXERCISE_HELP", "GENERAL", "META", "OUT_OF_SCOPE")
 MAX_HISTORY_TURNS = 6
 MAX_TURN_CHARS = 600
@@ -87,7 +87,7 @@ def _validate(value, _task_input, _evidence):
             "intent": value["intent"], "needs_retrieval": value["needs_retrieval"]}
 
 
-CONDENSE = TaskSpec(name="qa.condense", version=VERSION, profile=GROUNDED_QA, max_new_tokens=128,
+CONDENSE = TaskSpec(name="qa.condense", version=VERSION, profile=GROUNDED_QA, max_new_tokens=200,
                     build_messages=_messages, build_schema=_schema, validate=_validate,
                     trim=TRIM_NONE, min_evidence=0)
 

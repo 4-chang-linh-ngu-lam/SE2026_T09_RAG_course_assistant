@@ -2,11 +2,85 @@
 import { useEffect, useRef, useState } from 'react';
 import { adapter } from '@/lib/data';
 import type { ClassSourcePreview } from '@/lib/document-preview';
+import type { EvidenceQuote } from '@/lib/domain';
 import { Dialog, StatePanel } from '@/components/ui';
 import { MathFormula, RichReaderText } from './reader-content';
 import './class-source-preview.css';
 
-export type SourcePreviewRequest = { classId: string; documentId: string; version: number; page?: number; format?: string };
+export type SourcePreviewRequest = {
+  classId: string;
+  documentId: string;
+  version: number;
+  page?: number;
+  format?: string;
+  accessScope?: 'CLASS_GRANT' | 'TEACHER_LIBRARY';
+  highlightQuote?: string;
+};
+
+export function QuestionEvidenceBox({
+  title,
+  version,
+  locator,
+  pageNumber,
+  quotes,
+  accessScope,
+  onPreview,
+}: {
+  title?: string;
+  version?: number;
+  locator?: string;
+  pageNumber?: number;
+  quotes?: EvidenceQuote[];
+  accessScope?: 'CLASS_GRANT' | 'TEACHER_LIBRARY';
+  onPreview: (page?: number, highlightQuote?: string) => void;
+}) {
+  const firstQuote = quotes?.[0];
+  const targetPage = pageNumber ?? firstQuote?.pageNumber;
+  const summaryParts = [
+    title || 'Nguồn tài liệu',
+    version !== undefined ? `Phiên bản ${version}` : '',
+    locator || (targetPage ? `Trang ${targetPage}` : ''),
+  ].filter(Boolean);
+  return (
+    <div className="question-evidence-box">
+      <div className="question-evidence-head">
+        <div className="question-evidence-meta">
+          <strong>Bằng chứng nguồn:</strong>
+          <span>{summaryParts.join(' · ')}</span>
+          {accessScope === 'TEACHER_LIBRARY' && (
+            <span className="badge info">Thư viện cá nhân (ẩn với học sinh)</span>
+          )}
+        </div>
+        <button
+          type="button"
+          className="button small"
+          onClick={() => onPreview(targetPage, firstQuote?.quote)}
+        >
+          Xem trang nguồn
+        </button>
+      </div>
+      {quotes && quotes.length > 0 && (
+        <ul className="question-evidence-quotes">
+          {quotes.map((entry, idx) => (
+            <li key={`${entry.statementLabel ?? ''}:${idx}`} className="question-evidence-item">
+              <blockquote>
+                {entry.statementLabel && <strong>Ý {entry.statementLabel}: </strong>}
+                “{entry.quote}”
+              </blockquote>
+              <button
+                type="button"
+                className="button small"
+                onClick={() => onPreview(entry.pageNumber ?? targetPage, entry.quote)}
+              >
+                {entry.pageNumber ? `Mở trang ${entry.pageNumber}` : 'Đối chiếu'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 export function ClassSourcePreviewDialog({ request, onClose }: { request: SourcePreviewRequest | null; onClose(): void }) {
   const [snapshot, setSnapshot] = useState<{ key: string; data?: ClassSourcePreview; error?: string } | null>(null);
@@ -52,7 +126,7 @@ export function ClassSourcePreviewDialog({ request, onClose }: { request: Source
   const current = snapshot?.key === key ? snapshot : null;
   const content = current?.data?.pages.find(p => p.pageNumber === page);
   const isPdf = !request?.format || request.format === 'PDF';
-  return <Dialog open={Boolean(request)} title="Đọc nguồn tài liệu của lớp" onClose={onClose} className="class-source-preview">
+  return <Dialog open={Boolean(request)} title={request?.accessScope === 'TEACHER_LIBRARY' ? 'Đọc nguồn từ Thư viện cá nhân' : 'Đọc nguồn tài liệu của lớp'} onClose={onClose} className="class-source-preview">
     {!current ? <StatePanel busy title="Đang kiểm tra quyền đọc và phiên bản…"/> : current.error ? <StatePanel title="Nguồn tài liệu chưa khả dụng" message={current.error}><button className="button" onClick={() => setRetry(r => r + 1)}>Kiểm tra lại</button></StatePanel> : current.data ? <>
       <div className="source-preview-bar">
         <p><strong>{current.data.title}</strong> · Phiên bản {current.data.version}</p>
@@ -63,13 +137,23 @@ export function ClassSourcePreviewDialog({ request, onClose }: { request: Source
           </div>
         )}
       </div>
+      {request?.highlightQuote && (
+        <aside className="source-highlight-quote">
+          <strong>Đoạn trích dẫn AI dùng làm bằng chứng:</strong>
+          <blockquote>“{request.highlightQuote}”</blockquote>
+        </aside>
+      )}
       <label>Trang <select className="input" value={page} onChange={e => setPage(Number(e.target.value))}>{current.data.pages.map(p => <option key={p.pageNumber} value={p.pageNumber}>{p.pageNumber} · {p.title}</option>)}</select></label>
       {viewMode === 'pdf' && isPdf ? (
         pdfState.loading ? <StatePanel busy title="Đang tải tệp PDF gốc…"/> :
         pdfState.error ? <StatePanel title="Chưa thể hiển thị PDF gốc" message={pdfState.error}><button type="button" className="button" onClick={() => setViewMode('extracted')}>Quay lại bản trích xuất</button></StatePanel> :
         pdfState.url ? <iframe key={`${pdfState.url}#page=${page}`} src={`${pdfState.url}#page=${page}`} className="source-pdf-frame" title={`PDF gốc: ${current.data.title} (Trang ${page})`}/> : null
       ) : content ? <article className="card source-reading-page"><h3>{content.title}</h3>{content.paragraphs.map((text, i) => <p key={i}><RichReaderText text={text}/></p>)}{content.formulas?.map((text, i) => <div className="source-formula" key={i}><MathFormula value={text}/></div>)}</article> : <StatePanel title="Không có nội dung ở vị trí này" message="Chọn một trang có trong phiên bản tài liệu."/>}
-      <p className="muted">Nguồn được chia sẻ để đọc trong lớp. Việc quản lý tài liệu thuộc thư viện của chủ sở hữu.</p>
+      <p className="muted">
+        {request?.accessScope === 'TEACHER_LIBRARY'
+          ? 'Tài liệu thuộc Thư viện cá nhân của bạn; chỉ bạn xem được để đối chiếu câu hỏi, học sinh không thấy.'
+          : 'Nguồn được chia sẻ để đọc trong lớp. Việc quản lý tài liệu thuộc thư viện của chủ sở hữu.'}
+      </p>
     </> : null}
   </Dialog>;
 }

@@ -14,7 +14,7 @@ def generation_record(*, task: str, task_version: str, schema: dict, messages: l
                       evidence_fingerprint: dict, generator_identity: dict, sampling: dict,
                       max_new_tokens: int, attempt: int, raw: dict | None, outcome: str,
                       error_code: str | None = None, flags=(), waited_seconds: float | None = None,
-                      prompt_tokens: int | None = None) -> dict:
+                      prompt_tokens: int | None = None, dependent_calls=None) -> dict:
     raw = raw or {}
     usage = raw.get("usage")
     usage = usage if isinstance(usage, dict) else {}
@@ -36,4 +36,6 @@ def generation_record(*, task: str, task_version: str, schema: dict, messages: l
     for key in ("adapter", "model", "external_inference", "openrouter_provider"):
         if key in generator_identity:
             record[key] = generator_identity[key]
+    if dependent_calls:
+        record["dependent_calls"] = list(dependent_calls)
     return record

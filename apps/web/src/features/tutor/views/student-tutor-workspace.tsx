@@ -67,6 +67,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
   const [isStreaming, setIsStreaming] = useState(false);
   const [stoppingGeneration, setStoppingGeneration] = useState<number | null>(null);
   const [streamingContent, setStreamingContent] = useState<string | null>(null);
+  const [streamingStage, setStreamingStage] = useState<'retrieving' | 'generating' | 'locating' | null>(null);
   const [pendingUserMessage, setPendingUserMessage] = useState<TutorMessage | null>(null);
   const [loadingConvId, setLoadingConvId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -126,6 +127,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       loadMessagesAbortRef.current = null;
       loadedConvIdsRef.current = new Set();
       setLoadingConvId(null);
+      setStreamingStage(null);
       setPendingUserMessage(null);
       setActionError(null);
       setPreviewTarget(null);
@@ -227,7 +229,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
 
   // Lazily fetch messages in place when selecting another conversation from the sidebar or Back/Forward.
   useEffect(() => {
-    if (!activeClassId || !selectedConvId || !tutorData) return;
+    if (!activeClassId || !selectedConvId || !tutorData || tutorData.isOfficialAssessmentActive) return;
     const targetConv = conversations.find(c => c.id === selectedConvId);
     if (!targetConv) return;
     if (loadedConvIdsRef.current.has(selectedConvId)) return;
@@ -265,6 +267,12 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       .catch(err => {
         if (controller.signal.aborted || scopeIdRef.current !== capturedScopeId) return;
         setActionError(errorMessage(err));
+        if (
+          err instanceof ApiError &&
+          (err.code === 'ASSESSMENT_LOCK_ACTIVE' || err.code === 'ASSESSMENT_LOCKED' || err.status === 403)
+        ) {
+          reload();
+        }
       })
       .finally(() => {
         if (loadMessagesAbortRef.current?.controller === controller) {
@@ -631,6 +639,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
     setActionError(null);
     setIsStreaming(true);
     setStreamingContent('');
+    setStreamingStage(null);
     setPendingUserMessage(optimisticUserMsg);
     if (requiresText && !isRetryMode) {
       setInputContent('');
@@ -695,6 +704,11 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
             setStreamingContent(chunk);
           }
         },
+        onStatus: stage => {
+          if (activeStreamRef.current?.generation === generation) {
+            setStreamingStage(stage);
+          }
+        },
         signal: controller.signal,
       });
 
@@ -707,6 +721,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
         activeStreamRef.current = null;
         setIsStreaming(false);
         setStreamingContent(null);
+        setStreamingStage(null);
         setPendingUserMessage(null);
         loadedConvIdsRef.current.add(targetConvId);
 
@@ -751,7 +766,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
           setInputContent(current => (current.trim() ? current : contentToSend));
         }
         setActionError(errorMessage(err));
-        if (err instanceof ApiError && (err.code === 'ASSESSMENT_LOCKED' || err.status === 403)) {
+        if (err instanceof ApiError && (err.code === 'ASSESSMENT_LOCK_ACTIVE' || err.code === 'ASSESSMENT_LOCKED' || err.status === 403)) {
           reload();
         }
       }
@@ -760,6 +775,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
         activeStreamRef.current = null;
         setIsStreaming(false);
         setStreamingContent(null);
+        setStreamingStage(null);
         setPendingUserMessage(null);
       }
     }
@@ -779,6 +795,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
           stream.controller.abort();
           setIsStreaming(false);
           setStreamingContent(null);
+          setStreamingStage(null);
           setPendingUserMessage(null);
           setInputContent('');
           draftStore.remove(`tutor:${userId}:${activeClassId}:${stoppedConvId}`);
@@ -805,6 +822,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
         if (activeStreamRef.current === stream) activeStreamRef.current = null;
         setIsStreaming(false);
         setStreamingContent(null);
+        setStreamingStage(null);
         setPendingUserMessage(null);
       },
       stopRemote: conversationId => adapter.tutor.stopStreaming(conversationId),
@@ -1021,7 +1039,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                 <div className="notice-box info">
                   <Icon name="info" />
                   <span>
-                    Lớp học chưa có tài liệu chia sẻ. Trợ lý Lumi sẽ giải đáp dựa trên kiến thức phổ thông chung.
+                    Lớp học chưa có tài liệu chia sẻ. Trợ lý Lumi chỉ sử dụng kiến thức ngoài tài liệu khi giáo viên bật tùy chọn tương ứng.
                   </span>
                 </div>
               )}
@@ -1139,7 +1157,43 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
 
                         <div className="msg-bubble">
                           {isAssistant ? (
-                            <TutorMessageContent content={msg.content} />
+                            <>
+                              {msg.claims && msg.claims.length > 0 ? (
+                                <div className="tutor-claims-stack">
+                                  {msg.claims.map((claim, claimIndex) =>
+                                    claim.basis === 'general' ? (
+                                      <div key={claimIndex} className="tutor-general-claim">
+                                        <span className="tutor-general-badge">
+                                          {claim.label || 'Kiến thức phổ thông chung (ngoài tài liệu lớp)'}
+                                        </span>
+                                        <TutorMessageContent content={claim.text} />
+                                      </div>
+                                    ) : (
+                                      <TutorMessageContent key={claimIndex} content={claim.text} />
+                                    ),
+                                  )}
+                                </div>
+                              ) : (
+                                <TutorMessageContent content={msg.content} />
+                              )}
+                              {msg.notice && msg.claims && msg.claims.length > 0 && (
+                                <div className="tutor-partial-notice" role="note">
+                                  {msg.notice}
+                                </div>
+                              )}
+                              {msg.missingParts && msg.missingParts.length > 0 && (
+                                <div className="tutor-missing-parts">
+                                  <div className="tutor-missing-parts-title">
+                                    Phần tài liệu lớp chưa có căn cứ:
+                                  </div>
+                                  <ul>
+                                    {msg.missingParts.map((part, idx) => (
+                                      <li key={idx}>{part}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            </>
                           ) : (
                             <div className="msg-content-text">{msg.content}</div>
                           )}
@@ -1290,7 +1344,15 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                           <span />
                           <span />
                         </span>
-                        <span>Đang tra cứu tài liệu và soạn hướng dẫn…</span>
+                        <span>
+                          {streamingStage === 'retrieving'
+                            ? 'Đang tìm kiếm trong tài liệu lớp...'
+                            : streamingStage === 'generating'
+                              ? 'Lumi đang soạn câu trả lời...'
+                              : streamingStage === 'locating'
+                                ? 'Đang đối chiếu trích dẫn nguồn...'
+                                : 'Đang tra cứu tài liệu và soạn hướng dẫn…'}
+                        </span>
                       </div>
                     )}
                   </div>
@@ -1335,14 +1397,23 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                     >
                       Gợi ý thêm
                     </button>
-                    <button
-                      type="button"
-                      className="composer-step-chip"
-                      onClick={() => void handleSendMessage(undefined, '', false, undefined, 'REVEAL')}
-                      disabled={isStreaming}
-                    >
-                      Xem lời giải
-                    </button>
+                    {lastAssistantMsg?.allowSolutionReveal !== false && (
+                      <button
+                        type="button"
+                        className="composer-step-chip"
+                        onClick={() => void handleSendMessage(undefined, '', false, undefined, 'REVEAL')}
+                        disabled={isStreaming || lastAssistantMsg?.canRevealSolution === false}
+                        title={
+                          lastAssistantMsg?.canRevealSolution === false && (lastAssistantMsg.attemptsUntilReveal ?? 0) > 0
+                            ? `Cần thử trả lời hợp lệ thêm ${lastAssistantMsg.attemptsUntilReveal} lần nữa trước khi xem lời giải`
+                            : 'Xem lời giải cho bước hiện tại'
+                        }
+                      >
+                        {lastAssistantMsg?.canRevealSolution === false && (lastAssistantMsg.attemptsUntilReveal ?? 0) > 0
+                          ? `Xem lời giải (cần thử thêm ${lastAssistantMsg.attemptsUntilReveal} lần)`
+                          : 'Xem lời giải'}
+                      </button>
+                    )}
                     {mode === 'STEP_BY_STEP' && (
                       <button
                         type="button"

@@ -765,6 +765,26 @@ export const routes = [
     "renderClassTabs": true
   },
   {
+    "id": "t.examStudio",
+    "path": "/teacher/classes/:classId/exam-studio",
+    "title": "Xưởng sinh đề THPT & LaTeX",
+    "layout": "TeacherClassLayout",
+    "allowedRoles": [
+      "LECTURER"
+    ],
+    "capabilityIds": [
+      "classroom",
+      "learning",
+      "document"
+    ],
+    "screenKeys": [
+      "LT-EXAM-STUDIO"
+    ],
+    "fallbackParentRouteId": "t.activities",
+    "contextClassTabRouteId": "t.activities",
+    "renderClassTabs": true
+  },
+  {
     "id": "t.practiceEditor",
     "path": "/teacher/classes/:classId/practice/:practiceId/edit",
     "title": "Soạn câu hỏi luyện tập",

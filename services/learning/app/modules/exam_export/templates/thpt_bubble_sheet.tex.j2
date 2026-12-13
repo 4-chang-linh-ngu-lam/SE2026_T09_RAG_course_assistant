@@ -1,0 +1,112 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage{fontspec}
+\IfFontExistsTF{TeX Gyre Termes}{\setmainfont{TeX Gyre Termes}}{\IfFontExistsTF{Times New Roman}{\setmainfont{Times New Roman}}{\setmainfont{Latin Modern Roman}}}
+\newfontfamily\lumisymbol{latinmodern-math.otf} % symbol fallback for characters the text font lacks (font_coverage.json)
+\usepackage[top=1.0cm,bottom=1.0cm,left=1.2cm,right=1.2cm]{geometry}
+\usepackage{tikz}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+
+\begin{document}
+\begin{center}
+  {\Large\textbf{PHIẾU TRẢ LỜI TRẮC NGHIỆM (THPT 2025)}} \par
+  \vspace{2pt}
+  \textbf{\VAR{header.exam_title}} \BLOCK{if header.subject_name}-- Môn: \VAR{header.subject_name}\BLOCK{endif}
+\end{center}
+\vspace{4pt}
+
+\noindent
+\begin{tikzpicture}[x=1cm, y=1cm, font=\scriptsize]
+  % Info box
+  \draw[thick] (0, 0) rectangle (10.2, 4.4);
+  \node[anchor=west] at (0.3, 3.8) {\textbf{Họ và tên thí sinh:} ........................................................};
+  \node[anchor=west] at (0.3, 3.1) {\textbf{Ngày sinh:} ....../....../........ \quad \textbf{Phòng thi:} ..............};
+  \node[anchor=west] at (0.3, 2.4) {\textbf{Lớp / Điểm thi:} ...........................................................};
+  \node[anchor=west] at (0.3, 1.4) {\textit{Chú ý: Tô kín bằng bút chì 2B hoặc bút mực đen.}};
+  \node[anchor=west] at (0.3, 0.8) {\textit{Không làm nhăn phiếu, không đánh dấu gạch chéo.}};
+
+  % SBD (6 columns)
+  \node[anchor=south] at (12.6, 4.45) {\textbf{SỐ BÁO DANH}};
+  \draw[thick] (10.6, 0) rectangle (14.6, 4.4);
+  \foreach \c in {0,...,5} {
+    \pgfmathsetmacro{\cx}{11.1 + \c*0.58}
+    \draw (\cx-0.25, 3.9) rectangle (\cx+0.25, 4.3);
+    \foreach \d in {0,...,9} {
+      \pgfmathsetmacro{\cy}{3.55 - \d*0.36}
+      \draw (\cx, \cy) circle (0.14);
+      \node at (\cx, \cy) {\tiny \d};
+    }
+  }
+
+  % Ma de (3 columns)
+  \node[anchor=south] at (16.7, 4.45) {\textbf{MÃ ĐỀ}};
+  \draw[thick] (15.1, 0) rectangle (18.3, 4.4);
+  \foreach \c in {0,...,2} {
+    \pgfmathsetmacro{\cx}{15.8 + \c*0.85}
+    \draw (\cx-0.3, 3.9) rectangle (\cx+0.3, 4.3);
+    \foreach \d in {0,...,9} {
+      \pgfmathsetmacro{\cy}{3.55 - \d*0.36}
+      \draw (\cx, \cy) circle (0.14);
+      \node at (\cx, \cy) {\tiny \d};
+    }
+  }
+\end{tikzpicture}
+
+\vspace{6pt}
+\textbf{PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn} \par
+\begin{tikzpicture}[x=1cm, y=1cm, font=\scriptsize]
+  \foreach \q in {1,...,\VAR{part1_count}} {
+    \pgfmathtruncatemacro{\blk}{int((\q-1)/10)}
+    \pgfmathtruncatemacro{\row}{mod(\q-1, 10)}
+    \pgfmathsetmacro{\bx}{\blk * 4.65}
+    \pgfmathsetmacro{\by}{4.5 - \row * 0.44}
+    \node[anchor=east] at (\bx + 0.65, \by) {\textbf{\q.}};
+    \foreach \lbl [count=\k from 0] in {A,B,C,D} {
+      \pgfmathsetmacro{\cx}{\bx + 1.15 + \k * 0.72}
+      \draw (\cx, \by) circle (0.16);
+      \node at (\cx, \by) {\tiny \lbl};
+    }
+  }
+\end{tikzpicture}
+
+\vspace{6pt}
+\textbf{PHẦN II. Câu trắc nghiệm đúng sai} \par
+\begin{tikzpicture}[x=1cm, y=1cm, font=\scriptsize]
+  \foreach \q in {1,...,\VAR{part2_count}} {
+    \pgfmathtruncatemacro{\col}{int((\q-1)/4)}
+    \pgfmathtruncatemacro{\row}{mod(\q-1, 4)}
+    \pgfmathsetmacro{\bx}{\col * 9.3}
+    \pgfmathsetmacro{\by}{3.2 - \row * 0.85}
+    \node[anchor=west] at (\bx, \by + 0.15) {\textbf{Câu \q}};
+    \foreach \stmt [count=\s from 0] in {a,b,c,d} {
+      \pgfmathsetmacro{\sx}{\bx + 1.5 + \s * 1.85}
+      \node at (\sx, \by + 0.35) {\textbf{\stmt)}};
+      \node at (\sx - 0.35, \by) {\tiny Đ};
+      \draw (\sx - 0.35, \by - 0.32) circle (0.15);
+      \node at (\sx + 0.35, \by) {\tiny S};
+      \draw (\sx + 0.35, \by - 0.32) circle (0.15);
+    }
+  }
+\end{tikzpicture}
+
+\vspace{6pt}
+\textbf{PHẦN III. Câu trắc nghiệm trả lời ngắn} \par
+\begin{tikzpicture}[x=1cm, y=1cm, font=\scriptsize]
+  \foreach \q in {1,...,\VAR{part3_count}} {
+    \pgfmathsetmacro{\bx}{(\q-1) * 3.05}
+    \draw[thick] (\bx, 0) rectangle (\bx + 2.8, 5.2);
+    \node at (\bx + 1.4, 4.9) {\textbf{Câu \q}};
+    \foreach \c in {0,...,3} {
+      \pgfmathsetmacro{\cx}{\bx + 0.45 + \c * 0.62}
+      \draw (\cx - 0.24, 4.35) rectangle (\cx + 0.24, 4.7);
+      \foreach \sym [count=\r from 0] in {-,{,},0,1,2,3,4,5,6,7,8,9} {
+        \pgfmathsetmacro{\cy}{4.1 - \r * 0.33}
+        \draw (\cx, \cy) circle (0.13);
+        \node at (\cx, \cy) {\tiny \sym};
+      }
+    }
+  }
+\end{tikzpicture}
+
+\end{document}

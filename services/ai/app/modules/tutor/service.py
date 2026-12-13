@@ -270,12 +270,17 @@ async def read_conversation_messages(
     conversation_id: UUID,
     correlation_id: str,
     *,
+    learning: LearningPort | None = None,
     limit: int = 50,
 ) -> list[HistoryMessage]:
     if type(limit) is not int or not 1 <= limit <= 100:
         raise AppError(422)
 
     conversation = await owned_conversation(database, user, conversation_id)
+    if "STUDENT" in user.roles:
+        if learning is None or user.school_id is None:
+            raise AppError(503)
+        await learning.require_tutor_available(user.id, conversation.school_id, correlation_id)
     source_ids = await history_sources(core, document, user, conversation, correlation_id)
 
     def read() -> list[HistoryMessage]:
@@ -434,6 +439,16 @@ _BARE_STEP_FEEDBACK = frozenset(
     }
 )
 
+_TRANSIENT_REFUSAL_REASONS = frozenset(
+    {
+        "deadline_exceeded",
+        "generator_busy",
+        "generator_unavailable",
+        "judge_deadline_exceeded",
+        "judge_unavailable",
+    }
+)
+
 
 def build_condense_history(
     session: Session,
@@ -472,6 +487,10 @@ def build_condense_history(
         projected = project_history_message(row, source_ids)
         rendered = projected.rendered
         if not isinstance(rendered, dict) or rendered.get("status") == "source_access_revoked":
+            continue
+        if rendered.get("refusal_reason") in _TRANSIENT_REFUSAL_REASONS:
+            if turns and turns[-1]["role"] == "user":
+                turns.pop()
             continue
         raw_texts = [
             claim["text"].strip()
