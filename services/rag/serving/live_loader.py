@@ -62,6 +62,25 @@ def resolve_runtime_encoder(encoder=None):
             )
         return encoder
 
+    embedding_url = os.environ.get("RAG_EMBEDDING_API_URL", "").strip()
+    if embedding_url:
+        from ..embedding.http_embedding import (
+            DEFAULT_EMBEDDING_MODEL,
+            HttpEmbeddingEncoder,
+        )
+
+        return HttpEmbeddingEncoder(
+            endpoint_url=embedding_url,
+            model=os.environ.get("RAG_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL),
+            api_key=(
+                runtime_secret("RAG_EMBEDDING_API_KEY")
+                or runtime_secret("NVIDIA_API_KEY")
+            ),
+            dimension=int(os.environ.get("RAG_EMBEDDING_DIMENSION", "1024")),
+            max_tokens=int(os.environ.get("RAG_EMBEDDING_MAX_TOKENS", "512")),
+            timeout_s=float(os.environ.get("RAG_EMBEDDING_TIMEOUT_SECONDS", "30")),
+        )
+
     model_path = os.environ.get("RAG_BGE_MODEL_PATH", "").strip()
     tokenizer_path = os.environ.get("RAG_BGE_TOKENIZER_PATH", "").strip()
     if model_path or tokenizer_path:
