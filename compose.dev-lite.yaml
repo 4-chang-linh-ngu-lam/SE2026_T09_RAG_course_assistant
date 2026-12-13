@@ -1,0 +1,95 @@
+# Low-RAM Docker Compose overlay for 16 GB developer laptops.
+#
+# Usage (recommended daily dev stack without always-on VL OCR / XeLaTeX):
+#   docker compose -f compose.yaml -f compose.full.yaml -f compose.ai-models.yaml -f compose.dev-lite.yaml up -d --build
+#
+# Or set COMPOSE_FILE in .env:
+#   COMPOSE_FILE=compose.yaml:compose.full.yaml:compose.ai-models.yaml:compose.dev-lite.yaml
+# Append `:compose.vl.yaml` or `:compose.latex.yaml` only when testing scanned VL OCR or XeLaTeX exam export.
+#
+# Also recommended on Windows 16 GB hosts (%USERPROFILE%\.wslconfig):
+#   [wsl2]
+#   memory=6GB
+#   swap=4GB
+#   autoMemoryReclaim=gradual
+#
+services:
+  db:
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - max_connections=50
+    mem_limit: 384m
+
+  core:
+    environment:
+      DATABASE_POOL_SIZE: "${CORE_DATABASE_POOL_SIZE:-2}"
+      DATABASE_MAX_OVERFLOW: "${CORE_DATABASE_MAX_OVERFLOW:-2}"
+      MALLOC_ARENA_MAX: "2"
+    mem_limit: 384m
+
+  notification-worker:
+    environment:
+      MALLOC_ARENA_MAX: "2"
+    mem_limit: 256m
+
+  document:
+    environment:
+      MALLOC_ARENA_MAX: "2"
+    mem_limit: 384m
+
+  document-worker:
+    environment:
+      IDP_CPU_WORKERS: "${IDP_CPU_WORKERS:-2}"
+      IDP_PAGE_BATCH_SIZE: "${IDP_PAGE_BATCH_SIZE:-4}"
+      MALLOC_ARENA_MAX: "2"
+    mem_limit: 1536m
+
+  learning:
+    environment:
+      MALLOC_ARENA_MAX: "2"
+    mem_limit: 384m
+
+  learning-worker:
+    environment:
+      MALLOC_ARENA_MAX: "2"
+    mem_limit: 256m
+
+  ai:
+    environment:
+      AI_INLINE_QUIZ_EXECUTION: "true"
+      AI_RAG_WORKERS: "${AI_RAG_WORKERS:-2}"
+      AI_BACKGROUND_WORKERS: "${AI_BACKGROUND_WORKERS:-1}"
+      AI_EMBEDDING_THREADS: "${AI_DEV_LITE_EMBEDDING_THREADS:-2}"
+      AI_EMBEDDING_BATCH_SIZE: "${AI_EMBEDDING_BATCH_SIZE:-2}"
+      AI_RERANKER_THREADS: "${AI_DEV_LITE_RERANKER_THREADS:-2}"
+      AI_MAX_CACHED_RETRIEVERS: "${AI_MAX_CACHED_RETRIEVERS:-6}"
+      AI_MAX_CACHED_CANONICAL: "${AI_MAX_CACHED_CANONICAL:-12}"
+      AI_MAX_CACHED_QUERY_VECTORS: "${AI_MAX_CACHED_QUERY_VECTORS:-64}"
+      AI_MODEL_IDLE_UNLOAD_SECONDS: "${AI_MODEL_IDLE_UNLOAD_SECONDS:-120}"
+      AI_DATABASE_POOL_SIZE: "${AI_DATABASE_POOL_SIZE:-2}"
+      AI_DATABASE_MAX_OVERFLOW: "${AI_DATABASE_MAX_OVERFLOW:-2}"
+      MALLOC_ARENA_MAX: "2"
+    mem_limit: ${AI_MEM_LIMIT:-3500m}
+
+  ai-worker:
+    # Excluded by default when AI runs indexing & quiz jobs inline (`AI_INLINE_QUIZ_EXECUTION=true`).
+    # Start explicitly only when testing worker separation: `--profile separate-ai-worker`.
+    profiles: ["separate-ai-worker"]
+    environment:
+      AI_EMBEDDING_THREADS: "${AI_DEV_LITE_EMBEDDING_THREADS:-2}"
+      AI_EMBEDDING_BATCH_SIZE: "${AI_EMBEDDING_BATCH_SIZE:-2}"
+      AI_MODEL_IDLE_UNLOAD_SECONDS: "${AI_WORKER_MODEL_IDLE_UNLOAD_SECONDS:-60}"
+      MALLOC_ARENA_MAX: "2"
+    mem_limit: ${AI_WORKER_MEM_LIMIT:-3000m}
+
+  web:
+    environment:
+      NODE_OPTIONS: "${WEB_NODE_OPTIONS:---max-old-space-size=512}"
+    mem_limit: 640m

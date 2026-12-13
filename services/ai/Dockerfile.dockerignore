@@ -19,6 +19,13 @@
 !rag/generation/
 !rag/generation/**/
 !rag/generation/**/*.py
+!rag/generation/contracts/latex_allowlist.json
+!rag/idp/
+rag/idp/*
+rag/idp/**/*
+!rag/idp/canonical/
+rag/idp/canonical/*
+!rag/idp/canonical/projection.py
 !rag/indexing/
 !rag/indexing/*.py
 !rag/packing/

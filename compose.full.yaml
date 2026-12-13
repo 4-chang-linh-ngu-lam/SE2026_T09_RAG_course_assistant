@@ -10,6 +10,7 @@ x-learning: &learning
     AI_MODE: http
     AI_API_URL: http://ai:8001
     AI_SERVICE_KEY: ${AI_INTERNAL_SERVICE_SECRET:-local-ai-internal-secret}
+    LEARNING_AI_TIMEOUT_SECONDS: ${LEARNING_AI_TIMEOUT_SECONDS:-25}
     DOCUMENT_MODE: ${LEARNING_DOCUMENT_MODE:-http}
     DOCUMENT_API_URL: ${DOCUMENT_API_URL:-http://document:8001}
     DOCUMENT_SERVICE_KEY: ${INTERNAL_SERVICE_SECRET:-}
@@ -22,53 +23,62 @@ x-learning: &learning
   cap_drop:
     - ALL
 
+x-ai-env: &ai-env
+  AI_DATABASE_URL: ${AI_DATABASE_URL:-postgresql+psycopg://${AI_DB_USER:-ai_svc}:${AI_DB_PASSWORD:-ai-change-me-local-only}@db:5432/${POSTGRES_DB:-rag_course}}
+  CORE_API_URL: http://core:8000
+  CORE_SERVICE_KEY: ${INTERNAL_SERVICE_SECRET:-}
+  AI_INTERNAL_SERVICE_SECRET: ${AI_INTERNAL_SERVICE_SECRET:-local-ai-internal-secret}
+  AI_ANALYTICS_SERVICE_SECRET: ${AI_ANALYTICS_SERVICE_SECRET:-local-ai-analytics-secret}
+  LEARNING_MODE: http
+  LEARNING_API_URL: http://learning:8003
+  LEARNING_SERVICE_KEY: ${LEARNING_INTERNAL_SERVICE_SECRET:-local-learning-internal-secret}
+  LEARNING_ACTIVE_ASSESSMENT_PATH: /internal/v1/assessment-lock
+  LEARNING_QUIZ_EXPORT_PATH: /internal/v1/quiz-items/import
+  LLAMA_MODE: ${LLAMA_MODE:-disabled}
+  LLM_API_BASE: ${LLM_API_BASE:-}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+  LLM_OPENROUTER_PROVIDER: ${LLM_OPENROUTER_PROVIDER:-}
+  LLAMA_CONTEXT_TOKENS: ${LLAMA_CONTEXT_TOKENS:-8192}
+  LLAMA_OUTPUT_CEILING: ${LLAMA_OUTPUT_CEILING:-1024}
+  AI_INDEX_ROOT: ${AI_INDEX_ROOT:-/var/lib/lumi-ai-index}
+  AI_EMBEDDING_MODEL_PATH: ${AI_EMBEDDING_MODEL_PATH:-}
+  AI_EMBEDDING_TOKENIZER_PATH: ${AI_EMBEDDING_TOKENIZER_PATH:-}
+  AI_EMBEDDING_REPO: ${AI_EMBEDDING_REPO:-}
+  AI_EMBEDDING_REVISION: ${AI_EMBEDDING_REVISION:-}
+  AI_EMBEDDING_VARIANT: ${AI_EMBEDDING_VARIANT:-}
+  AI_EMBEDDING_BATCH_SIZE: ${AI_EMBEDDING_BATCH_SIZE:-2}
+  AI_RERANKER_MODEL_PATH: ${AI_RERANKER_MODEL_PATH:-}
+  AI_RERANKER_TOKENIZER_PATH: ${AI_RERANKER_TOKENIZER_PATH:-}
+  AI_RERANKER_REPO: ${AI_RERANKER_REPO:-}
+  AI_RERANKER_REVISION: ${AI_RERANKER_REVISION:-}
+  AI_RERANKER_VARIANT: ${AI_RERANKER_VARIANT:-}
+  AI_LLM_SLOTS: ${AI_LLM_SLOTS:-}
+  AI_QA_JUDGE_ENABLED: ${AI_QA_JUDGE_ENABLED:-true}
+  AI_SENTENCE_ID_CITATIONS: ${AI_SENTENCE_ID_CITATIONS:-true}
+  AI_STEP_V2_ENABLED: ${AI_STEP_V2_ENABLED:-true}
+  AI_SOFT_LANDING_ENABLED: ${AI_SOFT_LANDING_ENABLED:-true}
+  AI_TURN_DEADLINE_SECONDS: ${AI_TURN_DEADLINE_SECONDS:-25}
+  AI_INTERNAL_DEADLINE_SECONDS: ${AI_INTERNAL_DEADLINE_SECONDS:-20}
+  AI_INLINE_QUIZ_EXECUTION: ${AI_INLINE_QUIZ_EXECUTION:-false}
+  AI_QUIZ_EXTERNAL_VERIFY: ${AI_QUIZ_EXTERNAL_VERIFY:-batched}
+  AI_MAX_CACHED_RETRIEVERS: ${AI_MAX_CACHED_RETRIEVERS:-32}
+  AI_MAX_CACHED_CANONICAL: ${AI_MAX_CACHED_CANONICAL:-16}
+  AI_MAX_CACHED_QUERY_VECTORS: ${AI_MAX_CACHED_QUERY_VECTORS:-128}
+  AI_MODEL_IDLE_UNLOAD_SECONDS: ${AI_MODEL_IDLE_UNLOAD_SECONDS:-300}
+  AI_LLAMA_PROBE_CACHE_SECONDS: ${AI_LLAMA_PROBE_CACHE_SECONDS:-30}
+  DOCUMENT_MODE: ${DOCUMENT_MODE:-http}
+  DOCUMENT_API_URL: ${DOCUMENT_API_URL:-http://document:8001}
+  DOCUMENT_SERVICE_KEY: ${INTERNAL_SERVICE_SECRET:-}
+  DOCUMENT_LOCATE_PATH: ${DOCUMENT_LOCATE_PATH:-/internal/v1/documents/locate}
+
 x-ai: &ai
   image: rag-course-ai:local
   build:
     context: ./services
     dockerfile: ai/Dockerfile
   environment:
-    AI_DATABASE_URL: ${AI_DATABASE_URL:-${DATABASE_URL:-postgresql+psycopg://rag_course:change-me-local-only@db:5432/rag_course}}
-    CORE_API_URL: http://core:8000
-    CORE_JWT_SECRET: ${SECRET_KEY:-}
-    CORE_SERVICE_KEY: ${INTERNAL_SERVICE_SECRET:-}
-    AI_INTERNAL_SERVICE_SECRET: ${AI_INTERNAL_SERVICE_SECRET:-local-ai-internal-secret}
-    AI_ANALYTICS_SERVICE_SECRET: ${AI_ANALYTICS_SERVICE_SECRET:-local-ai-analytics-secret}
-    LEARNING_MODE: http
-    LEARNING_API_URL: http://learning:8003
-    LEARNING_SERVICE_KEY: ${LEARNING_INTERNAL_SERVICE_SECRET:-local-learning-internal-secret}
-    LEARNING_ACTIVE_ASSESSMENT_PATH: /internal/v1/assessment-lock
-    LEARNING_QUIZ_EXPORT_PATH: /internal/v1/quiz-items/import
-    LLAMA_MODE: ${LLAMA_MODE:-disabled}
-    LLM_API_BASE: ${LLM_API_BASE:-}
-    LLM_API_KEY: ${LLM_API_KEY:-}
-    LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
-    LLM_OPENROUTER_PROVIDER: ${LLM_OPENROUTER_PROVIDER:-}
-    LLAMA_CONTEXT_TOKENS: ${LLAMA_CONTEXT_TOKENS:-8192}
-    LLAMA_OUTPUT_CEILING: ${LLAMA_OUTPUT_CEILING:-1024}
-    AI_INDEX_ROOT: ${AI_INDEX_ROOT:-/var/lib/lumi-ai-index}
-    AI_EMBEDDING_MODEL_PATH: ${AI_EMBEDDING_MODEL_PATH:-}
-    AI_EMBEDDING_TOKENIZER_PATH: ${AI_EMBEDDING_TOKENIZER_PATH:-}
-    AI_EMBEDDING_REPO: ${AI_EMBEDDING_REPO:-}
-    AI_EMBEDDING_REVISION: ${AI_EMBEDDING_REVISION:-}
-    AI_EMBEDDING_VARIANT: ${AI_EMBEDDING_VARIANT:-}
-    AI_RERANKER_MODEL_PATH: ${AI_RERANKER_MODEL_PATH:-}
-    AI_RERANKER_TOKENIZER_PATH: ${AI_RERANKER_TOKENIZER_PATH:-}
-    AI_RERANKER_REPO: ${AI_RERANKER_REPO:-}
-    AI_RERANKER_REVISION: ${AI_RERANKER_REVISION:-}
-    AI_RERANKER_VARIANT: ${AI_RERANKER_VARIANT:-}
-    AI_LLM_SLOTS: ${AI_LLM_SLOTS:-}
-    AI_QA_JUDGE_ENABLED: ${AI_QA_JUDGE_ENABLED:-true}
-    AI_SENTENCE_ID_CITATIONS: ${AI_SENTENCE_ID_CITATIONS:-true}
-    AI_STEP_V2_ENABLED: ${AI_STEP_V2_ENABLED:-true}
-    AI_SOFT_LANDING_ENABLED: ${AI_SOFT_LANDING_ENABLED:-true}
-    AI_TURN_DEADLINE_SECONDS: ${AI_TURN_DEADLINE_SECONDS:-25}
-    AI_INLINE_QUIZ_EXECUTION: ${AI_INLINE_QUIZ_EXECUTION:-false}
-    AI_QUIZ_EXTERNAL_VERIFY: ${AI_QUIZ_EXTERNAL_VERIFY:-batched}
-    DOCUMENT_MODE: ${DOCUMENT_MODE:-http}
-    DOCUMENT_API_URL: ${DOCUMENT_API_URL:-http://document:8001}
-    DOCUMENT_SERVICE_KEY: ${INTERNAL_SERVICE_SECRET:-}
-    DOCUMENT_LOCATE_PATH: ${DOCUMENT_LOCATE_PATH:-/internal/v1/documents/locate}
+    <<: *ai-env
   read_only: true
   tmpfs:
     - /tmp
@@ -106,12 +116,40 @@ services:
     <<: *learning-runtime
     command: ["python", "-m", "app.background_worker"]
     restart: unless-stopped
+  ai-db-init:
+    image: postgres:16-alpine
+    command: ["sh", "/init/init-ai-db.sh"]
+    volumes:
+      - ./services/ai/docker/init-ai-db.sh:/init/init-ai-db.sh:ro
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB:-rag_course}
+      PGUSER: ${POSTGRES_USER:-rag_course}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-change-me-local-only}
+      AI_DB_USER: ${AI_DB_USER:-ai_svc}
+      AI_DB_PASSWORD: ${AI_DB_PASSWORD:-ai-change-me-local-only}
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
   ai-migrate:
     <<: *ai
     command: ["python", "-m", "alembic", "upgrade", "head"]
     depends_on:
       db:
         condition: service_healthy
+      ai-db-init:
+        condition: service_completed_successfully
     restart: "no"
   ai:
     <<: *ai
@@ -130,6 +168,12 @@ services:
   ai-worker:
     <<: *ai
     command: ["python", "-m", "app.background_worker"]
+    environment:
+      <<: *ai-env
+      AI_MODEL_IDLE_UNLOAD_SECONDS: ${AI_WORKER_MODEL_IDLE_UNLOAD_SECONDS:-60}
+      AI_MAX_CACHED_RETRIEVERS: ${AI_WORKER_MAX_CACHED_RETRIEVERS:-2}
+      AI_MAX_CACHED_CANONICAL: ${AI_WORKER_MAX_CACHED_CANONICAL:-4}
+      AI_WORKER_LLM_SLOTS: ${AI_WORKER_LLM_SLOTS:-}
     volumes:
       - ai_index:/var/lib/lumi-ai-index
     depends_on:

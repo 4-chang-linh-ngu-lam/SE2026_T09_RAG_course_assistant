@@ -7,7 +7,7 @@ x-ai-models: &ai-models
   volumes:
     - ${AI_EMBEDDING_HOST_DIR:?set AI_EMBEDDING_HOST_DIR to local BGE-M3 ONNX dir}:/var/lib/lumi-models/embedding:ro
   environment:
-    AI_EMBEDDING_THREADS: ${AI_EMBEDDING_THREADS:-4}
+    AI_EMBEDDING_THREADS: ${AI_EMBEDDING_THREADS:-2}
     AI_EMBEDDING_MAX_TOKENS: ${AI_EMBEDDING_MAX_TOKENS:-512}
 
 services:

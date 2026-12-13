@@ -1,0 +1,19 @@
+# Opt-in host cross-encoder reranker bind-mount for services/ai (Phase 3 multi-doc / mixed-class reranking).
+#
+# Usage:
+#   docker compose -f compose.yaml -f compose.full.yaml -f compose.ai-models.yaml -f compose.ai-reranker.yaml up -d
+x-ai-reranker: &ai-reranker
+  volumes:
+    - ${AI_RERANKER_HOST_DIR:?set AI_RERANKER_HOST_DIR to local cross-encoder ONNX dir}:/var/lib/lumi-models/reranker:ro
+  environment:
+    AI_RERANKER_MODEL_PATH: ${AI_RERANKER_MODEL_PATH:-/var/lib/lumi-models/reranker/model.onnx}
+    AI_RERANKER_TOKENIZER_PATH: ${AI_RERANKER_TOKENIZER_PATH:-/var/lib/lumi-models/reranker/tokenizer.json}
+    AI_RERANKER_REPO: ${AI_RERANKER_REPO:?set AI_RERANKER_REPO}
+    AI_RERANKER_REVISION: ${AI_RERANKER_REVISION:?set AI_RERANKER_REVISION}
+    AI_RERANKER_VARIANT: ${AI_RERANKER_VARIANT:?set AI_RERANKER_VARIANT}
+    AI_RERANKER_THREADS: ${AI_RERANKER_THREADS:-2}
+    AI_RERANKER_MAX_TOKENS: ${AI_RERANKER_MAX_TOKENS:-512}
+
+services:
+  ai:
+    <<: *ai-reranker
