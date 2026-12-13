@@ -86,6 +86,7 @@ class ExternalEmbedding:
         )
         self.price, self.budget = price, budget
         self.client = client or httpx.Client(timeout=30, follow_redirects=False)
+        self._owns_client = client is None
         self.identity = {
             "adapter": "openai-compatible-embedding-v1",
             "model": model,
@@ -102,6 +103,10 @@ class ExternalEmbedding:
                 "only": [openrouter_provider],
                 "allow_fallbacks": False,
             }
+
+    def close(self) -> None:
+        if self._owns_client:
+            self.client.close()
 
     def encode(
         self,

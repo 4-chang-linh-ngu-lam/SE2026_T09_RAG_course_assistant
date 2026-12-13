@@ -58,6 +58,30 @@ def make_adapter(handler):
     return adapter, budget
 
 
+def test_embedding_closes_only_http_client_it_owns():
+    owned, _ = make_adapter(lambda _request: httpx.Response(200))
+    # The adapter from the helper receives an injected test client and leaves it to its owner.
+    injected_client = owned.client
+    owned.close()
+    assert not injected_client.is_closed
+    injected_client.close()
+
+    own_client_adapter = ExternalEmbedding(
+        endpoint="https://example.test/v1/embeddings",
+        api_key="testing-key",
+        model="fixture-v1",
+        provider="fixture",
+        dimensions=2,
+        counter=Counter(),
+        max_request_tokens=20,
+        price_per_million="0.02",
+        budget=Budget(),
+    )
+    client = own_client_adapter.client
+    own_client_adapter.close()
+    assert client.is_closed
+
+
 def test_embedding_reserves_global_budget_and_normalizes_and_maps_indices():
     def handler(request):
         assert request.headers["Authorization"] == "Bearer testing-key"

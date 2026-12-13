@@ -509,5 +509,6 @@ class RagRuntime:
         finally:
             if self._pipeline is not None and hasattr(self._pipeline.generator, "close"):
                 self._pipeline.generator.close()
-            if self._external_ocr is not None:
-                self._external_ocr.close()
+            for adapter in (self._encoder, self._reranker, self._external_ocr):
+                if adapter is not None and callable(getattr(adapter, "close", None)):
+                    adapter.close()
