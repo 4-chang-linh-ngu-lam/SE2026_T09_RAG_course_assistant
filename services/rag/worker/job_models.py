@@ -1,4 +1,4 @@
-"""Durable ingestion queue metadata owned by the Document schema."""
+"""Durable ingestion queue metadata owned by the Document data-plane schema."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ class IngestionJob(Base):
         Index("idx_ingestion_job_tenant_status", "tenant_id", "status"),
         Index("idx_ingestion_job_lease", "status", "lease_expires_at"),
         Index("idx_ingestion_job_document", "document_id", "version_id"),
-        {"schema": "document"},
+        {"schema": "document_data"},
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -72,7 +72,7 @@ class OperationAudit(Base):
         ),
         Index("idx_operation_audit_document", "document_id", "created_at"),
         Index("idx_operation_audit_tenant", "tenant_id", "created_at"),
-        {"schema": "document"},
+        {"schema": "document_data"},
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)

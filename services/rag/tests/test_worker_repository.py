@@ -10,6 +10,11 @@ from services.rag.worker.job_models import IngestionJob, OperationAudit
 from services.rag.worker.job_repository import JobRepository, QueueBackpressureError
 
 
+def test_worker_tables_use_the_isolated_document_data_schema():
+    assert IngestionJob.__table__.schema == "document_data"
+    assert OperationAudit.__table__.schema == "document_data"
+
+
 @pytest.mark.integration
 def test_repository_priority_tenant_fairness_and_expired_requeue():
     url = os.environ.get("DOCUMENT_TEST_DATABASE_URL")
