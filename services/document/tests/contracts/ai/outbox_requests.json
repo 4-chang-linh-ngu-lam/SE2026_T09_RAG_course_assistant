@@ -9,7 +9,7 @@
   },
   "document.deleted": {
     "method": "POST",
-    "path": "/internal/v1/document-versions/{document_version_id}/grant-invalidation",
+    "path": "/internal/v1/document-versions/{document_version_id}/index/delete",
     "body": null
   }
 }

@@ -17,6 +17,14 @@ class Settings(BaseSettings):
     core_api_url: str | None = None
     internal_service_secret: SecretStr | None = None
     document_storage_path: Path = Path("./storage")
+    document_storage_mode: Literal["local", "s3"] = "local"
+    document_s3_endpoint_url: str | None = None
+    document_s3_bucket: str | None = None
+    document_s3_access_key: SecretStr | None = None
+    document_s3_secret_key: SecretStr | None = None
+    document_s3_region: str = "us-east-1"
+    document_s3_sse: Literal["AES256", "aws:kms"] | None = None
+    document_s3_sse_kms_key_id: str | None = None
     document_max_size_bytes: int = Field(default=20_971_520, gt=0)
     document_max_pages: int = Field(default=300, gt=0)
     idp_package_path: Path | None = None
@@ -64,6 +72,12 @@ class Settings(BaseSettings):
         "idp_layout_revision",
         "idp_layout_model_dir",
         "idp_model_service_key",
+        "document_s3_endpoint_url",
+        "document_s3_bucket",
+        "document_s3_access_key",
+        "document_s3_secret_key",
+        "document_s3_sse",
+        "document_s3_sse_kms_key_id",
         "ai_api_url",
         "ai_internal_service_secret",
         mode="before",

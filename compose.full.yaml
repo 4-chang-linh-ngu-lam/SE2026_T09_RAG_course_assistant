@@ -42,6 +42,15 @@ x-ai-env: &ai-env
   LLAMA_CONTEXT_TOKENS: ${LLAMA_CONTEXT_TOKENS:-8192}
   LLAMA_OUTPUT_CEILING: ${LLAMA_OUTPUT_CEILING:-1024}
   AI_INDEX_ROOT: ${AI_INDEX_ROOT:-/var/lib/lumi-ai-index}
+  AI_STORAGE_MODE: ${AI_STORAGE_MODE:-local}
+  AI_S3_ENDPOINT_URL: ${AI_S3_ENDPOINT_URL:-http://rustfs-ai:9000}
+  AI_S3_BUCKET: ${AI_S3_BUCKET:-lumi-ai-index}
+  AI_S3_ACCESS_KEY: ${AI_S3_ACCESS_KEY:-ai-rustfs-local}
+  AI_S3_SECRET_KEY: ${AI_S3_SECRET_KEY:-change-me-ai-rustfs-local-only}
+  AI_S3_READ_ACCESS_KEY: ${AI_S3_READ_ACCESS_KEY:-}
+  AI_S3_READ_SECRET_KEY: ${AI_S3_READ_SECRET_KEY:-}
+  AI_S3_REGION: ${AI_S3_REGION:-us-east-1}
+  AI_BUNDLE_CACHE_ROOT: ${AI_BUNDLE_CACHE_ROOT:-/var/lib/lumi-ai-index}
   AI_EMBEDDING_MODEL_PATH: ${AI_EMBEDDING_MODEL_PATH:-}
   AI_EMBEDDING_TOKENIZER_PATH: ${AI_EMBEDDING_TOKENIZER_PATH:-}
   AI_EMBEDDING_REPO: ${AI_EMBEDDING_REPO:-}
@@ -187,6 +196,13 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
   document:
+    environment:
+      DOCUMENT_STORAGE_MODE: ${DOCUMENT_STORAGE_MODE:-local}
+      DOCUMENT_S3_ENDPOINT_URL: ${DOCUMENT_S3_ENDPOINT_URL:-http://rustfs-document:9000}
+      DOCUMENT_S3_BUCKET: ${DOCUMENT_S3_BUCKET:-lumi-documents}
+      DOCUMENT_S3_ACCESS_KEY: ${DOCUMENT_S3_ACCESS_KEY:-doc-rustfs-local}
+      DOCUMENT_S3_SECRET_KEY: ${DOCUMENT_S3_SECRET_KEY:-change-me-doc-rustfs-local-only}
+      DOCUMENT_S3_REGION: ${DOCUMENT_S3_REGION:-us-east-1}
     networks:
       - default
       - data_plane
@@ -194,6 +210,12 @@ services:
     environment:
       AI_API_URL: ${AI_API_URL:-http://ai:8001}
       AI_INTERNAL_SERVICE_SECRET: ${AI_INTERNAL_SERVICE_SECRET:-local-ai-internal-secret}
+      DOCUMENT_STORAGE_MODE: ${DOCUMENT_STORAGE_MODE:-local}
+      DOCUMENT_S3_ENDPOINT_URL: ${DOCUMENT_S3_ENDPOINT_URL:-http://rustfs-document:9000}
+      DOCUMENT_S3_BUCKET: ${DOCUMENT_S3_BUCKET:-lumi-documents}
+      DOCUMENT_S3_ACCESS_KEY: ${DOCUMENT_S3_ACCESS_KEY:-doc-rustfs-local}
+      DOCUMENT_S3_SECRET_KEY: ${DOCUMENT_S3_SECRET_KEY:-change-me-doc-rustfs-local-only}
+      DOCUMENT_S3_REGION: ${DOCUMENT_S3_REGION:-us-east-1}
     networks:
       - default
       - data_plane

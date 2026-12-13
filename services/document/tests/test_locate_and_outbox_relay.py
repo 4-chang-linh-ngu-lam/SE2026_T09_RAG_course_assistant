@@ -213,11 +213,12 @@ def test_outbox_relay_notifies_ai_and_retries_on_failure(
         publisher = build_outbox_publisher(config, db_session, http_client=http)
         assert relay_outbox_events(db_session, publisher=publisher) == 1
 
-    # Verify paths notified: published build (failed once, retried once), revoke invalidation, deleted invalidation.
+    # Verify paths notified: published build (failed once, retried once), revoke invalidation, deleted index cleanup.
     # Granted (is_active=True) did NOT trigger invalidation.
     paths = [path for path, _, _ in calls]
     assert paths.count(f"/internal/v1/document-versions/{ver_id}/index/build") == 2
-    assert paths.count(f"/internal/v1/document-versions/{ver_id}/grant-invalidation") == 2
+    assert paths.count(f"/internal/v1/document-versions/{ver_id}/grant-invalidation") == 1
+    assert paths.count(f"/internal/v1/document-versions/{ver_id}/index/delete") == 1
     assert len(paths) == 4
     build_bodies = [body for path, body, _ in calls if path.endswith("/index/build")]
     assert build_bodies[-1] == {"document_id": str(doc_id), "canonical_sha256": "a" * 64}
