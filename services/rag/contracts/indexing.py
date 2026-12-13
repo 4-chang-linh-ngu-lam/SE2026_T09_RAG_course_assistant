@@ -5,7 +5,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 
-from ..embedding.bge_embedding import compatible_encoder_identity
+from ..embedding.contracts import compatible_encoder_identity
 
 _UNSET = object()
 

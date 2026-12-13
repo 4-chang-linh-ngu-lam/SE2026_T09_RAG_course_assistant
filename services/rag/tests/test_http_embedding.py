@@ -9,7 +9,7 @@ import urllib.error
 import numpy as np
 import pytest
 
-from rag.embedding.bge_embedding import CANARY_TEXTS
+from rag.embedding.contracts import CANARY_TEXTS
 from rag.embedding.http_embedding import (
     HttpEmbeddingEncoder,
     _NoRedirect,

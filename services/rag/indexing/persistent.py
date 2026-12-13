@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ..chunking.atomic_io import atomic_write_bytes
 from ..contracts.indexing import IndexingKey, build_indexing_identity
-from ..embedding.bge_embedding import compute_canary_vectors
+from ..embedding.contracts import compute_canary_vectors
 from ..ingestion.leases import LeaseHeartbeat, default_worker_id
 from ..worker.isolation import run_isolated
 from ..worker.spans import trace_span

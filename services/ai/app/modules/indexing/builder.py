@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 from rag.chunking.chunking import CHUNKING_VERSION
 from rag.citations.source_quotes import unavailable_parts
-from rag.embedding.bge_embedding import compatible_encoder_identity
+from rag.embedding.contracts import compatible_encoder_identity
 from rag.indexing.canonical_text import PROJECTION_VERSION, canonical_to_markdown
 from rag.indexing.persistent import PersistentCorpusIndexer
 from rag.indexing.rag_corpus import TextDocument, build_corpus

@@ -125,7 +125,7 @@ def build_corpus(documents, directory, *, encoder, max_tokens=384, batch_size=4,
             encode_kwargs["cache_dir"] = embedding_cache_dir
     vectors, stats = encoder.encode([c["search_text"] for c in children], role="passage",
                                    batch_size=batch_size, **encode_kwargs)
-    from ..embedding.bge_embedding import compute_canary_vectors
+    from ..embedding.contracts import compute_canary_vectors
 
     canaries = compute_canary_vectors(encoder)
     vector_dim = vectors.shape[1]

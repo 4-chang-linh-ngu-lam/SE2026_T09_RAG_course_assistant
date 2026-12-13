@@ -15,7 +15,6 @@ from rag.chunking.chunking import chunk_text
 from rag.generation.eval.metrics import quiz_report
 from rag.generation.openai_compatible import OpenAICompatibleGenerator
 from rag.generation.pipeline import GroundedTaskPipeline
-from rag.generation.rag_generation import LlamaGenerator
 from rag.generation.tasks.quiz.blueprint import ITEM_TYPES, parse_quiz_spec
 from rag.generation.tasks.quiz.facts import LEVELS
 from rag.generation.tasks.quiz.job import run_job
@@ -435,7 +434,7 @@ def run_quiz_evaluation(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Evaluate RAG quiz generation pipeline.")
-    parser.add_argument("--backend", choices=["fake", "openai_compatible", "local"], default="fake")
+    parser.add_argument("--backend", choices=["fake", "openai_compatible"], default="fake")
     parser.add_argument("--fixture", type=Path, help="Optional .json/.md/.txt fixture file.")
     parser.add_argument("--verify", choices=["batched", "full", "solver", "basic"], default="batched")
     parser.add_argument("--sentence-ids", action="store_true", help="Enable Sentence-ID V2 prompts & schemas.")
@@ -447,12 +446,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--api-base", help="OpenAI-compatible API base URL.")
     parser.add_argument("--api-key-env", default="LLM_API_KEY")
     parser.add_argument("--model", default="deepseek-chat")
-    parser.add_argument("--llama-url", help="Loopback llama.cpp HTTP origin.")
-    parser.add_argument("--llama-model-path", type=Path)
-    parser.add_argument("--llama-server-path", type=Path)
-    parser.add_argument("--llama-model-repo")
-    parser.add_argument("--llama-model-revision")
-    parser.add_argument("--llama-model-variant")
     parser.add_argument("--context-tokens", type=int, default=8192)
     parser.add_argument("--max-new-tokens", type=int, default=768)
     parser.add_argument("--out", type=Path)
@@ -467,7 +460,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.backend == "fake":
         generator = OfflineFakeQuizGenerator()
         count_tokens = generator.count_text
-    elif args.backend == "openai_compatible":
+    else:
         if not args.api_base:
             parser.error("--backend openai_compatible requires --api-base")
         api_key = os.environ.get(args.api_key_env, "")
@@ -477,23 +470,6 @@ def main(argv: list[str] | None = None) -> int:
             args.api_base,
             api_key,
             model=args.model,
-            context_tokens=args.context_tokens,
-            max_new_tokens=args.max_new_tokens,
-            output_ceiling=max(768, args.max_new_tokens),
-        )
-        count_tokens = generator.counter.count
-    else:
-        if not args.llama_url:
-            parser.error("--backend local requires --llama-url")
-        generator = LlamaGenerator(
-            args.llama_url,
-            model_path=args.llama_model_path,
-            server_path=args.llama_server_path,
-            provenance={
-                "repo": args.llama_model_repo or "local",
-                "revision": args.llama_model_revision or "local",
-                "variant": args.llama_model_variant or "local",
-            },
             context_tokens=args.context_tokens,
             max_new_tokens=args.max_new_tokens,
             output_ceiling=max(768, args.max_new_tokens),

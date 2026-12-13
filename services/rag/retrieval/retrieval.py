@@ -22,7 +22,7 @@ from pathlib import Path
 from ..chunking.chunk_views import eligible_with_context
 from ..chunking.chunking import validate_chunking
 from ..chunking.token_budget import memoize_counter
-from ..embedding.bge_embedding import (
+from ..embedding.contracts import (
     canary_vectors_compatible,
     compute_canary_vectors,
     encoder_identities_compatible,

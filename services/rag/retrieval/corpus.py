@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..chunking.chunking import CHUNKING_VERSION
-from ..embedding.bge_embedding import (
+from ..embedding.contracts import (
     canary_vectors_compatible,
     compatible_encoder_identity,
     compute_canary_vectors,

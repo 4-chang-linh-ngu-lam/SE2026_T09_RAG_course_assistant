@@ -19,9 +19,8 @@ from rag.citations.source_quotes import (
     sentence_unit_enums,
     source_quote_enums,
 )
-from rag.embedding.bge_embedding import (
+from rag.embedding.contracts import (
     CANARY_TEXTS,
-    OnnxBgeM3,
     canary_vectors_compatible,
     compatible_encoder_identity,
     compute_canary_vector,
@@ -109,51 +108,6 @@ def test_make_plan_skips_duplicate_and_substring_context_hint():
 
     p_distinct = make_plan(SearchRequest("Nó bằng gì?", context_hint="Hệ thức Vi-ét"))
     assert p_distinct["queries"] == ["Hệ thức Vi-ét\nNó bằng gì?"]
-
-
-def test_bge_encode_truncates_queries_safely_and_keeps_passage_strict():
-    import numpy as np
-
-    enc = OnnxBgeM3.__new__(OnnxBgeM3)
-    enc.np = np
-    enc.max_tokens = 8
-    enc.pad = 0
-    enc.eos = 2
-    enc._canary_vector = None
-    enc.input_names = {"input_ids", "attention_mask"}
-    enc.identity = {
-        "adapter": "idp-bge-m3-onnx-dense-1",
-        "model": "BAAI/bge-m3",
-        "max_input_tokens": 8,
-        "intra_threads": 2,
-    }
-    captured_ids: list[list[int]] = []
-
-    class _FakeTok:
-        def encode(self, text, add_special_tokens=True):
-            del add_special_tokens
-            toks = list(range(10, 10 + len(text.split())))
-            return SimpleNamespace(ids=[1, *toks, 2])
-
-    class _FakeSession:
-        def run(self, _names, feed):
-            arr = feed["input_ids"]
-            captured_ids.append(arr[0].tolist())
-            hidden = np.ones((arr.shape[0], arr.shape[1], 1024), dtype=np.float32)
-            return [hidden]
-
-    enc.tokenizer = _FakeTok()
-    enc.session = _FakeSession()
-
-    long_text = " ".join(f"w{i}" for i in range(15))
-    vecs, stats = enc.encode([long_text], role="query", batch_size=1)
-    assert vecs.shape == (1, 1024)
-    assert stats["truncated_queries"] == 1
-    assert len(captured_ids[0]) == 8
-    assert captured_ids[0][-1] == 2  # closing EOS preserved
-
-    with pytest.raises(ValueError, match="truncation is forbidden"):
-        enc.encode([long_text], role="passage", batch_size=1)
 
 
 def test_retriever_drops_context_hint_before_overflow_and_traces_it(tmp_path):
@@ -403,7 +357,7 @@ def test_missing_canary_short_circuits_forward_pass_and_copy_bundles_control(tmp
     spy = _SpyEncoder(threads=4)
     assert corpus_is_compatible(corpus_dir, encoder=spy)
     retriever, _, _ = load_retriever(corpus_dir, encoder=spy)
-    assert retriever._lexical_index.cache_info().maxsize == 2
+    assert retriever._lexical_index.cache_info().maxsize == 32
     resp = retriever.retrieve(
         SearchRequest("Bảo toàn năng lượng"),
         authorize=lambda: set(retriever.children),
@@ -422,34 +376,3 @@ def test_missing_canary_short_circuits_forward_pass_and_copy_bundles_control(tmp
     first_child_id = bundles_copy[0]["children"][0]["id"]
     bundles_copy[0]["children"][0]["text"] = "mutated outside"
     assert ret_isolated.children[first_child_id]["text"] != "mutated outside"
-
-
-def test_onnx_bge_m3_shares_single_tokenizer_with_local_counter(tmp_path, monkeypatch):
-    import onnxruntime as ort
-    from tokenizers import Tokenizer, models, pre_tokenizers
-
-    tok = Tokenizer(models.WordLevel({"<unk>": 0, "<pad>": 1, "</s>": 2, "hình": 3, "học": 4}, unk_token="<unk>"))
-    tok.pre_tokenizer = pre_tokenizers.Whitespace()
-    tok_path = tmp_path / "tokenizer.json"
-    tok.save(str(tok_path))
-    model_path = tmp_path / "model.onnx"
-    model_path.write_bytes(b"fake-onnx")
-
-    class _FakeSession:
-        def __init__(self, *_a, **_kw):
-            pass
-
-        def get_providers(self):
-            return ["CPUExecutionProvider"]
-
-        def get_inputs(self):
-            return [SimpleNamespace(name="input_ids"), SimpleNamespace(name="attention_mask")]
-
-    monkeypatch.setattr(ort, "InferenceSession", _FakeSession)
-    enc = OnnxBgeM3(
-        model_path,
-        tok_path,
-        provenance={"repo": "BAAI/bge-m3", "revision": "r1", "variant": "onnx"},
-    )
-    assert enc.tokenizer is enc.counter._tokenizer
-    assert enc.counter.count("hình học") >= 2

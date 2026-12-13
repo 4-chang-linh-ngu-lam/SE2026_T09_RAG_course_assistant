@@ -1,1 +1,1 @@
-"""Local generation adapters and answer-contract validation."""
+"""OpenAI-compatible generation adapters and answer-contract validation."""

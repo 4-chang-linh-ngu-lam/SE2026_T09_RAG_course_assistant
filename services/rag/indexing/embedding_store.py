@@ -35,7 +35,7 @@ def profile_id(profile):
 def compatibility_profile_id(profile):
     if not isinstance(profile, dict) or not profile:
         raise ValueError("nonempty encoder profile required")
-    from ..embedding.bge_embedding import compatible_encoder_identity
+    from ..embedding.contracts import compatible_encoder_identity
 
     reduced = {k: v for k, v in profile.items() if k != "canary_vector"}
     encoder = reduced.get("encoder")

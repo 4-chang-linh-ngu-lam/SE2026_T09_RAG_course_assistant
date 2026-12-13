@@ -11,7 +11,7 @@ SERVICES_ROOT = Path(__file__).resolve().parents[2]
 if str(SERVICES_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICES_ROOT))
 
-from rag.embedding.bge_embedding import CANARY_COSINE_MIN
+from rag.embedding.contracts import CANARY_COSINE_MIN
 from rag.indexing.rag_corpus import TextDocument, build_corpus
 from rag.retrieval.corpus import load_retriever
 from rag.search.retrieval_lexical import FieldedBM25, global_bm25_rank

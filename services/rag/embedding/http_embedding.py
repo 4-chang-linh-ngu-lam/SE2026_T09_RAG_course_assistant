@@ -1,8 +1,6 @@
 """Provider-agnostic OpenAI/NIM/TEI/OpenRouter HTTP Embedding adapter (``/v1/embeddings``).
 
 Eliminates local ONNX BGE-M3 model files so the RAG stack can run 100% API-driven.
-Implements the same ``encode(texts, *, role, batch_size)``, ``canary_vectors()``,
-and ``identity`` contract as ``OnnxBgeM3``.
 """
 from __future__ import annotations
 
@@ -22,7 +20,7 @@ from ..serving.circuit_breaker import (
     ServingCircuitBreaker,
     is_breaker_failure_status,
 )
-from .bge_embedding import (
+from .contracts import (
     CANARY_TEXTS,
     compatible_encoder_identity,
     read_cached_vector,

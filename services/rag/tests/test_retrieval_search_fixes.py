@@ -14,7 +14,7 @@ from rag.retrieval.retrieval import RetrievalConfig
 from rag.search.retrieval_bridge import bridge_terms
 from rag.search.retrieval_lexical import FieldedBM25, normalize_vi_orthography
 from rag.search.retrieval_plan import SearchRequest, terms
-from rag.search.text_reranking import OnnxCrossEncoder, PairBudgetError
+from rag.search.text_reranking import PairBudgetError
 
 from test_rag_core import FakeEncoder, WordCounter
 
@@ -199,15 +199,6 @@ def test_reranker_retries_raw_query_on_pair_budget_and_cross_encoder_accepts_819
         authorize=lambda: set(strict_ret.children),
     )
     assert strict_res["trace"]["passes"][0]["rerank"]["status"] == "failed_fallback_rrf"
-
-    # 3) OnnxCrossEncoder validates max_tokens up to 8192 (and rejects > 8192).
-    with pytest.raises(ValueError, match="8..8192"):
-        OnnxCrossEncoder(
-            Path("missing.onnx"),
-            Path("missing.json"),
-            provenance={"repo": "r", "revision": "1", "variant": "fp32"},
-            max_tokens=8193,
-        )
 
 
 def test_shared_query_vector_cache_encodes_once_across_retrievers(tmp_path):
