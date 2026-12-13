@@ -6,8 +6,11 @@ question is upper-cased) and reported.
 """
 from __future__ import annotations
 
+import json
+import math
 import re
 import unicodedata
+from pathlib import Path
 
 from ...contracts.citations import quotes_text
 from ...contracts.errors import norm_key
@@ -15,11 +18,86 @@ from ...grounding.lexical import quote_contradiction, unsupported_numbers
 
 _BANNED = ("tất cả các đáp án", "tất cả đáp án", "cả a và b", "cả a, b", "không có đáp án nào",
            "các đáp án trên", "all of the above", "none of the above", "both a and b")
+# Byte-identical to services/learning/app/modules/exam_export/latex_allowlist.json
+# (tests enforce it), so items accepted here compile in the exam export.
+LATEX_ALLOWLIST_PATH = Path(__file__).resolve().parents[2] / "contracts" / "latex_allowlist.json"
+_LATEX_ALLOWLIST = json.loads(LATEX_ALLOWLIST_PATH.read_text(encoding="utf-8"))
+LATEX_MATH_COMMANDS = frozenset(_LATEX_ALLOWLIST["math_commands"])
+LATEX_MATH_ENVS = frozenset(_LATEX_ALLOWLIST["math_environments"])
+LATEX_FORBIDDEN = frozenset(_LATEX_ALLOWLIST["forbidden_commands"])
+_TEX_COMMAND_RE = re.compile(r"\\([A-Za-z]+[0-9]*|[^A-Za-z\s]|\s)")
+_TEX_ENV_RE = re.compile(r"\\(begin|end)\s*\{([^{}]+)\}")
+# Outside math: a command word (\frac) or a math exponent/subscript (x^2, a_n, 10^{-3}, a_{n+1})
+# while permitting multi-char snake_case identifiers (user_id, max_val) and backtick code spans.
+_TEXT_COMMAND_RE = re.compile(r"\\([A-Za-z]+)")
+_CODE_SPAN_RE = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
+_TEXT_SUPERSCRIPT_RE = r"[A-Za-z0-9)\]}]\s*\^\s*[-+({A-Za-z0-9]"
+_TEXT_SUBSCRIPT_RE = (
+    r"(?:(?<![A-Za-z0-9_])[A-Za-z0-9)\]}]\s*_\s*(?:\{|[0-9]+(?![A-Za-z_])|[A-Za-z](?![A-Za-z0-9_]))"
+    r"|[A-Za-z]+\s*_\s*\{)"
+)
+_TEXT_SCRIPT_RE = re.compile(rf"{_TEXT_SUPERSCRIPT_RE}|{_TEXT_SUBSCRIPT_RE}")
 _NEGATIVE = re.compile(
     r"\b(?:(không|chẳng)(?=\s+(?:phải|đúng|là|thuộc|có|được|nằm|chính\s+xác|bao\s+gồm|xuất\s+hiện))|(ngoại\s+trừ))\b",
     re.IGNORECASE,
 )
 _WORDS = re.compile(r"\w+", re.UNICODE)
+
+_DOC_REF_PREFIX_RE = re.compile(
+    r"^(?:(?:theo|dựa\s+(?:vào|trên))\s+(?:tài\s+liệu|ngữ\s+liệu|bài\s+học|"
+    r"nội\s+dung(?:\s+(?:đã\s+học|đã\s+cho|trên|trong\s+bài))?|kiến\s+thức\s+đã\s+học|"
+    r"giáo\s+trình|sách\s+giáo\s+khoa)|ngữ\s+cảnh)\s*[,:]\s*",
+    re.IGNORECASE | re.UNICODE,
+)
+_RAW_CITATION_TAG_RE = re.compile(r"\[S\d+(?:\.\d+)?\]")
+# "trong hình 4 cạnh", "hình 3 lần": a count of a shape, not a figure number.
+_NOT_SHAPE_COUNT = r"(?!\d)(?!\.\d)(?!\s*(?:cạnh|góc|đỉnh|mặt|điểm|đoạn|đường|tam\s*giác|tứ\s*giác|ô|lần|phần)\b)"
+_VISUAL_REF_RE = re.compile(
+    r"(?:dựa\s+(?:vào|trên)|quan\s+sát|nhìn\s+vào|xem|theo|trong|ở|từ)\s+"
+    r"(?:hình\s*(?:vẽ|bên|trên|dưới|sau|minh\s*họa|\d+(?:\.\d+)*" + _NOT_SHAPE_COUNT + r"|"
+    r"ảnh(?!\s+(?:phản\s+xạ|ảo|thật)))|"
+    r"sơ\s*đồ\s*(?:bên|trên|dưới|sau|\d+(?:\.\d+)*)|"
+    r"đồ\s*thị\s*(?:bên|trên|dưới|sau|\d+(?:\.\d+)*)|"
+    r"biểu\s*đồ\s*(?:bên|trên|dưới|sau|\d+(?:\.\d+)*)|"
+    r"ảnh\s*(?:bên|trên|dưới|sau))|"
+    r"\b(?:hình\s+(?:vẽ\s+)?(?:bên|trên|dưới|sau|\d+(?:\.\d+)+)|"
+    r"sơ\s*đồ\s+(?:bên|trên|dưới|sau|\d+(?:\.\d+)+)|"
+    r"đồ\s*thị\s+(?:bên|trên|dưới|sau|\d+(?:\.\d+)+)|"
+    r"biểu\s*đồ\s+(?:bên|trên|dưới|sau|\d+(?:\.\d+)+)|"
+    r"hình\s+ảnh\s+(?:bên|trên|dưới|sau|đã\s+cho|trên\s+đây))\b|"
+    r"\b(?:based\s+on|refer\s+to|look\s+at|from|see)\s+the\s+"
+    r"(?:image|figure|diagram|graph|chart|picture|illustration)\b|"
+    r"\b(?:figure|fig\.?)\s+\d+(?:\.\d+)*\b",
+    re.IGNORECASE | re.UNICODE,
+)
+_UNRESOLVED_EQ_NUM_RE = re.compile(
+    r"\b(?:phương\s*trình|hệ(?:\s+phương\s*trình)?|bất\s*phương\s*trình|"
+    r"điều\s*kiện|công\s*thức|biểu\s*thức|đẳng\s*thức|hệ\s*thức|tính\s*chất)"
+    r"\s*\(\s*\d+(?:\.\d+)+\s*\)|"
+    r"\b(?:định\s*l[íý]|hệ\s*quả|bổ\s*đề|ví\s*dụ|thí\s*nghiệm|bảng|mục)"
+    r"\s+\d+(?:\.\d+)+\b",
+    re.IGNORECASE | re.UNICODE,
+)
+_DOC_CONTEXT_TABLE_RE = re.compile(
+    r"\b(?:bảng\s+(?:dưới\s+đây|trên(?:\s+đây)?|bên|sau(?:\s+đây)?|"
+    r"số\s+liệu\s+(?:trên|dưới|sau)|biến\s+thiên\s+(?:bên|trên|dưới|sau)|"
+    r"từ\s+vựng(?:\s+(?:dưới\s+đây|trên|trọng\s+điểm|sau))?)|"
+    r"theo\s+bảng\s+(?:trên|dưới|sau|từ\s+vựng))\b",
+    re.IGNORECASE | re.UNICODE,
+)
+_DOC_CONTEXT_NON_TABLE_RE = re.compile(
+    r"\b(?:đoạn\s+(?:văn|thông\s+tin|trích)\s+(?:trên|dưới|đã\s+cho|bên)|"
+    r"theo\s+(?:đoạn\s+(?:văn|thông\s+tin|trích)|bài\s+đọc)|"
+    r"từ\s+điển\s+(?:trong\s+bài|từ\s+vựng\s+đã\s+cho)|"
+    r"trích\s+(?:từ\s+)?tài\s+liệu|trong\s+tài\s+liệu|"
+    r"mục\s+lục(?:\s+giáo\s+trình)?|phạm\s+vi\s+chương\s+\d+|"
+    r"(?:ở|tại|xem|trong)\s+(?:trang|mục|chương)\s+\d+)\b|"
+    r"\(\s*(?:trang|tr\.|mục)\s*\d+(?:\s*[-–]\s*\d+)?\s*\)|"
+    # "Bài 5 trang 42", "Ví dụ 2 (tr. 30)", "SGK trang 12": a pointer into the book.
+    r"\b(?:bài(?:\s+tập)?|ví\s*dụ|câu|hoạt\s+động)\s+\d+[a-z]?\s*[,(:]?\s*(?:trang|tr\.)\s*\d+|"
+    r"\b(?:sgk|sbt|sách\s+giáo\s+khoa|sách\s+bài\s+tập)\s*[,(:]?\s*(?:trang|tr\.)\s*\d+",
+    re.IGNORECASE | re.UNICODE,
+)
 
 
 def _options(item) -> tuple[list[str], list[str]]:
@@ -44,7 +122,286 @@ def fix_negative_stem(item) -> tuple[dict, list[str]]:
     return {**item, key: fixed}, ["negative_stem_auto_uppercased"]
 
 
-def deterministic_flags(item: dict, unit_text: str) -> list[str]:
+def clean_document_reference_prefix(item: dict) -> dict:
+    """Strip harmless leading doc-reference boilerplate without changing meaning."""
+    key = "stem" if "stem" in item else "context" if "context" in item else None
+    if key is None or not isinstance(item.get(key), str):
+        return item
+    text = unicodedata.normalize("NFC", item[key]).lstrip()
+    match = _DOC_REF_PREFIX_RE.match(text)
+    if not match:
+        return item
+    remainder = text[match.end() :].lstrip()
+    if len(remainder) < 12:
+        return item
+    if remainder[0].isalpha():
+        remainder = remainder[0].upper() + remainder[1:]
+    return {**item, key: remainder}
+
+
+def text_external_reference_issue(text: str, *, has_table: bool = False, has_figure: bool = False) -> str | None:
+    """Return an issue code if ``text`` depends on unseen external/visual/doc refs.
+
+    ``has_table`` / ``has_figure``: the item prints an evidence table / figure (``blocks``),
+    so "bảng sau" / "hình sau" refer to something the student sees.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    norm = unicodedata.normalize("NFC", text)
+    if _RAW_CITATION_TAG_RE.search(norm):
+        return "raw_citation_tag"
+    if not has_figure and _VISUAL_REF_RE.search(norm):
+        return "missing_visual_reference"
+    if _UNRESOLVED_EQ_NUM_RE.search(norm):
+        return "unresolved_equation_number"
+    has_inline_table = norm.count("|") >= 4 and "\n" in norm
+    if not has_inline_table and not has_table and _DOC_CONTEXT_TABLE_RE.search(norm):
+        return "missing_document_context"
+    if _DOC_CONTEXT_NON_TABLE_RE.search(norm):
+        return "missing_document_context"
+    return None
+
+
+def _student_visible_text_fields(item: dict) -> list[str]:
+    fields: list[str] = []
+    for key in ("stem", "context", "correct_answer"):
+        if isinstance(item.get(key), str):
+            fields.append(item[key])
+    for val in item.get("correct_answers") or []:
+        if isinstance(val, str):
+            fields.append(val)
+    for d in item.get("distractors") or []:
+        if isinstance(d, dict) and isinstance(d.get("text"), str):
+            fields.append(d["text"])
+    for s in item.get("statements") or []:
+        if isinstance(s, dict) and isinstance(s.get("text"), str):
+            fields.append(s["text"])
+    ans = item.get("answer")
+    if isinstance(ans, dict) and isinstance(ans.get("value"), str):
+        fields.append(ans["value"])
+    return fields
+
+
+def find_external_reference_issues(item: dict) -> list[str]:
+    """Scan student-visible fields for references to unseen external material."""
+    issues: list[str] = []
+    kinds = {b.get("kind") for b in item.get("blocks") or [] if isinstance(b, dict)}
+    for field_text in _student_visible_text_fields(item):
+        issue = text_external_reference_issue(
+            field_text, has_table="table" in kinds, has_figure="image" in kinds
+        )
+        if issue:
+            issues.append(issue)
+    return list(dict.fromkeys(issues))
+
+
+def is_valid_thpt_4char_numeric(raw: str) -> bool:
+    """Validate THPT 2025 Part III answer (1..4 chars from '-', ',', '0'..'9')."""
+    val = raw.strip().replace(".", ",")
+    if not val or len(val) > 4:
+        return False
+    if any(ch not in "-0123456789," for ch in val):
+        return False
+    if val.count("-") > 1 or ("-" in val and not val.startswith("-")):
+        return False
+    if val.count(",") > 1 or val.startswith((",", "-,")) or val.endswith(","):
+        return False
+    try:
+        num = float(val.replace(",", "."))
+    except ValueError:
+        return False
+    return math.isfinite(num)
+
+
+def _is_escaped_at(text: str, index: int) -> bool:
+    backslashes = 0
+    pos = index - 1
+    while pos >= 0 and text[pos] == "\\":
+        backslashes += 1
+        pos -= 1
+    return (backslashes % 2) == 1
+
+
+def _split_math(text: str) -> tuple[list[tuple[str, str]], str | None]:
+    """Split like Learning's ``tokenize_math_text``: ("text" | "math", chunk) tokens.
+
+    Returns ``(tokens, issue)``; ``issue`` is set when a delimiter is not closed.
+    """
+    norm = text.replace("\r\n", "\n").replace("\r", "\n")
+    tokens: list[tuple[str, str]] = []
+    buf: list[str] = []
+    i, n = 0, len(norm)
+
+    def flush() -> None:
+        if buf:
+            tokens.append(("text", "".join(buf)))
+            buf.clear()
+
+    while i < n:
+        if norm[i] == "\\" and i + 1 < n and norm[i + 1] == "$":
+            buf.append("\\$")
+            i += 2
+            continue
+        for opener, closer in (("$$", "$$"), ("\\[", "\\]"), ("\\(", "\\)")):
+            if norm.startswith(opener, i) and not _is_escaped_at(norm, i):
+                flush()
+                pos, end = i + len(opener), -1
+                while pos < n:
+                    if norm.startswith(closer, pos) and not _is_escaped_at(norm, pos):
+                        end = pos
+                        break
+                    pos += 1
+                if end < 0:
+                    return tokens, "unclosed_math"
+                tokens.append(("math", norm[i + len(opener):end]))
+                i = end + len(closer)
+                break
+        else:
+            if norm[i] == "$":
+                flush()
+                pos, end = i + 1, -1
+                while pos < n:
+                    if norm[pos] == "$" and not _is_escaped_at(norm, pos):
+                        if norm.startswith("$$", pos):
+                            return tokens, "nested_math_delimiters"
+                        end = pos
+                        break
+                    pos += 1
+                if end < 0:
+                    return tokens, "unclosed_math"
+                tokens.append(("math", norm[i + 1:end]))
+                i = end + 1
+            else:
+                buf.append(norm[i])
+                i += 1
+    flush()
+    return tokens, None
+
+
+def _math_issue(expr: str) -> str | None:
+    """Mirror of Learning's ``validate_math_expression`` (same allowlist file)."""
+    expr = expr.strip()
+    if not expr:
+        return "empty_math"
+    if "^^" in expr:
+        return "obfuscated_tex"
+    for idx, ch in enumerate(expr):
+        if ch in "%#" and not _is_escaped_at(expr, idx):
+            return f"unescaped_char:{ch}"
+    depth, i = 0, 0
+    while i < len(expr):
+        if expr[i] == "\\" and i + 1 < len(expr):
+            i += 2
+            continue
+        if expr[i] == "{":
+            depth += 1
+        elif expr[i] == "}":
+            depth -= 1
+            if depth < 0:
+                return "unbalanced_brace"
+        i += 1
+    if depth:
+        return "unbalanced_brace"
+    left_right = 0
+    for match in _TEX_COMMAND_RE.finditer(expr):
+        raw = match.group(1)
+        cmd = raw.rstrip("*") if len(raw) > 1 else raw
+        if cmd.lower() in LATEX_FORBIDDEN or raw.lower() in LATEX_FORBIDDEN:
+            return f"forbidden_tex:{raw}"
+        if cmd not in LATEX_MATH_COMMANDS:
+            return f"unsupported_tex:{raw}"
+        if cmd == "left":
+            left_right += 1
+        elif cmd == "right":
+            left_right -= 1
+            if left_right < 0:
+                return "unbalanced_left_right"
+    if left_right:
+        return "unbalanced_left_right"
+    envs = list(_TEX_ENV_RE.finditer(expr))
+    stack: list[str] = []
+    for match in envs:
+        kind, name = match.group(1), match.group(2).strip()
+        if name not in LATEX_MATH_ENVS:
+            return f"unsupported_env:{name}"
+        if kind == "begin":
+            stack.append(name)
+        elif not stack or stack.pop() != name:
+            return "unbalanced_env"
+    if stack:
+        return "unbalanced_env"
+    env_idx = env_depth = 0
+    for idx, ch in enumerate(expr):
+        while env_idx < len(envs) and idx >= envs[env_idx].start():
+            env_depth += 1 if envs[env_idx].group(1) == "begin" else -1
+            env_idx += 1
+        if ch == "&" and env_depth == 0 and not _is_escaped_at(expr, idx):
+            return "ampersand_outside_env"
+    return None
+
+
+def find_latex_syntax_issues(texts: list[str]) -> list[str]:
+    """Issues that would make Learning's exam export reject or misprint the text.
+
+    Math regions follow the shared allowlist (``contracts/latex_allowlist.json``,
+    byte-identical to Learning's copy). Outside math, a TeX command or a ``^``/``_``
+    exponent would be printed literally, so they are reported too.
+    """
+    issues: list[str] = []
+    for text in texts:
+        if not isinstance(text, str) or not text:
+            continue
+        if any(ord(ch) < 32 and ch not in "\n\r\t" for ch in text):
+            issues.append("control_char")
+            continue
+        tokens, issue = _split_math(text)
+        if issue:
+            issues.append(issue)
+        for kind, chunk in tokens:
+            if kind == "math":
+                if found := _math_issue(chunk):
+                    issues.append(found)
+                continue
+            plain = _CODE_SPAN_RE.sub(" ", chunk)
+            if match := _TEXT_COMMAND_RE.search(plain):
+                issues.append(f"tex_outside_math:{match.group(1)}")
+            elif _TEXT_SCRIPT_RE.search(plain):
+                issues.append("math_outside_delimiters")
+    return list(dict.fromkeys(issues))
+
+
+def item_text_fields(item: dict) -> list[str]:
+    """Texts the exam export typesets as rich text (math allowed).
+
+    A short answer's ``answer.value`` is printed as plain text (every character
+    escaped), so it is not part of the LaTeX contract.
+    """
+    fields: list[str] = []
+    for key in ("stem", "context", "explanation", "rubric", "model_answer", "correct_answer"):
+        if isinstance(item.get(key), str):
+            fields.append(item[key])
+    for val in item.get("correct_answers") or []:
+        if isinstance(val, str):
+            fields.append(val)
+    for d in item.get("distractors") or []:
+        if isinstance(d, dict) and isinstance(d.get("text"), str):
+            fields.append(d["text"])
+    for s in item.get("statements") or []:
+        if isinstance(s, dict) and isinstance(s.get("text"), str):
+            fields.append(s["text"])
+    for block in item.get("blocks") or []:
+        if isinstance(block, dict):
+            fields.extend(str(v) for v in (block.get("caption"), *(block.get("headers") or [])) if v)
+            fields.extend(str(c) for row in block.get("rows") or [] if isinstance(row, list) for c in row if c)
+    return fields
+
+
+def deterministic_flags(
+    item: dict,
+    unit_text: str,
+    *,
+    answer_format: str | None = None,
+) -> list[str]:
     flags = []
     correct, distractors = _options(item)
     stem = item.get("stem", item.get("context", ""))
@@ -86,4 +443,10 @@ def deterministic_flags(item: dict, unit_text: str) -> list[str]:
                 if stmt_quotes and quote_contradiction(statement["text"], stmt_quotes) is not None:
                     flags.append("true_statement_contradicts_evidence")
                     break
+    if answer_format == "thpt_4char_numeric" and item.get("type") == "short_answer":
+        ans = item.get("answer") or {}
+        if ans.get("kind") != "number" or not is_valid_thpt_4char_numeric(str(ans.get("value") or "")):
+            flags.append("thpt_4char_numeric_invalid")
+    if find_latex_syntax_issues(item_text_fields(item)):
+        flags.append("latex_math_syntax_issue")
     return flags

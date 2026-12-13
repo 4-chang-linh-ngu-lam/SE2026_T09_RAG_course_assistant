@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..contracts.citations import SourceBoundSchemaError
 from ..contracts.evidence import sentence_cut, truncate_item
 
 TRIM_NONE = "none"
@@ -47,7 +48,13 @@ class BudgetPlanner:
             raise BudgetError("output budget leaves no prompt room")
         evidence, dropped, truncated = list(evidence), [], []
         while True:
-            messages = build_messages(evidence)
+            try:
+                messages = build_messages(evidence)
+            except SourceBoundSchemaError:
+                if trim != TRIM_NONE and len(evidence) > max(min_items, 1):
+                    dropped.append(evidence.pop()["id"])
+                    continue
+                raise
             tokens = self.count_messages(messages)
             if tokens <= limit:
                 return PackedPrompt(messages, evidence, tokens, tuple(dropped), tuple(truncated))

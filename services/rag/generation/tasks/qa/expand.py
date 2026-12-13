@@ -16,7 +16,7 @@ from ...runtime.budget import TRIM_NONE
 from ...runtime.sampling import GROUNDED_QA
 from ...runtime.scheduler import P0_INTERACTIVE
 
-VERSION = "qa-expand-1"
+VERSION = "qa-expand-2"
 MAX_QUERIES = 3
 MAX_QUERY_CHARS = 200
 MAX_DOC_HINTS = 8
@@ -74,7 +74,7 @@ EXPAND_QUERY = TaskSpec(
     name="qa.expand_query",
     version=VERSION,
     profile=GROUNDED_QA,
-    max_new_tokens=160,
+    max_new_tokens=220,
     build_messages=_messages,
     build_schema=_schema,
     validate=_validate,

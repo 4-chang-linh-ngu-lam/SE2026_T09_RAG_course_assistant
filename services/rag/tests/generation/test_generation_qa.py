@@ -3,6 +3,7 @@ import threading
 import time
 
 import pytest
+
 from rag.generation.contracts.evidence import evidence_items
 from rag.generation.contracts.schema_subset import SchemaViolation, check
 from rag.generation.pipeline import GroundedTaskPipeline
@@ -74,7 +75,7 @@ def test_general_knowledge_branch_only_when_teacher_enables_it(fake_generator, r
                           evidence=evidence, config=config)
     assert [c["basis"] for c in answer["claims"]] == ["source", "general"]
     rendered = render_answer(answer, lambda source_id, spans: {"document": "Sinh 7", "page": 12})
-    assert rendered["claims"][1]["label"].startswith("Kiến thức chung")
+    assert rendered["claims"][1]["label"] == "Kiến thức phổ thông chung (ngoài tài liệu lớp)"
     assert rendered["claims"][0]["citations"][0]["location"] == {"document": "Sinh 7", "page": 12}
     assert rendered["notice"]
     masked = mask_revoked(rendered, allowed_source_ids=[])

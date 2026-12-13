@@ -1,4 +1,5 @@
 import pytest
+
 from rag.generation import registry
 from rag.generation.contracts.evidence import evidence_items
 from rag.generation.contracts.schema_subset import SchemaViolation, check
@@ -90,12 +91,7 @@ def quiz_responder(distractor_entailed=False):
             return {
                 "stem": "Giải thích cách xác định vận tốc khi biết quãng đường và thời gian.",
                 "rubric": "Giáo viên xem xét việc nêu đúng mối quan hệ giữa quãng đường, thời gian và vận tốc.",
-                "evidence": [{"id": "S1", "quote": pick(schema, "Công thức tính vận tốc")}],
-            }
-        if task == "quiz.item.short_essay":
-            return {
-                "stem": "Giải thích cách xác định vận tốc khi biết quãng đường và thời gian.",
-                "rubric": "Giáo viên xem xét việc nêu đúng mối quan hệ giữa quãng đường, thời gian và vận tốc.",
+                "model_answer": "Vận tốc cho biết mức độ nhanh hay chậm của chuyển động và bằng quãng đường đi được chia cho thời gian đi hết quãng đường đó ($v = s/t$).",
                 "evidence": [{"id": "S1", "quote": pick(schema, "Công thức tính vận tốc")}],
             }
         if task == "judge.entailment":
@@ -247,11 +243,13 @@ def test_short_essay_generation_is_grounded_and_never_contains_an_answer_key(fak
     item = job["drafts"][0]["item"]
     assert item["type"] == "short_essay"
     assert item["rubric"].startswith("Giáo viên xem xét")
+    assert item["model_answer"] and item["model_answer"] != item["rubric"]
     assert item["evidence"] and "answer" not in item and "answer_key" not in item
     layout = job["layouts"][0]
     assert layout["type"] == "short_essay"
     assert "key" not in layout and "answer" not in layout
     assert layout["rubric"] == item["rubric"]
+    assert layout["model_answer"] == item["model_answer"]
 
 
 @pytest.mark.unit
@@ -269,11 +267,13 @@ def test_short_essay_generation_is_structured_grounded_and_contains_no_answer_ke
     item = job["drafts"][0]["item"]
     assert item["type"] == "short_essay"
     assert item["rubric"].startswith("Giáo viên xem xét")
+    assert item["model_answer"] and item["model_answer"] != item["rubric"]
     assert item["evidence"] and "answer" not in item and "answer_key" not in item
     layout = job["layouts"][0]
     assert layout["type"] == "short_essay"
     assert "key" not in layout and "answer" not in layout
     assert layout["rubric"] == item["rubric"]
+    assert layout["model_answer"] == item["model_answer"]
 
 
 @pytest.mark.unit
@@ -322,7 +322,9 @@ def test_step_by_step_session(fake_generator, record):
                  "hint_more": "Chia quãng đường cho thời gian", "expected": "15",
                  "evidence": [{"id": "S1", "quote": pick(schema, "Công thức tính vận tốc")}]}]}
         if task == "qa.step_check":
-            return {"verdict": "correct", "feedback": "Đúng rồi!"}
+            if payload["student_answer"] == "v bằng s chia t":
+                return {"verdict": "correct", "feedback": "Đúng rồi!"}
+            return {"verdict": "incorrect", "feedback": "Em xem lại phép chia nhé."}
         raise AssertionError(task)
 
     pipeline = GroundedTaskPipeline(fake_generator(responder))
@@ -333,8 +335,9 @@ def test_step_by_step_session(fake_generator, record):
     assert "expected" not in str(session.public_view()) and "15 km/h" not in str(session.public_view())
     event = step_mod.check_step(pipeline, session, "v bằng s chia t")
     assert event["kind"] == "step_correct" and event["method"] == "model"
-    wrong = step_mod.check_step(pipeline, session, "20")         # numeric: no model call
-    assert wrong["kind"] == "step_incorrect" and wrong["method"] == "deterministic"
+    # The plan's "15" is unverified, so a numeric mismatch is graded by the model.
+    wrong = step_mod.check_step(pipeline, session, "20")
+    assert wrong["kind"] == "step_incorrect" and wrong["method"] == "model"
     assert wrong["hint"]["level"] == 2
     revealed = step_mod.check_step(pipeline, session, "30")
     assert revealed["kind"] == "step_revealed" and revealed["summary"]["final_answer"] == "15 km/h"
@@ -374,8 +377,9 @@ def test_run_job_parallel_slots_match_sequential_and_execute_concurrently(record
     import threading
     import time
 
-    from rag.generation.runtime.scheduler import SlotScheduler
     from tests.generation.conftest import FakeGenerator
+
+    from rag.generation.runtime.scheduler import SlotScheduler
 
     text_a = (
         "Vận tốc cho biết mức độ nhanh hay chậm của chuyển động. "
@@ -467,9 +471,10 @@ def test_run_job_parallel_fact_extraction_cancels_remaining_futures_on_error(rec
     import threading
     import time
 
+    from tests.generation.conftest import FakeGenerator
+
     from rag.generation.contracts.errors import GenerationUnavailable
     from rag.generation.runtime.scheduler import SlotScheduler
-    from tests.generation.conftest import FakeGenerator
 
     units = build_knowledge_units(
         [
@@ -509,9 +514,10 @@ def test_run_job_parallel_fact_extraction_cancels_remaining_futures_on_error(rec
 
 @pytest.mark.unit
 def test_quiz_review_edit_export_contract_and_release_gate(record):
+    from tests.generation.conftest import FakeGenerator
+
     from rag.generation.contracts.errors import ContractError
     from rag.generation.tasks.quiz import review as review_mod
-    from tests.generation.conftest import FakeGenerator
 
     # 1) multiple_choice with 3 correct + 1 distractor is valid to edit; >5 total options is rejected.
     mc_item = {
@@ -666,6 +672,7 @@ def test_sentence_id_v2_quiz_job_all_item_types_and_batched_verify(fake_generato
             return {
                 "stem": "Giải thích ý nghĩa đại lượng vận tốc trong chuyển động.",
                 "rubric": "Giáo viên xem xét học sinh nêu đúng khái niệm nhanh chậm và mối liên hệ quãng đường, thời gian.",
+                "model_answer": "Vận tốc đặc trưng cho sự nhanh hay chậm của chuyển động và bằng tỉ số giữa quãng đường đi được với thời gian đi.",
                 "cite": ["S1.1"],
             }
         if task == "quiz.verify_item":
@@ -807,7 +814,10 @@ def test_mcq_van_dung_computation_and_lexical_title_names(fake_generator, record
 def test_resolve_topic_units_tiers_checks_and_blueprint_reuse(record):
     from rag.generation.tasks.quiz import checks
     from rag.generation.tasks.quiz.blueprint import fill_blueprint
-    from rag.generation.tasks.quiz.knowledge_units import is_exercise_record, resolve_topic_units
+    from rag.generation.tasks.quiz.knowledge_units import (
+        is_exercise_record,
+        resolve_topic_units,
+    )
 
     recs = [
         record("Mục lục chương 1 .... 1 .... 2 .... 3 .... 4", section_path=("Mục lục",), record_id="toc"),
@@ -992,3 +1002,404 @@ def test_quiz_spec_focus_topic_validation():
     for bad in (5, ["x"], "a" * 301):
         with pytest.raises(ValueError):
             parse_quiz_spec(spec_data(focus_topic=bad))
+
+
+def exercise_responder(*, computation="24 / 2", copy_numbers=False, calls=None):
+    """Exercise template + a numeric variant whose key is checked by safe_math."""
+    def respond(task, payload, schema, call):
+        if calls is not None:
+            calls.append(call)
+        if task == "quiz.exercise_extract":
+            assert "Bài 1." in str(payload["evidence"])
+            return {"exercises": [{"statement": "Một người đi xe đạp 15 km trong 1 giờ. Tính vận tốc.",
+                                   "method": "v = s / t",
+                                   "quotes": [{"id": "S1", "quote": pick(schema, "15 km")}]}]}
+        if task == "quiz.item.short_answer":
+            assert payload["facts"][0]["kind"] == "exercise" and payload["facts"][0]["method"] == "v = s / t"
+            distance, hours = ("15", "1") if copy_numbers else ("24", "2")
+            value = "15" if copy_numbers else "12"
+            return {"stem": f"Một bạn đạp xe được {distance} km trong {hours} giờ. Vận tốc của bạn là bao nhiêu km/h?",
+                    "answer": {"kind": "number", "value": value, "unit": "km/h", "tolerance": 0,
+                               "computation": f"{distance} / {hours}" if computation else ""},
+                    "explanation": "Áp dụng v = s / t.",
+                    "evidence": [{"id": "S1", "quote": pick(schema, "15 km")}]}
+        if task == "quiz.solver":
+            assert call["system"].startswith("You are a careful student") and "new problem" in call["system"]
+            return {"answer": "15 km/h" if copy_numbers else "12 km/h"}
+        raise AssertionError(task)
+    return respond
+
+
+def exercise_spec(item_type="short_answer", **row):
+    return parse_quiz_spec(spec_data(content="exercise", matrix=[
+        {"section": "Bài 2", "type": item_type, "level": "van_dung", "count": 1, "source": "exercise", **row}]))
+
+
+@pytest.mark.unit
+def test_exercise_row_builds_a_verified_variant_from_the_books_exercise(fake_generator, record):
+    calls = []
+    generator = fake_generator(exercise_responder(calls=calls))
+    job = run_job(GroundedTaskPipeline(generator), exercise_spec(), units(record), job_id="ex-1", seed=2)
+    assert job["shortages"] == [] and job["status_counts"] == {"FLAGGED": 1}
+    draft = job["drafts"][0]
+    item = draft["item"]
+    assert draft["source"] == "exercise" and item["source"] == "exercise"
+    assert item["answer"]["value_number"] == 12 and item["answer"]["computation_verified"] is True
+    assert draft["flags"] == ["exercise_variant"]
+    tasks = [c["task"] for c in calls]
+    # the lesson unit is not extracted for an exercise row, the exercise unit is; no entailment judge
+    assert tasks.count("quiz.exercise_extract") == 1 and "quiz.fact_extract" not in tasks
+    assert "judge.entailment" not in tasks and tasks.count("quiz.solver") == 1
+    item_call = next(c for c in calls if c["task"] == "quiz.item.short_answer")
+    assert "new practice problem" in item_call["system"]
+
+
+@pytest.mark.unit
+def test_exercise_variant_needs_a_computation_and_flags_copied_numbers(fake_generator, record):
+    unverified = run_job(GroundedTaskPipeline(fake_generator(exercise_responder(computation=""))),
+                         exercise_spec(), units(record), job_id="ex-2", seed=2, verify="basic")
+    assert unverified["drafts"][0]["status"] == "REJECTED_AUTO"
+    assert unverified["drafts"][0]["error_code"] == "exercise_variant_unverified"
+    copied = run_job(GroundedTaskPipeline(fake_generator(exercise_responder(copy_numbers=True))),
+                     exercise_spec(), units(record), job_id="ex-3", seed=2)
+    assert copied["drafts"][0]["flags"] == ["exercise_numbers_unchanged", "exercise_variant"]
+
+
+@pytest.mark.unit
+def test_exercise_spec_validation_and_proposal(record):
+    from rag.generation.tasks.quiz.blueprint import propose_matrix
+    from rag.generation.tasks.quiz.knowledge_units import (
+        exercise_owner_label,
+        resolve_exercise_units,
+    )
+
+    with pytest.raises(ValueError, match="matrix_source_type"):
+        exercise_spec("true_false_4")
+    with pytest.raises(ValueError, match="matrix_source"):
+        exercise_spec(source="worksheet")
+    with pytest.raises(ValueError, match="content"):
+        parse_quiz_spec(spec_data(content="everything"))
+    spec = exercise_spec()
+    assert spec.uses_exercises and spec.matrix[0].source == "exercise"
+    assert not parse_quiz_spec(spec_data()).uses_exercises
+
+    kus = build_knowledge_units(
+        [record(PHYS, section_path=("Chương 1", "Bài 2. Vận tốc"), record_id="a"),
+         record(EXERCISE, section_path=("Chương 1", "Bài 2. Vận tốc", "Bài tập"), record_id="b", offset=500)],
+        count_tokens=tokens, max_tokens=400, is_exercise=lambda r: r["text"].startswith("Bài 1."))
+    lesson, exercise = kus
+    assert exercise_owner_label(exercise) == "Bài 2. Vận tốc"
+    assert resolve_exercise_units(kus, "Bài 2. Vận tốc") == [exercise]
+    assert resolve_exercise_units(kus, "bai 2. van toc") == [exercise]
+    assert resolve_exercise_units(kus, "Chương 9") == []
+    facts = {lesson.id: [{"id": "f1", "level_hint": "biet"}],
+             exercise.id: [{"id": "x1", "level_hint": "van_dung"}, {"id": "x2", "level_hint": "van_dung"}]}
+    rows = propose_matrix(kus, facts, total=3, item_types=("true_false_4",), source="exercise")
+    assert [(r.section, r.type, r.level, r.count, r.source) for r in rows] == [
+        ("Bài 2. Vận tốc", "short_answer", "van_dung", 2, "exercise")]
+    theory = propose_matrix(kus, facts, total=3)
+    assert [(r.section, r.source) for r in theory] == [("Bài 2. Vận tốc", "theory")]
+
+
+@pytest.mark.unit
+def test_registry_registers_exercise_extract_tasks():
+    names = {s["name"] for s in registry.catalog()}
+    assert "quiz.exercise_extract" in names
+    assert registry.get("quiz.exercise_extract").version == "quiz-exercise-extract-1"
+    assert registry.get("quiz.exercise_extract", "quiz-exercise-extract-2").version == "quiz-exercise-extract-2"
+
+
+@pytest.mark.unit
+def test_explanations_false_omits_explanation_and_allows_edit(fake_generator, record):
+    kus = units(record)
+    ev = [kus[0].evidence()]
+    with_expl = item_schema({"type": "single_choice", "level": "biet", "explanations": True}, ev)
+    without_expl = item_schema({"type": "single_choice", "level": "biet", "explanations": False}, ev)
+    assert "explanation" in with_expl["required"] and "explanation" in with_expl["properties"]
+    assert "explanation" not in without_expl["required"] and "explanation" not in without_expl["properties"]
+
+    seen_systems = []
+
+    def no_expl_responder(task, payload, schema, call):
+        if task.startswith("quiz.item."):
+            seen_systems.append((task, call["system"], schema))
+            assert "explanation" not in schema.get("properties", {})
+            assert "explanation" not in schema.get("required", [])
+            assert "explanation:" not in call["system"]
+            base = quiz_responder()(task, payload, schema, call)
+            base.pop("explanation", None)
+            return base
+        return quiz_responder()(task, payload, schema, call)
+
+    spec = parse_quiz_spec(spec_data(options={"explanations": False}))
+    job = run_job(GroundedTaskPipeline(fake_generator(no_expl_responder)), spec, kus, job_id="no-expl", verify="basic")
+    assert job["status_counts"] == {"PASSED": 3}
+    assert len(seen_systems) == 3
+    assert all(d["item"]["explanation"] == "" for d in job["drafts"])
+    assert all(layout["explanation"] == "" for layout in job["layouts"])
+
+    sc_draft = next(d for d in job["drafts"] if d["type"] == "single_choice")
+    sc_edited = {k: v for k, v in sc_draft["item"].items() if k != "explanation"}
+    sc_edited["correct_answer"] = "m/s"
+    res_sc = review.review(sc_draft, "edit", reviewer_id="t1", edited_item=sc_edited)
+    assert res_sc["status"] == "EDITED_ACCEPTED" and res_sc["item"]["explanation"] == ""
+
+    tf_draft = next(d for d in job["drafts"] if d["type"] == "true_false_4")
+    tf_edited = {k: v for k, v in tf_draft["item"].items() if k != "explanation"}
+    tf_edited["context"] = "Xét chuyển động của một xe máy."
+    res_tf = review.review(tf_draft, "edit", reviewer_id="t1", edited_item=tf_edited)
+    assert res_tf["status"] == "EDITED_ACCEPTED" and res_tf["item"]["explanation"] == ""
+
+
+@pytest.mark.unit
+def test_parallel_forms_proposes_fills_and_runs_disjoint_forms(fake_generator, record):
+    from rag.generation.tasks.quiz.blueprint import propose_matrix
+
+    with pytest.raises(ValueError, match="too_many_items"):
+        parse_quiz_spec(
+            spec_data(
+                options={"parallel_forms": 2},
+                matrix=[{"section": "Bài 2", "type": "single_choice", "level": "biet", "count": 51}],
+            )
+        )
+
+    kus = units(record)
+    facts_by_ku = {
+        kus[0].id: [
+            {"id": "f1", "level_hint": "biet"},
+            {"id": "f2", "level_hint": "biet"},
+            {"id": "f3", "level_hint": "biet"},
+            {"id": "f4", "level_hint": "hieu"},
+        ]
+    }
+    proposed = propose_matrix(kus, facts_by_ku, total=3, forms=2)
+    # "hieu" has only 1 fact (< 2), so it is excluded; "biet" has 3 // 2 = 1 form-item capacity.
+    assert [(r.level, r.count) for r in proposed] == [("biet", 1)]
+
+    spec = parse_quiz_spec(
+        spec_data(
+            options={"parallel_forms": 2},
+            matrix=[{"section": "Bài 2", "type": "single_choice", "level": "biet", "count": 1}],
+        )
+    )
+    job = run_job(GroundedTaskPipeline(fake_generator(quiz_responder())), spec, kus, job_id="pf-1", verify="basic")
+    assert job["shortages"] == []
+    assert len(job["drafts"]) == 2
+    assert {d["form_index"] for d in job["drafts"]} == {1, 2}
+    assert job["drafts"][0]["fact_ids"] != job["drafts"][1]["fact_ids"]
+
+
+@pytest.mark.unit
+def test_accepted_draft_reedit_preserves_original_item(fake_generator, record):
+    kus = units(record)
+    spec = parse_quiz_spec(
+        spec_data(matrix=[{"section": "Bài 2", "type": "single_choice", "level": "biet", "count": 1}])
+    )
+    job = run_job(GroundedTaskPipeline(fake_generator(quiz_responder())), spec, kus, job_id="reedit-1", verify="basic")
+    draft = job["drafts"][0]
+    original = dict(draft["item"])
+
+    accepted = review.review(draft, "accept", reviewer_id="t1")
+    assert accepted["status"] == review.ACCEPTED
+
+    first_edit_item = {**original, "stem": "Câu hỏi đã sửa lần 1?"}
+    edited_once = review.review(accepted, "edit", reviewer_id="t1", edited_item=first_edit_item)
+    assert edited_once["status"] == review.EDITED_ACCEPTED
+    assert edited_once["original_item"]["stem"] == original["stem"]
+
+    second_edit_item = {**original, "stem": "Câu hỏi đã sửa lần 2?"}
+    edited_twice = review.review(edited_once, "edit", reviewer_id="t1", edited_item=second_edit_item)
+    assert edited_twice["status"] == review.EDITED_ACCEPTED
+    assert edited_twice["item"]["stem"] == "Câu hỏi đã sửa lần 2?"
+    assert edited_twice["original_item"]["stem"] == original["stem"]
+
+
+@pytest.mark.unit
+def test_allow_fact_reuse_and_regenerate_instruction_and_cancel(fake_generator, record):
+    import threading
+
+    from rag.generation.pipeline import GenerationCancelled
+
+    kus = units(record)
+    spec = parse_quiz_spec(
+        spec_data(
+            options={"allow_fact_reuse": True},
+            matrix=[{"section": "Bài 2", "type": "single_choice", "level": "biet", "count": 4}],
+        )
+    )
+    gen = fake_generator(quiz_responder())
+    pipeline = GroundedTaskPipeline(gen)
+    job = run_job(pipeline, spec, kus, job_id="reuse-1", verify="basic")
+    assert job["shortages"] == []
+    assert len(job["drafts"]) == 4
+
+    flagged = review.review(job["drafts"][0], "regenerate", reviewer_id="t1")
+    regenerated = regenerate(
+        pipeline,
+        spec,
+        flagged,
+        kus[0],
+        [{"id": "f0", "statement": "Đơn vị vận tốc thường dùng là m/s và km/h.", "kind": "property", "quote_ids": ["S1"]}],
+        verify="basic",
+        instruction="Đổi sang câu hỏi về đơn vị m/s",
+    )
+    assert regenerated["regenerations"] == 1
+    item_calls = [c for c in gen.calls if c["task"] == "quiz.item.single_choice"]
+    assert item_calls[-1]["payload"]["revision_instruction"] == "Đổi sang câu hỏi về đơn vị m/s"
+    assert "revision_instruction" in item_calls[-1]["system"]
+
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(GenerationCancelled):
+        run_job(pipeline, spec, kus, job_id="cancel-1", verify="basic", cancelled=stop)
+
+
+@pytest.mark.unit
+def test_export_payload_preserves_quote_and_statement_labels(fake_generator, record):
+    kus = units(record)
+    spec = parse_quiz_spec(
+        spec_data(
+            matrix=[
+                {"section": "Bài 2", "type": "single_choice", "level": "biet", "count": 1},
+                {"section": "Bài 2", "type": "true_false_4", "level": "hieu", "count": 1},
+            ]
+        )
+    )
+    job = run_job(GroundedTaskPipeline(fake_generator(quiz_responder())), spec, kus, job_id="exp-quote-1", verify="basic")
+
+    sc_draft = review.review(next(d for d in job["drafts"] if d["type"] == "single_choice"), "accept", reviewer_id="t1")
+    sc_export = review.export_payload(sc_draft, job=job, approved_by="t1")
+    assert sc_export["sources"][0]["source_id"] == "doc-v1"
+    assert "Đơn vị vận tốc" in sc_export["sources"][0]["quote"]
+
+    tf_draft = review.review(next(d for d in job["drafts"] if d["type"] == "true_false_4"), "accept", reviewer_id="t1")
+    tf_export = review.export_payload(tf_draft, job=job, approved_by="t1")
+    assert [s["statement_label"] for s in tf_export["sources"]] == ["a", "b", "c", "d"]
+    assert all(isinstance(s["quote"], str) and s["quote"] for s in tf_export["sources"])
+
+
+@pytest.mark.unit
+def test_self_containment_prefix_cleanup_and_external_ref_detection():
+    from rag.generation.tasks.quiz import checks
+
+    cleaned = checks.clean_document_reference_prefix(
+        {"type": "single_choice", "stem": "Theo tài liệu, vận tốc là đại lượng đặc trưng cho sự nhanh chậm của chuyển động?"}
+    )
+    assert cleaned["stem"] == "Vận tốc là đại lượng đặc trưng cho sự nhanh chậm của chuyển động?"
+
+    cleaned_math = checks.clean_document_reference_prefix(
+        {"type": "single_choice", "stem": "Theo nội dung đã học, $v = s / t$ là công thức gì?"}
+    )
+    assert cleaned_math["stem"] == "$v = s / t$ là công thức gì?"
+
+    assert checks.text_external_reference_issue("Đa thức đặc trưng trong [S1.1] là gì?") == "raw_citation_tag"
+    assert checks.text_external_reference_issue("Dựa vào hình ảnh bên dưới, tính gia tốc của vật.") == "missing_visual_reference"
+    assert checks.text_external_reference_issue("Quan sát Hình 2.1 để tìm giá trị cực đại.") == "missing_visual_reference"
+    assert checks.text_external_reference_issue("Theo đồ thị bên, vật chuyển động như thế nào?") == "missing_visual_reference"
+    assert checks.text_external_reference_issue("Theo tài liệu, phương trình (1.1.1) có nghiệm là gì?") == "unresolved_equation_number"
+    assert checks.text_external_reference_issue("Hệ (1.2.2) thuộc loại phương trình vi phân nào?") == "unresolved_equation_number"
+    assert checks.text_external_reference_issue("Theo Định lý 4.1.1, điều kiện (3.1.4) có nghiệm duy nhất.") == "unresolved_equation_number"
+    assert checks.text_external_reference_issue("Bảng từ vựng dưới đây (trang 29) nêu nghĩa của từ nào?") == "missing_document_context"
+    assert checks.text_external_reference_issue("Theo đoạn thông tin, mô hình này có vai trò gì?") == "missing_document_context"
+    assert checks.text_external_reference_issue("Nội dung nào thuộc phạm vi Chương 2 của giáo trình?") == "missing_document_context"
+    assert checks.text_external_reference_issue("Trích trong Mục 4.4 cho biết điều gì?") == "unresolved_equation_number"
+
+    # Normal self-contained exam questions must NOT be flagged.
+    assert checks.text_external_reference_issue("Tính diện tích hình vuông có cạnh bằng 5 cm.") is None
+    assert checks.text_external_reference_issue("Trong bảng tuần hoàn các nguyên tố hóa học, natri thuộc chu kì nào?") is None
+    assert checks.text_external_reference_issue("Cho phương trình bậc hai $x^2 - 5x + 6 = 0$. Tổng hai nghiệm bằng bao nhiêu?") is None
+    assert checks.text_external_reference_issue("Một vật khối lượng m = 0,5 kg gắn vào lò xo có độ cứng k = 20 N/m.") is None
+    assert checks.text_external_reference_issue("Bảng dưới đây cho số liệu:\n| x | y |\n|---|---|\n| 1 | 2 |") is None
+
+
+@pytest.mark.unit
+def test_non_self_contained_item_triggers_retry_hint_and_facts_filter(fake_generator, record):
+    from rag.generation.tasks.quiz import facts as quiz_facts
+    from rag.generation.tasks.quiz.job import generate_item
+
+    rec = record(
+        "Hệ (1.2.2) là hệ phương trình vi phân tuyến tính. "
+        "Hình 2.1 minh họa đường đi. "
+        "Vận tốc trung bình bằng quãng đường chia cho thời gian.",
+        section_path=("Chương 1", "Bài 2"),
+    )
+    kus = build_knowledge_units([rec], count_tokens=lambda s: max(1, len(s) // 4))
+    unit = kus[0]
+
+    def fact_responder(task, payload, schema, call):
+        if task == "quiz.fact_extract":
+            return {
+                "facts": [
+                    {
+                        "statement": "Hệ (1.2.2) là hệ tuyến tính.",
+                        "kind": "definition",
+                        "level_hint": "biet",
+                        "quotes": [{"id": "S1", "quote": pick(schema, "Hệ (1.2.2)")}],
+                    },
+                    {
+                        "statement": "Vận tốc trung bình bằng quãng đường chia thời gian.",
+                        "kind": "definition",
+                        "level_hint": "biet",
+                        "quotes": [{"id": "S1", "quote": pick(schema, "Vận tốc trung bình")}],
+                    },
+                ]
+            }
+        raise AssertionError(task)
+
+    extracted = quiz_facts.extract_facts(GroundedTaskPipeline(fake_generator(fact_responder)), unit)
+    assert len(extracted["facts"]) == 1
+    assert "Vận tốc trung bình" in extracted["facts"][0]["statement"]
+
+    seen_systems = []
+
+    def retry_item_responder(task, payload, schema, call):
+        if task == "quiz.item.single_choice":
+            seen_systems.append(call["system"])
+            good_quote = {"id": "S1", "quote": pick(schema, "Vận tốc trung bình")}
+            if len(seen_systems) == 1:
+                return {
+                    "stem": "Dựa vào hình ảnh Hình 2.1 trong [S1.1], vận tốc tính thế nào?",
+                    "correct_answer": "Quãng đường chia thời gian",
+                    "distractors": [
+                        {"text": "Quãng đường nhân thời gian", "misconception": "Nhầm phép nhân"},
+                        {"text": "Thời gian chia quãng đường", "misconception": "Đảo phân số"},
+                        {"text": "Quãng đường cộng thời gian", "misconception": "Nhầm phép cộng"},
+                    ],
+                    "explanation": "Vận tốc trung bình bằng quãng đường chia thời gian.",
+                    "evidence": [good_quote],
+                }
+            return {
+                "stem": "Theo tài liệu, vận tốc trung bình của một chuyển động được tính bằng công thức nào?",
+                "correct_answer": "Quãng đường chia thời gian",
+                "distractors": [
+                    {"text": "Quãng đường nhân thời gian", "misconception": "Nhầm phép nhân"},
+                    {"text": "Thời gian chia quãng đường", "misconception": "Đảo phân số"},
+                    {"text": "Quãng đường cộng thời gian", "misconception": "Nhầm phép cộng"},
+                ],
+                "explanation": "Vận tốc trung bình bằng quãng đường chia thời gian.",
+                "evidence": [good_quote],
+            }
+        raise AssertionError(task)
+
+    spec = parse_quiz_spec(spec_data(matrix=[{"section": "Bài 2", "type": "single_choice", "level": "biet", "count": 1}]))
+    slot = {
+        "slot_id": "r0-0",
+        "row_index": 0,
+        "type": "single_choice",
+        "level": "biet",
+        "fact_ids": [extracted["facts"][0]["id"]],
+        "seed": 42,
+    }
+    draft = generate_item(
+        GroundedTaskPipeline(fake_generator(retry_item_responder)),
+        spec,
+        slot,
+        unit,
+        extracted["facts"],
+        job_id="retry-1",
+        verify="basic",
+    )
+    assert len(seen_systems) == 2
+    assert "RETRY FEEDBACK:" in seen_systems[1]
+    assert draft["status"] == review.PASSED
+    assert draft["item"]["stem"] == "Vận tốc trung bình của một chuyển động được tính bằng công thức nào?"

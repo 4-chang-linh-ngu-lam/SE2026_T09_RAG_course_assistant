@@ -16,6 +16,7 @@ try:
 except ImportError:
     httpx = None  # type: ignore[assignment]
 
+from .contracts.errors import TransientGenerationError
 from .runtime.deadline import current_deadline, remaining
 
 
@@ -460,6 +461,7 @@ class OpenAICompatibleGenerator:
         self._http_client = (
             httpx.Client(
                 follow_redirects=False,
+                trust_env=False,
                 timeout=self.timeout,
                 limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
             )
@@ -526,6 +528,8 @@ class OpenAICompatibleGenerator:
         max_new_tokens: int | None = None,
         seed: int | None = None,
         timeout: float | None = None,
+        retry_transient: bool = True,
+        transient_attempt: int = 0,
     ) -> dict[str, Any]:
         """One completion. ``timeout`` caps the whole call, retries and backoff included."""
         call_deadline = None
@@ -609,7 +613,8 @@ class OpenAICompatibleGenerator:
         if using_default_opener and client is not None and httpx is not None:
             raw: bytes | None = None
             last_status: int | None = None
-            for attempt in range(len(_RETRY_BACKOFF_SECONDS) + 1):
+            max_tries = (len(_RETRY_BACKOFF_SECONDS) + 1) if retry_transient else 1
+            for attempt in range(max_tries):
                 delay: float | None = None
                 request_timeout = self.timeout
                 if call_deadline is not None:
@@ -627,11 +632,18 @@ class OpenAICompatibleGenerator:
                     ) as resp:
                         if 300 <= resp.status_code < 400:
                             raise OSError(f"redirect blocked ({resp.status_code})")
-                        if resp.status_code in _TRANSIENT_HTTP_STATUSES and attempt < len(
-                            _RETRY_BACKOFF_SECONDS
-                        ):
-                            last_status = resp.status_code
-                            delay = _retry_delay_seconds(resp, attempt)
+                        if resp.status_code in _TRANSIENT_HTTP_STATUSES:
+                            if not retry_transient:
+                                raise TransientGenerationError(
+                                    f"HTTP {resp.status_code}",
+                                    retry_after=_retry_delay_seconds(resp, transient_attempt),
+                                    status_code=resp.status_code,
+                                )
+                            if attempt < len(_RETRY_BACKOFF_SECONDS):
+                                last_status = resp.status_code
+                                delay = _retry_delay_seconds(resp, attempt)
+                            else:
+                                raise OSError(f"HTTP {resp.status_code}")
                         elif resp.status_code >= 400:
                             raise OSError(f"HTTP {resp.status_code}")
                         else:
@@ -644,6 +656,8 @@ class OpenAICompatibleGenerator:
                                     raise ValueError("generation response byte limit")
                             raw = bytes(chunks)
                             break
+                except TransientGenerationError:
+                    raise
                 except httpx.TimeoutException as exc:
                     raise TimeoutError(str(exc)) from exc
                 except (httpx.HTTPError, RuntimeError) as exc:

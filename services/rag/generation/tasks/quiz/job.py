@@ -8,19 +8,26 @@ service's responsibility.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
-from ...pipeline import GroundedTaskPipeline
+from ...pipeline import GenerationCancelled, GroundedTaskPipeline
 from ...runtime.sampling import derive_seed
 from ...runtime.scheduler import P1_TEACHER, P2_BACKGROUND
 from . import review
 from .assemble import assemble, item_text, key_position_histogram, near_duplicates
-from .blueprint import QuizSpec, fill_blueprint, in_scope, topic_tokens
+from .blueprint import (
+    QuizSpec,
+    fill_blueprint,
+    in_scope,
+    row_source_units,
+    topic_tokens,
+)
+from .checks import text_external_reference_issue
+from .exam_critic import evaluate_exam
 from .facts import cache_key, extract_facts
-from .knowledge_units import section_matches
 from .verify import ensure_type
 
 JOB_VERSION = "quiz-job-1"
@@ -72,20 +79,37 @@ def _draft_id(job_id: str, slot_id: str) -> str:
 def generate_item(pipeline: GroundedTaskPipeline, spec: QuizSpec, slot: dict, unit, facts: list, *,
                   job_id: str, seed: int | None = None, verify: str = "full",
                   priority: int = P2_BACKGROUND, use_sentence_ids: bool = False,
-                  focus_topic: str | None = None) -> dict:
+                  focus_topic: str | None = None, instruction: str | None = None,
+                  cancelled=None) -> dict:
     """Generate and check one slot. Also used for a teacher's REGENERATE (priority P1)."""
     item_spec = ensure_type(slot["type"], use_sentence_ids=use_sentence_ids)
     seed = slot["seed"] if seed is None else seed
     task_input = {"type": slot["type"], "level": slot["level"], "grade": spec.grade, "subject": spec.subject,
                   "language": spec.language, "distractor_count": spec.options.distractor_count,
-                  "option_count": spec.options.option_count, "verify": verify,
-                  "facts": [{"statement": f["statement"], "kind": f["kind"]} for f in facts]}
+                  "option_count": spec.options.option_count, "explanations": spec.options.explanations,
+                  "verify": verify,
+                  "facts": [{"statement": f["statement"], "kind": f["kind"],
+                             **({"method": f["method"]} if f.get("method") else {})} for f in facts]}
+    source = slot.get("source", "theory")
+    if source == "exercise":
+        task_input["source"] = "exercise"
+    if slot.get("answer_format"):
+        task_input["answer_format"] = slot["answer_format"]
     if isinstance(focus_topic, str) and focus_topic.strip():
         task_input["focus_topic"] = focus_topic.strip()
-    result = pipeline.run(item_spec, task_input, [unit.evidence()], seed=seed, priority=priority)
+    if isinstance(instruction, str) and instruction.strip():
+        task_input["revision_instruction"] = instruction.strip()
+    result = pipeline.run(item_spec, task_input, [unit.evidence()], seed=seed,
+                          priority=priority, cancelled=cancelled)
     last = result.provenance[-1] if result.provenance else {}
     draft = {"id": _draft_id(job_id, slot["slot_id"]), "job_id": job_id, "slot_id": slot["slot_id"],
-             "type": slot["type"], "level": slot["level"], "ku_id": unit.id, "fact_ids": slot["fact_ids"],
+             "row_index": slot.get("row_index"),
+             "section_key": slot.get("section_key"),
+             "points": slot.get("points"),
+             "answer_format": slot.get("answer_format"),
+             "type": slot["type"], "level": slot["level"], "source": source,
+             "form_index": int(slot.get("form_index") or 1), "ku_id": unit.id,
+             "fact_ids": slot["fact_ids"],
              "seed": seed, "attempts": result.attempts, "flags": result.flags,
              "item": result.value if result.ok else None,
              "error_code": None if result.ok else result.error_code,
@@ -100,7 +124,8 @@ def run_job(pipeline: GroundedTaskPipeline, spec: QuizSpec, units, *, job_id: st
             fact_cache=None, completed: dict | None = None, bank_texts=(), embed=None,
             verify: str = "full", progress=None, max_workers: int | None = None,
             use_sentence_ids: bool = False, matched_units_by_row: dict[int, list] | None = None,
-            focus_topic: str | None = None, allow_fact_reuse: bool = False) -> dict:
+            focus_topic: str | None = None, allow_fact_reuse: bool | None = None,
+            cancelled=None) -> dict:
     """Run one job. ``units`` must already be limited to documents the class may use.
 
     ``completed``: ``{slot_id: draft}`` from a previous run (resume).
@@ -124,17 +149,21 @@ def run_job(pipeline: GroundedTaskPipeline, spec: QuizSpec, units, *, job_id: st
     seed = derive_seed(JOB_VERSION, job_id) if seed is None else seed
     if focus_topic is None:
         focus_topic = spec.focus_topic
+    reuse = spec.options.allow_fact_reuse if allow_fact_reuse is None else allow_fact_reuse
     units = [u for u in units if in_scope(u, spec.scope)]
     facts_by_ku, fact_errors = {}, {}
 
     def extract_batch(batch: list) -> None:
         """Extract facts for ``batch`` (uncached, distinct cache keys)."""
+        if cancelled is not None and cancelled.is_set():
+            raise GenerationCancelled()
         if workers > 1 and len(batch) > 1:
             with ThreadPoolExecutor(max_workers=min(workers, len(batch)),
                                     thread_name_prefix="rag-facts") as pool:
                 futures = [(unit, pool.submit(extract_facts, pipeline, unit, grade=spec.grade,
                                               subject=spec.subject, cache=None,
-                                              use_sentence_ids=use_sentence_ids))
+                                              use_sentence_ids=use_sentence_ids, allow_exercise=True,
+                                              cancelled=cancelled))
                            for unit in batch]
                 try:
                     results = [(unit, future.result()) for unit, future in futures]
@@ -144,7 +173,8 @@ def run_job(pipeline: GroundedTaskPipeline, spec: QuizSpec, units, *, job_id: st
                     raise
         else:
             results = [(unit, extract_facts(pipeline, unit, grade=spec.grade, subject=spec.subject,
-                                            cache=None, use_sentence_ids=use_sentence_ids))
+                                            cache=None, use_sentence_ids=use_sentence_ids,
+                                            allow_exercise=True, cancelled=cancelled))
                        for unit in batch]
         for unit, extracted in results:
             key = cache_key(unit, use_sentence_ids=use_sentence_ids)
@@ -158,12 +188,9 @@ def run_job(pipeline: GroundedTaskPipeline, spec: QuizSpec, units, *, job_id: st
     # Units each matrix row may draw from (same rule as fill_blueprint).
     row_units: dict[int, list] = {}
     units_by_key: dict[str, list] = {}
-    for row_index, row in enumerate(spec.matrix):
-        if matched_units_by_row is not None and row_index in matched_units_by_row:
-            pool_units = [u for u in matched_units_by_row[row_index] if in_scope(u, spec.scope)]
-        else:
-            pool_units = [u for u in units if section_matches(u, row.section)]
-        row_units[row_index] = [u for u in pool_units if not u.exercise]
+    for row_index in range(len(spec.matrix)):
+        # Theory rows only ever see lesson units, exercise rows only exercise units.
+        row_units[row_index] = row_source_units(spec, row_index, units, matched_units_by_row)
         for unit in row_units[row_index]:
             group = units_by_key.setdefault(cache_key(unit, use_sentence_ids=use_sentence_ids), [])
             if all(other.id != unit.id for other in group):
@@ -171,26 +198,37 @@ def run_job(pipeline: GroundedTaskPipeline, spec: QuizSpec, units, *, job_id: st
     cached_units = 0
     for key, group in units_by_key.items():
         if fact_cache is not None and key in fact_cache:
-            cached_units += len(group)
-            for unit in group:
-                facts_by_ku[unit.id] = list(fact_cache[key])
+            raw_cached = list(fact_cache[key])
+            clean_cached = [
+                f
+                for f in raw_cached
+                if not (
+                    isinstance(f, dict)
+                    and text_external_reference_issue(str(f.get("statement") or "")) is not None
+                )
+            ]
+            if not raw_cached or clean_cached:
+                cached_units += len(group)
+                for unit in group:
+                    facts_by_ku[unit.id] = list(clean_cached)
     # Cached units are free: they count toward each row's first batch.
+    forms = spec.options.parallel_forms
     pending = {i: rank_units_for_facts([u for u in rows if u.id not in facts_by_ku], focus_topic=focus_topic)
                for i, rows in row_units.items()}
     first_budget = {
-        i: max(spec.matrix[i].count * FACT_BATCH_PER_ITEM, FACT_BATCH_MIN)
+        i: max(spec.matrix[i].count * forms * FACT_BATCH_PER_ITEM, FACT_BATCH_MIN)
         - sum(1 for u in rows if facts_by_ku.get(u.id))
         for i, rows in row_units.items()
     }
     extracted_units, rounds = 0, 0
     while True:
         plan = fill_blueprint(spec, units, facts_by_ku, seed=seed, matched_units_by_row=matched_units_by_row,
-                              allow_fact_reuse=allow_fact_reuse, focus_topic=focus_topic)
+                              allow_fact_reuse=reuse, focus_topic=focus_topic)
         short_rows = sorted({s["row_index"] for s in plan["shortages"]})
         batch, scheduled = [], set()
         for row_index in short_rows:
             row = spec.matrix[row_index]
-            size = max(row.count * FACT_BATCH_PER_ITEM, FACT_BATCH_MIN)
+            size = max(row.count * forms * FACT_BATCH_PER_ITEM, FACT_BATCH_MIN)
             budget = first_budget.pop(row_index, size)
             if budget <= 0:
                 budget = size
@@ -229,11 +267,14 @@ def run_job(pipeline: GroundedTaskPipeline, spec: QuizSpec, units, *, job_id: st
 
         def run_slot(index: int) -> tuple[int, dict]:
             nonlocal done_count
+            if cancelled is not None and cancelled.is_set():
+                raise GenerationCancelled()
             slot = plan["slots"][index]
             draft = generate_item(
                 pipeline, spec, slot, by_unit[slot["ku_id"]],
                 [by_fact[i] for i in slot["fact_ids"]], job_id=job_id, verify=verify,
                 use_sentence_ids=use_sentence_ids, focus_topic=focus_topic,
+                cancelled=cancelled,
             )
             if progress:
                 with progress_lock:
@@ -255,11 +296,14 @@ def run_job(pipeline: GroundedTaskPipeline, spec: QuizSpec, units, *, job_id: st
                 raise
     else:
         for index in pending_indices:
+            if cancelled is not None and cancelled.is_set():
+                raise GenerationCancelled()
             slot = plan["slots"][index]
             draft = generate_item(
                 pipeline, spec, slot, by_unit[slot["ku_id"]],
                 [by_fact[i] for i in slot["fact_ids"]], job_id=job_id, verify=verify,
                 use_sentence_ids=use_sentence_ids, focus_topic=focus_topic,
+                cancelled=cancelled,
             )
             slot_drafts[index] = draft
             if progress:
@@ -276,20 +320,96 @@ def run_job(pipeline: GroundedTaskPipeline, spec: QuizSpec, units, *, job_id: st
             drafts[position] = {**draft, "status": review.FLAGGED,
                                 "flags": sorted(set(draft["flags"]) | {"near_duplicate"}),
                                 "duplicate_of": duplicate_of[draft["slot_id"]]}
-    layouts = assemble([d for d in drafts if d["status"] in (review.PASSED, review.FLAGGED)], seed=seed)
+    form_indices = sorted({int(d.get("form_index") or 1) for d in drafts})
+    if len(form_indices) <= 1:
+        layouts = assemble([d for d in drafts if d["status"] in (review.PASSED, review.FLAGGED)], seed=seed)
+        critic = evaluate_exam(drafts, spec, layouts, embed=embed, shortages=plan["shortages"])
+    else:
+        layouts = []
+        form_critics: dict[str, dict] = {}
+        for form_idx in form_indices:
+            f_drafts = [d for d in drafts if int(d.get("form_index") or 1) == form_idx]
+            f_eligible = [d for d in f_drafts if d["status"] in (review.PASSED, review.FLAGGED)]
+            f_seed = derive_seed(seed, "form", form_idx)
+            f_layouts = assemble(f_eligible, seed=f_seed)
+            for layout in f_layouts:
+                layout["form_index"] = form_idx
+            layouts.extend(f_layouts)
+            f_shortages = [
+                s for s in plan["shortages"]
+                if s.get("form_index") is None or int(s["form_index"]) == form_idx
+            ]
+            form_critics[str(form_idx)] = evaluate_exam(
+                f_drafts, spec, f_layouts, embed=embed, shortages=f_shortages
+            )
+        merged_flags: dict[str, list[str]] = {}
+        counts_by_section: dict[str, int] = {}
+        points_by_section: dict[str, float] = {}
+        counts_by_level = {"biet": 0, "hieu": 0, "van_dung": 0}
+        latex_issue_slots: list[str] = []
+        thpt_numeric_issue_slots: list[str] = []
+        duplicate_slots: list[str] = []
+        warnings: list[str] = []
+        for fc in form_critics.values():
+            for slot_id, fs in fc.get("flags_by_slot", {}).items():
+                merged_flags[slot_id] = sorted(set(merged_flags.get(slot_id, ())) | set(fs))
+            for k, v in fc.get("counts_by_section", {}).items():
+                counts_by_section[k] = counts_by_section.get(k, 0) + v
+            for k, v in fc.get("points_by_section", {}).items():
+                points_by_section[k] = round(points_by_section.get(k, 0.0) + v, 2)
+            for k in counts_by_level:
+                counts_by_level[k] += fc.get("counts_by_level", {}).get(k, 0)
+            latex_issue_slots.extend(fc.get("latex_issue_slots", ()))
+            thpt_numeric_issue_slots.extend(fc.get("thpt_numeric_issue_slots", ()))
+            duplicate_slots.extend(fc.get("duplicate_slots", ()))
+            for w in fc.get("warnings", ()):
+                if w not in warnings:
+                    warnings.append(w)
+        critic = {
+            "total_items": sum(fc["total_items"] for fc in form_critics.values()),
+            "usable_items": sum(fc["usable_items"] for fc in form_critics.values()),
+            "flagged_items": sum(fc["flagged_items"] for fc in form_critics.values()),
+            "rejected_items": sum(fc["rejected_items"] for fc in form_critics.values()),
+            "total_points": round(sum(fc["total_points"] for fc in form_critics.values()), 2),
+            "points_by_section": points_by_section,
+            "counts_by_section": counts_by_section,
+            "counts_by_level": counts_by_level,
+            "key_positions": key_position_histogram(layouts),
+            "key_distribution_skewed": any(fc["key_distribution_skewed"] for fc in form_critics.values()),
+            "latex_issue_slots": latex_issue_slots,
+            "thpt_numeric_issue_slots": thpt_numeric_issue_slots,
+            "duplicate_slots": duplicate_slots,
+            "shortage_count": len(plan["shortages"]),
+            "warnings": warnings,
+            "flags_by_slot": merged_flags,
+            "forms": form_critics,
+        }
+    should_escalate = any(r.section_key for r in spec.matrix) or spec.purpose == "ASSESSMENT_DRAFT"
+    if should_escalate:
+        critic_flags = critic.get("flags_by_slot") or {}
+        for position, draft in enumerate(drafts):
+            extra_flags = critic_flags.get(draft["slot_id"])
+            if extra_flags and draft["status"] in (review.PASSED, review.FLAGGED):
+                drafts[position] = {
+                    **draft,
+                    "status": review.FLAGGED,
+                    "flags": sorted(set(draft["flags"]) | set(extra_flags)),
+                }
     counts = {}
     for draft in drafts:
         counts[draft["status"]] = counts.get(draft["status"], 0) + 1
     return {"version": JOB_VERSION, "job_id": job_id, "seed": seed, "drafts": drafts, "layouts": layouts,
             "shortages": plan["shortages"], "fact_errors": fact_errors, "status_counts": counts,
             "key_positions": key_position_histogram(layouts),
+            "exam_critic": critic,
             "fact_extraction": {"cached_units": cached_units, "extracted_units": extracted_units,
                                 "rounds": rounds},
             "units": [u.summary() for u in units]}
 
 
 def regenerate(pipeline, spec: QuizSpec, draft: dict, unit, facts, *, verify: str = "full",
-               use_sentence_ids: bool = False, focus_topic: str | None = None) -> dict:
+               use_sentence_ids: bool = False, focus_topic: str | None = None,
+               instruction: str | None = None) -> dict:
     """Teacher asked to regenerate one item: new seed, P1 priority, same slot."""
     if draft["status"] != review.REGENERATE:
         raise ValueError("draft_not_marked_for_regeneration")
@@ -297,7 +417,11 @@ def regenerate(pipeline, spec: QuizSpec, draft: dict, unit, facts, *, verify: st
     if focus_topic is None:
         focus_topic = spec.focus_topic
     slot = {"slot_id": draft["slot_id"], "type": draft["type"], "level": draft["level"],
-            "fact_ids": draft["fact_ids"], "seed": derive_seed(draft["seed"], "regenerate", count)}
+            "row_index": draft.get("row_index"), "section_key": draft.get("section_key"),
+            "points": draft.get("points"), "answer_format": draft.get("answer_format"),
+            "fact_ids": draft["fact_ids"], "seed": derive_seed(draft["seed"], "regenerate", count),
+            "source": draft.get("source") or "theory", "form_index": int(draft.get("form_index") or 1)}
     fresh = generate_item(pipeline, spec, slot, unit, facts, job_id=draft["job_id"], verify=verify,
-                          priority=P1_TEACHER, use_sentence_ids=use_sentence_ids, focus_topic=focus_topic)
+                          priority=P1_TEACHER, use_sentence_ids=use_sentence_ids,
+                          focus_topic=focus_topic, instruction=instruction)
     return {**fresh, "regenerations": count, "previous_seed": draft["seed"]}

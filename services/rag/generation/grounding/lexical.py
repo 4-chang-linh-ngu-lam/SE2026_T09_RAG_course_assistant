@@ -43,6 +43,13 @@ _STRUCTURAL_CAP_PHRASES = frozenset(
 )
 
 
+_LATEX_FRAC = re.compile(r"\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}")
+_MATH_DELIMITER = re.compile(r"(?:\\\(|\\\)|\\\[|\\\]|\$\$?)")
+_MD_LINE_BULLET = re.compile(r"(?m)^[ \t]*(?:[-*•]+|\d+[.)])[ \t]+")
+_MD_BOLD = re.compile(r"\*\*([^*\n]+?)\*\*")
+_MD_CODE = re.compile(r"`([^`\n]+?)`")
+
+
 def _normalize_math(text: str) -> str:
     """Fold math subscripts (x_{0}, x_0, x₀ -> x0) and keep superscript '^' markers."""
     value = unicodedata.normalize("NFC", text)
@@ -58,6 +65,24 @@ def _normalize_math(text: str) -> str:
         value = _LATEX_SUPERSCRIPT.sub(r"\1^\2", value)
     value = _SUPER_DIGIT.sub(lambda m: m.group(1) + "^" + unicodedata.normalize("NFKC", m.group(2)), value)
     return value
+
+
+def normalize_tutor_math(text: str) -> str:
+    """Fold LaTeX fractions and delimiters on top of subscript/superscript normalization."""
+    value = _normalize_math(text)
+    previous = None
+    while previous != value:
+        previous = value
+        value = _LATEX_FRAC.sub(r"\1/\2", value)
+    return _MATH_DELIMITER.sub("", value)
+
+
+def strip_markdown_for_verification(text: str) -> str:
+    """Normalize lightweight tutor Markdown (bullets, numbering, bold, code) before verification."""
+    cleaned = _MD_LINE_BULLET.sub("", text)
+    cleaned = _MD_BOLD.sub(r"\1", cleaned)
+    cleaned = _MD_CODE.sub(r"\1", cleaned)
+    return cleaned
 
 _NUMBER_WORDS = {"một": 1, "hai": 2, "ba": 3, "bốn": 4, "năm": 5,
                  "sáu": 6, "bảy": 7, "tám": 8, "chín": 9, "mười": 10, "trăm": 100,
@@ -161,10 +186,15 @@ def unsupported_names(claim: str, support: str) -> list[str]:
     return [n for n in proper_names(claim) if f" {n.casefold()} " not in haystack]
 
 
-def lexical_gaps(claim: str, support: str) -> dict:
+def lexical_gaps(claim: str, support: str, *, tutor_markdown: bool = False) -> dict:
+    if tutor_markdown:
+        clean_claim = normalize_tutor_math(strip_markdown_for_verification(claim))
+        clean_support = normalize_tutor_math(strip_markdown_for_verification(support))
+    else:
+        clean_claim, clean_support = claim, support
     gaps = {}
-    numbers = unsupported_numbers(claim, support)
-    names = unsupported_names(claim, support)
+    numbers = unsupported_numbers(clean_claim, clean_support)
+    names = unsupported_names(clean_claim, clean_support)
     if numbers:
         gaps["numbers"] = numbers
     if names:
