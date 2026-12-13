@@ -6,6 +6,7 @@ import json
 import re
 import unicodedata
 
+from ..citations.evidence_sanitizer import sanitize_evidence_items
 from ..citations.span_mapping import quote_spans
 from .prompts import (
     REASONED_SYNTHESIS_ANSWER_VERSION,
@@ -14,12 +15,13 @@ from .prompts import (
 )
 
 def reasoned_synthesis_messages_for(query, evidence, context_hint="", *, recent_turns=()):
+    safe_evidence = sanitize_evidence_items(evidence)
     payload = {"question": query, "context_hint": context_hint}
     history = _format_conversation_history(recent_turns)
     if history:
         payload["conversation_history"] = history
     payload["evidence"] = [{k: e[k] for k in ("id", "title", "text", "source_warnings") if k in e}
-                           for e in evidence]
+                           for e in safe_evidence]
     return [{"role": "system", "content": REASONED_SYNTHESIS_SYSTEM},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
 

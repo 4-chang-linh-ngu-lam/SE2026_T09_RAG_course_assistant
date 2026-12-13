@@ -60,6 +60,8 @@ class S3Storage:
         key_prefix: str = "",
         read_only: bool = False,
         capabilities: set[str] | None = None,
+        server_side_encryption: str | None = None,
+        sse_kms_key_id: str | None = None,
     ):
         if not isinstance(bucket, str) or not bucket.strip():
             raise ValueError("nonempty S3 bucket required")
@@ -97,6 +99,27 @@ class S3Storage:
         )
         if not self.capabilities <= {"read", "write", "delete", "list", "bucket"}:
             raise ValueError("unsupported storage capability")
+        sse = (
+            server_side_encryption
+            if server_side_encryption is not None
+            else os.environ.get("RAG_S3_SSE", "").strip() or None
+        )
+        if sse is not None and sse not in {"AES256", "aws:kms"}:
+            raise ValueError("server_side_encryption must be 'AES256' or 'aws:kms'")
+        self.server_side_encryption = sse
+        self.sse_kms_key_id = (
+            sse_kms_key_id
+            if sse_kms_key_id is not None
+            else os.environ.get("RAG_S3_SSE_KMS_KEY_ID", "").strip() or None
+        )
+
+    def _sse_params(self) -> dict[str, str]:
+        if not self.server_side_encryption:
+            return {}
+        params = {"ServerSideEncryption": self.server_side_encryption}
+        if self.server_side_encryption == "aws:kms" and self.sse_kms_key_id:
+            params["SSEKMSKeyId"] = self.sse_kms_key_id
+        return params
 
     def _allow(self, action: str) -> None:
         if action not in self.capabilities:
@@ -174,6 +197,7 @@ class S3Storage:
         }
         if content_type:
             request["ContentType"] = content_type
+        request.update(self._sse_params())
         try:
             self.client.put_object(**request)
         except Exception as error:
@@ -230,6 +254,7 @@ class S3Storage:
                 }
                 if content_type:
                     request["ContentType"] = content_type
+                request.update(self._sse_params())
                 upload_id = self.client.create_multipart_upload(**request)["UploadId"]
                 spool.seek(0)
                 while True:

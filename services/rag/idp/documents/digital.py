@@ -846,13 +846,29 @@ def _pdf_blocks_open(path: Path, assets: Path, tables: str, table_engine: str, p
             lines = []
             sizes = []
             fonts = []
+            from services.rag.citations.evidence_sanitizer import strip_invisible_unicode
+
             for line in raw.get("lines", []):
                 parts = []
                 for span in line.get("spans", []):
                     txt = span.get("text", "")
-                    if txt:
-                        parts.append(txt)
-                        sizes.append(float(span.get("size", 0)))
+                    if not txt:
+                        continue
+                    sp_size = float(span.get("size", 0))
+                    # Filter micro-font (< 2pt) and pure/near-white hidden PDF spans (indirect prompt injection)
+                    if sp_size < 2.0:
+                        continue
+                    sp_color = span.get("color")
+                    if isinstance(sp_color, int):
+                        r = (sp_color >> 16) & 0xFF
+                        g = (sp_color >> 8) & 0xFF
+                        b = sp_color & 0xFF
+                        if r >= 248 and g >= 248 and b >= 248:
+                            continue
+                    cleaned_txt, _ = strip_invisible_unicode(txt)
+                    if cleaned_txt:
+                        parts.append(cleaned_txt)
+                        sizes.append(sp_size)
                         fonts.append(span.get("font", ""))
                 if parts:
                     lines.append("".join(parts))
@@ -1424,8 +1440,50 @@ def _docx_ooxml_blocks(path: Path, assets: Path) -> list[dict]:
         if body is None:
             return blocks
 
+        def _is_hidden_run(run_el) -> bool:
+            rpr = run_el.find("./w:rPr", ns)
+            if rpr is None:
+                return False
+            w_val = f"{{{ns['w']}}}val"
+            # Explicit hidden/vanish text flags in OOXML
+            for hidden_tag in ("w:vanish", "w:webHidden"):
+                el = rpr.find(hidden_tag, ns)
+                if el is not None and el.attrib.get(w_val, "true").lower() not in {"0", "false"}:
+                    return True
+            # Near-white text (white-on-white indirect prompt injection)
+            color = rpr.find("w:color", ns)
+            if color is not None:
+                hex_val = color.attrib.get(w_val, "").strip().lstrip("#")
+                if len(hex_val) == 6:
+                    try:
+                        r, g, b = int(hex_val[0:2], 16), int(hex_val[2:4], 16), int(hex_val[4:6], 16)
+                        if r >= 248 and g >= 248 and b >= 248:
+                            return True
+                    except ValueError:
+                        pass
+            # Micro-font text (<= 2pt = <= 4 half-points)
+            sz = rpr.find("w:sz", ns)
+            if sz is not None:
+                try:
+                    if int(sz.attrib.get(w_val, "20")) <= 4:
+                        return True
+                except ValueError:
+                    pass
+            return False
+
         def _para_text(el) -> str:
-            return "".join(t.text or "" for t in el.findall(".//w:t", ns)).strip()
+            from services.rag.citations.evidence_sanitizer import strip_invisible_unicode
+
+            parts = []
+            for run in el.findall(".//w:r", ns):
+                if _is_hidden_run(run):
+                    continue
+                for t in run.findall("./w:t", ns):
+                    if t.text:
+                        parts.append(t.text)
+            raw = "".join(parts).strip()
+            cleaned, _ = strip_invisible_unicode(raw)
+            return cleaned.strip()
 
         def _heading_level(el) -> int | None:
             pstyle = el.find("./w:pPr/w:pStyle", ns)

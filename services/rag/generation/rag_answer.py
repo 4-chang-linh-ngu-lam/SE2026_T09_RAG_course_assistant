@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 
+from ..citations.evidence_sanitizer import sanitize_evidence_items
 from ..citations.source_quotes import source_bound_schema, source_quote_enums
 from ..citations.span_mapping import quote_spans
 from .prompts import (  # noqa: F401 - re-exported for backward compatibility
@@ -181,8 +182,9 @@ def evidence_items(context):
 
 def messages_for(query, evidence, context_hint="", *, policy="baseline", recent_turns=()):
     policy = _policy(policy)
+    safe_evidence = sanitize_evidence_items(evidence)
     payload_evidence = []
-    for e in evidence:
+    for e in safe_evidence:
         entry = {k: e[k] for k in ("id", "title", "text", "source_warnings") if k in e}
         pub_assets = _public_assets(e.get("assets"))
         if pub_assets:
