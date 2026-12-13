@@ -42,7 +42,7 @@ Bật khi cấu hình `AI_API_URL` + `AI_INTERNAL_SERVICE_SECRET`. Nếu không,
 |---|---|---|
 | `document.version.published` | `POST {AI_API_URL}/internal/v1/document-versions/{version_id}/index/build` | `{document_id, canonical_sha256}` |
 | `document.grant.changed` với `is_active=false` | Với **mỗi** phiên bản `SUCCESS` của tài liệu: `POST …/document-versions/{vid}/grant-invalidation` | — |
-| `document.deleted` | Như trên, với mọi phiên bản `SUCCESS` | — |
+| `document.deleted` | Hiện hành: gọi `…/grant-invalidation`. Theo [ADR-002](../ADR-002.md) *(Planned Phase 1)*: với mọi phiên bản `SUCCESS` của tài liệu, chuyển sang gọi `POST {AI_API_URL}/internal/v1/document-versions/{vid}/index/delete` | — |
 | `document.grant.changed` với `is_active=true` | Không gọi. AI đọc `active-grants` ở lượt tiếp theo. | — |
 
 Header: `X-Service-Key: <AI_INTERNAL_SERVICE_SECRET>`, `X-Correlation-ID: <event_id>`. Timeout `AI_CLIENT_TIMEOUT_SECONDS` (15 s), không follow redirect, `trust_env=False`. Response khác `2xx` được tính là lỗi và sự kiện sẽ được retry với backoff.
@@ -62,3 +62,4 @@ Phía AI (xem [AI DESIGN §3](../ai/DESIGN.md)): `index/build` chỉ ghi yêu c�
 - Consumer cho Learning hoặc Learner Intelligence.
 - Đánh phiên bản `aggregate_version` cho grant (revision) để consumer khử trùng theo thứ tự.
 - Chính sách dọn bảng outbox đã publish (retention chưa đặc tả).
+- **ADR-002 (Planned Phase 1):** tách endpoint nhận `document.deleted` trên AI thành `POST /internal/v1/document-versions/{vid}/index/delete` (idempotent, kích hoạt đánh dấu `DELETED` + dọn Qdrant/S3 sau grace period).

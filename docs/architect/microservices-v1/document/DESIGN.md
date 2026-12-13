@@ -73,6 +73,7 @@ Mọi ID là UUID. `school_id`, `owner_user_id`, `class_id`, `user_id` là **ID 
 - Key được kiểm từng phần (regex, không `..`, không tên thiết bị Windows, không symlink/junction, phải nằm trong root).
 - `staged_upload`: lưu blob **trước** transaction. Transaction lỗi thì xóa blob. Riêng khi mất kết nối DB lúc commit (kết quả không xác định) thì **giữ** blob, để version đã commit không bị mất file gốc.
 - `/health/ready` ghi rồi xóa một key `health/{uuid}` để kiểm volume.
+- **Lộ trình [ADR-002](../ADR-002.md) *(Planned Phase 1)*:** bổ sung `S3VolumeStorage` triển khai đúng Protocol `StorageBackend` trên bucket riêng `lumi-documents` (`DOCUMENT_STORAGE_MODE=local|s3`), dùng `put_stream` và credential tách biệt khỏi `services/ai`, đồng thời tách outbox `document.deleted` tới AI `/index/delete`.
 
 ---
 
