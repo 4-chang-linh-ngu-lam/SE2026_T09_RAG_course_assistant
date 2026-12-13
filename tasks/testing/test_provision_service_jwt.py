@@ -126,16 +126,28 @@ def test_provisioning_creates_distinct_rsa_keys_and_separate_user_secret(provisi
 
 def test_testing_profile_uses_valid_service_modes_and_internal_document_port(provisioned):
     _, env = provisioned
+    assert json.loads(env["CORS_ORIGINS"]) == [env["WEB_ORIGIN"]]
+    assert env["WEB_ORIGIN"] == "http://localhost:8080"
     assert env["LEARNING_ENVIRONMENT"] == "service"
     assert env["DOCUMENT_API_URL"] == "http://document:8001"
     assert env["DOCUMENT_INTERNAL_URL"] == "http://document:8001"
     assert env["LEARNING_DOCUMENT_API_URL"] == "http://document:8001"
     assert env["LEARNING_API_URL"] == "http://learning:8003"
+    assert env["AI_RERANKER_EXTERNAL_PRICE_PER_MILLION"] == "0.02"
     compose = yaml.safe_load(
         (Path(__file__).resolve().parents[2] / "compose.testing.yaml").read_text(
             encoding="utf-8"
         )
     )
+    full_compose = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / "compose.full.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    reranker_price = full_compose["x-ai"]["environment"][
+        "AI_RERANKER_EXTERNAL_PRICE_PER_MILLION"
+    ]
+    assert reranker_price.endswith(":-0.02}")
     for service in ("ai", "ai-worker"):
         assert compose["services"][service]["environment"]["AI_ENVIRONMENT"] == "service"
 
