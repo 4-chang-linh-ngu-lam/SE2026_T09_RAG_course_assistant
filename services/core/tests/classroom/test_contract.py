@@ -132,10 +132,13 @@ def test_class_access_separates_archived_reads_and_current_writes(monkeypatch):
     state["teacher"] = True
     state["status"] = ClassStatus.ACTIVE
     assert check(ClassAccessAction.GRADE_SUBMITTED_WORK).allowed
+    assert check(ClassAccessAction.ANALYTICS_VIEW).allowed
     state["teacher"] = False
     assert not check(ClassAccessAction.GRADE_SUBMITTED_WORK).allowed
+    assert not check(ClassAccessAction.ANALYTICS_VIEW).allowed
     state["roles"] = ["ADMIN"]
     assert check(ClassAccessAction.MODERATE_CLASS_CONTENT).allowed
+    assert check(ClassAccessAction.ANALYTICS_VIEW).allowed
     assert not check(ClassAccessAction.READ_CLASS_CONTENT).allowed
     with pytest.raises(AppError) as error:
         check("join_by_code")

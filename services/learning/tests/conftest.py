@@ -16,6 +16,7 @@ from app.integrations.core_client import (
     AccessDecision,
     ClassAction,
     ClassInfo,
+    ClassMemberInfo,
     CurrentUser,
     DeadlineProjectionReceipt,
     NotificationDispatchReceipt,
@@ -80,6 +81,29 @@ class FakeCore:
             teaching_role=self.teachers.get((class_id, user.id)),
         )
 
+    async def list_class_members(self, class_id, user, token, correlation_id):
+        decision = await self.check_access(class_id, user, ClassAction.READ_CLASS_CONTENT, correlation_id)
+        if not decision.allowed:
+            raise AppError(403)
+        return [
+            ClassMemberInfo(
+                student_id=student_id,
+                student_display_name=self.users[student_id].display_name,
+                status="ACTIVE",
+            )
+            for member_class, student_id in sorted(self.students, key=lambda item: str(item[1]))
+            if member_class == class_id and student_id in self.users
+        ]
+
+    async def list_classes(self, user, token, correlation_id):
+        if self.offline:
+            raise AppError(503)
+        return [
+            await self.get_class(class_id, user, token, correlation_id)
+            for class_id, school_id in self.classes.items()
+            if school_id == user.school_id
+        ]
+
     async def check_access(self, class_id, user, action, correlation_id):
         if self.offline:
             raise AppError(503)
@@ -92,6 +116,7 @@ class FakeCore:
             and (key in self.students or role is not None),
             ClassAction.READ_CLASS_CONTENT: key in self.students or role is not None,
             ClassAction.READ_OWN_HISTORY: key in self.students or key in self.former_students,
+            ClassAction.ANALYTICS_VIEW: role is not None or "ADMIN" in user.roles,
             ClassAction.GRADE_SUBMITTED_WORK: active and role is not None,
         }.get(action, False)
         scoped = school is not None and school == user.school_id

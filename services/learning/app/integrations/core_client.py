@@ -17,6 +17,7 @@ TeachingRole = Literal["PRIMARY", "ASSISTING"]
 
 class ClassAction(StrEnum):
     READ_CLASS_CONTENT = "read_class_content"
+    ANALYTICS_VIEW = "analytics_view"
     PARTICIPATE_CURRENT_CLASS = "participate_current_class"
     READ_OWN_HISTORY = "read_own_history"
     READ_DOCUMENT_SOURCE = "read_document_source"
@@ -41,6 +42,17 @@ class ClassInfo(BaseModel):
     grade_level: int = Field(strict=True, ge=6, le=12)
     teaching_role: TeachingRole | None = None
     primary_teacher_name: str | None = None
+
+
+class ClassMemberInfo(BaseModel):
+    student_id: UUID
+    student_display_name: str | None = None
+    status: Literal["ACTIVE", "ENDED"]
+
+
+class ClassListPage(BaseModel):
+    items: list[ClassInfo]
+    next_cursor: str | None = None
 
 
 class AccessDecision(BaseModel):
@@ -71,6 +83,14 @@ class CorePort(Protocol):
     async def get_class(
         self, class_id: UUID, user: CurrentUser, token: str, correlation_id: str
     ) -> ClassInfo: ...
+
+    async def list_class_members(
+        self, class_id: UUID, user: CurrentUser, token: str, correlation_id: str
+    ) -> list[ClassMemberInfo]: ...
+
+    async def list_classes(
+        self, user: CurrentUser, token: str, correlation_id: str
+    ) -> list[ClassInfo]: ...
 
     async def check_access(
         self, class_id: UUID, user: CurrentUser, action: ClassAction, correlation_id: str
@@ -136,6 +156,67 @@ class CoreClient:
         if result.id != class_id or result.school_id != user.school_id:
             raise AppError(404)
         return result
+
+    async def list_class_members(
+        self, class_id: UUID, user: CurrentUser, token: str, correlation_id: str
+    ) -> list[ClassMemberInfo]:
+        try:
+            response = await self.client.get(
+                f"{str(self.origin).rstrip('/')}/api/v1/classes/{class_id}/members",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-Correlation-ID": correlation_id,
+                },
+            )
+            if response.status_code in (401, 403, 404):
+                raise AppError(response.status_code)
+            if response.status_code != 200:
+                raise AppError(503)
+            payload = response.json()
+            if not isinstance(payload, list):
+                raise AppError(503)
+            return [ClassMemberInfo.model_validate(item) for item in payload]
+        except httpx.HTTPError as exc:
+            raise AppError(503) from exc
+        except (ValueError, TypeError) as exc:
+            raise AppError(503) from exc
+
+    async def list_classes(
+        self, user: CurrentUser, token: str, correlation_id: str
+    ) -> list[ClassInfo]:
+        if user.school_id is None:
+            raise AppError(404)
+        cursor: str | None = None
+        result: list[ClassInfo] = []
+        for _ in range(100):
+            params: dict[str, str | int] = {"limit": 100}
+            if cursor is not None:
+                params["cursor"] = cursor
+            try:
+                response = await self.client.get(
+                    f"{str(self.origin).rstrip('/')}/api/v1/classes",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "X-Correlation-ID": correlation_id,
+                    },
+                    params=params,
+                )
+                if response.status_code in (401, 403, 404):
+                    raise AppError(response.status_code)
+                if response.status_code != 200:
+                    raise AppError(503)
+                page = ClassListPage.model_validate(response.json())
+            except httpx.HTTPError as exc:
+                raise AppError(503) from exc
+            except (ValueError, TypeError) as exc:
+                raise AppError(503) from exc
+            if any(item.school_id != user.school_id for item in page.items):
+                raise AppError(503)
+            result.extend(page.items)
+            cursor = page.next_cursor
+            if cursor is None:
+                return result
+        raise AppError(503)
 
     async def check_access(
         self, class_id: UUID, user: CurrentUser, action: ClassAction, correlation_id: str

@@ -18,6 +18,7 @@ class RequestModel(BaseModel):
 
 class ClassAccessAction(StrEnum):
     READ_CLASS_CONTENT = "read_class_content"
+    ANALYTICS_VIEW = "analytics_view"
     PARTICIPATE_CURRENT_CLASS = "participate_current_class"
     MODERATE_CLASS_CONTENT = "moderate_class_content"
     MANAGE_CLASS_CALENDAR = "manage_class_calendar"

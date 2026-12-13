@@ -156,6 +156,8 @@ def check_class_action(
 
         if action == ClassAccessAction.READ_CLASS_CONTENT:
             allowed = current_student or current_teacher
+        elif action == ClassAccessAction.ANALYTICS_VIEW:
+            allowed = current_teacher or is_admin
         elif action == ClassAccessAction.PARTICIPATE_CURRENT_CLASS:
             allowed = active_class and (current_student or current_teacher)
         elif action == ClassAccessAction.MODERATE_CLASS_CONTENT:

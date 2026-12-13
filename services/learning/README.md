@@ -1,6 +1,6 @@
 # Lumi Learning Service (L0–L4)
 
-Microservice độc lập quản lý **Practice Quiz**, **Official Assessment**, **Assignment**, **Grading & Grade Revisions**, **Appeals**, **Scoring Adjustments (M4)**, **D6 Assessment Lock** cho AI Service và **Deadline Sync** sang Core Calendar.
+Microservice độc lập quản lý **Practice Quiz**, **Official Assessment**, **Assignment**, **Grading & Grade Revisions**, **Appeals**, **Scoring Adjustments (M4)**, analytics/recommendations, **D6 Assessment Lock** cho AI Service và **Deadline Sync** sang Core Calendar.
 
 Xem đặc tả kiến trúc tại [DESIGN.md](../../docs/architect/microservices-v1/learning/DESIGN.md) và [API_CONTRACT.md](../../docs/architect/microservices-v1/learning/API_CONTRACT.md).
 

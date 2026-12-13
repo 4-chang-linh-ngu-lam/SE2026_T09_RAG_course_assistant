@@ -150,6 +150,20 @@ Dạng `answer`: `{singleChoiceValue}` | `{multipleChoiceValues: []}` | `{trueFa
 
 ---
 
+## 6a. Analytics
+
+| Method & path | Quyền | Response | Ghi chú |
+|---|---|---|---|
+| `GET /classes/{class_id}/analytics` | Lecturer được Core xác nhận `analytics_view` | aggregate lớp, roster ACTIVE, hoạt động và topic evidence | Không suy đoán completion khi thiếu assigned-student snapshot; không trả điểm chưa công bố |
+| `GET /classes/{class_id}/analytics/students/{student_id}` | Lecturer được phân công + Student thuộc roster ACTIVE từ Core | evidence cá nhân đã công bố/luyện tập và topic evidence | Learning kiểm tra roster hiện hành ở Core cho từng request |
+| `GET /classes/{class_id}/analytics/me` | Student có `read_own_history` | evidence của chính Student | Không nhận student ID từ caller |
+| `GET /classes/{class_id}/recommendations/me` | Student có `read_own_history` | recommendation theo topic/source | Cửa sổ 30 ngày; PRACTICE và OFFICIAL tách riêng; cần ít nhất 3 Question ID distinct; câu hỏi lặp dùng lượt hoàn tất mới nhất |
+| `GET /analytics/school` | Admin đang hoạt động trong school hiện hành | số lớp, số lượt, trung bình điểm và evidence status | Learning dùng bearer của Admin để lấy danh sách lớp qua Core; response không chứa class ID hay dữ liệu cá nhân. Dedicated Core Service-JWT class-ID contract remains NOT IMPLEMENTED |
+
+Mọi thời gian lọc phải có timezone và `from_at <= as_of`. Evidence chính thức chỉ lấy từ grade đã công bố; luyện tập được trả riêng theo Rule D8.
+
+---
+
 ## 7. Internal API
 
 | Method & path | Xác thực | Request | Response |
@@ -168,7 +182,8 @@ Người gọi `assessment-lock` và `quiz-items/import` là `services/ai/app/in
 |---|---|---|---|
 | Core | `GET /api/v1/users/me` (Bearer) | Mỗi request | `401/503` |
 | Core | `GET /api/v1/classes/{id}` (Bearer) | Lấy meta lớp (tên, khối) | `503` |
-| Core | `GET /internal/v1/classes/{id}/access?user_id=&action=` (`CORE_SERVICE_KEY`) | Mỗi thao tác theo lớp. Action: `participate_current_class`, `read_class_content`, `read_own_history`, `grade_submitted_work`. | Fail closed `503` |
+| Core | `GET /api/v1/classes/{id}/members`; `/classes` (Bearer) | Roster ACTIVE và danh sách lớp trong school hiện hành | Fail closed `401/403/404/503` |
+| Core | `GET /internal/v1/classes/{id}/access?user_id=&action=` (`CORE_SERVICE_KEY`) | Mỗi thao tác theo lớp. Action: `participate_current_class`, `read_class_content`, `read_own_history`, `analytics_view`, `grade_submitted_work`. | Fail closed `503` |
 | Core | `PUT /internal/v1/calendar/learning-deadlines` | Worker, event `calendar.deadline.upsert` | Retry backoff |
 | Core | `POST /internal/v1/notifications/learning-events` | Worker, 10 loại notification | Retry backoff |
 | Document | `GET /internal/v1/classes/{id}/documents/active-grants?school_id=[&owner_user_id=]` (`DOCUMENT_SERVICE_KEY`) | Hiện nguồn, import câu AI. `DOCUMENT_MODE ∈ {disabled, http, local_dev}`. | Lỗi thì che nguồn |

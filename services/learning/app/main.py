@@ -21,6 +21,7 @@ from app.integrations.document_client import (
     LocalDevDocumentClient,
 )
 from app.model_registry import load_metadata
+from app.modules.analytics.router import router as analytics_router
 from app.modules.appeals.router import router as appeals_router
 from app.modules.assessment.router import router as assessment_router
 from app.modules.assignment.router import router as assignment_router
@@ -99,6 +100,7 @@ def create_app(
         assessment_router,
         assignment_router,
         grading_router,
+        analytics_router,
         appeals_router,
         internal_router,
     ):

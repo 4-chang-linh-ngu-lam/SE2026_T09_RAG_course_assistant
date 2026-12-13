@@ -32,7 +32,7 @@ const dashboard = createLiveDashboardEnricher(session, {
 export const adapter: DataAdapter = {
   source: 'live',
   personalData: { async download() { throw new ApiError('UNAVAILABLE', 'Vui lòng xem hướng dẫn bàn giao trong ghi chú xử lý hoặc liên hệ nhà trường để nhận bản sao.', 503); } },
-  intelligence: createLiveIntelligencePort(session),
+  intelligence: createLiveIntelligencePort(session, core),
   classroom: createLiveClassroomAdminPort(session),
   practiceAuthoring,
   accounts,

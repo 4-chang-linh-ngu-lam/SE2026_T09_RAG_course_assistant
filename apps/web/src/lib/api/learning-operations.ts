@@ -24,6 +24,11 @@ function operation(method: LearningOperation['method'], template: string, status
 
 export const learningOperations = {
   activities: operation('GET', classes + '/activities', [200], ['kind']),
+  classAnalytics: operation('GET', classes + '/analytics', [200], ['from_at', 'as_of']),
+  studentAnalytics: operation('GET', classes + '/analytics/students/:studentId', [200], ['from_at', 'as_of']),
+  myAnalytics: operation('GET', classes + '/analytics/me', [200], ['from_at', 'as_of']),
+  myRecommendations: operation('GET', classes + '/recommendations/me', [200], ['as_of']),
+  schoolAnalytics: operation('GET', '/analytics/school'),
   questionBank: operation('GET', classes + '/question-bank', [200], ['origin', 'type', 'topic']),
   createPractice: operation('POST', practices, [201]),
   practiceEditor: operation('GET', practice + '/editor'),
