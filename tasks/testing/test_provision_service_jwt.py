@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+import yaml
 from cryptography.hazmat.primitives import serialization
 from lumi_service_auth import (
     InvalidServiceJwt,
@@ -121,6 +122,22 @@ def test_provisioning_creates_distinct_rsa_keys_and_separate_user_secret(provisi
     assert "INTERNAL_SERVICE_SECRET" not in env
     if os.name == "posix":
         assert Path(summary["env_file"]).stat().st_mode & 0o777 == 0o600
+
+
+def test_testing_profile_uses_valid_service_modes_and_internal_document_port(provisioned):
+    _, env = provisioned
+    assert env["LEARNING_ENVIRONMENT"] == "service"
+    assert env["DOCUMENT_API_URL"] == "http://document:8001"
+    assert env["DOCUMENT_INTERNAL_URL"] == "http://document:8001"
+    assert env["LEARNING_DOCUMENT_API_URL"] == "http://document:8001"
+    assert env["LEARNING_API_URL"] == "http://learning:8003"
+    compose = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / "compose.testing.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    for service in ("ai", "ai-worker"):
+        assert compose["services"][service]["environment"]["AI_ENVIRONMENT"] == "service"
 
 
 @pytest.mark.parametrize(
