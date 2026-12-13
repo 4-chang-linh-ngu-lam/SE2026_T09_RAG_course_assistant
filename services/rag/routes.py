@@ -248,8 +248,12 @@ def create_app(
         )
 
     @app.get("/v1/jobs", dependencies=[Depends(require_scope("READ"))])
-    def jobs(limit: int = 100) -> list[dict]:
-        return call(state.jobs.list, limit=max(1, min(limit, 200)))
+    def jobs(limit: int = 100, status: str | None = None) -> list[dict]:
+        return call(
+            state.jobs.list,
+            limit=max(1, min(limit, 200)),
+            **({"status": status} if status is not None else {}),
+        )
 
     @app.get("/v1/jobs/{job_id}", dependencies=[Depends(require_scope("READ"))])
     def job(job_id: str) -> dict:

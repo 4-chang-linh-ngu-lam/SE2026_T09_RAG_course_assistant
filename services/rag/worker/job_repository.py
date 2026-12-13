@@ -12,6 +12,14 @@ from .audit import audit_event
 from .job_models import IngestionJob
 
 TERMINAL_STATUSES = {"SUCCEEDED", "FAILED", "CANCELLED"}
+VALID_JOB_STATUSES = {
+    "QUEUED",
+    "RUNNING",
+    "SUCCEEDED",
+    "FAILED",
+    "NEEDS_REVIEW",
+    "CANCELLED",
+}
 
 
 class QueueBackpressureError(RuntimeError):
@@ -118,12 +126,16 @@ class JobRepository:
             value = session.get(IngestionJob, _uuid(job_id))
             return _row(value) if value else None
 
-    def list(self, *, limit: int = 100) -> list[dict]:
+    def list(self, *, limit: int = 100, status: str | None = None) -> list[dict]:
+        query = select(IngestionJob)
+        if status is not None:
+            normalized = status.strip().upper()
+            if normalized not in VALID_JOB_STATUSES:
+                raise ValueError(f"unsupported job status: {status}")
+            query = query.where(IngestionJob.status == normalized)
         with Session(self.engine) as session:
             values = session.scalars(
-                select(IngestionJob)
-                .order_by(IngestionJob.created_at.desc())
-                .limit(limit)
+                query.order_by(IngestionJob.created_at.desc()).limit(limit)
             ).all()
             return [_row(value) for value in values]
 

@@ -1,0 +1,194 @@
+"""Unit tests for VLM retry sweeper and NEEDS_REVIEW job status filtering."""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from PIL import Image
+import pytest
+
+from services.rag.idp.vlm_retry import (
+    VlmRetrySweeper,
+    count_pending_vlm_retries,
+    retry_canonical_vlm_blocks,
+)
+from services.rag.worker.job_repository import VALID_JOB_STATUSES
+from services.rag.worker.scheduler import WorkerManager
+from services.rag.worker.worker_metrics import WorkerMetrics
+
+
+class _FakeVlmGenerator:
+    def __init__(self, *, fail: bool = False):
+        self.fail = fail
+        self.calls = 0
+
+    def generate(self, messages, schema=None):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("upstream 503")
+        return {
+            "finish_reason": "stop",
+            "text": json.dumps(
+                {
+                    "figure_kind": "informative",
+                    "label": "Hình 1.1",
+                    "description": "Biểu đồ biểu diễn tốc độ phản ứng theo thời gian.",
+                    "key_facts": ["Tốc độ giảm dần theo thời gian"],
+                },
+                ensure_ascii=False,
+            ),
+        }
+
+
+def _write_canonical_with_failed_figure(tmp_path: Path) -> Path:
+    crop = tmp_path / "fig1.png"
+    Image.new("RGB", (32, 32), color=(240, 240, 240)).save(crop, format="PNG")
+    canonical_path = tmp_path / "canonical.json"
+    canonical = {
+        "document_id": "doc-1",
+        "pages": [
+            {
+                "page_number": 1,
+                "blocks": [
+                    {
+                        "block_id": "b1",
+                        "type": "Chart",
+                        "block_crop_path": "fig1.png",
+                        "caption": "Hình 1.1",
+                        "needs_vlm_retry": True,
+                    }
+                ],
+            }
+        ],
+    }
+    canonical_path.write_text(json.dumps(canonical), encoding="utf-8")
+    return canonical_path
+
+
+def test_vlm_retry_backoff_exhaustion_and_recovery(tmp_path: Path) -> None:
+    canonical_path = _write_canonical_with_failed_figure(tmp_path)
+    t0 = datetime(2026, 12, 13, 0, 0, tzinfo=UTC)
+
+    # Attempt 1 fails -> schedules backoff (+300s)
+    failing_gen = _FakeVlmGenerator(fail=True)
+    r1 = retry_canonical_vlm_blocks(
+        canonical_path,
+        generator=failing_gen,
+        max_retries=2,
+        base_backoff_seconds=300,
+        now=t0,
+    )
+    assert r1["changed"] is True
+    assert r1["failed"] == 1
+    assert r1["recovered"] == 0
+    assert r1["pending_after"] == 1
+    assert failing_gen.calls == 1
+
+    # Before backoff expires (+60s) -> deferred, generator NOT called
+    r_deferred = retry_canonical_vlm_blocks(
+        canonical_path,
+        generator=failing_gen,
+        max_retries=2,
+        base_backoff_seconds=300,
+        now=t0 + timedelta(seconds=60),
+    )
+    assert r_deferred["deferred"] == 1
+    assert r_deferred["changed"] is False
+    assert failing_gen.calls == 1
+
+    # After backoff (+301s), VLM recovers!
+    ok_gen = _FakeVlmGenerator(fail=False)
+    r_ok = retry_canonical_vlm_blocks(
+        canonical_path,
+        generator=ok_gen,
+        max_retries=2,
+        base_backoff_seconds=300,
+        now=t0 + timedelta(seconds=301),
+    )
+    assert r_ok["changed"] is True
+    assert r_ok["recovered"] == 1
+    assert r_ok["pending_after"] == 0
+    updated = json.loads(canonical_path.read_text(encoding="utf-8"))
+    blk = updated["pages"][0]["blocks"][0]
+    assert "needs_vlm_retry" not in blk
+    assert "Biểu đồ biểu diễn tốc độ phản ứng" in blk["description"]
+    assert count_pending_vlm_retries(updated) == 0
+
+
+def test_vlm_retry_marks_exhausted_after_max_retries(tmp_path: Path) -> None:
+    canonical_path = _write_canonical_with_failed_figure(tmp_path)
+    t0 = datetime(2026, 12, 13, 0, 0, tzinfo=UTC)
+    failing_gen = _FakeVlmGenerator(fail=True)
+
+    r1 = retry_canonical_vlm_blocks(
+        canonical_path, generator=failing_gen, max_retries=2, base_backoff_seconds=10, now=t0
+    )
+    assert r1["exhausted"] == 0
+    r2 = retry_canonical_vlm_blocks(
+        canonical_path,
+        generator=failing_gen,
+        max_retries=2,
+        base_backoff_seconds=10,
+        now=t0 + timedelta(seconds=15),
+    )
+    assert r2["exhausted"] == 1
+    assert r2["pending_after"] == 0
+    updated = json.loads(canonical_path.read_text(encoding="utf-8"))
+    blk = updated["pages"][0]["blocks"][0]
+    assert blk["vlm_retry_exhausted"] is True
+    assert blk["needs_vlm_retry"] is False
+
+
+def test_vlm_retry_sweeper_triggers_callback_and_worker_metrics(tmp_path: Path) -> None:
+    canonical_path = _write_canonical_with_failed_figure(tmp_path)
+    recovered_paths: list[Path] = []
+    sweeper = VlmRetrySweeper(
+        lambda: [canonical_path],
+        generator=_FakeVlmGenerator(fail=False),
+        on_recovered=lambda p, _rep: recovered_paths.append(p),
+    )
+
+    class _IdleRepo:
+        def claim(self, **kwargs):
+            return None
+
+        def requeue_expired(self):
+            return []
+
+        def status_counts(self):
+            return {}
+
+        def oldest_queued_seconds(self):
+            return 0.0
+
+    metrics = WorkerMetrics()
+    manager = WorkerManager(
+        _IdleRepo(),
+        runner=None,
+        poll_seconds=0.05,
+        reaper_seconds=0.1,
+        vlm_retry_sweeper=sweeper,
+        vlm_retry_seconds=0.05,
+        metrics=metrics,
+    )
+    manager.start()
+    try:
+        deadline = time.monotonic() + 2.0
+        while not recovered_paths and time.monotonic() < deadline:
+            time.sleep(0.02)
+    finally:
+        assert manager.stop() is True
+
+    assert recovered_paths == [canonical_path]
+    snap = metrics.snapshot()
+    assert snap["events"].get("vlm_retry_recovered", 0) >= 1
+    assert snap["gauges"].get("vlm_retry_pending_blocks") == 0
+
+
+def test_valid_job_statuses_include_needs_review() -> None:
+    assert "NEEDS_REVIEW" in VALID_JOB_STATUSES
+    assert "QUEUED" in VALID_JOB_STATUSES
+    assert "SUCCEEDED" in VALID_JOB_STATUSES

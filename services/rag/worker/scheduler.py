@@ -67,9 +67,11 @@ class WorkerManager:
         lease_seconds: int = 60,
         metrics: WorkerMetrics | None = None,
         reconciler=None,
+        vlm_retry_sweeper=None,
         shutdown_timeout: float = 30.0,
         reaper_seconds: float = 5.0,
         reconciler_seconds: float = 60.0,
+        vlm_retry_seconds: float = 300.0,
         job_threads: int = 1,
     ):
         self.repository = repository
@@ -79,11 +81,18 @@ class WorkerManager:
         self.lease_seconds = lease_seconds
         self.metrics = metrics or WorkerMetrics()
         self.reconciler = reconciler
+        self.vlm_retry_sweeper = vlm_retry_sweeper
         self.shutdown_timeout = shutdown_timeout
         self.reaper_seconds = reaper_seconds
         self.reconciler_seconds = reconciler_seconds
+        self.vlm_retry_seconds = vlm_retry_seconds
         self.job_threads = job_threads
-        if poll_seconds <= 0 or reaper_seconds <= 0 or reconciler_seconds <= 0:
+        if (
+            poll_seconds <= 0
+            or reaper_seconds <= 0
+            or reconciler_seconds <= 0
+            or vlm_retry_seconds <= 0
+        ):
             raise ValueError("worker intervals must be positive")
         if job_threads < 1:
             raise ValueError("job_threads must be positive")
@@ -108,6 +117,12 @@ class WorkerManager:
             self.threads.append(
                 threading.Thread(
                     target=self._run_reconciler, daemon=True, name="worker-reconciler"
+                )
+            )
+        if self.vlm_retry_sweeper is not None:
+            self.threads.append(
+                threading.Thread(
+                    target=self._run_vlm_retry, daemon=True, name="worker-vlm-retry"
                 )
             )
         for thread in self.threads:
@@ -246,6 +261,29 @@ class WorkerManager:
                     },
                 )
             self.stop_event.wait(self.reconciler_seconds)
+
+    def _run_vlm_retry(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                report = self.vlm_retry_sweeper.sweep()
+                self.metrics.set_gauge(
+                    "vlm_retry_pending_blocks", int(report.get("pending_blocks", 0))
+                )
+                self.metrics.set_gauge("last_vlm_retry_unixtime", time.time())
+                recovered = int(report.get("recovered_blocks", 0))
+                if recovered > 0:
+                    self.metrics.record("vlm_retry_recovered", seconds=0, count=recovered)
+                    self.logger.info("vlm_retry_recovered", extra=report)
+            except Exception as error:  # noqa: BLE001 - periodic retry must not kill worker
+                self.metrics.record("vlm_retry_error")
+                self.logger.warning(
+                    "vlm_retry_failed",
+                    extra={
+                        "error_code": type(error).__name__,
+                        "error_message": str(error)[:200],
+                    },
+                )
+            self.stop_event.wait(self.vlm_retry_seconds)
 
     def stop(self) -> bool:
         self.stop_event.set()
