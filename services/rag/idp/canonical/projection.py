@@ -64,8 +64,76 @@ _MAX_SPAN_COLUMNS = 50
 _MAX_SPAN_ROWS = 200
 
 
+def _unescaped_at(text: str, pos: int) -> bool:
+    backslashes = 0
+    k = pos - 1
+    while k >= 0 and text[k] == "\\":
+        backslashes += 1
+        k -= 1
+    return backslashes % 2 == 0
+
+
+def _inline_math_spans(text: str) -> list[tuple[int, int]]:
+    """Find inline $...$ and \\(...\\) spans inside a table cell without cross-line spanning."""
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        if text[pos] == "$" and _unescaped_at(text, pos):
+            if pos + 1 < length and text[pos + 1] == "$":
+                close = text.find("$$", pos + 2)
+                while close != -1 and not _unescaped_at(text, close):
+                    close = text.find("$$", close + 2)
+                if close != -1:
+                    spans.append((pos, close + 2))
+                    pos = close + 2
+                    continue
+                pos += 2
+                continue
+            close = text.find("$", pos + 1)
+            while close != -1 and not _unescaped_at(text, close):
+                close = text.find("$", close + 1)
+            if close != -1:
+                spans.append((pos, close + 1))
+                pos = close + 1
+                continue
+        elif text.startswith(r"\(", pos) and _unescaped_at(text, pos):
+            close = text.find(r"\)", pos + 2)
+            while close != -1 and not _unescaped_at(text, close):
+                close = text.find(r"\)", close + 2)
+            if close != -1:
+                spans.append((pos, close + 2))
+                pos = close + 2
+                continue
+        pos += 1
+    return spans
+
+
 def _escape_pipes(text: str) -> str:
-    return _UNESCAPED_PIPE.sub(lambda m: m.group(0)[:-1] + r"\|", text)
+    spans = _inline_math_spans(text)
+    if not spans:
+        return _UNESCAPED_PIPE.sub(lambda m: m.group(0)[:-1] + r"\|", text)
+
+    def _replace_math(segment: str, *, offset_base: int) -> str:
+        def _sub(m: re.Match[str]) -> str:
+            end_in_seg = m.end()
+            next_ch = segment[end_in_seg] if end_in_seg < len(segment) else ""
+            rep = r"\vert " if next_ch.isalpha() else r"\vert"
+            return m.group(0)[:-1] + rep
+
+        del offset_base
+        return _UNESCAPED_PIPE.sub(_sub, segment)
+
+    parts: list[str] = []
+    cursor = 0
+    for a, b in spans:
+        if cursor < a:
+            parts.append(_UNESCAPED_PIPE.sub(lambda m: m.group(0)[:-1] + r"\|", text[cursor:a]))
+        parts.append(_replace_math(text[a:b], offset_base=a))
+        cursor = b
+    if cursor < len(text):
+        parts.append(_UNESCAPED_PIPE.sub(lambda m: m.group(0)[:-1] + r"\|", text[cursor:]))
+    return "".join(parts)
 
 
 class _HtmlTable(HTMLParser):
@@ -208,12 +276,12 @@ def _structured_markdown(block: dict[str, Any]) -> str:
     atoms) and tables keep their rows (row-split under a repeated header).
     Anything else, or a structure that does not parse, keeps `text`.
     """
-    markdown = block.get("markdown")
-    if not isinstance(markdown, str) or not markdown.strip():
-        return ""
-    value = markdown.strip()
     block_type = block.get("type") or block.get("block_type")
+    markdown = block.get("markdown")
+    value = markdown.strip() if isinstance(markdown, str) and markdown.strip() else ""
     if block_type in _FORMULA_BLOCK_TYPES:
+        if not value:
+            return ""
         for left, right in (("$$", "$$"), ("\\[", "\\]")):
             if (value.startswith(left) and value.endswith(right) and len(value) > 4
                     and value[2:-2].strip() and left not in value[2:-2] and right not in value[2:-2]
@@ -227,11 +295,18 @@ def _structured_markdown(block: dict[str, Any]) -> str:
                 return value
         return ""
     if block_type in _TABLE_BLOCK_TYPES:
-        if value.lower().startswith("<table"):
-            return _html_table_markdown(value)
-        lines = value.splitlines()
-        if len(lines) >= 3 and "|" in lines[0] and _GFM_DELIMITER.match(lines[1]):
-            return value
+        if value:
+            if value.lower().startswith("<table"):
+                html_md = _html_table_markdown(value)
+                if html_md:
+                    return html_md
+            else:
+                lines = value.splitlines()
+                if len(lines) >= 3 and "|" in lines[0] and _GFM_DELIMITER.match(lines[1]):
+                    return value
+        table_html = block.get("table_html")
+        if isinstance(table_html, str) and table_html.strip().lower().startswith("<table"):
+            return _html_table_markdown(table_html.strip())
     return ""
 
 
@@ -268,6 +343,7 @@ UNAVAILABLE_OPEN, UNAVAILABLE_CLOSE = "\u27e6", "\u27e7"
 _UNAVAILABLE_PREFIX = "Phần tài liệu chưa dùng được: "
 _GAP_SOURCES = frozenset({"structured_region", "ocr_region_recovery"})
 _GAP_CODES = frozenset({"EMPTY_BLOCK", "TABLE_EMPTY"})
+_SUPERSEDED_CODES = frozenset({"LINE_SUPERSEDED"})
 _UNAVAILABLE_KIND = {"Table": "bảng", "Equation": "công thức", "Formula": "công thức"}
 
 
@@ -283,12 +359,14 @@ def _unavailable_kind(block: dict[str, Any]) -> str | None:
     block_type = block.get("type") or block.get("block_type")
     if block_type in _SKIPPED_BLOCK_TYPES or block_type in _HEADING_BLOCK_TYPES:
         return None
+    codes = {f.get("code") for f in block.get("review_flags") or () if isinstance(f, dict)}
+    if codes & _SUPERSEDED_CODES:
+        return None
     readable = _raw_block_readable_text(block)
     if readable:
         if not _block_is_held(block):
             return None
     else:
-        codes = {f.get("code") for f in block.get("review_flags") or () if isinstance(f, dict)}
         if block.get("source") not in _GAP_SOURCES and not codes & _GAP_CODES:
             return None
     return _UNAVAILABLE_KIND.get(block_type, "đoạn văn")
@@ -484,18 +562,15 @@ def canonical_to_markdown(artifact: dict[str, Any]) -> tuple[str, list[dict[str,
     return "".join(parts), page_ranges
 
 
-def locate_spans_in_canonical(
-    artifact: dict[str, Any],
+def locate_spans_in_page_ranges(
+    page_ranges: Sequence[dict[str, Any]],
     spans: Sequence[tuple[int, int]],
     file_type: str = "PDF",
     *,
     include_block: bool = False,
 ) -> dict[str, Any] | None:
-    """Resolve character spans in projected Markdown back to page/slide and section."""
-    if not spans:
-        return None
-    _, page_ranges = canonical_to_markdown(artifact)
-    if not page_ranges:
+    """Resolve character spans in pre-projected page ranges back to page/slide and section."""
+    if not spans or not page_ranges:
         return None
     first = spans[0]
     if len(first) != 2:
@@ -558,6 +633,25 @@ def locate_spans_in_canonical(
             if "bbox" in block_match:
                 location["bbox"] = block_match["bbox"]
     return location
+
+
+def locate_spans_in_canonical(
+    artifact: dict[str, Any],
+    spans: Sequence[tuple[int, int]],
+    file_type: str = "PDF",
+    *,
+    include_block: bool = False,
+) -> dict[str, Any] | None:
+    """Resolve character spans in projected Markdown back to page/slide and section."""
+    if not spans:
+        return None
+    _, page_ranges = canonical_to_markdown(artifact)
+    return locate_spans_in_page_ranges(
+        page_ranges,
+        spans,
+        file_type,
+        include_block=include_block,
+    )
 
 
 def canonical_tutor_coverage(artifact: dict[str, Any]) -> dict[str, Any]:
@@ -652,5 +746,6 @@ __all__ = [
     "canonical_to_markdown",
     "canonical_tutor_coverage",
     "locate_spans_in_canonical",
+    "locate_spans_in_page_ranges",
     "raw_block_readable_text",
 ]

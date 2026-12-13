@@ -6,6 +6,11 @@ import json
 from pathlib import Path
 
 from ..chunking.chunking import CHUNKING_VERSION
+from ..embedding.bge_embedding import (
+    canary_vectors_compatible,
+    compatible_encoder_identity,
+    compute_canary_vectors,
+)
 from ..indexing.rag_corpus import input_counter, load_index_bundle
 from .retrieval import TextRetriever
 
@@ -50,20 +55,51 @@ def chunking_is_current(directory) -> bool:
 
 
 @lru_cache(maxsize=256)
-def _profile_encoder_identity(
+def _profile_encoder_and_canary(
     profile_path: str,
     dev: int,
     ino: int,
     mtime_ns: int,
     ctime_ns: int,
     size: int,
-) -> str | None:
+) -> tuple[str | None, tuple[float, ...] | None]:
     del dev, ino, mtime_ns, ctime_ns, size
     profile = json.loads(Path(profile_path).read_bytes())
-    encoder = profile.get("encoder") if isinstance(profile, dict) else None
+    if not isinstance(profile, dict):
+        return None, None
+    encoder = profile.get("encoder")
     if not isinstance(encoder, dict):
+        return None, None
+    enc_json = json.dumps(
+        compatible_encoder_identity(encoder),
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    canary = profile.get("canary_vector")
+    canary_tuple = tuple(float(x) for x in canary) if isinstance(canary, list) else None
+    return enc_json, canary_tuple
+
+
+@lru_cache(maxsize=256)
+def _canary_sidecar_vectors(
+    canary_path: str,
+    dev: int,
+    ino: int,
+    mtime_ns: int,
+    ctime_ns: int,
+    size: int,
+) -> tuple[tuple[float, ...], ...] | None:
+    del dev, ino, mtime_ns, ctime_ns, size
+    payload = json.loads(Path(canary_path).read_bytes())
+    raw = payload.get("vectors") if isinstance(payload, dict) else None
+    if not isinstance(raw, list) or not raw:
         return None
-    return json.dumps(encoder, ensure_ascii=False, sort_keys=True)
+    out: list[tuple[float, ...]] = []
+    for vec in raw:
+        if not isinstance(vec, list) or not vec:
+            return None
+        out.append(tuple(float(x) for x in vec))
+    return tuple(out)
 
 
 @lru_cache(maxsize=256)
@@ -99,10 +135,14 @@ def corpus_is_compatible(directory, *, encoder=None, projection_version=None) ->
     if encoder is None:
         return True
     try:
-        expected = json.dumps(dict(encoder.identity), ensure_ascii=False, sort_keys=True)
+        expected = json.dumps(
+            compatible_encoder_identity(dict(encoder.identity)),
+            ensure_ascii=False,
+            sort_keys=True,
+        )
         profile_path = (Path(directory) / "embeddings" / "profile.json").resolve(strict=True)
         st = profile_path.stat()
-        stored = _profile_encoder_identity(
+        stored, legacy_canary = _profile_encoder_and_canary(
             str(profile_path),
             st.st_dev,
             st.st_ino,
@@ -110,7 +150,27 @@ def corpus_is_compatible(directory, *, encoder=None, projection_version=None) ->
             st.st_ctime_ns,
             st.st_size,
         )
-        return stored is not None and stored == expected
+        if stored is None or stored != expected:
+            return False
+        stored_canaries = None
+        canary_path = Path(directory) / "embeddings" / "canary.json"
+        if canary_path.exists():
+            cst = canary_path.resolve(strict=True).stat()
+            cached_vecs = _canary_sidecar_vectors(
+                str(canary_path.resolve()),
+                cst.st_dev,
+                cst.st_ino,
+                cst.st_mtime_ns,
+                cst.st_ctime_ns,
+                cst.st_size,
+            )
+            # An existing but empty/corrupt canary.json must fail closed, never fall back to legacy None.
+            stored_canaries = [list(v) for v in cached_vecs] if cached_vecs is not None else []
+        if stored_canaries is None and legacy_canary is not None:
+            stored_canaries = [list(legacy_canary)]
+        if stored_canaries is None:
+            return True
+        return canary_vectors_compatible(stored_canaries, compute_canary_vectors(encoder))
     except (OSError, ValueError, TypeError, AttributeError):
         return False
 
@@ -133,6 +193,7 @@ def load_retriever(directory, *, encoder, context_counter=None, config=None, rer
         config=config,
         reranker=reranker,
         chunk_validation=chunk_validation,
+        _copy_bundles=False,
     )
     manifest = loaded["manifest"]
     try:

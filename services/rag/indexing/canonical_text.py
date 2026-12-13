@@ -40,5 +40,12 @@ PROJECTION_VERSION: str = _projection.PROJECTION_VERSION
 canonical_to_markdown = _projection.canonical_to_markdown
 canonical_tutor_coverage = _projection.canonical_tutor_coverage
 locate_spans_in_canonical = _projection.locate_spans_in_canonical
+locate_spans_in_page_ranges = _projection.locate_spans_in_page_ranges
 
-__all__ = ["PROJECTION_VERSION", "canonical_to_markdown", "canonical_tutor_coverage", "locate_spans_in_canonical"]
+__all__ = [
+    "PROJECTION_VERSION",
+    "canonical_to_markdown",
+    "canonical_tutor_coverage",
+    "locate_spans_in_canonical",
+    "locate_spans_in_page_ranges",
+]

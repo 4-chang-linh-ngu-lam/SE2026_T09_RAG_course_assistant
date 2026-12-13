@@ -89,25 +89,32 @@ def _ordered_span_coverage(text, spans):
     return not text[cursor:].strip()
 
 
-def _reference(ref, owner, children, parents):
+def _reference(ref, owner, children, parents, *, partition_cache: dict[str, bool] | None = None):
     if not isinstance(ref, dict):
         return None
     pid, a, b = ref.get("parent_id"), ref.get("start"), ref.get("end")
     parent = parents.get(pid)
     if (not parent or type(a) is not int or type(b) is not int or not 0 <= a < b <= len(parent.get("text", ""))
             or ref.get("role") not in {"table_header", "shared_passage"}
-            or not _partition(parent, children)
             or parent.get("source_id") != owner.get("source_id")):
+        return None
+    pid_ok = partition_cache.get(pid) if partition_cache is not None else None
+    if pid_ok is None:
+        pid_ok = _partition(parent, children)
+        if partition_cache is not None:
+            partition_cache[pid] = pid_ok
+    if not pid_ok:
         return None
     return parent
 
 
-def dependency_ids(child, children, parents):
+def dependency_ids(child, children, parents, *, partition_cache: dict[str, bool] | None = None):
     """Return child IDs intersecting this child's refs, or None if any ref is invalid."""
     result = set()
     owner = children.get(child.get("id"), child)
+    cache = {} if partition_cache is None else partition_cache
     for ref in owner.get("context_refs", []):
-        parent = _reference(ref, owner, children, parents)
+        parent = _reference(ref, owner, children, parents, partition_cache=cache)
         if parent is None:
             return None
         a, b = ref["start"], ref["end"]
@@ -189,7 +196,10 @@ def index_parts(child, parents) -> tuple[str, str]:
         a, b = ref.get("start"), ref.get("end")
         if type(a) is not int or type(b) is not int or not 0 <= a < b <= len(parent.get("text", "")):
             continue
-        refs.setdefault(pid, {"parent": parent, "intervals": []})["intervals"].append((a, b))
+        group = refs.setdefault(pid, {"parent": parent, "intervals": [], "is_table_header": False})
+        group["intervals"].append((a, b))
+        if ref.get("role") == "table_header" and pid == child.get("parent_id"):
+            group["is_table_header"] = True
     pieces = []
     for pid, group in refs.items():
         covered = []
@@ -205,14 +215,25 @@ def index_parts(child, parents) -> tuple[str, str]:
                 merged.append((a, b))
         for interval in merged:
             for a, b in _subtract(interval, covered):
-                pieces.append((group["parent"], a, b))
+                pieces.append((group["parent"], a, b, group["is_table_header"]))
     pieces.sort(key=lambda item: (item[0].get("source_id", ""),
                                  min((span["source_start"] + max(item[1], span["start"]) - span["start"]
                                       for span in item[0].get("source_spans", [])
                                       if span["start"] < item[2] and item[1] < span["end"]), default=10**30),
                                  item[1]))
     own = child.get("text", "")
-    body = "\n\n".join([*(parent["text"][a:b] for parent, a, b in pieces), own])
+    parts: list[str] = []
+    for idx, (parent, a, b, _is_tbl_hdr) in enumerate(pieces):
+        if idx:
+            parts.append("\n\n")
+        parts.append(parent["text"][a:b])
+    if pieces and own:
+        if pieces[-1][3]:
+            parts.append("" if parts[-1].endswith(("\n", "\r")) else "\n")
+        else:
+            parts.append("\n\n")
+    parts.append(own)
+    body = "".join(parts)
     return contextualize(child.get("context_path", child.get("section_path", [])), body), body
 
 
@@ -232,6 +253,7 @@ def materialize(record, children, parents, eligible):
         return None
     if not any(children[cid].get("context_refs", []) for cid in member_ids):
         return record
+    partition_cache: dict[str, bool] = {}
     refs = []
     for cid in member_ids:
         owner = children[cid]
@@ -255,7 +277,7 @@ def materialize(record, children, parents, eligible):
             if not covering or any(item["id"] not in eligible or item.get("source_id") != record.get("source_id")
                                    for item in covering):
                 return None
-            parent = _reference(ref, owner, children, parents)
+            parent = _reference(ref, owner, children, parents, partition_cache=partition_cache)
             if parent is None:
                 return None
             refs.append((parent, ref))
@@ -316,8 +338,16 @@ def materialize(record, children, parents, eligible):
                 for warning in child.get("quality_warnings", []):
                     if warning not in source_warnings:
                         source_warnings.append(warning)
+    last_is_table_header = (
+        bool(slices)
+        and "table_header" in slices[-1][4]
+        and slices[-1][3].get("id") == record.get("parent_id")
+    )
     prefix_text = "".join(text_parts)
-    separator = "\n\n" if prefix_text and text else ""
+    if prefix_text and text:
+        separator = ("" if prefix_text.endswith(("\n", "\r")) else "\n") if last_is_table_header else "\n\n"
+    else:
+        separator = ""
     new_text = prefix_text + separator + text
     shift = len(prefix_text) + len(separator)
     source_spans = prefix_spans + [
@@ -338,8 +368,9 @@ def eligible_with_context(children, parents, eligible):
     """Filter raw eligible IDs to a fixed point of eligible referenced owners."""
     allowed = {cid for cid in eligible if cid in children}
     deps_by_cid = {}
+    partition_cache: dict[str, bool] = {}
     for cid in list(allowed):
-        dependencies = dependency_ids(children[cid], children, parents)
+        dependencies = dependency_ids(children[cid], children, parents, partition_cache=partition_cache)
         if dependencies is None:
             allowed.discard(cid)
         else:

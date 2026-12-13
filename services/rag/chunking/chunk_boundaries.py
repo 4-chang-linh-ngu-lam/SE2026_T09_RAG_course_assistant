@@ -12,7 +12,9 @@ from .boundary_cost import _starts_dependent, candidate_points, quoted_spans
 from .token_budget import contextualize
 
 BOUNDARY_PACKETS_VERSION = "idp-boundary-packets-2"
-_ITEM = re.compile(r"^(?P<indent>[ \t]{0,3})(?:[-+*–—]|\d{1,9}[.)]|[A-Da-d][.):：])[ \t]+\S")
+_ITEM = re.compile(r"^(?P<indent>[ \t]{0,3})(?:[-+*–—•]|\d{1,9}[.)]|[A-Fa-f][.):：])[ \t]+\S")
+_LETTER_OPTION = re.compile(r"^[ \t]{0,3}[A-Fa-f][.):：][ \t]+\S")
+_OPTION_A = re.compile(r"^[ \t]{0,3}[Aa][.):：][ \t]+\S")
 
 
 def layout_packets(text):
@@ -78,10 +80,15 @@ def layout_packets(text):
         packets.extend((a, b, "list_item") for a, b in items)
         if len(items) > 1:
             packets.append((items[0][0], items[-1][1], "list"))
-        # Bind an explicit colon introduction to the list, or at least its
-        # first item if the full packet exceeds the budget.
+        # Bind an explicit colon introduction to the list, or a question/sentence
+        # stem immediately introducing A..F MCQ options.
         prefix = text[:offsets[first]].rstrip()
-        if prefix.endswith((":", "：")):
+        is_letter_options = (
+            len(items) >= 2
+            and bool(_OPTION_A.match(lines[starts[0]]))
+            and all(_LETTER_OPTION.match(lines[idx]) for idx in starts)
+        )
+        if prefix.endswith((":", "：")) or (is_letter_options and prefix.endswith(("?", "？", "."))):
             paragraph_start = prefix.rfind("\n\n") + 2 if "\n\n" in prefix else 0
             # Also handle CRLF/whitespace-only paragraph separators.
             separators = list(re.finditer(r"\r?\n[ \t]*\r?\n", prefix))

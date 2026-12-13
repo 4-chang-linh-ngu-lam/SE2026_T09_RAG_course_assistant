@@ -98,13 +98,23 @@ def topic_terms(text):
 
 
 _EXERCISE_ALIASES = {"bài", "bài tập", "câu", "câu hỏi", "exercise", "problem", "question"}
+_EXPLICIT_EXERCISE_ALIASES = frozenset({"bài tập", "câu", "câu hỏi", "exercise", "problem", "question"})
+_PAGE_ANCHOR_LABELS = frozenset({"trang", "page", "slide"})
+_UNACCENTED_BANG_PRE_EQ = re.compile(
+    r"(?:[0-9)\]}]|(?<![a-zA-Z])[a-zA-Z]|tich|tong|hieu|thuong|gia\s+tri|ket\s+qua|nghiem|"
+    r"canh|goc|dien\s+tich|chu\s+vi|the\s+tich|van\s+toc|do\s+dai|he\s+so|ty\s+so|ti\s+so)\s+$",
+    re.I,
+)
 
 
 def anchors(text, *, accept_unaccented=False):
     text = normalized(text)
     result = {(_LABEL_ALIAS.get(m[1], m[1]), m[2]) for m in _ANCHOR.finditer(text)}
     if accept_unaccented:
-        result.update((_ACCENTED_LABEL[m[1]], m[2]) for m in _UNACCENTED_ANCHOR.finditer(text))
+        for m in _UNACCENTED_ANCHOR.finditer(text):
+            if m[1] == "bang" and _UNACCENTED_BANG_PRE_EQ.search(text[: m.start()]):
+                continue
+            result.add((_ACCENTED_LABEL[m[1]], m[2]))
     return result
 
 
@@ -121,6 +131,11 @@ def exercise_anchors(record):
 
 def exercise_query_anchors(wanted):
     return {("exercise", number) for name, number in wanted if name in _EXERCISE_ALIASES}
+
+
+def explicit_exercise_query_anchors(wanted):
+    """Exercise anchors excluding ambiguous 'bài' (which often names a lesson)."""
+    return {("exercise", number) for name, number in wanted if name in _EXPLICIT_EXERCISE_ALIASES}
 
 
 @dataclass(frozen=True)
@@ -156,8 +171,14 @@ def make_plan(request, *, decompose_comparisons=True, accent_fallback=False):
     raw_queries = list(dict.fromkeys([query] + facets))
     query_anchors = [sorted(anchors(value, accept_unaccented=accent_fallback)) for value in raw_queries]
     if request.context_hint.strip():
-        hint = request.context_hint.strip()
-        queries = [f"{hint}\n{x}" for x in raw_queries]
+        hint = unicodedata.normalize("NFC", request.context_hint).strip()
+        hint_cf = hint.casefold()
+        queries = [
+            x
+            if (x.casefold() == hint_cf or hint_cf in x.casefold())
+            else f"{hint}\n{x}"
+            for x in raw_queries
+        ]
     else:
         queries = list(raw_queries)
     return {"version": PLAN_VERSION, "queries": queries, "raw_queries": raw_queries,

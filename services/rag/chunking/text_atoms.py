@@ -11,19 +11,23 @@ import re
 _DELIMITER_CELL = re.compile(r":?-{3,}:?")
 
 
+def _unescaped_pos(body: str, pos: int) -> bool:
+    backslashes = 0
+    k = pos - 1
+    while k >= 0 and body[k] == "\\":
+        backslashes += 1
+        k -= 1
+    return backslashes % 2 == 0
+
+
 def _cells(line: str) -> list[str]:
-    """Split one Markdown row on pipes outside matched code and escapes."""
+    """Split one Markdown row on pipes outside matched code, inline math, and escapes."""
     body = line.rstrip("\r\n")
     separators: list[int] = []
     i = 0
     while i < len(body):
         if body[i] == "`":
-            backslashes = 0
-            k = i - 1
-            while k >= 0 and body[k] == "\\":
-                backslashes += 1
-                k -= 1
-            if backslashes % 2:
+            if not _unescaped_pos(body, i):
                 i += 1
                 continue
             j = i + 1
@@ -39,12 +43,7 @@ def _cells(line: str) -> list[str]:
                 run_end = found + 1
                 while run_end < len(body) and body[run_end] == "`":
                     run_end += 1
-                escaped = 0
-                prev = found - 1
-                while prev >= 0 and body[prev] == "\\":
-                    escaped += 1
-                    prev -= 1
-                if escaped % 2 == 0 and run_end - found == run_length:
+                if _unescaped_pos(body, found) and run_end - found == run_length:
                     close = found
                     break
                 scan = run_end
@@ -53,14 +52,31 @@ def _cells(line: str) -> list[str]:
                 continue
             i = j
             continue
-        if body[i] == "|":
-            backslashes = 0
-            k = i - 1
-            while k >= 0 and body[k] == "\\":
-                backslashes += 1
-                k -= 1
-            if backslashes % 2 == 0:
-                separators.append(i)
+        if body[i] == "$" and _unescaped_pos(body, i):
+            if i + 1 < len(body) and body[i + 1] == "$":
+                close = body.find("$$", i + 2)
+                while close != -1 and not _unescaped_pos(body, close):
+                    close = body.find("$$", close + 2)
+                if close >= 0:
+                    i = close + 2
+                    continue
+                i += 2
+                continue
+            close = body.find("$", i + 1)
+            while close != -1 and not _unescaped_pos(body, close):
+                close = body.find("$", close + 1)
+            if close > i + 1:
+                i = close + 1
+                continue
+        if body.startswith(r"\(", i) and _unescaped_pos(body, i):
+            close = body.find(r"\)", i + 2)
+            while close != -1 and not _unescaped_pos(body, close):
+                close = body.find(r"\)", close + 2)
+            if close >= 0:
+                i = close + 2
+                continue
+        if body[i] == "|" and _unescaped_pos(body, i):
+            separators.append(i)
         i += 1
 
     starts = [0, *(p + 1 for p in separators)]
@@ -136,6 +152,10 @@ def math_closed(text: str) -> bool:
             return False
         return bool(text[begin.end():end_match.start()].strip())
     stripped = text.strip()
+    if len(stripped) > 5 and stripped[-1] in {".", ",", ";", ":"} and (
+        stripped[:-1].endswith("$$") or stripped[:-1].endswith(r"\]")
+    ):
+        stripped = stripped[:-1].rstrip()
     for opener, closing in (("$$", "$$"), ("\\[", "\\]")):
         if stripped.startswith(opener) and stripped.endswith(closing):
             if len(stripped) <= len(opener) + len(closing):

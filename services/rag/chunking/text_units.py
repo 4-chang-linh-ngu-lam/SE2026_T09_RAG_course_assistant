@@ -32,7 +32,10 @@ _STRONG_SUBTYPES = {
     "hệ quả": "corollary", "corollary": "corollary",
     "bổ đề": "lemma", "lemma": "lemma",
     "quy tắc": "rule", "qui tắc": "rule", "rule": "rule",
-    "ghi nhớ": "summary", "tiên đề": "axiom", "axiom": "axiom",
+    "ghi nhớ": "summary", "tổng quát": "summary", "kiến thức trọng tâm": "summary",
+    "kết luận": "conclusion",
+    "công thức": "formula",
+    "tiên đề": "axiom", "axiom": "axiom",
     "định luật": "law", "law": "law",
     "nguyên lý": "principle", "nguyên lí": "principle", "principle": "principle",
     "proposition": "proposition",
@@ -40,7 +43,6 @@ _STRONG_SUBTYPES = {
 _WEAK_SUBTYPES = {
     "chú ý": "note", "lưu ý": "note", "note": "note",
     "nhận xét": "remark", "remark": "remark",
-    "kết luận": "conclusion",
     "phương pháp giải": "procedure", "phương pháp": "procedure", "cách giải": "procedure",
     "các bước giải": "procedure", "method": "procedure",
 }
@@ -52,13 +54,15 @@ _STATEMENT = re.compile(
 # prose that introduces or explains it. It needs a number and punctuation.
 _CAPTION = re.compile(rf"^(?P<name>bảng|table)\s+(?P<number>{_NUMBER})\s*[.:：\-–—)](?=\s|$)", re.I)
 _PRACTICE = re.compile(
-    r"^(?:\d+[.)]?\s+|[ivxlcdm]+[.)]\s+)?(?:luyện tập|bài tập|thực hành|"
-    r"vận dụng|câu hỏi(?: và bài tập)?|exercises?|practice|problems?|review questions?)"
+    r"^(?:\d+[.)]?\s+|[ivxlcdm]+[.)]\s+)?(?:luyện tập(?:\s+chung)?|"
+    r"bài tập(?:\s+(?:cuối\s+chương(?:\s+(?:\d+|[ivxlcdm]+))?|tự\s+luyện|trắc\s+nghiệm|bổ\s+sung|ôn\s+tập|vận\s+dụng))?|"
+    r"ôn\s+tập(?:\s+chương(?:\s+(?:\d+|[ivxlcdm]+))?)?|"
+    r"thực hành|vận dụng|câu hỏi(?: và bài tập)?|exercises?|practice|problems?|review questions?)"
     r"(?:\s*[:：\-–—].*|\s+và.*|\s*)$", re.I)
-# A solution is a label ("Lời giải:", "Giải.", a "Lời giải" heading), never an
-# instruction such as "Giải các phương trình sau:" that introduces exercises.
+# A solution is a label ("Lời giải:", "Giải.", "Chứng minh.", a "Lời giải" heading), never an
+# instruction such as "Giải các phương trình sau:" or "Chứng minh rằng..." that introduces tasks.
 _SOLUTION = re.compile(
-    r"^(?:lời giải|hướng dẫn giải|giải|đáp án|đáp số|solution|answer|explanation)"
+    r"^(?:lời giải|hướng dẫn giải|giải|chứng minh|đáp án|đáp số|solution|proof|answer|explanation)"
     r"(?:\s*\d+(?:\.\d+)*)?(?:\s*[.:：\-–—]|\s*$)", re.I)
 _TASKS = {"exercise", "example", "activity"}
 _UNIT_KEYS = ("unit_kind", "unit_subtype", "unit_label", "unit_basis")
@@ -118,6 +122,13 @@ def _statement(value, *, heading=False):
     return {"unit_kind": "remark" if weak else "statement", "unit_subtype": subtype,
             "unit_label": label, "unit_basis": "explicit_statement_label",
             "weak": weak, "numbered": bool(match["number"])}
+
+
+def _is_strong_statement_heading(title: str) -> bool:
+    if not title[:1].isupper():
+        return False
+    match = _STATEMENT.match(title)
+    return bool(match and match["name"].casefold() in _STRONG_SUBTYPES)
 
 
 def _successor(previous, label):
@@ -214,10 +225,14 @@ def plan_units(blocks, nodes, assignments):
                 active = make_meta(info, block, 0, section)
                 heading_units[section] = active
             elif active and _SOLUTION.match(title) and descendant(section, active["section_id"]):
-                # Explicit solution descendant of a body-labelled task.
+                # Explicit solution descendant of a body-labelled task or statement.
                 heading_units[section] = active
             else:
-                active = inherited(section)
+                inh = inherited(section)
+                if inh and inh["unit_kind"] in _TASKS and _is_strong_statement_heading(title):
+                    active = None
+                else:
+                    active = inh
             if current and (not active or current["unit_anchor"] != active["unit_anchor"]):
                 current = None
             solution_mode = any(_SOLUTION.match(_visible(p)) for p in path)
@@ -231,6 +246,7 @@ def plan_units(blocks, nodes, assignments):
         quoted = block["kind"] == "quote"
         detached_quote = quoted and any(
             _named(_visible(line), practice=practice)
+            or ((st := _statement(_visible(line))) is not None and not st["weak"])
             or (re.match(r"^(?:>\s*)+#{1,6}\s+", line)
                 and not (active and _SOLUTION.match(_visible(line))))
             for line in block["text"].splitlines())
@@ -260,6 +276,7 @@ def plan_units(blocks, nodes, assignments):
                     if next_task and next_step:
                         ambiguous.add(bare[1])
                 if opens:
+                    ambiguous.discard(bare[1])
                     for group in reversed(groups):
                         if bare[1] in group["_doubt"]:
                             group["_doubt"].discard(bare[1])
