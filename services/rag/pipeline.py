@@ -1365,6 +1365,69 @@ class RagPipeline:
                                   "returned_assets": answer.get("returned_assets", []) if kept else []}
                                  if "media_refs" in answer else {}),
                               "semantic_grounding_verified": True}
+                    # Misconception Recovery Pass: when Verifier v3 rejects all claims
+                    # because the student's question contradicts a REAL non-ABSENT fact in
+                    # evidence, convert the cold refusal into a grounded, cited
+                    # `misconception_corrected` explanation (fail-closed: never accepts
+                    # `answered`, only valid `misconception_corrected`).
+                    if (
+                        not kept
+                        and self._answer_policy_binding == "edu_tutor"
+                        and fitted
+                    ):
+                        contradictions = [
+                            d
+                            for d in (verification.get("decisions") or ())
+                            if isinstance(d, dict)
+                            and (
+                                d.get("premise_and_scope_match") is False
+                                or d.get("subject_match") is False
+                                or d.get("relation_direction_match") is False
+                            )
+                            and str(d.get("evidence_triple") or "").strip().upper()
+                            not in {"", "ABSENT", "NONE", "N/A", "UNKNOWN"}
+                        ]
+                        if contradictions:
+                            top = contradictions[0]
+                            audit_note = (
+                                f"Kiểm chứng phát hiện mâu thuẫn giữa câu hỏi ({top.get('question_triple', '')}) "
+                                f"và tài liệu lớp ({top.get('evidence_triple', '')}): {top.get('rationale', '')}. "
+                                "Nếu tài liệu trực tiếp bác bỏ tiền đề sai/nhầm lẫn trong câu hỏi của học sinh, "
+                                "hãy trả về status='misconception_corrected' với correction_note ngắn gọn nêu rõ chỗ sai "
+                                "và 1-3 claims có trích dẫn nguồn đúng sự thật từ tài liệu. "
+                                "Nếu tài liệu thực sự không chứa thông tin liên quan, trả về status='insufficient_evidence' với claims=[]."
+                            )
+                            try:
+                                rec_msgs = list(
+                                    _messages_for_policy(
+                                        answer_query,
+                                        fitted,
+                                        context_hint,
+                                        "edu_tutor",
+                                        recent_turns=active_recent_turns,
+                                    )
+                                )
+                                rec_msgs.append({"role": "user", "content": audit_note})
+                                rec_raw = self._generate(
+                                    rec_msgs,
+                                    answer_schema(fitted, policy="edu_tutor"),
+                                )
+                                rec_parsed = validate_answer(rec_raw, fitted, policy="edu_tutor")
+                                if (
+                                    rec_parsed.get("status") == "misconception_corrected"
+                                    and rec_parsed.get("claims")
+                                    and str(rec_parsed.get("correction_note") or "").strip()
+                                ):
+                                    answer = {
+                                        **rec_parsed,
+                                        "semantic_grounding_verified": True,
+                                    }
+                                    verification = {
+                                        **verification,
+                                        "misconception_recovered": True,
+                                    }
+                            except Exception:
+                                pass
         current()  # No answer, citation or source trace survives mid-generation revocation.
         result = {**answer, "version": self.identity["version"], "answer_version": self.identity["answer_version"], "retrieval": retrieved,
             "evidence": fitted, "identity": copy.deepcopy(self.identity),

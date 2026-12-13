@@ -1023,6 +1023,178 @@ def test_global_summary_prioritizes_topic_matched_chunks_within_class():
     assert is_simple_conversation_query("Tạm biệt nhé!") is True
 
 
+def test_mixed_accent_noisy_query_triggers_accent_fallback_and_planner_normalizes() -> None:
+    from services.rag.retrieval.multihop import MULTIHOP_SYSTEM
+    from services.rag.retrieval.retrieval import RetrievalConfig, TextRetriever
+    from services.rag.search.retrieval_lexical import FieldedBM25
+    from services.rag.search.retrieval_plan import SearchRequest, make_plan
+
+    assert "misspellings" in MULTIHOP_SYSTEM
+    assert "diacritics" in MULTIHOP_SYSTEM
+
+    children = {
+        "c1": {
+            "id": "c1",
+            "source_id": "s1",
+            "section_id": "sec1",
+            "section_path": ["Định luật bảo toàn động lượng"],
+            "text": "Định luật bảo toàn động lượng phát biểu rằng tổng động lượng của hệ kín không đổi.",
+            "search_text": "Định luật bảo toàn động lượng phát biểu rằng tổng động lượng của hệ kín không đổi.",
+            "retrieval_eligible": True,
+        }
+    }
+    retriever = TextRetriever.__new__(TextRetriever)
+    retriever.config = RetrievalConfig(arms=("lexical",), accent_fallback=True, seed_limit=1, rerank_limit=1, fusion_limit=5)
+    retriever.children = children
+    retriever.row_ids = ["c1"]
+    retriever.position = {"c1": 0}
+    retriever.dense_backend = None
+    retriever.np = None
+    retriever._child_anchors = {"c1": frozenset()}
+    retriever._child_section_topics = {"c1": frozenset()}
+    lexical = FieldedBM25([children["c1"]], fold_accents=False)
+    folded = FieldedBM25([children["c1"]], fold_accents=True)
+
+    # Mixed-accent noisy query: "định" has accent, "luat bao toan dong luong" missing accents
+    mixed_req = SearchRequest("định luat bao toan dong luong")
+    selected, trace = retriever._collect(
+        make_plan(mixed_req, decompose_comparisons=False),
+        {"c1"},
+        lexical,
+        mixed_req,
+        5,
+        {},
+        folded=folded,
+    )
+    assert selected and selected[0]["id"] == "c1"
+    assert trace["accent_fallback"] and trace["accent_fallback"][0]["applied"] is True
+    assert trace["arms"][0]["arm"] == "lexical_accent_fallback"
+
+    # Clean accented query: should NOT trigger accent_fallback
+    clean_req = SearchRequest("Định luật bảo toàn động lượng")
+    selected_clean, trace_clean = retriever._collect(
+        make_plan(clean_req, decompose_comparisons=False),
+        {"c1"},
+        lexical,
+        clean_req,
+        5,
+        {},
+        folded=folded,
+    )
+    assert selected_clean and selected_clean[0]["id"] == "c1"
+    assert trace_clean["accent_fallback"] == []
+    assert trace_clean["arms"][0]["arm"] == "lexical"
+
+
+def test_verifier_guided_misconception_recovery_and_fail_closed_guard() -> None:
+    from services.rag.pipeline import RagPipeline
+    from services.rag.search.retrieval_plan import SearchRequest
+
+    class _SeqGen:
+        def __init__(self, responses):
+            self.responses = list(responses)
+            self.calls = 0
+            self.counter = _CharCounter()
+            self.identity = {"version": "seq-gen-1"}
+            self.context_tokens = 8192
+            self.max_new_tokens = 256
+
+        def count_messages(self, messages):
+            return self.counter.count_messages(messages)
+
+        def generate(self, messages, schema=None):
+            idx = min(self.calls, len(self.responses) - 1)
+            self.calls += 1
+            return {"finish_reason": "stop", "text": json.dumps(self.responses[idx], ensure_ascii=False)}
+
+    class _StubVerifier:
+        def __init__(self, evidence_triple: str):
+            self.evidence_triple = evidence_triple
+            self.identity = {"version": "stub-v3"}
+
+        def verify(self, question, answer, evidence):
+            return {
+                "state": "completed",
+                "decisions": [{
+                    "claim_id": "C1",
+                    "question_triple": "Hội nghị I-an-ta -> năm -> 1950",
+                    "evidence_triple": self.evidence_triple,
+                    "rationale": "Tài liệu ghi tháng 2/1945, trái với năm 1950.",
+                    "subject_match": True,
+                    "relation_direction_match": True,
+                    "premise_and_scope_match": False,
+                    "answerable": False,
+                }],
+                "claims": [],
+                "answer": "",
+                "all_filtered": True,
+            }
+
+    ctx = {
+        "version": "t-ctx-1", "mode": "direct",
+        "context": "[c1]\nHội nghị I-an-ta họp từ ngày 4 đến 12/2/1945.",
+        "items": [{
+            "id": "c1", "source_id": "s1", "section_id": "sec1", "section_path": ["Lịch sử"],
+            "text": "Hội nghị I-an-ta họp từ ngày 4 đến 12/2/1945.", "child_ids": ["c1"],
+            "source_spans": [{"source_start": 0, "source_end": 46}],
+        }],
+        "budget_count": 40, "budget_unit": "tokens", "seed_child_ids": ["c1"],
+        "skipped_budget_child_ids": [], "added_context_child_ids": [], "grants_authorization": False,
+    }
+    ret = _FakeGlobalRetriever(ctx)
+    ret.children = {"c1": {"id": "c1", "source_id": "s1", "retrieval_eligible": True}}
+
+    # 1. Non-ABSENT contradiction -> recovers cleanly to grounded misconception_corrected
+    gen_ok = _SeqGen([
+        {
+            "status": "answered", "correction_note": "", "general_knowledge_note": "",
+            "clarification_question": "", "media_refs": [],
+            "claims": [{"text": "Hội nghị I-an-ta họp năm 1945.", "evidence": [{"id": "S1"}]}],
+        },
+        {
+            "status": "misconception_corrected",
+            "correction_note": "Hội nghị I-an-ta không họp năm 1950 mà họp tháng 2/1945.",
+            "general_knowledge_note": "", "clarification_question": "", "media_refs": [],
+            "claims": [{"text": "Hội nghị I-an-ta họp từ ngày 4 đến 12/2/1945.", "evidence": [{"id": "S1"}]}],
+        },
+    ])
+    pipe_ok = RagPipeline(ret, generator=gen_ok, answer_policy="edu_tutor", verifier=_StubVerifier("Hội nghị I-an-ta -> năm -> 2/1945"))
+    res_ok = pipe_ok.answer(SearchRequest("Vì sao Hội nghị I-an-ta họp năm 1950?"), authorize=lambda: {"c1"})
+    assert res_ok["status"] == "misconception_corrected"
+    assert "1945" in res_ok["correction_note"]
+    assert res_ok["trace"]["claim_verification"]["misconception_recovered"] is True
+
+    # 2. ABSENT evidence -> does NOT run recovery, stays insufficient_evidence
+    gen_abs = _SeqGen([{
+        "status": "answered", "correction_note": "", "general_knowledge_note": "",
+        "clarification_question": "", "media_refs": [],
+        "claims": [{"text": "Hội nghị I-an-ta họp năm 1945.", "evidence": [{"id": "S1"}]}],
+    }])
+    pipe_abs = RagPipeline(ret, generator=gen_abs, answer_policy="edu_tutor", verifier=_StubVerifier("ABSENT"))
+    res_abs = pipe_abs.answer(SearchRequest("Vì sao Hội nghị I-an-ta họp năm 1950?"), authorize=lambda: {"c1"})
+    assert res_abs["status"] == "insufficient_evidence"
+    assert gen_abs.calls == 1
+
+    # 3. Fail-closed: if recovery tries to return status='answered', reject and stay insufficient_evidence
+    gen_fc = _SeqGen([
+        {
+            "status": "answered", "correction_note": "", "general_knowledge_note": "",
+            "clarification_question": "", "media_refs": [],
+            "claims": [{"text": "Hội nghị I-an-ta họp năm 1945.", "evidence": [{"id": "S1"}]}],
+        },
+        {
+            "status": "answered", "correction_note": "", "general_knowledge_note": "",
+            "clarification_question": "", "media_refs": [],
+            "claims": [{"text": "Hội nghị I-an-ta họp năm 1950.", "evidence": [{"id": "S1"}]}],
+        },
+    ])
+    pipe_fc = RagPipeline(ret, generator=gen_fc, answer_policy="edu_tutor", verifier=_StubVerifier("Hội nghị I-an-ta -> năm -> 2/1945"))
+    res_fc = pipe_fc.answer(SearchRequest("Vì sao Hội nghị I-an-ta họp năm 1950?"), authorize=lambda: {"c1"})
+    assert res_fc["status"] == "insufficient_evidence"
+
+
+
+
 
 
 
