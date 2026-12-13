@@ -6,42 +6,44 @@ callback, checked before retrieval and again before returning any source payload
 """
 from __future__ import annotations
 
-from collections import OrderedDict, defaultdict
 import copy
-from dataclasses import asdict, dataclass
-from functools import _CacheInfo
 import hashlib
 import json
 import math
-from pathlib import Path
 import re
 import threading
 import time
 import weakref
+from collections import OrderedDict, defaultdict
+from dataclasses import asdict, dataclass
+from functools import _CacheInfo
+from pathlib import Path
 
-from ..chunking.chunking import validate_chunking
 from ..chunking.chunk_views import eligible_with_context
+from ..chunking.chunking import validate_chunking
 from ..chunking.token_budget import memoize_counter
 from ..embedding.bge_embedding import (
     canary_vectors_compatible,
     compute_canary_vectors,
     encoder_identities_compatible,
 )
-from ..indexing.embedding_store import compatibility_profile_id, load_generation, profile_id
+from ..indexing.embedding_store import (
+    compatibility_profile_id,
+    load_generation,
+    profile_id,
+)
 from ..indexing.rag_corpus import input_counter
+from ..packing.passage_context import passage_context
 from ..packing.retrieval_context import expand_context
 from ..search.retrieval_bridge import bridge_rankings
+from ..search.retrieval_diversity import mmr_ids
+from ..search.retrieval_fusion import fuse_rankings
 from ..search.retrieval_lexical import (
-    _VI_LEVEL_TONE_COMMON,
     FieldedBM25,
     _accent_fallback_probe_tokens,
     accent_fold,
     normalize_vi_orthography,
 )
-from ..search.retrieval_diversity import mmr_ids
-from ..search.retrieval_fusion import fuse_rankings
-from ..search.retrieval_probes import augment_fused, probe_candidates
-from ..packing.passage_context import passage_context
 from ..search.retrieval_plan import (
     _PAGE_ANCHOR_LABELS,
     SearchRequest,
@@ -54,26 +56,27 @@ from ..search.retrieval_plan import (
     terms,
     topic_terms,
 )
+from ..search.retrieval_probes import augment_fused, probe_candidates
 from ..search.text_reranking import PairBudgetError
 
 RETRIEVAL_VERSION = "idp-text-retrieval-2"
 _QUERY_VECTOR_CACHE_LOCK = threading.Lock()
 _SOLVE_BAI_RE = re.compile(
     r"\b(?:giải|làm|chữa|hướng\s+dẫn(?:\s+giải)?|đáp\s+án|lời\s+giải)\s+bài\s+\d",
-    re.I,
+    re.IGNORECASE,
 )
 _LESSON_CUE_RE = re.compile(
     r"\b(?:lý\s+thuyết|li\s+thuyet|tóm\s+tắt|tom\s+tat|khái\s+niệm|khai\s+niem|"
     r"định\s+nghĩa|dinh\s+nghia|nội\s+dung|noi\s+dung|kiến\s+thức|kien\s+thuc|"
     r"ghi\s+nhớ|ghi\s+nho)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 
 class _LexicalIndexCache:
     """Bounded LRU lexical index cache using a weak owner reference (no ref cycle)."""
 
-    def __init__(self, owner: "TextRetriever", *, maxsize: int = 4) -> None:
+    def __init__(self, owner: TextRetriever, *, maxsize: int = 4) -> None:
         self._owner = weakref.ref(owner)
         self._maxsize = maxsize
         self._cache: OrderedDict[tuple[frozenset[str], bool], FieldedBM25] = OrderedDict()
@@ -258,16 +261,30 @@ def authorize(callback, known):
 
 class TextRetriever:
     def __init__(self, bundles, *, sources, generation_dir, encoder, chunk_counter,
-                 context_counter=None, config=None, reranker=None, chunk_validation="fast",
+                 context_counter=None, config=None, reranker=None, dense_backend=None,
+                 load_vectors: bool | None = None, chunk_validation="fast",
                  _copy_bundles: bool = True):
         # "fast" rechecks every span, hash, partition, reference, real token
         # count and eligibility rule; "full" also re-derives each boundary
         # with the splitter. Corpora are fully validated when they are built.
         import numpy as np
         self.np, self.encoder, self.reranker = np, encoder, reranker
+        if dense_backend is not None and (
+            not callable(getattr(dense_backend, "search", None))
+            or not isinstance(getattr(dense_backend, "identity", None), dict)
+        ):
+            raise ValueError("invalid dense backend")
+        self.dense_backend = dense_backend
         self.config = RetrievalConfig() if config is None else config
         if not isinstance(self.config, RetrievalConfig):
             raise ValueError("RetrievalConfig required")
+        effective_load_vectors = (
+            (dense_backend is None or self.config.seed_selection == "mmr")
+            if load_vectors is None
+            else bool(load_vectors)
+        )
+        if not effective_load_vectors and self.config.seed_selection == "mmr":
+            raise ValueError("seed_selection='mmr' requires dense vectors loaded")
         self.counter = context_counter or encoder.counter
         if self.counter.identity.get("unit") != "tokens":
             raise ValueError("real tokenizer required for retrieval context budgets")
@@ -297,7 +314,9 @@ class TextRetriever:
                 children[cid] = child
                 bindings[cid] = {"chunk_id": cid, "source_id": sid,
                     "source_sha256": bundle["source_text_sha256"], "chunk_export_id": bundle["export_id"]}
-        rows, vectors, profile, manifest = load_generation(generation_dir)
+        rows, vectors, profile, manifest = load_generation(
+            generation_dir, load_vectors=effective_load_vectors
+        )
         if not encoder_identities_compatible(profile.get("encoder"), getattr(encoder, "identity", None)):
             raise ValueError("query encoder differs from stored passage profile")
         stored_canaries = None
@@ -347,11 +366,12 @@ class TextRetriever:
         self.position = {cid: i for i, cid in enumerate(self.row_ids)}
         # Reuse only an identical authorized, eligible and scoped row set.
         # _LexicalIndexCache holds only a weakref to self, exposing .cache_info() without a ref cycle.
-        self._lexical_index = _LexicalIndexCache(self, maxsize=2)
+        self._lexical_index = _LexicalIndexCache(self, maxsize=32)
         self._path_anchors = {
             cid: anchors(" > ".join(c.get("context_path", c["section_path"])) + " " + c.get("unit_label", ""))
             for cid, c in children.items()
         }
+        self._child_anchors = self._path_anchors
         self._section_path_anchors = {
             cid: anchors(" > ".join(c["section_path"]))
             for cid, c in children.items()
@@ -363,19 +383,25 @@ class TextRetriever:
             )
             for cid, c in children.items()
         }
+        self._child_section_topics = self._section_terms
         self._exercise_anchors = {cid: exercise_anchors(c) for cid, c in children.items()}
         # Children of one logical unit (task, example, definition), in bundle order.
         self._unit_members = defaultdict(list)
         for cid, child in children.items():
             if child.get("unit_id"):
                 self._unit_members[(child["source_id"], child["unit_id"])].append(cid)
-        self.vectors, self.profile = vectors, profile
+        self._by_source_relation = {k: list(v) for k, v in self._unit_members.items()}
+        self.dimension = int(profile["dimension"])
+        self.vectors = vectors if effective_load_vectors else None
+        self.profile = profile
         self.identity = {"version": RETRIEVAL_VERSION, "profile_id": profile_id(profile),
             "compatibility_profile_id": compatibility_profile_id(profile),
             "ordered_ids_sha256": manifest["ordered_ids_sha256"], "config": asdict(self.config),
             "chunk_counter": copy.deepcopy(chunk_counter.identity),
             "context_counter": copy.deepcopy(self.counter.identity),
             "reranker": copy.deepcopy(reranker.identity) if reranker else None}
+        if dense_backend is not None:
+            self.identity["dense_backend"] = copy.deepcopy(dense_backend.identity)
         if self.config.passage_strategy in {"cross_encoder", "sentence_lexical"}:
             from ..packing.semantic_packing import SEMANTIC_PACKING_VERSION
             self.identity["semantic_packing"] = SEMANTIC_PACKING_VERSION
@@ -390,14 +416,14 @@ class TextRetriever:
             cached = cache.get(key)
         np = self.np
         if cached is not None:
-            if (not isinstance(cached, np.ndarray) or cached.shape != (self.vectors.shape[1],)
+            if (not isinstance(cached, np.ndarray) or cached.shape != (self.dimension,)
                     or cached.dtype != np.float32 or not np.isfinite(cached).all()
                     or not .999 <= np.linalg.norm(cached) <= 1.001):
                 raise ValueError("invalid cached query vector; refusing mismatched/corrupt search")
             return cached
         encoded = self.encoder.encode([text], role="query", batch_size=1)
         vectors, enc_stats = encoded if isinstance(encoded, tuple) else (encoded, {})
-        if (not isinstance(vectors, np.ndarray) or vectors.shape != (1, self.vectors.shape[1])
+        if (not isinstance(vectors, np.ndarray) or vectors.shape != (1, self.dimension)
                 or vectors.dtype != np.float32 or not np.isfinite(vectors).all()
                 or not .999 <= np.linalg.norm(vectors[0]) <= 1.001):
             raise ValueError("invalid query vector; refusing mismatched/corrupt search")
@@ -410,7 +436,7 @@ class TextRetriever:
         with _QUERY_VECTOR_CACHE_LOCK:
             existing = cache.get(key)
             if existing is not None:
-                if (not isinstance(existing, np.ndarray) or existing.shape != (self.vectors.shape[1],)
+                if (not isinstance(existing, np.ndarray) or existing.shape != (self.dimension,)
                         or existing.dtype != np.float32 or not np.isfinite(existing).all()
                         or not .999 <= np.linalg.norm(existing) <= 1.001):
                     raise ValueError("invalid cached query vector; refusing mismatched/corrupt search")
@@ -441,8 +467,11 @@ class TextRetriever:
             raise
 
     def _collect(self, plan, eligible, lexical, request, depth, cache, folded=None, *,
-                 include_trace=True, query_vector_stats=None):
+                 include_trace=True, query_vector_stats=None, dense_backend=None):
         children = [self.children[cid] for cid in self.row_ids if cid in eligible]
+        id_set = {c["id"] for c in children}
+        doc_version_ids = sorted({c["source_id"] for c in children if c.get("source_id")})
+        active_backend = dense_backend if dense_backend is not None else self.dense_backend
         arms = []
         accent_trace = []
         probe_lexical = lexical
@@ -451,15 +480,29 @@ class TextRetriever:
             dense, lex = {}, {}
             if "dense" in self.config.arms:
                 qvec = self._query_vector_for(query, raw_query, cache, stats=query_vector_stats)
-                if len(children) == len(self.row_ids):
-                    ids = self.row_ids
-                    values = self.vectors @ qvec
+                if active_backend is not None:
+                    raw_hits = active_backend.search(
+                        qvec, document_version_ids=doc_version_ids, limit=depth
+                    )
+                    for cid, score in raw_hits:
+                        if cid not in id_set:
+                            continue
+                        fscore = float(score)
+                        if cid not in dense or fscore > dense[cid]:
+                            dense[cid] = fscore
+                    ranked = sorted(dense, key=lambda cid: (-dense[cid], cid))
                 else:
-                    ids = [c["id"] for c in children]
-                    indices = [self.position[cid] for cid in ids]
-                    values = self.vectors[indices] @ qvec
-                dense = dict(zip(ids, (float(x) for x in values)))
-                ranked = sorted(ids, key=lambda cid: (-dense[cid], cid))
+                    if self.vectors is None:
+                        raise ValueError("dense vectors unloaded without dense_backend")
+                    if len(children) == len(self.row_ids):
+                        ids = self.row_ids
+                        values = self.vectors @ qvec
+                    else:
+                        ids = [c["id"] for c in children]
+                        indices = [self.position[cid] for cid in ids]
+                        values = self.vectors[indices] @ qvec
+                    dense = dict(zip(ids, (float(x) for x in values)))
+                    ranked = sorted(ids, key=lambda cid: (-dense[cid], cid))
                 arms.append(("dense", qi, [(cid, dense[cid]) for cid in ranked[:depth]]))
             if "lexical" in self.config.arms or "section" in self.config.arms:
                 lex = dict(lexical.rank(query))
@@ -469,9 +512,20 @@ class TextRetriever:
                     probe_text = " ".join(probe_tokens)
                     original_matches = lexical.matched_term_count(probe_text)
                     folded_matches = folded.matched_term_count(probe_text)
+                    probe_set = set(probe_tokens)
+                    has_unmatched_ascii = (
+                        not all_unaccented
+                        and any(
+                            tok in probe_set
+                            and not any(
+                                tok in postings for _, _, postings in lexical.fields.values()
+                            )
+                            for tok in set(lexical.query_terms(raw_query))
+                        )
+                    )
                     used = (
                         folded_matches > original_matches
-                        if all_unaccented
+                        if (all_unaccented or has_unmatched_ascii)
                         else (
                             folded_matches - original_matches >= 2
                             or (
@@ -916,12 +970,18 @@ class TextRetriever:
 
     def retrieve(self, request: SearchRequest, *, authorize, query_vector_cache: dict | None = None,
                  skip_rerank: bool = False, include_trace: bool = True,
-                 soft_deadline_ms: float | None = None):
+                 soft_deadline_ms: float | None = None, dense_backend=None,
+                 expand_shorthand: bool = False):
         started = time.perf_counter()
         if query_vector_cache is not None and not isinstance(query_vector_cache, dict):
             raise ValueError("query_vector_cache must be a dict")
-        if type(skip_rerank) is not bool or type(include_trace) is not bool:
-            raise ValueError("skip_rerank and include_trace must be bool")
+        if type(skip_rerank) is not bool or type(include_trace) is not bool or type(expand_shorthand) is not bool:
+            raise ValueError("skip_rerank, include_trace, and expand_shorthand must be bool")
+        if dense_backend is not None and (
+            not callable(getattr(dense_backend, "search", None))
+            or not isinstance(getattr(dense_backend, "identity", None), dict)
+        ):
+            raise ValueError("invalid dense backend")
         if soft_deadline_ms is not None and (
             isinstance(soft_deadline_ms, bool)
             or not isinstance(soft_deadline_ms, (int, float))
@@ -940,7 +1000,8 @@ class TextRetriever:
         if asdict(self.config) != self.identity["config"] or self.counter.identity != self.identity["context_counter"]:
             raise ValueError("retrieval configuration/counter changed after index binding")
         plan = make_plan(request, decompose_comparisons=self.config.decompose_comparisons,
-                         accent_fallback=self.config.accent_fallback)
+                         accent_fallback=self.config.accent_fallback,
+                         expand_shorthand=expand_shorthand)
         allowed = _authorization(authorize, set(self.children))
         raw_eligible = {cid for cid in allowed if self.children[cid]["retrieval_eligible"]
             and (request.scope_source_ids is None or self.children[cid]["source_id"] in request.scope_source_ids)}
@@ -982,7 +1043,8 @@ class TextRetriever:
             begin = time.perf_counter()
             fused, stage = self._collect(plan, eligible, lexical, request, depth, cache, folded,
                                          include_trace=include_trace,
-                                         query_vector_stats=query_vector_stats)
+                                         query_vector_stats=query_vector_stats,
+                                         dense_backend=dense_backend)
             stage["retrieval_ms"] = (time.perf_counter() - begin) * 1000
             ranked, context, missing = self._rank_and_pack(
                 fused, plan, eligible, query=plan["queries"][0], raw_query=plan["raw_queries"][0],

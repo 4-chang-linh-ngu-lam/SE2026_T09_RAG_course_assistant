@@ -1,18 +1,18 @@
 """Conservative, inspectable query plans for educational text, not an LLM router."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 import re
 import unicodedata
+from dataclasses import dataclass
 
 PLAN_VERSION = "idp-text-search-plan-5"
-_COMPARE = re.compile(r"^(?:so sánh|compare)\s+(.+?)\s+(?:và|với|and|with)\s+(.+?)[?.!]*$", re.I)
+_COMPARE = re.compile(r"^(?:so sánh|compare)\s+(.+?)\s+(?:và|với|and|with)\s+(.+?)[?.!]*$", re.IGNORECASE)
 # Numbered statement and table-caption labels match the chunker's units (text_units).
 _ANCHOR = re.compile(r"(?<!\w)(bài tập|câu hỏi|bài|câu|ví dụ|hoạt động|định nghĩa|định lý|định lí|"
                      r"tính chất|hệ quả|bổ đề|bảng|exercise|problem|question|example|activity|definition|"
-                     r"theorem|lemma|corollary|table|section|mục|slide|trang|page)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)", re.I)
+                     r"theorem|lemma|corollary|table|section|mục|slide|trang|page)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)", re.IGNORECASE)
 _UNACCENTED_ANCHOR = re.compile(r"(?<!\w)(bai tap|cau hoi|bai|cau|vi du|hoat dong|dinh nghia|dinh ly|dinh li|"
-                                r"tinh chat|he qua|bo de|bang|muc)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)", re.I)
+                                r"tinh chat|he qua|bo de|bang|muc)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)", re.IGNORECASE)
 _ACCENTED_LABEL = dict(zip(("bai tap", "cau hoi", "bai", "cau", "vi du", "hoat dong", "dinh nghia",
                             "dinh ly", "dinh li", "tinh chat", "he qua", "bo de", "bang", "muc"),
                           ("bài tập", "câu hỏi", "bài", "câu", "ví dụ", "hoạt động", "định nghĩa",
@@ -20,9 +20,7 @@ _ACCENTED_LABEL = dict(zip(("bai tap", "cau hoi", "bai", "cau", "vi du", "hoat d
 # Both Vietnamese spellings name the same label.
 _LABEL_ALIAS = {"định lí": "định lý"}
 _STOP = set(
-    "a an the is are of in on for to and or with what how which compare versus "
-    "và với của là có các những một về ở cho nào gì hãy so sánh sự giữa "
-    "tại sao như thế trong khi được cần hỏi nêu biết theo từ đến này đó kia để mà hay hoặc nhưng nếu thì vì bởi do".split()
+    ["a", "an", "the", "is", "are", "of", "in", "on", "for", "to", "and", "or", "with", "what", "how", "which", "compare", "versus", "và", "với", "của", "là", "có", "các", "những", "một", "về", "ở", "cho", "nào", "gì", "hãy", "so", "sánh", "sự", "giữa", "tại", "sao", "như", "thế", "trong", "khi", "được", "cần", "hỏi", "nêu", "biết", "theo", "từ", "đến", "này", "đó", "kia", "để", "mà", "hay", "hoặc", "nhưng", "nếu", "thì", "vì", "bởi", "do"]
 )
 
 
@@ -97,13 +95,91 @@ def topic_terms(text):
     return set(terms(text)) - _STOP
 
 
+_CONTEXT_REFERENCE = re.compile(
+    r"\b(?:nó|đó|đây|này|ấy|cái này|cái đó|điều này|điều đó|người này|vị này|sự kiện này|"
+    r"sau đó|khi đó|ông ấy|bà ấy|anh ấy|chị ấy|cô ấy|họ|người đó|vị đó|"
+    r"it|this|that|they|he|she|then|there)\b",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_QUERY = re.compile(
+    r"\b(?:điều gì|những gì|lý do|các loại|loại nào|what|which|who|where|when)\b",
+    re.IGNORECASE,
+)
+_GENERIC_REFERENCE = re.compile(
+    r"\b(?:bài viết|một sản phẩm|sản phẩm|trang này|điều này|"
+    r"các chế độ|các dịch vụ|cách tiếp cận|phương pháp|khu vực pháp lý)\b"
+    r"|^(?:còn|thế còn|vậy còn|ngoài ra|bạn)\b"
+    r"|\b(?:ai|gì|nào|người|cơ sở|loại)\s+khác\b"
+    r"|\b(?:ý em là|ý tôi là|ý mình là|không phải|bước\s+\d+|mục\s+thứ|"
+    r"phần\s+thứ|ví dụ trên|công thức trên|giải thích kỹ hơn|nói rõ hơn)\b",
+    re.IGNORECASE,
+)
+_VN_SHORTHAND = {
+    "ct": "công thức",
+    "cthh": "công thức hóa học",
+    "ctct": "công thức cấu tạo",
+    "pt": "phương trình",
+    "pthh": "phương trình hóa học",
+    "bpt": "bất phương trình",
+    "hpt": "hệ phương trình",
+    "ntn": "như thế nào",
+    "vd": "ví dụ",
+    "kn": "khái niệm",
+    "dn": "định nghĩa",
+    "tc": "tính chất",
+    "tchh": "tính chất hóa học",
+    "tcvl": "tính chất vật lí",
+    "kl": "khối lượng",
+    "tt": "thể tích",
+    "hs": "hàm số",
+    "bdt": "bất đẳng thức",
+    "đc": "được",
+}
+_VN_SHORTHAND_RE = re.compile(
+    r"\b(" + "|".join(re.escape(k) for k in sorted(_VN_SHORTHAND, key=len, reverse=True)) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def expand_vietnamese_shorthand(query: str) -> str:
+    """Expand common Vietnamese student abbreviations without mutating the user question."""
+    if not isinstance(query, str) or not query.strip():
+        return query
+    return _VN_SHORTHAND_RE.sub(lambda m: _VN_SHORTHAND[m.group(1).casefold()], query)
+
+
+def has_anaphoric_reference(query: str) -> bool:
+    """Recognize anaphoric reference words while ignoring common adverbials."""
+    if not isinstance(query, str):
+        return False
+    cleaned = re.sub(r"\b(?:gần|tại|ở)\s+đây\b|\bdo\s+đó\b", " ", normalized(query).strip())
+    return bool(_CONTEXT_REFERENCE.search(cleaned))
+
+
+def should_use_context_hint(query: str, context_hint: str) -> bool:
+    """Keep conversation context only when it can resolve the current query."""
+    if not isinstance(query, str) or not isinstance(context_hint, str):
+        return False
+    hint = context_hint.strip()
+    if not hint:
+        return False
+    norm_q = normalized(query).strip()
+    if has_anaphoric_reference(norm_q) or _GENERIC_REFERENCE.search(norm_q):
+        return True
+    query_topics = topic_terms(norm_q)
+    shared = query_topics & topic_terms(hint)
+    if len(query_topics) <= 2:
+        return bool(shared)
+    return len(shared) >= 2 or bool(shared and _AMBIGUOUS_QUERY.search(norm_q))
+
+
 _EXERCISE_ALIASES = {"bài", "bài tập", "câu", "câu hỏi", "exercise", "problem", "question"}
 _EXPLICIT_EXERCISE_ALIASES = frozenset({"bài tập", "câu", "câu hỏi", "exercise", "problem", "question"})
 _PAGE_ANCHOR_LABELS = frozenset({"trang", "page", "slide"})
 _UNACCENTED_BANG_PRE_EQ = re.compile(
     r"(?:[0-9)\]}]|(?<![a-zA-Z])[a-zA-Z]|tich|tong|hieu|thuong|gia\s+tri|ket\s+qua|nghiem|"
     r"canh|goc|dien\s+tich|chu\s+vi|the\s+tich|van\s+toc|do\s+dai|he\s+so|ty\s+so|ti\s+so)\s+$",
-    re.I,
+    re.IGNORECASE,
 )
 
 
@@ -147,7 +223,13 @@ class SearchRequest:
     focus_source_ids: frozenset[str] = frozenset()
 
 
-def make_plan(request, *, decompose_comparisons=True, accent_fallback=False):
+def make_plan(
+    request,
+    *,
+    decompose_comparisons=True,
+    accent_fallback=False,
+    expand_shorthand: bool = False,
+):
     if not isinstance(request, SearchRequest):
         raise ValueError("SearchRequest required")
     if not isinstance(request.query, str) or not request.query.strip() or len(request.query) > 8192:
@@ -168,7 +250,12 @@ def make_plan(request, *, decompose_comparisons=True, accent_fallback=False):
     match = _COMPARE.fullmatch(query) if decompose_comparisons and not facets else None
     if match and all(1 <= len(x.strip()) <= 120 for x in match.groups()):
         facets, basis = [x.strip() for x in match.groups()], "simple_explicit_comparison"
-    raw_queries = list(dict.fromkeys([query] + facets))
+    base_queries = [query]
+    if expand_shorthand:
+        expanded = expand_vietnamese_shorthand(query)
+        if expanded != query:
+            base_queries.append(expanded)
+    raw_queries = list(dict.fromkeys(base_queries + facets))
     query_anchors = [sorted(anchors(value, accept_unaccented=accent_fallback)) for value in raw_queries]
     if request.context_hint.strip():
         hint = unicodedata.normalize("NFC", request.context_hint).strip()

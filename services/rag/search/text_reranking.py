@@ -90,3 +90,11 @@ class OnnxCrossEncoder:
                 scores[i] = logits[row, 0]
         return scores, {"items": len(texts), "seconds": time.perf_counter() - started,
             "max_pair_tokens_observed": max((len(x.ids) for _, x in pairs), default=0)}
+
+
+def __getattr__(name: str):
+    if name == "HttpCrossEncoderReranker":
+        from .http_reranking import HttpCrossEncoderReranker
+
+        return HttpCrossEncoderReranker
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

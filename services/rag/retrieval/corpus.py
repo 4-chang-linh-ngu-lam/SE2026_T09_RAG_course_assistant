@@ -1,8 +1,8 @@
 """Query-serving composition over validated indexing artifacts."""
 from __future__ import annotations
 
-from functools import lru_cache
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from ..chunking.chunking import CHUNKING_VERSION
@@ -176,6 +176,7 @@ def corpus_is_compatible(directory, *, encoder=None, projection_version=None) ->
 
 
 def load_retriever(directory, *, encoder, context_counter=None, config=None, reranker=None,
+                   dense_backend=None, load_vectors: bool | None = None,
                    chunk_validation="fast"):
     """Build a retriever from a validated immutable corpus generation.
 
@@ -192,6 +193,8 @@ def load_retriever(directory, *, encoder, context_counter=None, config=None, rer
         context_counter=context_counter,
         config=config,
         reranker=reranker,
+        dense_backend=dense_backend,
+        load_vectors=load_vectors,
         chunk_validation=chunk_validation,
         _copy_bundles=False,
     )

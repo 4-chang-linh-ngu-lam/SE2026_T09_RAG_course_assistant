@@ -16,9 +16,13 @@ try:
 except ImportError:
     httpx = None  # type: ignore[assignment]
 
+from ..serving.circuit_breaker import (
+    CircuitOpenError,
+    ServingCircuitBreaker,
+    is_breaker_failure_status,
+)
 from .contracts.errors import TransientGenerationError
 from .runtime.deadline import current_deadline, remaining
-
 
 _TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
 _RETRY_BACKOFF_SECONDS = (1.0, 2.5, 5.0)
@@ -402,6 +406,7 @@ class OpenAICompatibleGenerator:
         timeout: float = 60.0,
         disable_reasoning: bool | None = None,
         openrouter_provider: str | None = None,
+        circuit_breaker: ServingCircuitBreaker | None = None,
     ) -> None:
         clean_base = str(base_url).strip().rstrip("/")
         if not clean_base.startswith(("https://", "http://")):
@@ -453,6 +458,7 @@ class OpenAICompatibleGenerator:
         self.disable_reasoning = (
             is_openrouter if disable_reasoning is None else bool(disable_reasoning)
         )
+        self.circuit_breaker = circuit_breaker
         self.counter = _ApproxTokenCounter()
         self._default_opener = urllib.request.build_opener(_NoRedirect())
         self.opener = self._default_opener
@@ -615,6 +621,8 @@ class OpenAICompatibleGenerator:
             last_status: int | None = None
             max_tries = (len(_RETRY_BACKOFF_SECONDS) + 1) if retry_transient else 1
             for attempt in range(max_tries):
+                if self.circuit_breaker is not None:
+                    self.circuit_breaker.before_call()
                 delay: float | None = None
                 request_timeout = self.timeout
                 if call_deadline is not None:
@@ -634,6 +642,8 @@ class OpenAICompatibleGenerator:
                             raise OSError(f"redirect blocked ({resp.status_code})")
                         if resp.status_code in _TRANSIENT_HTTP_STATUSES:
                             if not retry_transient:
+                                if self.circuit_breaker is not None:
+                                    self.circuit_breaker.record_failure()
                                 raise TransientGenerationError(
                                     f"HTTP {resp.status_code}",
                                     retry_after=_retry_delay_seconds(resp, transient_attempt),
@@ -643,8 +653,15 @@ class OpenAICompatibleGenerator:
                                 last_status = resp.status_code
                                 delay = _retry_delay_seconds(resp, attempt)
                             else:
+                                if self.circuit_breaker is not None:
+                                    self.circuit_breaker.record_failure()
                                 raise OSError(f"HTTP {resp.status_code}")
                         elif resp.status_code >= 400:
+                            if self.circuit_breaker is not None:
+                                if is_breaker_failure_status(resp.status_code):
+                                    self.circuit_breaker.record_failure()
+                                else:
+                                    self.circuit_breaker.record_success()
                             raise OSError(f"HTTP {resp.status_code}")
                         else:
                             chunks = bytearray()
@@ -655,20 +672,32 @@ class OpenAICompatibleGenerator:
                                 if len(chunks) > 2_000_000:
                                     raise ValueError("generation response byte limit")
                             raw = bytes(chunks)
+                            if self.circuit_breaker is not None:
+                                self.circuit_breaker.record_success()
                             break
+                except CircuitOpenError:
+                    raise
                 except TransientGenerationError:
                     raise
                 except httpx.TimeoutException as exc:
+                    if self.circuit_breaker is not None:
+                        self.circuit_breaker.record_failure()
                     raise TimeoutError(str(exc)) from exc
                 except (httpx.HTTPError, RuntimeError) as exc:
+                    if self.circuit_breaker is not None:
+                        self.circuit_breaker.record_failure()
                     raise OSError(str(exc)) from exc
                 if delay is not None:
                     if call_deadline is not None and time.monotonic() + delay >= call_deadline:
                         raise TimeoutError("generation deadline exhausted")
                     time.sleep(delay)
             if raw is None:
+                if self.circuit_breaker is not None:
+                    self.circuit_breaker.record_failure()
                 raise OSError(f"HTTP {last_status or 429}")
         else:
+            if self.circuit_breaker is not None:
+                self.circuit_breaker.before_call()
             request = urllib.request.Request(
                 f"{self.base_url}/chat/completions",
                 data=data,
@@ -683,9 +712,24 @@ class OpenAICompatibleGenerator:
             try:
                 with self.opener.open(request, timeout=request_timeout) as response:
                     raw = response.read(2_000_001)
+                if self.circuit_breaker is not None:
+                    self.circuit_breaker.record_success()
+            except urllib.error.HTTPError as exc:
+                if self.circuit_breaker is not None:
+                    if is_breaker_failure_status(exc.code):
+                        self.circuit_breaker.record_failure()
+                    else:
+                        self.circuit_breaker.record_success()
+                raise
             except urllib.error.URLError as exc:
+                if self.circuit_breaker is not None:
+                    self.circuit_breaker.record_failure()
                 if isinstance(exc.reason, TimeoutError):
                     raise TimeoutError(str(exc.reason)) from exc
+                raise
+            except (TimeoutError, OSError):
+                if self.circuit_breaker is not None:
+                    self.circuit_breaker.record_failure()
                 raise
         seconds = time.perf_counter() - started
         if len(raw) > 2_000_000:
