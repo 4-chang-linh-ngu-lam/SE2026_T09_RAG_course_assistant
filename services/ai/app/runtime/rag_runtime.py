@@ -18,9 +18,12 @@ from rag.generation.openai_compatible import OpenAICompatibleGenerator
 from rag.generation.pipeline import GroundedTaskPipeline
 from rag.generation.rag_generation import LlamaGenerator
 from rag.generation.runtime.scheduler import SlotScheduler
+from rag.indexing.artifact_store import S3CorpusStore
 from rag.retrieval.corpus import load_retriever
 from rag.retrieval.retrieval import TextRetriever
 from rag.search.text_reranking import OnnxCrossEncoder
+from rag.storage.s3 import S3Storage
+from rag.worker.secret_loader import runtime_secret
 
 from app.common.errors import AppError
 from app.common.logging import logger
@@ -90,6 +93,11 @@ class RagRuntime:
         process_role: Literal["api", "worker"] = "api",
     ):
         self.settings = settings
+        self.process_role = process_role
+        self._corpus_store: S3CorpusStore | None = None
+        self._corpus_store_lock = Lock()
+        self._hydration_inflight: dict[str, Lock] = {}
+        self._hydration_lock = Lock()
         self.MAX_CACHED_RETRIEVERS = getattr(
             settings, "ai_max_cached_retrievers", self.MAX_CACHED_RETRIEVERS
         )
@@ -167,6 +175,84 @@ class RagRuntime:
     @property
     def retrieval_pool(self) -> ThreadPoolExecutor:
         return self._retrieval_pool
+
+    def bundle_cache_root(self) -> Path | None:
+        return self.settings.ai_bundle_cache_root or self.settings.ai_index_root
+
+    def corpus_store(self) -> S3CorpusStore | None:
+        if self.settings.ai_storage_mode != "s3":
+            return None
+        with self._corpus_store_lock:
+            if self._corpus_store is None:
+                settings = self.settings
+                if not settings.ai_s3_bucket:
+                    raise AppError(503)
+                use_read_only = self.process_role == "api"
+                if use_read_only and (
+                    settings.ai_s3_read_access_key is not None
+                    or runtime_secret("AI_S3_READ_ACCESS_KEY")
+                ):
+                    access_key = (
+                        settings.ai_s3_read_access_key.get_secret_value()
+                        if settings.ai_s3_read_access_key is not None
+                        else runtime_secret("AI_S3_READ_ACCESS_KEY")
+                    )
+                    secret_key = (
+                        settings.ai_s3_read_secret_key.get_secret_value()
+                        if settings.ai_s3_read_secret_key is not None
+                        else runtime_secret("AI_S3_READ_SECRET_KEY")
+                    )
+                else:
+                    access_key = (
+                        settings.ai_s3_access_key.get_secret_value()
+                        if settings.ai_s3_access_key is not None
+                        else runtime_secret("AI_S3_ACCESS_KEY")
+                    )
+                    secret_key = (
+                        settings.ai_s3_secret_key.get_secret_value()
+                        if settings.ai_s3_secret_key is not None
+                        else runtime_secret("AI_S3_SECRET_KEY")
+                    )
+                storage = S3Storage(
+                    settings.ai_s3_bucket,
+                    endpoint_url=(
+                        str(settings.ai_s3_endpoint_url)
+                        if settings.ai_s3_endpoint_url is not None
+                        else None
+                    ),
+                    access_key_id=access_key,
+                    secret_access_key=secret_key,
+                    region_name=settings.ai_s3_region,
+                    read_only=use_read_only,
+                    capabilities=(
+                        {"read", "list"}
+                        if use_read_only
+                        else {"read", "write", "delete", "list"}
+                    ),
+                    server_side_encryption=settings.ai_s3_sse,
+                    sse_kms_key_id=settings.ai_s3_sse_kms_key_id,
+                )
+                self._corpus_store = S3CorpusStore(storage)
+            return self._corpus_store
+
+    def hydrate_s3_bundle(self, manifest_key: str, manifest_sha256: str) -> Path:
+        store = self.corpus_store()
+        cache_root = self.bundle_cache_root()
+        if store is None or cache_root is None:
+            raise AppError(503)
+        with self._hydration_lock:
+            lock = self._hydration_inflight.get(manifest_sha256)
+            if lock is None:
+                lock = Lock()
+                self._hydration_inflight[manifest_sha256] = lock
+        with lock:
+            try:
+                ref = store.reference_from_manifest(manifest_key, manifest_sha256)
+                return store.hydrate_to_cache(ref, cache_root)
+            finally:
+                with self._hydration_lock:
+                    if self._hydration_inflight.get(manifest_sha256) is lock:
+                        self._hydration_inflight.pop(manifest_sha256, None)
 
     def has_canonical_records(self, document_version_id: UUID) -> bool:
         with self._canonical_lock:

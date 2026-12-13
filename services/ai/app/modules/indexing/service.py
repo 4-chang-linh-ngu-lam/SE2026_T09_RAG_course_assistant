@@ -13,7 +13,12 @@ from sqlalchemy.orm import Session
 
 from app.common.db import Database
 from app.common.errors import AppError
-from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
+from app.modules.indexing.models import (
+    DocumentIndexingRun,
+    IndexedDocumentVersion,
+    IndexingRunStatus,
+    IndexStatus,
+)
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -79,21 +84,47 @@ def publish_generation(
     expected_generation_id: UUID | None,
     encoder,
     reranker=None,
+    storage_backend: str = "local",
+    artifact_manifest_key: str | None = None,
+    artifact_manifest_sha256: str | None = None,
+    indexing_run_id: UUID | None = None,
+    validated_directory: Path | None = None,
 ) -> TextRetriever:
     """Verify the immutable artifacts, then atomically replace the active pointer."""
-    path, retriever = validate_and_load_generation(
-        artifact_root,
-        generation_id,
-        source_id,
-        source_sha256,
-        encoder=encoder,
-        reranker=reranker,
-    )
+    if storage_backend == "s3":
+        if validated_directory is None or not artifact_manifest_key or not artifact_manifest_sha256:
+            raise AppError(409)
+        try:
+            retriever, sources, _ = load_retriever(
+                validated_directory, encoder=encoder, reranker=reranker
+            )
+            if (
+                set(sources) != {source_id}
+                or sha256(sources[source_id].encode()).hexdigest() != source_sha256
+            ):
+                raise ValueError("Corpus source identity mismatch")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            raise AppError(409) from None
+        path_value = None
+    else:
+        path, retriever = validate_and_load_generation(
+            artifact_root,
+            generation_id,
+            source_id,
+            source_sha256,
+            encoder=encoder,
+            reranker=reranker,
+        )
+        path_value = str(path)
     model = IndexedDocumentVersion
     values = {
         "status": IndexStatus.READY,
         "corpus_generation_id": generation_id,
-        "artifact_path": str(path),
+        "indexing_run_id": indexing_run_id,
+        "storage_backend": storage_backend,
+        "artifact_path": path_value,
+        "artifact_manifest_key": artifact_manifest_key if storage_backend == "s3" else None,
+        "artifact_manifest_sha256": artifact_manifest_sha256 if storage_backend == "s3" else None,
         "error_code": None,
         "retry_after": None,
         "build_attempts": 0,
@@ -161,7 +192,11 @@ def record_failed_build(
     set_values: dict = {
         "status": IndexStatus.FAILED,
         "corpus_generation_id": None,
+        "indexing_run_id": None,
+        "storage_backend": "local",
         "artifact_path": None,
+        "artifact_manifest_key": None,
+        "artifact_manifest_sha256": None,
         "source_sha256": source_sha256,
         "error_code": "INDEX_BUILD_FAILED",
         "retry_after": retry_at,
@@ -201,7 +236,11 @@ def record_rebuild_needed(
         "document_id": document_id,
         "status": IndexStatus.FAILED,
         "corpus_generation_id": None,
+        "indexing_run_id": None,
+        "storage_backend": "local",
         "artifact_path": None,
+        "artifact_manifest_key": None,
+        "artifact_manifest_sha256": None,
         "error_code": error_code,
         "source_sha256": source_sha256,
         "updated_at": incoming.excluded.updated_at,
@@ -557,3 +596,33 @@ def invalidate_grants(session: Session, runtime: RagRuntime, document_version_id
     index = session.get(IndexedDocumentVersion, document_version_id)
     if index is not None and index.corpus_generation_id is not None:
         runtime.evict_retriever(index.corpus_generation_id)
+
+
+def mark_version_deleted(
+    session: Session, runtime: RagRuntime, document_version_id: UUID
+) -> None:
+    """Idempotently mark indexing runs DELETED and clear READY pointers on document.deleted."""
+    invalidate_grants(session, runtime, document_version_id)
+    runtime.clear_index_needs_rebuild(document_version_id)
+    now = datetime.now(UTC)
+    session.execute(
+        update(DocumentIndexingRun)
+        .where(
+            DocumentIndexingRun.document_version_id == document_version_id,
+            DocumentIndexingRun.status != IndexingRunStatus.DELETED.value,
+        )
+        .values(status=IndexingRunStatus.DELETED.value, updated_at=now)
+    )
+    index = session.get(IndexedDocumentVersion, document_version_id)
+    if index is not None:
+        index.status = IndexStatus.FAILED
+        index.corpus_generation_id = None
+        index.indexing_run_id = None
+        index.storage_backend = "local"
+        index.artifact_path = None
+        index.artifact_manifest_key = None
+        index.artifact_manifest_sha256 = None
+        index.error_code = "DOCUMENT_DELETED"
+        index.build_requested_at = None
+        index.retry_after = None
+        index.updated_at = now

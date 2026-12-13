@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from rag.worker.secret_loader import require_non_default_secret, runtime_secret
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
@@ -24,6 +25,17 @@ class Settings(BaseSettings):
     ai_internal_service_secret: SecretStr | None = Field(default=None, min_length=1)
     ai_analytics_service_secret: SecretStr | None = Field(default=None, min_length=1)
     ai_index_root: Path | None = None
+    ai_storage_mode: Literal["local", "s3"] = "local"
+    ai_s3_endpoint_url: AnyHttpUrl | None = None
+    ai_s3_bucket: str | None = Field(default=None, min_length=1, max_length=128)
+    ai_s3_access_key: SecretStr | None = Field(default=None, min_length=1)
+    ai_s3_secret_key: SecretStr | None = Field(default=None, min_length=1)
+    ai_s3_read_access_key: SecretStr | None = Field(default=None, min_length=1)
+    ai_s3_read_secret_key: SecretStr | None = Field(default=None, min_length=1)
+    ai_s3_region: str = Field(default="us-east-1", min_length=1, max_length=64)
+    ai_s3_sse: Literal["AES256", "aws:kms"] | None = None
+    ai_s3_sse_kms_key_id: str | None = Field(default=None, min_length=1, max_length=256)
+    ai_bundle_cache_root: Path | None = None
     ai_embedding_model_path: Path | None = None
     ai_embedding_tokenizer_path: Path | None = None
     ai_embedding_repo: str | None = None
@@ -158,6 +170,25 @@ class Settings(BaseSettings):
             self.ai_inline_quiz_execution = self.ai_environment == "local_dev"
         if self.document_mode == "local_dev" and self.ai_environment != "local_dev":
             raise ValueError("Local Document fixtures require AI_ENVIRONMENT=local_dev")
+        if self.ai_storage_mode == "s3":
+            if not self.ai_s3_bucket:
+                raise ValueError("AI_S3_BUCKET is required when AI_STORAGE_MODE=s3")
+            allow_local = self.ai_environment == "local_dev"
+            if self.ai_s3_access_key is None and not runtime_secret("AI_S3_ACCESS_KEY"):
+                raise ValueError("AI_S3_ACCESS_KEY is required when AI_STORAGE_MODE=s3")
+            secret_val = (
+                self.ai_s3_secret_key.get_secret_value()
+                if self.ai_s3_secret_key is not None
+                else None
+            )
+            if secret_val is None:
+                require_non_default_secret(
+                    "AI_S3_SECRET_KEY", allow_local_default=allow_local
+                )
+            elif not allow_local and "change-me" in secret_val.lower():
+                raise ValueError(
+                    "AI_S3_SECRET_KEY placeholder value is forbidden outside local_dev"
+                )
         if self.llama_mode == "openai_compatible" and (
             self.llm_api_base is None
             or self.llm_api_key is None

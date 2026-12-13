@@ -116,7 +116,8 @@ async def build_and_publish_version(
 ) -> str:
     """Fetch Canonical artifact, build versioned embedding corpus, and publish READY pointer."""
     runtime.evict_canonical_records(document_version_id)
-    root = runtime.settings.ai_index_root
+    use_s3 = getattr(runtime.settings, "ai_storage_mode", "local") == "s3"
+    root = runtime.bundle_cache_root() if use_s3 else runtime.settings.ai_index_root
     if (
         root is None
         or not runtime.has_embedding_config()
@@ -188,7 +189,11 @@ async def build_and_publish_version(
         except OSError:
             raise AppError(503) from None
         generation_id = uuid4()
-        target_dir = resolved_root / str(generation_id)
+        target_dir = (
+            resolved_root / ".staging" / str(generation_id)
+            if use_s3
+            else resolved_root / str(generation_id)
+        )
         try:
             batch_size = getattr(runtime.settings, "ai_embedding_batch_size", 4)
             enc_max = (getattr(encoder, "identity", None) or {}).get("max_input_tokens")
@@ -206,18 +211,47 @@ async def build_and_publish_version(
                 source_projection=PROJECTION_VERSION,
                 embedding_cache_dir=resolved_root / ".embedding_cache",
             )
-            with database.SessionLocal.begin() as session:
-                loaded_retriever = publish_generation(
-                    session,
-                    artifact_root=resolved_root,
-                    document_version_id=document_version_id,
-                    generation_id=generation_id,
-                    source_id=source_id,
-                    source_sha256=source_sha256,
-                    expected_generation_id=expected_gen_id,
-                    encoder=encoder,
-                    reranker=runtime.try_reranker() if load_reranker else None,
+            if use_s3:
+                store = runtime.corpus_store()
+                if store is None:
+                    raise AppError(503)
+                ref = store.upload(
+                    target_dir,
+                    generation_id=str(generation_id),
+                    document_version_id=str(document_version_id),
+                    attempt_id=uuid4().hex,
                 )
+                hydrated_dir = store.hydrate_to_cache(ref, resolved_root)
+                shutil.rmtree(target_dir, ignore_errors=True)
+                with database.SessionLocal.begin() as session:
+                    loaded_retriever = publish_generation(
+                        session,
+                        artifact_root=resolved_root,
+                        document_version_id=document_version_id,
+                        generation_id=generation_id,
+                        source_id=source_id,
+                        source_sha256=source_sha256,
+                        expected_generation_id=expected_gen_id,
+                        encoder=encoder,
+                        reranker=runtime.try_reranker() if load_reranker else None,
+                        storage_backend="s3",
+                        artifact_manifest_key=ref.manifest_key,
+                        artifact_manifest_sha256=ref.manifest_sha256,
+                        validated_directory=hydrated_dir,
+                    )
+            else:
+                with database.SessionLocal.begin() as session:
+                    loaded_retriever = publish_generation(
+                        session,
+                        artifact_root=resolved_root,
+                        document_version_id=document_version_id,
+                        generation_id=generation_id,
+                        source_id=source_id,
+                        source_sha256=source_sha256,
+                        expected_generation_id=expected_gen_id,
+                        encoder=encoder,
+                        reranker=runtime.try_reranker() if load_reranker else None,
+                    )
         except AppError:
             shutil.rmtree(target_dir, ignore_errors=True)
             if record_failure:

@@ -6,6 +6,7 @@ from rag.indexing.canonical_text import PROJECTION_VERSION
 from rag.indexing.rag_corpus import load_index_bundle
 from rag.retrieval.corpus import corpus_is_compatible
 from rag.retrieval.retrieval import TextRetriever
+from rag.storage.s3 import StorageError
 from sqlalchemy import select
 
 from app.common.db import Database
@@ -55,19 +56,38 @@ def _published_corpora(
                     only_if_missing=True,
                 )
     published = {
-        row.document_version_id: (row.corpus_generation_id, row.artifact_path)
+        row.document_version_id: (
+            row.corpus_generation_id,
+            row.artifact_path,
+            getattr(row, "storage_backend", "local"),
+            getattr(row, "artifact_manifest_key", None),
+            getattr(row, "artifact_manifest_sha256", None),
+        )
         for row in rows
         if row.status == IndexStatus.READY
     }
     if not published:
         return
     root = runtime.settings.ai_index_root
-    if root is None:
-        return
     for grant in snapshot.grants:
         if grant.document_version_id not in published:
             continue
-        generation, artifact_path = published[grant.document_version_id]
+        generation, artifact_path, storage_backend, manifest_key, manifest_sha256 = published[
+            grant.document_version_id
+        ]
+        if storage_backend == "s3" and manifest_key and manifest_sha256:
+            try:
+                directory = runtime.hydrate_s3_bundle(manifest_key, manifest_sha256)
+            except (StorageError, ValueError):
+                _mark_incompatible(database, runtime, grant, generation)
+                continue
+            except (AppError, OSError, RuntimeError):
+                # Transient S3/cache outage: fall back to canonical without causing a rebuild storm.
+                continue
+            yield grant, generation, directory
+            continue
+        if root is None:
+            continue
         directory = published_directory(root, generation, artifact_path)
         if directory is None:
             _mark_incompatible(database, runtime, grant, generation)
