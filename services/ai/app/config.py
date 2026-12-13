@@ -68,6 +68,15 @@ class Settings(BaseSettings):
     ai_qdrant_exact_threshold: int = Field(default=1000, ge=0, le=100000)
     ai_corpus_isolation_timeout_seconds: float | None = Field(default=None, gt=0, le=3600)
     ai_indexing_lease_seconds: int = Field(default=60, ge=15, le=600)
+    ai_reranker_mode: Literal["disabled", "local_onnx", "http"] = "local_onnx"
+    ai_reranker_api_url: str | None = None
+    ai_reranker_api_key: SecretStr | None = None
+    ai_reranker_model: str = Field(
+        default="nvidia/nemotron-3.5-rerank-1b", min_length=1, max_length=256
+    )
+    ai_reranker_api_format: Literal["nim", "standard"] = "nim"
+    ai_reranker_timeout_seconds: float = Field(default=8.0, gt=0, le=60)
+    ai_reranker_max_pairs: int = Field(default=64, ge=1, le=256)
     ai_reranker_model_path: Path | None = None
     ai_reranker_tokenizer_path: Path | None = None
     ai_reranker_repo: str | None = None
@@ -75,6 +84,18 @@ class Settings(BaseSettings):
     ai_reranker_variant: str | None = None
     ai_reranker_threads: int = Field(default=2, ge=1, le=16)
     ai_reranker_max_tokens: int = Field(default=512, ge=8, le=8192)
+    ai_redis_cache_url: str | None = None
+    ai_redis_quota_url: str | None = None
+    ai_cache_enabled: bool = False
+    ai_cache_ttl_seconds: int = Field(default=1800, ge=10, le=86400)
+    ai_cache_share_within_class: bool = False
+    ai_quota_enabled: bool = False
+    ai_quota_user_rpm: int = Field(default=20, ge=0, le=10000)
+    ai_quota_tenant_rpm: int = Field(default=120, ge=0, le=100000)
+    ai_quota_tenant_daily: int = Field(default=5000, ge=0, le=10000000)
+    ai_llm_cb_failure_threshold: int = Field(default=5, ge=1, le=50)
+    ai_llm_cb_cooldown_seconds: float = Field(default=30.0, gt=0, le=600)
+    ai_shorthand_probe_enabled: bool = False
     ai_quiz_external_verify: Literal["basic", "solver", "batched", "full"] = "batched"
 
     document_mode: Literal["disabled", "http", "local_dev"] = "disabled"
@@ -220,6 +241,17 @@ class Settings(BaseSettings):
             if parsed_qdrant.scheme not in {"http", "https"} or not parsed_qdrant.netloc:
                 raise ValueError("AI_QDRANT_URL must be a valid http(s) URL")
             self.ai_qdrant_url = self.ai_qdrant_url.strip()
+        if self.ai_reranker_api_url is not None:
+            self.ai_reranker_api_url = validate_embedding_endpoint_url(
+                self.ai_reranker_api_url
+            )
+        for field_name in ("ai_redis_cache_url", "ai_redis_quota_url"):
+            raw_url = getattr(self, field_name)
+            if raw_url is not None:
+                parsed_redis = urlsplit(raw_url.strip())
+                if parsed_redis.scheme not in {"redis", "rediss"} or not parsed_redis.netloc:
+                    raise ValueError(f"{field_name.upper()} must be a valid redis(s) URL")
+                setattr(self, field_name, raw_url.strip())
         if self.llama_mode == "openai_compatible" and (
             self.llm_api_base is None
             or self.llm_api_key is None

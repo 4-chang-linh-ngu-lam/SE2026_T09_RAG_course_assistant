@@ -4,6 +4,8 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from rag.serving.cache_quota import QuotaExceededError
+from rag.serving.circuit_breaker import CircuitOpenError
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -49,9 +51,14 @@ class AppError(HTTPException):
         *,
         code: str | None = None,
         message: str | None = None,
+        headers: dict[str, str] | None = None,
     ):
-        headers = {"WWW-Authenticate": "Bearer"} if status_code == 401 else None
-        super().__init__(status_code=status_code, headers=headers)
+        merged_headers = dict(headers) if headers else {}
+        if status_code == 401 and "WWW-Authenticate" not in merged_headers:
+            merged_headers["WWW-Authenticate"] = "Bearer"
+        super().__init__(
+            status_code=status_code, headers=merged_headers or None
+        )
         self._code = code
         self._message = message
 
@@ -159,6 +166,19 @@ def register_error_handlers(app: FastAPI) -> None:
             code=code,
             message=message,
         )
+
+    @app.exception_handler(QuotaExceededError)
+    async def quota_exceeded_error(request: Request, exc: QuotaExceededError):
+        return error_response(
+            request.state.correlation_id,
+            429,
+            {"Retry-After": str(exc.retry_after_seconds)},
+        )
+
+    @app.exception_handler(CircuitOpenError)
+    async def circuit_open_error(request: Request, exc: CircuitOpenError):
+        del exc
+        return error_response(request.state.correlation_id, 503)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):

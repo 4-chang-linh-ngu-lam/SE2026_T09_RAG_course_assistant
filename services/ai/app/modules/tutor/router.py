@@ -178,7 +178,7 @@ async def send_message(
         if payload.retry_of_message_id is not None and len(payload.text) > max_length:
             raise AppError(422)
     token = credentials.credentials
-    klass, (policy, _) = await asyncio.gather(
+    klass, (policy, policy_version) = await asyncio.gather(
         api.core.get_class(conversation.class_id, user, token, api.correlation_id),
         load_tutor_config(db, conversation.class_id, conversation.school_id),
     )
@@ -203,6 +203,9 @@ async def send_message(
             runtime=api.runtime,
             database=db,
             config=policy,
+            config_version=policy_version,
+            user_id=str(user.id),
+            user_role=user.role.value if hasattr(user.role, "value") else str(user.role),
             grade=klass.grade_level,
             class_name=klass.name,
             operation=payload.operation,

@@ -1,8 +1,10 @@
+import inspect
 from collections.abc import Iterator
 from pathlib import Path
 from uuid import UUID
 
 from rag.indexing.canonical_text import PROJECTION_VERSION
+from rag.indexing.embedding_store import profile_id
 from rag.indexing.rag_corpus import load_index_bundle
 from rag.retrieval.corpus import corpus_is_compatible
 from rag.retrieval.retrieval import TextRetriever
@@ -12,6 +14,7 @@ from sqlalchemy import select
 from app.common.db import Database
 from app.common.errors import AppError
 from app.integrations.document_client import ActiveGrant, GrantSnapshot
+from app.modules.indexing.generations import IndexingRunRepository
 from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
 from app.modules.indexing.service import (
     mark_generation_needs_rebuild,
@@ -139,6 +142,25 @@ def mark_retriever_error(
         runtime.mark_index_needs_rebuild(grant.document_version_id, grant.document_id, reason=reason)
 
 
+def _call_runtime_retriever(
+    runtime: RagRuntime,
+    generation: UUID,
+    directory: Path,
+    *,
+    encoder,
+    dense_backend=None,
+    load_vectors: bool | None = None,
+) -> TextRetriever:
+    params = inspect.signature(runtime.retriever).parameters
+    accepts_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    kwargs: dict = {"encoder": encoder}
+    if dense_backend is not None and (accepts_kw or "dense_backend" in params):
+        kwargs["dense_backend"] = dense_backend
+    if load_vectors is not None and (accepts_kw or "load_vectors" in params):
+        kwargs["load_vectors"] = load_vectors
+    return runtime.retriever(generation, directory, **kwargs)
+
+
 def active_corpora(
     database: Database, runtime: RagRuntime, snapshot: GrantSnapshot
 ) -> Iterator[tuple[ActiveGrant, TextRetriever]]:
@@ -153,6 +175,21 @@ def active_corpora(
                 grant.document_version_id, grant.document_id, reason="INDEX_UNCONFIGURED"
             )
         return
+    qdrant = runtime.qdrant_index() if callable(getattr(runtime, "qdrant_index", None)) else None
+    active_gen = (
+        IndexingRunRepository(database.SessionLocal).active_generation()
+        if qdrant is not None and hasattr(database, "SessionLocal")
+        else None
+    )
+    shared_backend = (
+        qdrant.backend(
+            generation_id=active_gen["id"],
+            encoder_profile_id=profile_id({"encoder": dict(encoder.identity)}),
+        )
+        if qdrant is not None and active_gen is not None
+        else None
+    )
+    use_qdrant = shared_backend is not None
     for grant, generation, directory in published:
         if not corpus_is_compatible(
             directory, encoder=encoder, projection_version=PROJECTION_VERSION
@@ -162,7 +199,14 @@ def active_corpora(
             _mark_incompatible(database, runtime, grant, generation)
             continue
         try:
-            retriever = runtime.retriever(generation, directory, encoder=encoder)
+            retriever = _call_runtime_retriever(
+                runtime,
+                generation,
+                directory,
+                encoder=encoder,
+                dense_backend=shared_backend if use_qdrant else None,
+                load_vectors=False if use_qdrant else None,
+            )
             if {child["source_id"] for child in retriever.children.values()} != {grant.source_id}:
                 raise ValueError("Active grant differs from the published source")
         except (OSError, ValueError, KeyError):

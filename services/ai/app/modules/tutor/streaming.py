@@ -15,6 +15,7 @@ from rag.generation.pipeline import GenerationCancelled
 from rag.generation.runtime.deadline import current_deadline, remaining
 from rag.generation.runtime.scheduler import SchedulerBusy
 from rag.generation.tasks.qa.step import StepSession
+from rag.serving.cache_quota import QuotaExceededError
 from sqlalchemy import select, update
 from starlette.concurrency import run_in_threadpool
 
@@ -126,6 +127,16 @@ async def stream_turn(
     initial = await authorize_new_turn(
         core, document, learning, user, conversation.class_id, correlation_id
     )
+    limiter = runtime.quota_limiter() if callable(getattr(runtime, "quota_limiter", None)) else None
+    if limiter is not None:
+        try:
+            await run_in_threadpool(
+                limiter.check_and_consume, str(initial.school_id), str(user.id)
+            )
+        except QuotaExceededError as exc:
+            raise AppError(
+                429, headers={"Retry-After": str(exc.retry_after_seconds)}
+            ) from None
 
     def begin() -> tuple[UUID, StepSession | None, str, list[dict[str, str]]]:
         with database.SessionLocal.begin() as session:

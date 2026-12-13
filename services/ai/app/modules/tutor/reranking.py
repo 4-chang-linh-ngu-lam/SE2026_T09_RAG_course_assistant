@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 import time
 from threading import Event
 
 from rag.search.text_reranking import PairBudgetError
+from rag.serving.circuit_breaker import CircuitOpenError
 
 from app.common.errors import AppError
+
+
+def _call_reranker_score(reranker, query: str, docs: list[str], *, deadline: float | None):
+    params = inspect.signature(reranker.score).parameters
+    accepts_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if deadline is not None and (accepts_kw or "deadline" in params):
+        return reranker.score(query, docs, deadline=deadline)
+    return reranker.score(query, docs)
 
 
 def _rerank_texts(record: dict, retrievers: dict) -> list[str]:
@@ -46,7 +56,7 @@ def _score_groups_with_status(
 
     flat = [txt for _, txt in flat_positions]
     try:
-        scores, _ = reranker.score(question, flat)
+        scores, _ = _call_reranker_score(reranker, question, flat, deadline=deadline)
         values = [float(x) for x in scores]
         if len(values) != len(flat):
             raise ValueError("reranker output length")
@@ -57,6 +67,10 @@ def _score_groups_with_status(
             cursor += len(group)
             out.append(max(chunk) if chunk and all(math.isfinite(v) for v in chunk) else None)
         return out, False
+    except CircuitOpenError:
+        raise
+    except TimeoutError:
+        return [None] * len(groups), True
     except PairBudgetError:
         pass  # One over-budget text must not cancel the reranking of every other candidate.
 
@@ -69,7 +83,9 @@ def _score_groups_with_status(
         fitting_positions = [(gi, txt) for gi, txt in flat_positions if fits_fn(question, txt)]
         if fitting_positions:
             try:
-                f_scores, _ = reranker.score(question, [txt for _, txt in fitting_positions])
+                f_scores, _ = _call_reranker_score(
+                    reranker, question, [txt for _, txt in fitting_positions], deadline=deadline
+                )
                 f_vals = [float(x) for x in f_scores]
                 if len(f_vals) != len(fitting_positions):
                     raise ValueError("reranker output length")
@@ -78,6 +94,10 @@ def _score_groups_with_status(
                     if math.isfinite(val):
                         per_group[gi].append(val)
                 return [max(vals) if vals else None for vals in per_group], False
+            except CircuitOpenError:
+                raise
+            except TimeoutError:
+                return [None] * len(groups), True
             except PairBudgetError:
                 pass
 
@@ -92,11 +112,16 @@ def _score_groups_with_status(
         if not group:
             continue
         try:
-            scores, _ = reranker.score(question, group)
+            scores, _ = _call_reranker_score(reranker, question, group, deadline=deadline)
             values = [float(x) for x in scores]
             if len(values) != len(group):
                 raise ValueError("reranker output length")
             out[gi] = max(values) if values and all(math.isfinite(v) for v in values) else None
+        except CircuitOpenError:
+            raise
+        except TimeoutError:
+            deadline_hit = True
+            break
         except PairBudgetError:
             if len(group) > 1:
                 child_vals: list[float] = []
@@ -107,10 +132,17 @@ def _score_groups_with_status(
                         deadline_hit = True
                         break
                     try:
-                        c_scores, _ = reranker.score(question, [txt])
+                        c_scores, _ = _call_reranker_score(
+                            reranker, question, [txt], deadline=deadline
+                        )
                         c_vals = [float(x) for x in c_scores]
                         if len(c_vals) == 1 and math.isfinite(c_vals[0]):
                             child_vals.append(c_vals[0])
+                    except CircuitOpenError:
+                        raise
+                    except TimeoutError:
+                        deadline_hit = True
+                        break
                     except (PairBudgetError, ValueError, RuntimeError):
                         pass
                 if child_vals:
@@ -146,7 +178,7 @@ def _rerank_candidates_with_status(
             deadline=deadline,
             cancelled=cancelled,
         )
-    except (ValueError, RuntimeError):
+    except (CircuitOpenError, ValueError, RuntimeError):
         return None, "failed_fallback_rrf"
     scored = [idx for idx, score in enumerate(scores) if score is not None]
     if len(scored) < 2:

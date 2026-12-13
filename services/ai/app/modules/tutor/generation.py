@@ -1,12 +1,16 @@
+import copy
 import inspect
+import json
 import math
 import time
 from collections.abc import Callable
+from hashlib import sha256
 from threading import Event
 from typing import Literal
 from uuid import UUID
 
 from rag.chunking.chunk_views import eligible_with_context, materialize
+from rag.citations.evidence_sanitizer import quarantine_suspicious_evidence
 from rag.generation.pipeline import GenerationCancelled, GenerationUnavailable
 from rag.generation.policy.config import TutorConfig, sanitize_class_context
 from rag.generation.runtime.deadline import DeadlineExceeded, deadline_scope
@@ -23,14 +27,20 @@ from rag.generation.tasks.qa.step import (
     start_session,
     start_session_v2,
 )
+from rag.indexing.qdrant_store import PrefetchedDenseBackend, _vector_cache_key
 from rag.search.retrieval_lexical import global_bm25_rank, global_bm25_rank_with_meta
 from rag.search.retrieval_plan import SearchRequest, make_plan
+from rag.serving.cache_quota import build_answer_cache_key
+from rag.serving.circuit_breaker import CircuitOpenError
+from sqlalchemy import select
 
 from app.common.db import Database
 from app.common.errors import AppError
 from app.common.logging import error_fields, logger
 from app.integrations.document_client import ActiveGrant, GrantSnapshot
 from app.modules.indexing.corpora import active_corpora, mark_retriever_error
+from app.modules.indexing.generations import IndexingRunRepository
+from app.modules.indexing.models import IndexedDocumentVersion
 from app.modules.tutor.canonical_fallback import (
     fit_quotable_evidence,
     fuse_multi_query_records,
@@ -327,6 +337,8 @@ def _availability_reason(exc: Exception) -> str:
         return "deadline_exceeded"
     if isinstance(exc, SchedulerBusy):
         return "generator_busy"
+    if isinstance(exc, CircuitOpenError):
+        return "generator_unavailable"
     return "generator_unavailable"
 
 
@@ -336,8 +348,16 @@ def _fit_evidence(
     params = inspect.signature(fit_quotable_evidence).parameters
     accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
     if accepts_var_kw or "sentence_ids" in params:
-        return fit_quotable_evidence(records, question=question, sentence_ids=sentence_ids)
-    return fit_quotable_evidence(records, question=question)
+        fitted = fit_quotable_evidence(records, question=question, sentence_ids=sentence_ids)
+    else:
+        fitted = fit_quotable_evidence(records, question=question)
+    safe_items, quarantined = quarantine_suspicious_evidence(fitted)
+    if quarantined:
+        logger.warning(
+            "tutor_evidence_quarantined count=%s",
+            len(quarantined),
+        )
+    return safe_items
 
 
 def _call_retrieve(
@@ -349,6 +369,8 @@ def _call_retrieve(
     skip_rerank: bool,
     include_trace: bool,
     soft_deadline_ms: float | None = None,
+    dense_backend=None,
+    expand_shorthand: bool = False,
 ) -> dict:
     params = inspect.signature(retriever.retrieve).parameters
     accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
@@ -360,10 +382,106 @@ def _call_retrieve(
     }
     if soft_deadline_ms is not None and soft_deadline_ms > 0:
         optional["soft_deadline_ms"] = soft_deadline_ms
+    if dense_backend is not None:
+        optional["dense_backend"] = dense_backend
+    if expand_shorthand:
+        optional["expand_shorthand"] = True
     for name, value in optional.items():
         if accepts_var_kw or name in params:
             kwargs[name] = value
     return retriever.retrieve(request, **kwargs)
+
+
+def _prefetch_qdrant_backend(
+    database: Database,
+    runtime: RagRuntime,
+    active: list[tuple[ActiveGrant, object]],
+    *,
+    question: str,
+    context_hint: str,
+    expand_shorthand: bool,
+    groups: dict,
+    group_caches: dict,
+    group_profiles: dict,
+) -> PrefetchedDenseBackend | None:
+    qdrant = runtime.qdrant_index() if callable(getattr(runtime, "qdrant_index", None)) else None
+    if qdrant is None or not active or not hasattr(database, "SessionLocal"):
+        return None
+    active_gen = IndexingRunRepository(database.SessionLocal).active_generation()
+    if active_gen is None:
+        return None
+    authorized_vids = [grant.source_id for grant, _ in active]
+    chunk_to_version = {
+        cid: ch["source_id"]
+        for _, ret in active
+        for cid, ch in (getattr(ret, "children", None) or {}).items()
+        if isinstance(ch, dict) and ch.get("source_id")
+    }
+    max_depth = min(
+        200,
+        max(
+            getattr(getattr(r, "config", None), "recall_per_arm", 20)
+            * (2 if getattr(getattr(r, "config", None), "enable_recovery", True) else 1)
+            for _, r in active
+        ),
+    )
+    prefetched_map: dict[str, list[tuple[str, float]]] = {}
+    unique_qvecs: dict[str, object] = {}
+    for cid_key, group in groups.items():
+        rep_ret = group[0][1]
+        rep_cfg = getattr(rep_ret, "config", None)
+        if rep_cfg is None or "dense" not in rep_cfg.arms or not hasattr(rep_ret, "_query_vector"):
+            continue
+        g_cache = group_caches[cid_key]
+        plan = make_plan(
+            SearchRequest(question, context_hint=context_hint),
+            decompose_comparisons=rep_cfg.decompose_comparisons,
+            accent_fallback=rep_cfg.accent_fallback,
+            expand_shorthand=expand_shorthand,
+        )
+        raw_queries = plan.get("raw_queries") or plan["queries"]
+        for q_text, raw_q in zip(plan["queries"], raw_queries):
+            try:
+                qvec = (
+                    rep_ret._query_vector_for(q_text, raw_q, g_cache)
+                    if hasattr(rep_ret, "_query_vector_for")
+                    else rep_ret._query_vector(q_text, g_cache)
+                )
+            except ValueError:
+                break
+            unique_qvecs.setdefault(_vector_cache_key(qvec), qvec)
+        pids = group_profiles.get(cid_key, ())
+        if len(pids) > 1:
+            by_q = {
+                k[1]: vec
+                for k, vec in g_cache.items()
+                if isinstance(k, tuple) and len(k) == 2
+            }
+            for q_str, vec in by_q.items():
+                for pid in pids:
+                    g_cache.setdefault((pid, q_str), vec)
+
+    if not unique_qvecs:
+        return None
+    try:
+        for vkey, qvec in unique_qvecs.items():
+            prefetched_map[vkey] = qdrant.search_grouped(
+                generation_id=active_gen["id"],
+                query_vector=qvec,
+                document_version_ids=authorized_vids,
+                limit=max_depth,
+            )
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return PrefetchedDenseBackend(
+        prefetched_map,
+        generation_id=active_gen["id"],
+        encoder_profile_id="prefetched",
+        chunk_to_version=chunk_to_version,
+        fallback=qdrant.backend(
+            generation_id=active_gen["id"], encoder_profile_id="prefetched"
+        ),
+    )
 
 
 def _profile_keys(retriever) -> tuple[str | None, str | None]:
@@ -576,6 +694,19 @@ def _retrieve_records(
         group_caches[cid] = g_cache
         group_before[cid] = set(g_cache)
 
+    expand_shorthand = bool(getattr(runtime.settings, "ai_shorthand_probe_enabled", False))
+    prefetched_backend = _prefetch_qdrant_backend(
+        database,
+        runtime,
+        active,
+        question=question,
+        context_hint=context_hint,
+        expand_shorthand=expand_shorthand,
+        groups=groups,
+        group_caches=group_caches,
+        group_profiles=group_profiles,
+    )
+
     if len(active) == 1:
         grant, retriever = active[0]
         if cancelled.is_set():
@@ -607,6 +738,8 @@ def _retrieve_records(
                 skip_rerank=skip_single_rerank,
                 include_trace=bool(getattr(runtime.settings, "ai_soft_landing_enabled", True)),
                 soft_deadline_ms=doc_soft_ms,
+                dense_backend=prefetched_backend,
+                expand_shorthand=expand_shorthand,
             )
         except ValueError as exc:
             if _is_index_integrity_error(exc) and hasattr(runtime, "mark_index_needs_rebuild"):
@@ -640,39 +773,41 @@ def _retrieve_records(
             context = _attach_trace_arms(resp["context"]["items"], resp, retriever=retriever)
             ranked.append([record for record in context if record["source_id"] == grant.source_id])
     elif active:
-        for cid_key, group in groups.items():
-            rep_ret = group[0][1]
-            rep_cfg = getattr(rep_ret, "config", None)
-            if (
-                rep_cfg is not None
-                and "dense" in rep_cfg.arms
-                and hasattr(rep_ret, "_query_vector")
-            ):
-                g_cache = group_caches[cid_key]
-                plan = make_plan(
-                    SearchRequest(question, context_hint=context_hint),
-                    decompose_comparisons=rep_cfg.decompose_comparisons,
-                    accent_fallback=rep_cfg.accent_fallback,
-                )
-                raw_queries = plan.get("raw_queries") or plan["queries"]
-                for q_text, raw_q in zip(plan["queries"], raw_queries):
-                    try:
-                        if hasattr(rep_ret, "_query_vector_for"):
-                            rep_ret._query_vector_for(q_text, raw_q, g_cache)
-                        else:
-                            rep_ret._query_vector(q_text, g_cache)
-                    except ValueError:
-                        break
-                pids = group_profiles.get(cid_key, ())
-                if len(pids) > 1:
-                    by_q = {
-                        k[1]: vec
-                        for k, vec in g_cache.items()
-                        if isinstance(k, tuple) and len(k) == 2
-                    }
-                    for q_str, vec in by_q.items():
-                        for pid in pids:
-                            g_cache.setdefault((pid, q_str), vec)
+        if prefetched_backend is None:
+            for cid_key, group in groups.items():
+                rep_ret = group[0][1]
+                rep_cfg = getattr(rep_ret, "config", None)
+                if (
+                    rep_cfg is not None
+                    and "dense" in rep_cfg.arms
+                    and hasattr(rep_ret, "_query_vector")
+                ):
+                    g_cache = group_caches[cid_key]
+                    plan = make_plan(
+                        SearchRequest(question, context_hint=context_hint),
+                        decompose_comparisons=rep_cfg.decompose_comparisons,
+                        accent_fallback=rep_cfg.accent_fallback,
+                        expand_shorthand=expand_shorthand,
+                    )
+                    raw_queries = plan.get("raw_queries") or plan["queries"]
+                    for q_text, raw_q in zip(plan["queries"], raw_queries):
+                        try:
+                            if hasattr(rep_ret, "_query_vector_for"):
+                                rep_ret._query_vector_for(q_text, raw_q, g_cache)
+                            else:
+                                rep_ret._query_vector(q_text, g_cache)
+                        except ValueError:
+                            break
+                    pids = group_profiles.get(cid_key, ())
+                    if len(pids) > 1:
+                        by_q = {
+                            k[1]: vec
+                            for k, vec in g_cache.items()
+                            if isinstance(k, tuple) and len(k) == 2
+                        }
+                        for q_str, vec in by_q.items():
+                            for pid in pids:
+                                g_cache.setdefault((pid, q_str), vec)
 
         def _retrieve_one(grant: ActiveGrant, retriever, g_cache: dict):
             if cancelled.is_set():
@@ -701,6 +836,8 @@ def _retrieve_records(
                 skip_rerank=reranker is not None,
                 include_trace=bool(getattr(runtime.settings, "ai_soft_landing_enabled", True)),
                 soft_deadline_ms=doc_soft_ms,
+                dense_backend=prefetched_backend,
+                expand_shorthand=expand_shorthand,
             )
             items = _attach_trace_arms(resp["context"]["items"], resp, retriever=retriever)
             truncated = int((resp.get("trace") or {}).get("query_embeddings_truncated", 0) or 0)
@@ -1071,6 +1208,9 @@ def _generate_turn(
     config: TutorConfig,
     grade: int,
     operation: Operation,
+    config_version: int | None = None,
+    user_id: str | None = None,
+    user_role: str | None = None,
     class_name: str | None = None,
     on_status: Callable[[str], None] | None = None,
     canonical_records: dict[UUID, list[dict]] | None = None,
@@ -1291,7 +1431,7 @@ def _generate_turn(
             condensed = condense(pipeline, question, history, wait_timeout=tmo, cancelled=cancelled)
         except GenerationCancelled:
             raise AppError(409) from None
-        except (GenerationUnavailable, SchedulerBusy):
+        except (GenerationUnavailable, SchedulerBusy, CircuitOpenError):
             condensed = None
         if cancelled.is_set():
             raise AppError(409)
@@ -1387,6 +1527,74 @@ def _generate_turn(
         else (preserved_session or active_session)
     )
     should_search = needs_retrieval or not config.allow_general_knowledge
+    answer_cache = (
+        runtime.answer_cache()
+        if callable(getattr(runtime, "answer_cache", None))
+        else None
+    )
+    history_needs_condense = bool(history) and should_condense(question, history)
+    cache_key: str | None = None
+    if (
+        answer_cache is not None
+        and operation == "ASK"
+        and effective_mode == TutorMode.QUICK_QA
+        and preserved_session is None
+        and session_to_keep is None
+        and not history_needs_condense
+        and should_search
+        and not force_guidance_only
+    ):
+        version_pointer_by_id: dict[UUID, str] = {}
+        version_ids = [g.document_version_id for g in scope.grants]
+        if version_ids and hasattr(database, "SessionLocal"):
+            with database.SessionLocal() as db_session:
+                rows = db_session.scalars(
+                    select(IndexedDocumentVersion).where(
+                        IndexedDocumentVersion.document_version_id.in_(version_ids)
+                    )
+                ).all()
+                for row in rows:
+                    version_pointer_by_id[row.document_version_id] = str(
+                        row.indexing_run_id or row.corpus_generation_id or ""
+                    )
+        grant_fps = tuple(
+            (
+                str(grant.document_version_id),
+                grant.access_scope,
+                scope.canonical_sha256(grant.document_version_id) or "",
+                version_pointer_by_id.get(grant.document_version_id, ""),
+            )
+            for grant in scope.grants
+        )
+        cfg_digest = sha256(
+            json.dumps(config.to_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        cache_key = build_answer_cache_key(
+            school_id=str(scope.school_id),
+            class_id=str(scope.class_id),
+            role=str(user_role or "STUDENT"),
+            user_id=user_id,
+            share_within_class=bool(
+                getattr(runtime.settings, "ai_cache_share_within_class", False)
+            ),
+            query=standalone,
+            grant_fingerprints=grant_fps,
+            tutor_config_version=config_version,
+            tutor_config_digest=cfg_digest,
+            llm_model=str(getattr(runtime.settings, "llm_model", "")),
+            sentence_id_citations=use_sentence_ids,
+            qa_judge_enabled=bool(getattr(runtime.settings, "ai_qa_judge_enabled", True)),
+        )
+        try:
+            cached_payload = answer_cache.get(cache_key)
+        except (OSError, RuntimeError, ValueError, TypeError):
+            cached_payload = None
+        if isinstance(cached_payload, dict) and isinstance(cached_payload.get("rendered"), dict):
+            gate_before_model(True)
+            if _metrics is not None:
+                _metrics["path"] = "answer_cache"
+            return TurnResult(copy.deepcopy(cached_payload["rendered"]), [], step_session=None)
+
     corpora_cache: list = [list(corpora_list)] if corpora_list is not None else []
 
     def turn_corpora() -> list:
@@ -1433,7 +1641,7 @@ def _generate_turn(
             )
         except GenerationCancelled:
             raise AppError(409) from None
-        except (GenerationUnavailable, SchedulerBusy):
+        except (GenerationUnavailable, SchedulerBusy, CircuitOpenError):
             expanded = {"queries": [], "provenance": []}
         if cancelled.is_set():
             raise AppError(409)
@@ -1518,7 +1726,7 @@ def _generate_turn(
             )
         except GenerationCancelled:
             raise AppError(409) from None
-        except (DeadlineExceeded, SchedulerBusy, GenerationUnavailable) as exc:
+        except (DeadlineExceeded, SchedulerBusy, GenerationUnavailable, CircuitOpenError) as exc:
             reason = _availability_reason(exc)
             return {**refusal(reason), "flags": [reason], "provenance": []}, []
         if cancelled.is_set():
@@ -1553,7 +1761,7 @@ def _generate_turn(
                     )
                 except GenerationCancelled:
                     raise AppError(409) from None
-                except (GenerationUnavailable, SchedulerBusy):
+                except (GenerationUnavailable, SchedulerBusy, CircuitOpenError):
                     retried = None
                 if cancelled.is_set():
                     raise AppError(409)
@@ -1603,7 +1811,7 @@ def _generate_turn(
                 )
             except GenerationCancelled:
                 raise AppError(409) from None
-            except (GenerationUnavailable, SchedulerBusy):
+            except (GenerationUnavailable, SchedulerBusy, CircuitOpenError):
                 expanded = {"queries": [], "provenance": []}
             if cancelled.is_set():
                 raise AppError(409)
@@ -1628,7 +1836,7 @@ def _generate_turn(
                         retried, retry_prov = _run_quick_with_recovery(
                             rescued, guidance_only=force_guidance_only
                         )
-                    except (GenerationUnavailable, SchedulerBusy):
+                    except (GenerationUnavailable, SchedulerBusy, CircuitOpenError):
                         retried, retry_prov = None, []
                     extra_provenance.extend(retry_prov)
                     if retried is not None:
@@ -1648,9 +1856,22 @@ def _generate_turn(
                         if adopt_retried:
                             result = retried
                             best_ev = rescued
-        return _finish_quick(
+        finished_quick = _finish_quick(
             result, best_ev, extra_provenance, session_to_keep, guidance_only=force_guidance_only
         )
+        if (
+            cache_key is not None
+            and answer_cache is not None
+            and finished_quick.rendered.get("status") in {"answered", "partially_answered"}
+            and not finished_quick.rendered.get("_soft_landing")
+        ):
+            try:
+                answer_cache.set(
+                    cache_key, {"rendered": copy.deepcopy(finished_quick.rendered)}
+                )
+            except (OSError, RuntimeError, ValueError, TypeError):
+                pass
+        return finished_quick
 
     problem_text = _truncate_problem(standalone, 600)
     start_fn = start_session_v2 if step_v2_enabled else start_session
@@ -1672,7 +1893,7 @@ def _generate_turn(
         result = start_fn(pipeline, **start_kwargs)
     except GenerationCancelled:
         raise AppError(409) from None
-    except (DeadlineExceeded, SchedulerBusy, GenerationUnavailable) as exc:
+    except (DeadlineExceeded, SchedulerBusy, GenerationUnavailable, CircuitOpenError) as exc:
         reason = _availability_reason(exc)
         result = {
             "status": "insufficient_evidence",
@@ -1704,7 +1925,7 @@ def _generate_turn(
             )
         except GenerationCancelled:
             raise AppError(409) from None
-        except (GenerationUnavailable, SchedulerBusy):
+        except (GenerationUnavailable, SchedulerBusy, CircuitOpenError):
             expanded = {"queries": [], "provenance": []}
         if cancelled.is_set():
             raise AppError(409)
@@ -1732,7 +1953,7 @@ def _generate_turn(
                     retried = start_fn(pipeline, **retry_kwargs)
                 except GenerationCancelled:
                     raise AppError(409) from None
-                except (GenerationUnavailable, SchedulerBusy):
+                except (GenerationUnavailable, SchedulerBusy, CircuitOpenError):
                     retried = None
                 if cancelled.is_set():
                     raise AppError(409)
@@ -1753,7 +1974,7 @@ def _generate_turn(
         ):
             try:
                 fb_res, fb_prov = _run_quick_with_recovery(evidence, guidance_only=True)
-            except (GenerationUnavailable, SchedulerBusy):
+            except (GenerationUnavailable, SchedulerBusy, CircuitOpenError):
                 fb_res, fb_prov = None, []
             extra_provenance.extend(fb_prov)
             if fb_res is not None and fb_res.get("status") != "insufficient_evidence":

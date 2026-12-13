@@ -24,7 +24,16 @@ from rag.indexing.persistent import http_encoder_factory
 from rag.indexing.qdrant_store import QdrantCorpusIndex
 from rag.retrieval.corpus import load_retriever
 from rag.retrieval.retrieval import TextRetriever
+from rag.search.http_reranking import HttpCrossEncoderReranker
 from rag.search.text_reranking import OnnxCrossEncoder
+from rag.serving.cache_quota import (
+    AnswerCache,
+    InMemoryQuotaLimiter,
+    InMemoryTTLAnswerCache,
+    QuotaLimiter,
+    RedisAnswerCache,
+    RedisQuotaLimiter,
+)
 from rag.serving.circuit_breaker import ServingCircuitBreaker
 from rag.storage.s3 import S3Storage
 from rag.worker.secret_loader import runtime_secret
@@ -103,6 +112,20 @@ class RagRuntime:
         self._qdrant_index: QdrantCorpusIndex | None = None
         self._qdrant_lock = Lock()
         self._embedding_circuit_breaker = ServingCircuitBreaker()
+        cb_threshold = getattr(settings, "ai_llm_cb_failure_threshold", 5)
+        cb_cooldown = getattr(settings, "ai_llm_cb_cooldown_seconds", 30.0)
+        self._llm_circuit_breaker = ServingCircuitBreaker(
+            failure_threshold=cb_threshold, recovery_timeout_seconds=cb_cooldown
+        )
+        self._reranker_circuit_breaker = ServingCircuitBreaker(
+            failure_threshold=cb_threshold, recovery_timeout_seconds=cb_cooldown
+        )
+        self._answer_cache: AnswerCache | None = None
+        self._answer_cache_lock = Lock()
+        self._redis_cache_client: Any = None
+        self._quota_limiter: QuotaLimiter | None = None
+        self._quota_limiter_lock = Lock()
+        self._redis_quota_client: Any = None
         self._hydration_inflight: dict[str, Lock] = {}
         self._hydration_lock = Lock()
         self.MAX_CACHED_RETRIEVERS = getattr(
@@ -149,7 +172,7 @@ class RagRuntime:
         self._encoder: OnnxBgeM3 | HttpEmbeddingEncoder | None = None
         self._encoder_lock = Lock()
         self._encoder_last_used: float | None = None
-        self._reranker: OnnxCrossEncoder | None = None
+        self._reranker: OnnxCrossEncoder | HttpCrossEncoderReranker | None = None
         self._reranker_lock = Lock()
         self._reranker_last_used: float | None = None
         self._reranker_failed_until: float = 0.0
@@ -364,6 +387,7 @@ class RagRuntime:
                             max_new_tokens=min(settings.llama_output_ceiling, 1024),
                             output_ceiling=settings.llama_output_ceiling,
                             timeout=settings.llama_timeout_seconds,
+                            circuit_breaker=self._llm_circuit_breaker,
                         )
                     else:
                         generator = LlamaGenerator(
@@ -385,8 +409,24 @@ class RagRuntime:
                 self._pipeline = GroundedTaskPipeline(generator, scheduler=self.scheduler)
             return self._pipeline
 
+    def _http_reranker_api_key(self) -> str | None:
+        config = self.settings
+        if getattr(config, "ai_reranker_api_key", None) is not None:
+            val = config.ai_reranker_api_key.get_secret_value().strip()
+            return val or None
+        # Dedicated AI_RERANKER_API_KEY only — intentionally never falls back to LLM_API_KEY.
+        return runtime_secret("AI_RERANKER_API_KEY")
+
     def has_reranker_config(self) -> bool:
         config = self.settings
+        mode = getattr(config, "ai_reranker_mode", "local_onnx")
+        if mode == "disabled":
+            return False
+        if mode == "http":
+            return bool(
+                getattr(config, "ai_reranker_api_url", None)
+                and getattr(config, "ai_reranker_model", None)
+            )
         return all(
             (
                 config.ai_reranker_model_path,
@@ -397,30 +437,43 @@ class RagRuntime:
             )
         )
 
-    def reranker(self) -> OnnxCrossEncoder | None:
+    def reranker(self) -> OnnxCrossEncoder | HttpCrossEncoderReranker | None:
         if not self.has_reranker_config():
             return None
         config = self.settings
+        mode = getattr(config, "ai_reranker_mode", "local_onnx")
         with self._reranker_lock:
             if self._reranker is None:
                 try:
-                    self._reranker = OnnxCrossEncoder(
-                        config.ai_reranker_model_path,
-                        config.ai_reranker_tokenizer_path,
-                        provenance={
-                            "repo": config.ai_reranker_repo,
-                            "revision": config.ai_reranker_revision,
-                            "variant": config.ai_reranker_variant,
-                        },
-                        threads=config.ai_reranker_threads,
-                        max_tokens=config.ai_reranker_max_tokens,
-                    )
+                    if mode == "http":
+                        self._reranker = HttpCrossEncoderReranker(
+                            url=config.ai_reranker_api_url,
+                            model=config.ai_reranker_model,
+                            api_key=self._http_reranker_api_key(),
+                            api_format=config.ai_reranker_api_format,
+                            timeout_s=config.ai_reranker_timeout_seconds,
+                            max_pairs=config.ai_reranker_max_pairs,
+                            max_tokens=config.ai_reranker_max_tokens,
+                            circuit_breaker=self._reranker_circuit_breaker,
+                        )
+                    else:
+                        self._reranker = OnnxCrossEncoder(
+                            config.ai_reranker_model_path,
+                            config.ai_reranker_tokenizer_path,
+                            provenance={
+                                "repo": config.ai_reranker_repo,
+                                "revision": config.ai_reranker_revision,
+                                "variant": config.ai_reranker_variant,
+                            },
+                            threads=config.ai_reranker_threads,
+                            max_tokens=config.ai_reranker_max_tokens,
+                        )
                 except (ImportError, OSError, ValueError, RuntimeError):
                     raise AppError(503) from None
             self._reranker_last_used = time.monotonic()
             return self._reranker
 
-    def try_reranker(self) -> OnnxCrossEncoder | None:
+    def try_reranker(self) -> OnnxCrossEncoder | HttpCrossEncoderReranker | None:
         with self._reranker_lock:
             if (
                 self._reranker is None
@@ -471,7 +524,15 @@ class RagRuntime:
                 self._retrievers.move_to_end(generation_id)
             return loaded
 
-    def retriever(self, generation_id: UUID, path: Path, *, encoder) -> TextRetriever:
+    def retriever(
+        self,
+        generation_id: UUID,
+        path: Path,
+        *,
+        encoder,
+        dense_backend=None,
+        load_vectors: bool | None = None,
+    ) -> TextRetriever:
         """Load published corpora; callers must prefilter retrieval with current grants."""
         check_recovery = False
         cached_hit: TextRetriever | None = None
@@ -532,7 +593,13 @@ class RagRuntime:
                     if recovered_reranker is not None
                     else self.try_reranker()
                 )
-                loaded, _, _ = load_retriever(path, encoder=encoder, reranker=reranker)
+                loaded, _, _ = load_retriever(
+                    path,
+                    encoder=encoder,
+                    reranker=reranker,
+                    dense_backend=dense_backend,
+                    load_vectors=load_vectors,
+                )
                 self.store_retriever(generation_id, loaded)
                 return loaded
             finally:
@@ -853,6 +920,97 @@ class RagRuntime:
                 self._query_vectors.popitem(last=False)
         self._touch_cache_usage()
 
+    def answer_cache(self) -> AnswerCache | None:
+        if not getattr(self.settings, "ai_cache_enabled", False):
+            return None
+        with self._answer_cache_lock:
+            if self._answer_cache is None:
+                ttl = int(getattr(self.settings, "ai_cache_ttl_seconds", 1800))
+                url = getattr(self.settings, "ai_redis_cache_url", None)
+                if url:
+                    import redis
+
+                    client = redis.Redis.from_url(
+                        url,
+                        socket_connect_timeout=float(
+                            getattr(self.settings, "ai_dependency_timeout_seconds", 3.0)
+                        ),
+                        socket_timeout=float(
+                            getattr(self.settings, "ai_dependency_timeout_seconds", 3.0)
+                        ),
+                    )
+                    self._redis_cache_client = client
+                    self._answer_cache = RedisAnswerCache(client, ttl_seconds=ttl)
+                else:
+                    self._answer_cache = InMemoryTTLAnswerCache(ttl_seconds=ttl)
+            return self._answer_cache
+
+    def quota_limiter(self) -> QuotaLimiter | None:
+        if not getattr(self.settings, "ai_quota_enabled", False):
+            return None
+        with self._quota_limiter_lock:
+            if self._quota_limiter is None:
+                url = getattr(self.settings, "ai_redis_quota_url", None)
+                user_rpm = int(getattr(self.settings, "ai_quota_user_rpm", 20))
+                tenant_rpm = int(getattr(self.settings, "ai_quota_tenant_rpm", 120))
+                tenant_daily = int(getattr(self.settings, "ai_quota_tenant_daily", 5000))
+                if url:
+                    import redis
+
+                    client = redis.Redis.from_url(
+                        url,
+                        socket_connect_timeout=float(
+                            getattr(self.settings, "ai_dependency_timeout_seconds", 3.0)
+                        ),
+                        socket_timeout=float(
+                            getattr(self.settings, "ai_dependency_timeout_seconds", 3.0)
+                        ),
+                    )
+                    self._redis_quota_client = client
+                    self._quota_limiter = RedisQuotaLimiter(
+                        client,
+                        tenant_rpm=tenant_rpm,
+                        tenant_daily=tenant_daily,
+                        user_rpm=user_rpm,
+                    )
+                else:
+                    self._quota_limiter = InMemoryQuotaLimiter(
+                        tenant_rpm=tenant_rpm,
+                        tenant_daily=tenant_daily,
+                        user_rpm=user_rpm,
+                    )
+            return self._quota_limiter
+
+    def probe_data_plane(self) -> None:
+        """Fail closed if an enabled S3, Qdrant, or Redis dependency is unreachable."""
+        try:
+            if getattr(self.settings, "ai_storage_mode", "local") == "s3":
+                store = self.corpus_store()
+                if store is None:
+                    raise AppError(503)
+                store.storage.client.head_bucket(Bucket=store.storage.bucket)
+            if getattr(self.settings, "ai_qdrant_url", None):
+                qdrant = self.qdrant_index()
+                if qdrant is None:
+                    raise AppError(503)
+                qdrant.client.get_collections()
+            if getattr(self.settings, "ai_cache_enabled", False) and getattr(
+                self.settings, "ai_redis_cache_url", None
+            ):
+                self.answer_cache()
+                if self._redis_cache_client is None or not self._redis_cache_client.ping():
+                    raise AppError(503)
+            if getattr(self.settings, "ai_quota_enabled", False) and getattr(
+                self.settings, "ai_redis_quota_url", None
+            ):
+                self.quota_limiter()
+                if self._redis_quota_client is None or not self._redis_quota_client.ping():
+                    raise AppError(503)
+        except AppError:
+            raise
+        except Exception as exc:
+            raise AppError(503) from exc
+
     async def probe_llama(
         self, client: httpx.AsyncClient, *, use_cache: bool = False
     ) -> Literal["connected", "configured", "disabled"]:
@@ -921,6 +1079,16 @@ class RagRuntime:
                 if self._qdrant_index is not None and hasattr(self._qdrant_index.client, "close"):
                     self._qdrant_index.client.close()
                 self._qdrant_index = None
+            with self._answer_cache_lock:
+                if self._redis_cache_client is not None and hasattr(self._redis_cache_client, "close"):
+                    self._redis_cache_client.close()
+                self._redis_cache_client = None
+                self._answer_cache = None
+            with self._quota_limiter_lock:
+                if self._redis_quota_client is not None and hasattr(self._redis_quota_client, "close"):
+                    self._redis_quota_client.close()
+                self._redis_quota_client = None
+                self._quota_limiter = None
             with self._encoder_lock, self._reranker_lock, self._retriever_lock:
                 self._encoder = None
                 self._encoder_last_used = None
