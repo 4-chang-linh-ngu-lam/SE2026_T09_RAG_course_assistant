@@ -383,3 +383,49 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Question math rendered by KaTeX (src/components/math-text.tsx). */
+.math-text .math-display { display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden; margin: 0.35rem 0; }
+.math-text .math-display .katex-display { margin: 0; }
+.math-text .math-inline .katex { font-size: 1.05em; }
+.math-text .math-source { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.92em; opacity: 0.85; }
+.math-preview { margin-top: 0.35rem; padding: 0.5rem 0.75rem; border: 1px dashed var(--line, #d0d5dd); border-radius: 8px; background: var(--surface-subtle, #f9fafb); font-size: 0.95rem; }
+.math-preview::before { content: 'Xem trước công thức'; display: block; margin-bottom: 0.25rem; font-size: 0.75rem; color: var(--muted, #667085); }
+
+/* Tables / notes printed with a question (src/components/question-blocks.tsx). */
+.question-blocks { display: grid; gap: 0.6rem; margin: 0.6rem 0; }
+.question-block { margin: 0; }
+.question-table figcaption { font-weight: 600; margin-bottom: 0.3rem; }
+.question-table-scroll { max-width: 100%; overflow-x: auto; }
+.question-table table { border-collapse: collapse; min-width: 50%; font-size: 0.95rem; }
+.question-table th, .question-table td { border: 1px solid var(--line, #d0d5dd); padding: 0.3rem 0.6rem; text-align: center; vertical-align: middle; }
+.question-table th { background: var(--surface-subtle, #f2f4f7); font-weight: 600; }
+.question-note { padding: 0.5rem 0.75rem; border-left: 3px solid var(--line, #d0d5dd); background: var(--surface-subtle, #f9fafb); }
+.question-note p { margin: 0.2rem 0 0; }
+
+.question-figure img { display: block; max-width: 100%; max-height: 420px; height: auto; margin: 0 auto; border-radius: 6px; background: #fff; }
+.question-figure figcaption { text-align: center; font-size: .9em; color: var(--muted, #555); margin-top: .35rem; }
+.question-figure-placeholder { padding: 1rem; border: 1px dashed var(--border, #ccc); border-radius: 6px; text-align: center; font-size: .9em; color: var(--muted, #555); }
+
+/* Self-check short_essay feedback and practice result cards (neutral, distinct from red incorrect). */
+.qr-feedback.is-self-check,
+.practice-result-item.is-self-check {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+}
+.qr-feedback-model-answer {
+  margin: 0.5rem 0;
+  padding: 0.55rem 0.75rem;
+  border-left: 3px solid #0f766e;
+  background: #f0fdfa;
+  border-radius: 0 6px 6px 0;
+  font-size: 0.94rem;
+}
+.practice-result-qnum.is-self-check,
+.practice-result-state.is-self-check {
+  background: #e2e8f0;
+  color: #334155;
+}
+.practice-answer-val.is-self-check {
+  color: #0f172a;
+}

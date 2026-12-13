@@ -33,6 +33,7 @@ export function isAnswerComplete(question: PracticeQuestion, answer?: PracticeAn
       return statements.every(stmt => typeof answer.trueFalseValues?.[stmt.id] === 'boolean');
     }
     case 'short_answer':
+    case 'short_essay':
       return Boolean(answer.shortAnswerValue && typeof answer.shortAnswerValue === 'string' && answer.shortAnswerValue.trim() !== '');
     default:
       return false;

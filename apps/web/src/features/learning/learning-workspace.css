@@ -1418,6 +1418,19 @@
 
 .practice-result-source {
   margin-top: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.practice-result-quotes {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--ink-secondary, #334155);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .practice-result-content .source-reference-link {

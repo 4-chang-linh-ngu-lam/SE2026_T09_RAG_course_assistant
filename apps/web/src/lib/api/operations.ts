@@ -44,6 +44,7 @@ const documentOperations = {
   classDocuments: ['GET', '/classes/:classId/documents'],
   classDocumentReader: ['GET', '/classes/:classId/documents/:documentId/reader'],
   classDocumentDownload: ['GET', '/classes/:classId/documents/:documentId/download'],
+  classDocumentFigure: ['GET', '/classes/:classId/documents/:documentId/versions/:versionId/figures/:blockId'],
   myNotes: ['GET', '/users/me/notes'],
   createClassNote: ['POST', '/classes/:classId/notes'],
   updateNote: ['PATCH', '/notes/:noteId'],
@@ -84,7 +85,7 @@ export const successStatus: Record<OperationId, number> = {
   adminArchiveClass: 200, adminRestoreClass: 200,
   documentPolicy: 200, documents: 200, createDocument: 201, documentDetail: 200, updateDocument: 200,
   deleteDocument: 204, uploadDocumentVersion: 201, acceptDocumentVersion: 200, retryDocumentVersion: 200,
-  grantClassDocument: 201, revokeClassDocument: 204, classDocuments: 200, classDocumentReader: 200, classDocumentDownload: 200,
+  grantClassDocument: 201, revokeClassDocument: 204, classDocuments: 200, classDocumentReader: 200, classDocumentDownload: 200, classDocumentFigure: 200,
   myNotes: 200, createClassNote: 201, updateNote: 200, deleteNote: 204, myBookmarks: 200, toggleClassBookmark: 200,
 };
 

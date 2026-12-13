@@ -48,3 +48,9 @@ export function errorMessage(error: unknown) {
   if (error instanceof Error && isNaturalVietnamese(error.message)) return error.message;
   return 'Chưa thể hoàn tất yêu cầu. Vui lòng thử lại sau.';
 }
+
+export function isAbortError(error: unknown): boolean {
+  return (error instanceof DOMException && error.name === 'AbortError')
+    || (error instanceof Error && error.name === 'AbortError')
+    || (error instanceof ApiError && error.code === 'JOB_CANCELLED');
+}

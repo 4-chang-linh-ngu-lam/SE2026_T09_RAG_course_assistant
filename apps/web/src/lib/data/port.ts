@@ -6,6 +6,7 @@ import type { PracticeAuthoringPort } from '../practice-authoring';
 import type { AccountsPort } from '../accounts';
 import type { AssignmentPort } from '../assignment';
 import type { AssessmentPort } from '../assessment';
+import type { ExamExportPort, ExamStudioPort } from '../exam-studio';
 import type {
   CalendarEvent,
   DataRequest,
@@ -88,6 +89,8 @@ export interface DataAdapter {
     acceptVersion(documentId: string, versionId: string): Promise<DocumentVersion>;
     retryProcessing(documentId: string, versionNumber?: number, versionId?: string): Promise<DocumentItem>;
     downloadClassDocument(classId: string, documentId: string, version?: number): Promise<{ blob: Blob; filename?: string }>;
+    /** PNG of a document figure printed with a question; same access as reading that document in the class. */
+    loadClassFigure(classId: string, figure: { documentId: string; documentVersionId: string; blockId: string }): Promise<Blob>;
     shareDocument(documentId: string, classIds: string[]): Promise<void>;
     revokeShare(documentId: string, classId: string): Promise<void>;
     deleteDocument(documentId: string, options?: { confirmMultiClass?: boolean }): Promise<void>;
@@ -107,6 +110,7 @@ export interface DataAdapter {
       mode: TutorMode;
       operation?: 'ASK' | 'CHECK' | 'HINT' | 'REVEAL';
       onChunk?: (chunk: string) => void;
+      onStatus?: (stage: 'retrieving' | 'generating' | 'locating') => void;
       signal?: AbortSignal;
       isRetry?: boolean;
       retryUserMessageId?: string;
@@ -168,6 +172,8 @@ export interface DataAdapter {
   classroom: ClassroomAdminPort;
   administration?: unknown;
   intelligence: IntelligencePort;
+  examStudio?: ExamStudioPort;
+  examExport?: ExamExportPort;
   workspace: {
     load(routeId: string, params: RouteParams, signal?: AbortSignal): Promise<WorkspaceData>;
   };

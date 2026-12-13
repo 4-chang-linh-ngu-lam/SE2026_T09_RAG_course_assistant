@@ -98,7 +98,7 @@ export function TeacherActivitiesView({ data, reload, params, user }: Props) {
   }
   return <div className="teacher-activities-workspace">
     <div className="activities-context"><p>Vai trò của bạn trong lớp: <strong>{model.teacherRoleLabel}</strong> · {user.display_name ?? user.email}</p><label>Chọn lớp phụ trách<select id="assigned-class-selector" className="input" value={classId} onChange={e => { if (model.assignedClasses?.some(c => c.id === e.target.value)) router.push(`/teacher/classes/${e.target.value}/activities`); }}>{model.assignedClasses?.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label></div>
-    <div className="section-heading"><p className="muted">Quản lý bài luyện tập, đề kiểm tra và bài tập của lớp.</p><button id="create-menu-btn" className="button primary" onClick={openCreateDialog}>+ Tạo hoạt động</button></div>
+    <div className="section-heading"><p className="muted">Quản lý bài luyện tập, đề kiểm tra và bài tập của lớp.</p><div className="actions"><Link id="open-exam-studio-btn" className="button" href={`/teacher/classes/${classId}/exam-studio`}>✧ Sinh đề THPT &amp; PDF LaTeX</Link><button id="create-menu-btn" className="button primary" onClick={openCreateDialog}>+ Tạo hoạt động</button></div></div>
     <div className="activities-stats" aria-label="Tổng quan hoạt động">
       <div className="stat-card card"><span className="muted">Tổng hoạt động</span><strong>{rows.length}</strong></div>
       <div className="stat-card card"><span className="muted">Đang soạn (Bản nháp)</span><strong>{draftCount}</strong></div>

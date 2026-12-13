@@ -7,7 +7,7 @@ test('live navigation offers implemented flows and hides unavailable services', 
     assert.equal(isRouteAvailable(id, 'live'), false);
     assert.equal(isRouteAvailable(id, 'mock'), true);
   }
-  for (const id of ['s.feed', 't.overview', 't.calendar', 't.library', 't.libraryDocument', 't.documents', 's.documents', 's.reader', 's.notes', 's.practice', 's.assessments', 's.assignments', 's.tutor', 't.tutor', 't.activities', 'a.accounts', 'a.audit', 'account.profile']) {
+  for (const id of ['s.feed', 't.overview', 't.calendar', 't.library', 't.libraryDocument', 't.documents', 's.documents', 's.reader', 's.notes', 's.practice', 's.assessments', 's.assignments', 's.tutor', 't.tutor', 't.activities', 't.examStudio', 'a.accounts', 'a.audit', 'account.profile']) {
     assert.equal(isRouteAvailable(id, 'live'), true);
   }
 });

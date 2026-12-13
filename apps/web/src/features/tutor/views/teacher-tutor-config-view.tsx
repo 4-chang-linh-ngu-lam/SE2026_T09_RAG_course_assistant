@@ -86,11 +86,11 @@ function TutorPolicyForm({ config, initialPolicy, className, reload }: {
         <legend className="sr-only">Chính sách trợ lý của lớp</legend>
         <label className="tutor-policy-toggle">
           <input type="checkbox" checked={policy.allowGeneralKnowledge} onChange={e => change('allowGeneralKnowledge', e.target.checked)} />
-          Cho phép kiến thức phổ thông chung
+          Cho phép kiến thức phổ thông chung (ngoài tài liệu lớp, tự động gắn nhãn nguồn)
         </label>
         <label className="tutor-policy-toggle">
           <input type="checkbox" checked={policy.allowSolutionReveal} onChange={e => change('allowSolutionReveal', e.target.checked)} />
-          Cho phép hiển thị lời giải cuối cùng
+          Cho phép hiển thị lời giải cuối cùng (chỉ mở trong chế độ Từng bước sau đủ số lần thử hợp lệ)
         </label>
         <label className="tutor-config-field">
           <span className="tutor-config-label">Mức độ gợi ý</span>
@@ -101,7 +101,7 @@ function TutorPolicyForm({ config, initialPolicy, className, reload }: {
           </select>
         </label>
         <label className="tutor-config-field">
-          <span className="tutor-config-label">Số lượt trước khi mở gợi ý sâu</span>
+          <span className="tutor-config-label">Số lần thử hợp lệ trước khi mở khóa «Xem lời giải»</span>
           <input className="input" type="number" min={1} max={10} step={1} required
             value={Number.isNaN(policy.hintRevealAfter) ? '' : policy.hintRevealAfter} onChange={e => change('hintRevealAfter', e.target.valueAsNumber)} />
         </label>

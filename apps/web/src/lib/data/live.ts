@@ -9,6 +9,8 @@ import { createLiveAssignment } from './live-assignment';
 import { createLiveAssessment } from './live-assessment';
 import { createLiveLearning } from './live-learning';
 import { createLiveAi } from './live-ai';
+import { createLiveExamExport } from './live-exam-export';
+import { createLiveExamStudio } from './live-exam-studio';
 import { createLiveDashboardEnricher } from './live-dashboard';
 import type { DataAdapter } from './port';
 import { ApiError } from '../api/errors';
@@ -45,6 +47,8 @@ export const adapter: DataAdapter = {
   document: document.document,
   tutor: liveAi.tutor,
   learning: learning.learning,
+  examStudio: createLiveExamStudio(session, core),
+  examExport: createLiveExamExport(session),
   workspace: {
     async load(routeId, params, signal) {
       if (liveAi.workspace.handles(routeId)) return liveAi.workspace.load(routeId, params, signal);

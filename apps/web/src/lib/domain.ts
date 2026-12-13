@@ -323,11 +323,26 @@ export type CitationItem = {
   isAccessible: boolean;
 };
 
+export type TutorClaim = {
+  text: string;
+  basis: 'source' | 'general';
+  label?: string;
+};
+
 export type TutorMessage = {
   id: string;
   conversationId: string;
   role: 'user' | 'assistant';
   content: string;
+  claims?: TutorClaim[];
+  answerStatus?: 'answered' | 'partially_answered' | 'insufficient_evidence' | 'source_access_revoked';
+  notice?: string;
+  missingParts?: string[];
+  allowSolutionReveal?: boolean;
+  validAttempts?: number;
+  hintRevealAfter?: number;
+  attemptsUntilReveal?: number;
+  canRevealSolution?: boolean;
   timestamp: string;
   stepNumber?: number;
   totalSteps?: number;
@@ -382,6 +397,12 @@ export type TeacherTutorInstructionConfig = {
 };
 
 // Stage 3 Learning Domain Types
+export type EvidenceQuote = {
+  quote: string;
+  pageNumber?: number;
+  statementLabel?: string;
+};
+
 export type LearningSourceReference = {
   documentId: string;
   documentTitle: string;
@@ -390,10 +411,125 @@ export type LearningSourceReference = {
   displayText: string;
   isAccessible?: boolean;
   pageNumber?: number;
+  quotes?: EvidenceQuote[];
   accessScope?: 'CLASS_GRANT' | 'TEACHER_LIBRARY';
 };
 
-export type QuestionType = 'single_choice' | 'multiple_choice' | 'true_false' | 'short_answer';
+export type QuestionType = 'single_choice' | 'multiple_choice' | 'true_false' | 'short_answer' | 'short_essay';
+/** Where AI questions come from: lesson facts, new problems modelled on the book's exercises, or both. */
+export type QuizContent = 'theory' | 'exercise' | 'mixed';
+export const QUIZ_CONTENT_LABELS: Record<QuizContent, string> = {
+  theory: 'Lý thuyết trong bài học',
+  exercise: 'Bài tập (biến thể từ bài tập trong sách)',
+  mixed: 'Kết hợp lý thuyết và bài tập',
+};
+/** Exercise-based questions allow single-choice, short-answer and short-essay items. */
+export const quizContentAllows = (content: QuizContent, type: QuestionType) =>
+  content === 'theory' || type === 'single_choice' || type === 'short_answer' || type === 'short_essay';
+
+export type QuizLevel = 'biet' | 'hieu' | 'van_dung';
+export const QUIZ_LEVEL_LABELS: Record<QuizLevel, string> = {
+  biet: 'Nhận biết (Biết)',
+  hieu: 'Thông hiểu (Hiểu)',
+  van_dung: 'Vận dụng',
+};
+export const QUIZ_FLAG_LABELS: Record<string, string> = {
+  answer_in_stem: 'Đáp án lộ trong đề',
+  correct_option_longest: 'Đáp án đúng dài vượt trội',
+  option_length_imbalance: 'Độ dài phương án chênh lệch',
+  banned_option_phrase: 'Chứa cụm từ bị cấm',
+  correct_echoes_stem: 'Đáp án lặp từ đề bài',
+  key_number_not_in_source: 'Số liệu chưa rõ trong nguồn',
+  key_contradicts_evidence: 'Đáp án mâu thuẫn trích dẫn',
+  true_statement_number_not_in_source: 'Số liệu mệnh đề đúng chưa rõ',
+  true_statement_contradicts_evidence: 'Mệnh đề đúng mâu thuẫn trích dẫn',
+  negative_stem_auto_uppercased: 'Đã viết hoa từ phủ định',
+  exercise_variant: 'Biến thể bài tập (cần kiểm tra)',
+  exercise_numbers_unchanged: 'Chưa đổi số liệu so với sách',
+  source_quality_warning: 'Nguồn có cảnh báo chất lượng',
+  judge_unavailable: 'Chưa kiểm chứng được entailment',
+  key_not_entailed: 'Đáp án chưa được nguồn suy ra rõ',
+  solver_unavailable: 'Chưa chạy giải thử tự động',
+  solver_undetermined: 'AI giải thử chưa chốt đáp án',
+  solver_disagrees: 'AI giải thử ra đáp án khác',
+  near_duplicate: 'Gần trùng câu hỏi đã có',
+  cross_part_fact_overlap: 'Trùng ý giữa các phần thi',
+  possible_answer_leakage: 'Có thể lộ đáp án sang câu khác',
+  latex_math_syntax_issue: 'Công thức không in được (sai cú pháp, lệnh ngoài danh sách hoặc ký hiệu ngoài $…$)',
+  thpt_4char_numeric_invalid: 'Đáp án Phần III vượt quá 4 ký tự (-, 0-9)',
+  non_self_contained_reference: 'Câu hỏi còn tham chiếu tài liệu/hình vẽ ngoài',
+};
+export type QuizDraftStatus =
+  | 'GENERATED'
+  | 'PASSED'
+  | 'FLAGGED'
+  | 'REJECTED_AUTO'
+  | 'ACCEPTED'
+  | 'EDITED_ACCEPTED'
+  | 'REJECTED'
+  | 'REGENERATE'
+  | 'EXPORT_PENDING'
+  | 'EXPORTED'
+  | 'BLOCKED';
+export type QuizJobProgress = {
+  stage: 'proposing' | 'queued' | 'running' | 'loading';
+  completedItems: number;
+  totalItems: number;
+};
+export type QuizShortage = {
+  rowIndex: number;
+  section: string | string[];
+  type: string;
+  level: QuizLevel;
+  requested: number;
+  filled: number;
+};
+export type QuizSectionSummary = {
+  documentVersionId: string;
+  sectionPath: string[];
+  label: string;
+  theoryUnits: number;
+  exerciseUnits: number;
+};
+export type QuizDraftMetadata = {
+  draftId: string;
+  slotId: string;
+  status: QuizDraftStatus;
+  level: QuizLevel;
+  flags: string[];
+  source: 'theory' | 'exercise';
+  regenerations: number;
+  formIndex: number;
+  duplicateOf: string | null;
+  rowIndex?: number;
+  sectionKey?: string;
+  points?: number;
+  answerFormat?: 'text' | 'thpt_4char_numeric';
+};
+
+export function quizStageLabel(progress: QuizJobProgress): string {
+  if (progress.stage === 'proposing') return 'Đang lập dàn ý câu hỏi…';
+  if (progress.stage === 'queued') return 'Đang chờ hàng xử lý AI…';
+  if (progress.stage === 'loading') return 'Đang tải danh sách câu hỏi…';
+  if (progress.totalItems > 0) {
+    return `Đang sinh & kiểm chứng câu hỏi (${progress.completedItems}/${progress.totalItems})…`;
+  }
+  return 'Đang sinh câu hỏi…';
+}
+
+export function summarizeQuizShortages(shortages: QuizShortage[]): string {
+  const filled = shortages.reduce((sum, item) => sum + item.filled, 0);
+  const requested = shortages.reduce((sum, item) => sum + item.requested, 0);
+  return `Nguồn hiện tại chỉ đủ tạo ${filled}/${requested} câu hỏi đạt kiểm chứng. Hãy bật "Khai thác nhiều góc độ" hoặc chọn phạm vi rộng hơn nếu cần thêm.`;
+}
+
+/** Content printed with a question: an evidence table copied by the AI service or written by the teacher. */
+/** Figure printed with a question: a reference to a document figure, loaded with the viewer's own access. */
+export type QuestionImageBlock = { kind: 'image'; caption: string; documentId: string; documentVersionId: string; blockId: string; page?: number };
+export type QuestionBlock =
+  | QuestionImageBlock
+  | { kind: 'table'; caption: string; headers: string[]; rows: string[][] }
+  | { kind: 'note'; caption: string; text: string };
 
 export type SingleChoiceOption = { id: string; label: string; text: string };
 export type SingleChoiceQuestion = {
@@ -405,10 +541,12 @@ export type SingleChoiceQuestion = {
   explanation?: string;
   sourceReference?: string;
   sourceRef?: LearningSourceReference;
+  blocks?: QuestionBlock[];
   points?: number;
   topic?: string;
   isReviewed?: boolean;
   isAiProposed?: boolean;
+  aiMeta?: QuizDraftMetadata;
 };
 
 export type MultipleChoiceOption = { id: string; label: string; text: string };
@@ -421,10 +559,12 @@ export type MultipleChoiceQuestion = {
   explanation?: string;
   sourceReference?: string;
   sourceRef?: LearningSourceReference;
+  blocks?: QuestionBlock[];
   points?: number;
   topic?: string;
   isReviewed?: boolean;
   isAiProposed?: boolean;
+  aiMeta?: QuizDraftMetadata;
 };
 
 export type TrueFalseStatement = { id: string; label: string; text: string; isCorrect?: boolean };
@@ -436,10 +576,12 @@ export type TrueFalseQuestion = {
   explanation?: string;
   sourceReference?: string;
   sourceRef?: LearningSourceReference;
+  blocks?: QuestionBlock[];
   points?: number;
   topic?: string;
   isReviewed?: boolean;
   isAiProposed?: boolean;
+  aiMeta?: QuizDraftMetadata;
 };
 
 export type ShortAnswerQuestion = {
@@ -451,19 +593,41 @@ export type ShortAnswerQuestion = {
   explanation?: string;
   sourceReference?: string;
   sourceRef?: LearningSourceReference;
+  blocks?: QuestionBlock[];
   points?: number;
   topic?: string;
   isReviewed?: boolean;
   isAiProposed?: boolean;
+  aiMeta?: QuizDraftMetadata;
   acceptedAnswers?: string[];
   tolerance?: number;
+};
+
+export type ShortEssayQuestion = {
+  id: string;
+  type: 'short_essay';
+  prompt: string;
+  expectedAnswer?: string; // stripped from student attempt snapshot
+  modelAnswer?: string; // student self-check answer after check/result
+  manualGradingRequired?: boolean;
+  explanation?: string;
+  rubric?: string;
+  sourceReference?: string;
+  sourceRef?: LearningSourceReference;
+  blocks?: QuestionBlock[];
+  points?: number;
+  topic?: string;
+  isReviewed?: boolean;
+  isAiProposed?: boolean;
+  aiMeta?: QuizDraftMetadata;
 };
 
 export type PracticeQuestion =
   | SingleChoiceQuestion
   | MultipleChoiceQuestion
   | TrueFalseQuestion
-  | ShortAnswerQuestion;
+  | ShortAnswerQuestion
+  | ShortEssayQuestion;
 
 export type PracticeAnswer = {
   questionId: string;
@@ -475,7 +639,12 @@ export type PracticeAnswer = {
 
 export type PracticeQuestionFeedback = {
   questionId: string;
-  isCorrect: boolean;
+  isCorrect: boolean | null;
+  isSelfCheck?: boolean;
+  score?: number | null;
+  maxScore?: number;
+  checkCount?: number;
+  modelAnswer?: string;
   feedbackTitle: string;
   explanation: string;
   sourceReference?: string;
@@ -543,7 +712,11 @@ export type PracticeResultQuestionItem = {
   type: QuestionType;
   studentAnswerText: string;
   correctAnswerText: string;
-  isCorrect: boolean;
+  isCorrect: boolean | null;
+  isSelfCheck?: boolean;
+  score?: number | null;
+  maxScore?: number;
+  modelAnswer?: string;
   explanation: string;
   sourceReference?: string;
   sourceRef?: LearningSourceReference;
@@ -562,7 +735,9 @@ export type PracticeResultDetail = {
   completedAt: string;
   startedAt?: string;
   durationMinutes: number;
-  score: { correct: number; total: number; percentage: number };
+  score: { correct: number; total: number; percentage: number; earnedPoints?: number; maxPoints?: number };
+  gradableCount?: number;
+  selfCheckCount?: number;
   correctCount: number;
   incorrectCount: number;
   unansweredCount: number;
@@ -622,6 +797,7 @@ export type TeacherPracticeEditorModel = {
   title: string;
   topic: string;
   versionLabel: string;
+  versionId?: string;
   currentVersionNumber: number;
   isDraft: boolean;
   questions: PracticeQuestion[];
