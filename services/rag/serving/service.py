@@ -10,6 +10,11 @@ from dataclasses import dataclass
 from typing import Callable, Iterator
 
 from ..pipeline import RagPipeline
+from ..retrieval.conversation_compaction import (
+    ConversationCompactor,
+    compact_and_persist_safe,
+    schedule_async_compaction,
+)
 from ..retrieval.conversation_state import (
     ConversationStateManager,
     ConversationStateQueryWriter,
@@ -45,6 +50,8 @@ class OnlineRagService:
         *,
         authorizer: Callable[[str, str, str, tuple[str, ...]], set[str]],
         state_store: ConversationStateStore | None = None,
+        compactor: ConversationCompactor | None = None,
+        async_compaction: bool = True,
     ):
         if not isinstance(pipeline, RagPipeline):
             raise ValueError("pipeline must be a RagPipeline")
@@ -53,6 +60,8 @@ class OnlineRagService:
         self.pipeline = pipeline
         self.authorizer = authorizer
         self.state_store = state_store or InMemoryTTLStateStore()
+        self.compactor = compactor
+        self.async_compaction = bool(async_compaction)
         self._lock = threading.Lock()
         self._latencies_ms: deque[float] = deque(maxlen=500)
         self._counts = {
@@ -141,6 +150,25 @@ class OnlineRagService:
             snap = state_manager.snapshot()
             turn_count = snap.turn_count
             self.state_store.save(req.tenant_id, req.user_id, req.conversation_id, snap)
+            if self.compactor is not None and self.compactor.should_compact(snap):
+                if self.async_compaction:
+                    schedule_async_compaction(
+                        self.state_store,
+                        self.compactor,
+                        tenant_id=req.tenant_id,
+                        user_id=req.user_id,
+                        conversation_id=req.conversation_id,
+                        snapshot=snap,
+                    )
+                else:
+                    compact_and_persist_safe(
+                        self.state_store,
+                        self.compactor,
+                        tenant_id=req.tenant_id,
+                        user_id=req.user_id,
+                        conversation_id=req.conversation_id,
+                        snapshot=snap,
+                    )
 
         latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
         status = raw.get("status", "generation_failed")

@@ -350,10 +350,16 @@ class ConversationState:
     recent_turns: tuple[tuple[str, str], ...] = ()
     turn_count: int = 0
     last_query: str = ""
+    compressed_memory: str = ""
+    compacted_turn_count: int = 0
 
     def __post_init__(self):
         if not isinstance(self.summary, str) or len(self.summary) > 1000:
             raise ValueError("summary must be a string of at most 1000 characters")
+        if not isinstance(self.compressed_memory, str) or len(self.compressed_memory) > 1500:
+            raise ValueError("compressed_memory must be a string of at most 1500 characters")
+        if type(self.compacted_turn_count) is not int or self.compacted_turn_count < 0:
+            raise ValueError("compacted_turn_count must be a non-negative integer")
         if not isinstance(self.task_state, str) or len(self.task_state) > 512:
             raise ValueError("task_state must be a string of at most 512 characters")
         if not isinstance(self.last_query, str) or len(self.last_query) > 8192:
@@ -381,6 +387,8 @@ class ConversationState:
     def context_hint(self, *, include_snippets: bool = True) -> str:
         """Render a bounded, labelled hint for planning/debugging only."""
         parts = []
+        if self.compressed_memory:
+            parts.append(f"Ký ức đã nén (các lượt trước): {self.compressed_memory}")
         if self.summary:
             parts.append(f"Tóm tắt hội thoại: {self.summary}")
         if self.entities:
@@ -470,6 +478,7 @@ class ConversationStateManager:
             self._state = replace(
                 current, summary="", entities=(), task_state="", last_query="",
                 retrieved_source_ids=(), retrieved_snippets=(), recent_turns=(),
+                compressed_memory="", compacted_turn_count=0,
             )
             return False
 
@@ -790,7 +799,7 @@ class ModelConversationQueryWriter:
             return copy.deepcopy(self._cache[1])
         original = {"query": query, "changed": False, "anchor": "", "reason": "standalone_query"}
         if not query or len(query) > 512 or not (
-            state.summary or state.last_query or state.entities
+            state.summary or state.compressed_memory or state.last_query or state.entities
             or state.retrieved_snippets or state.recent_turns
         ):
             self._cache = ((query, state.turn_count), original)
@@ -798,9 +807,10 @@ class ModelConversationQueryWriter:
         payload = {
             "current_query": query,
             "conversation": {
+                "compressed_memory": state.compressed_memory[:800],
                 "last_query": state.last_query,
                 "answer_summary": state.summary,
-                "entities": list(state.entities[:4]),
+                "entities": list(state.entities[:6]),
                 "recent_turns": [
                     {"user": str(u)[:160], "assistant": str(a)[:180]}
                     for u, a in state.recent_turns[-3:]

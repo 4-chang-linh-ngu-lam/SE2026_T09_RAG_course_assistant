@@ -22,6 +22,7 @@ from ..indexing.embedding_store import load_generation, profile_id, save_generat
 from ..indexing.rag_corpus import input_counter, load_index_bundle
 from ..ingestion.cli import DeterministicTestEncoder
 from ..pipeline import RagPipeline, educational_structured_config
+from ..retrieval.conversation_compaction import ConversationCompactor
 from ..retrieval.retrieval import TextRetriever
 from ..worker.secret_loader import runtime_secret
 from .cache_quota import (
@@ -494,6 +495,7 @@ class LiveOnlineRagService:
         core_access_client: CoreAccessClient | None = None,
         answer_cache: AnswerCache | None = None,
         quota_limiter: QuotaLimiter | None = None,
+        compactor: ConversationCompactor | None = None,
     ):
         from collections import deque
 
@@ -504,6 +506,19 @@ class LiveOnlineRagService:
         self.core_access_client = core_access_client
         self.answer_cache = answer_cache
         self.quota_limiter = quota_limiter
+        if compactor is not None:
+            self.compactor: ConversationCompactor | None = compactor
+        elif os.environ.get("RAG_ENABLE_MEMORY_COMPACTION", "true").lower() not in {
+            "0",
+            "false",
+            "no",
+        }:
+            self.compactor = ConversationCompactor(
+                generator=getattr(corpus_cache, "generator", None),
+                compact_every=max(1, int(os.environ.get("RAG_MEMORY_COMPACT_EVERY", "3"))),
+            )
+        else:
+            self.compactor = None
         self._lock = threading.Lock()
         self._latencies_ms: deque[float] = deque(maxlen=500)
         self._counts = {
@@ -647,6 +662,7 @@ class LiveOnlineRagService:
                 snapshot.pipeline,
                 authorizer=authorizer,
                 state_store=self.state_store,
+                compactor=self.compactor,
             )
             res = svc.query(req)
         except GeneratorOverloadedError:

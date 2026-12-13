@@ -33,6 +33,8 @@ def serialize_state(state: ConversationState) -> str:
             "recent_turns": [list(pair) for pair in state.recent_turns],
             "turn_count": state.turn_count,
             "last_query": state.last_query,
+            "compressed_memory": state.compressed_memory,
+            "compacted_turn_count": state.compacted_turn_count,
         },
         ensure_ascii=False,
     )
@@ -59,6 +61,8 @@ def deserialize_state(raw: str | bytes | None) -> ConversationState:
             recent_turns=turns,
             turn_count=max(0, int(data.get("turn_count") or 0)),
             last_query=str(data.get("last_query") or "")[:8192],
+            compressed_memory=str(data.get("compressed_memory") or "")[:1500],
+            compacted_turn_count=max(0, int(data.get("compacted_turn_count") or 0)),
         )
     except (ValueError, TypeError, KeyError):
         # Fail-closed on corrupt cache entries: return clean empty state.
