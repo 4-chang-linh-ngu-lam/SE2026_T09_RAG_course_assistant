@@ -26,6 +26,9 @@ from rag.citations.source_quotes import (
 )
 from rag.generation.contracts.evidence import evidence_items, slice_record
 from rag.indexing.canonical_text import canonical_to_markdown
+from rag.retrieval.multihop import (
+    interleave_multi_query_records as _rag_interleave_multi_query_records,
+)
 from rag.search.retrieval_lexical import accent_fold
 from rag.search.retrieval_plan import terms
 from starlette.concurrency import run_in_threadpool
@@ -1010,6 +1013,21 @@ def fuse_multi_query_records(
         if len(kept) >= limit:
             break
     return kept
+
+
+def interleave_multi_query_records(
+    query_results: list[list[dict]],
+    *,
+    per_source: int = 6,
+    limit: int = 10,
+) -> list[dict]:
+    """Interleave already-gated per-query rankings round-robin across query facets."""
+    return _rag_interleave_multi_query_records(
+        query_results,
+        per_source=per_source,
+        limit=limit,
+        overlaps_fn=_overlaps,
+    )
 
 
 def rank_canonical_records(records: list[dict], question: str, limit: int = 4) -> list[dict]:

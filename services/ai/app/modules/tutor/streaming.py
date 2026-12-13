@@ -31,6 +31,7 @@ from app.modules.tutor.service import (
     authorize_new_turn,
     build_condense_history,
     extract_message_metadata,
+    find_pinned_problem,
     owned_conversation,
     project_history_message,
     read_step_session,
@@ -143,7 +144,7 @@ async def stream_turn(
         if hasattr(runtime_metrics, "record_quota"):
             runtime_metrics.record_quota("allowed")
 
-    def begin() -> tuple[UUID, StepSession | None, str, list[dict[str, str]]]:
+    def begin() -> tuple[UUID, StepSession | None, str, list[dict[str, str]], dict[str, str] | None]:
         with database.SessionLocal.begin() as session:
             row = session.get(Conversation, conversation.id, with_for_update=True)
             if row is None:
@@ -182,6 +183,16 @@ async def stream_turn(
                 if use_history
                 else []
             )
+            pinned_problem = (
+                find_pinned_problem(
+                    session,
+                    row.id,
+                    exclude_message_id=retry_of_message_id,
+                    before_created_at=history_before,
+                )
+                if use_history
+                else None
+            )
             step = (
                 None
                 if retry_of_message_id is not None
@@ -219,9 +230,9 @@ async def stream_turn(
             )
             session.add(assistant)
             session.flush()
-            return assistant.id, step, effective_question, history
+            return assistant.id, step, effective_question, history, pinned_problem
 
-    message_id, step, effective_question, history = await run_in_threadpool(begin)
+    message_id, step, effective_question, history, pinned_problem = await run_in_threadpool(begin)
 
     def finish(status: MessageStatus, result: TurnResult | None = None) -> Message:
         with database.SessionLocal.begin() as session:
@@ -365,6 +376,8 @@ async def stream_turn(
                     gen_kwargs["corpora_list"] = prefetched_corpora["items"]
                 if _accepts(generate, "deadline"):
                     gen_kwargs["deadline"] = turn_deadline
+                if pinned_problem is not None and _accepts(generate, "pinned_problem"):
+                    gen_kwargs["pinned_problem"] = pinned_problem
                 if _accepts(generate, "reauthorize"):
                     gen_kwargs["reauthorize"] = make_reauthorizer(
                         asyncio.get_running_loop(),

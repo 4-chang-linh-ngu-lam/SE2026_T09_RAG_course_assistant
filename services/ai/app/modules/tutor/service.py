@@ -1,4 +1,5 @@
 import asyncio
+import re
 from datetime import datetime
 from uuid import UUID
 
@@ -25,6 +26,7 @@ from app.modules.tutor.models import (
     TutorConfigRow,
     TutorMode,
 )
+from app.modules.tutor.routing import _is_concrete_exercise
 from app.runtime.rag_runtime import CancelRegistry
 
 
@@ -509,6 +511,53 @@ def build_condense_history(
             # Drop the paired bare CHECK input when the assistant only echoed static boilerplate.
             turns.pop()
     return turns[-limit:]
+
+
+_PINNED_MULTI_PART_RE = re.compile(r"(?:^|\s)[a-d]\)\s+", re.IGNORECASE)
+_PINNED_NUM_PROBLEM_RE = re.compile(r"\b(?:bài|câu)\s+\d+", re.IGNORECASE)
+
+
+def is_pinned_problem_candidate(text: str) -> bool:
+    """Return True when a student USER message looks like a pasted/multi-part problem."""
+    clean = (text or "").strip()
+    if not clean:
+        return False
+    if len(_PINNED_MULTI_PART_RE.findall(clean)) >= 2:
+        return True
+    if len(clean) >= 40 and _PINNED_NUM_PROBLEM_RE.search(clean):
+        return True
+    return len(clean) >= 25 and _is_concrete_exercise(clean)
+
+
+def find_pinned_problem(
+    session: Session,
+    conversation_id: UUID,
+    *,
+    exclude_message_id: UUID | None = None,
+    before_created_at: datetime | None = None,
+    scan_limit: int = 40,
+) -> dict[str, str] | None:
+    """Find the most recent student-submitted problem in the conversation (USER turns only)."""
+    filters = [
+        Message.conversation_id == conversation_id,
+        Message.role == MessageRole.USER,
+        Message.status == MessageStatus.COMPLETED,
+    ]
+    if exclude_message_id is not None:
+        filters.append(Message.id != exclude_message_id)
+    if before_created_at is not None:
+        filters.append(Message.created_at < before_created_at)
+    rows = session.scalars(
+        select(Message)
+        .where(*filters)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(scan_limit)
+    ).all()
+    for row in rows:
+        text = (row.content or "").strip()
+        if is_pinned_problem_candidate(text):
+            return {"message_id": str(row.id), "text": text[:1200]}
+    return None
 
 
 async def stop_turn(

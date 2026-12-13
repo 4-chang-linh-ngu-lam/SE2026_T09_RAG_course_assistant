@@ -83,7 +83,8 @@ class Settings(BaseSettings):
     ai_quota_tenant_daily: int = Field(default=5000, ge=0, le=10000000)
     ai_llm_cb_failure_threshold: int = Field(default=5, ge=1, le=50)
     ai_llm_cb_cooldown_seconds: float = Field(default=30.0, gt=0, le=600)
-    ai_shorthand_probe_enabled: bool = False
+    ai_shorthand_probe_enabled: bool = True
+    ai_multihop_enabled: bool = True
     ai_quiz_external_verify: Literal["basic", "solver", "batched", "full"] = "batched"
 
     document_mode: Literal["disabled", "http", "local_dev"] = "disabled"
