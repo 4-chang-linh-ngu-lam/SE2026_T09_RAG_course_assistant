@@ -109,6 +109,8 @@ def test_online_migration_and_readiness(postgres):
             [
                 "alembic_version",
                 "conversations",
+                "external_ai_budget_reservations",
+                "external_ai_budget_state",
                 "generation_provenance",
                 "indexed_document_versions",
                 "messages",

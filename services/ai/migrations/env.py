@@ -5,12 +5,20 @@ from app.common.db import MIGRATION_LOCK, SCHEMA, database_connect_args
 from app.config import Settings
 from app.model_registry import load_metadata
 
+_BUDGET_TABLES_MANAGED_BY_SQL = frozenset({
+    "external_ai_budget_state",
+    "external_ai_budget_reservations",
+})
+
 
 def include_name(name, type_, parent_names):
     if type_ == "schema":
         return name == SCHEMA
     if type_ == "table":
-        return parent_names["schema_name"] == SCHEMA
+        return (
+            parent_names["schema_name"] == SCHEMA
+            and name not in _BUDGET_TABLES_MANAGED_BY_SQL
+        )
     return True
 
 
