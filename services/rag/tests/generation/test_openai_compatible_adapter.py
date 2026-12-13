@@ -617,6 +617,132 @@ def test_openai_compatible_budget_guard_reserves_and_settles_openrouter_usage():
     assert result["cost_usd"] == "0.000009"
 
 
+def test_openai_flex_route_settles_provider_family_response():
+    import httpx
+
+    class Budget:
+        def __init__(self):
+            self.events = []
+
+        def reserve(self, **kwargs):
+            self.events.append(("reserve", kwargs))
+            return "reservation-1"
+
+        def settle(self, reservation_id, usage, *, provider):
+            self.events.append(("settle", reservation_id, dict(usage), provider))
+
+        def reject(self, reservation_id, *, status_code):
+            self.events.append(("reject", reservation_id, status_code))
+
+        def mark_unknown(self, reservation_id, *, reason):
+            self.events.append(("unknown", reservation_id, reason))
+
+    captured = {}
+    budget = Budget()
+
+    def handler(request):
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "model": "openai/gpt-5.5",
+                "provider": "OpenAI",
+                "choices": [
+                    {"finish_reason": "stop", "message": {"content": '{"ok":true}'}}
+                ],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 133, "cost": "0.0045"},
+            },
+        )
+
+    gen = OpenAICompatibleGenerator(
+        "https://openrouter.ai/api/v1",
+        "sk-test",
+        model="openai/gpt-5.5",
+        context_tokens=4096,
+        max_new_tokens=256,
+        output_ceiling=256,
+        openrouter_provider="openai/flex",
+        openrouter_service_tier="flex",
+        openrouter_max_price={"prompt": 2.50, "completion": 15.00},
+        budget_guard=budget,
+    )
+    gen._http_client.close()
+    gen._http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        result = gen.generate([{"role": "user", "content": "hi"}], {"type": "object"})
+    finally:
+        gen.close()
+
+    assert captured["body"]["provider"] == {
+        "only": ["openai/flex"],
+        "allow_fallbacks": False,
+        "max_price": {"prompt": 2.5, "completion": 15.0},
+    }
+    assert captured["body"]["service_tier"] == "flex"
+    assert result["provider"] == "OpenAI"
+    assert result["cost_usd"] == "0.0045"
+    assert budget.events[-1] == (
+        "settle",
+        "reservation-1",
+        {"prompt_tokens": 1000, "completion_tokens": 133, "cost": "0.0045"},
+        "OpenAI",
+    )
+
+
+def test_openai_flex_route_still_holds_an_unexpected_provider():
+    import httpx
+
+    class Budget:
+        def __init__(self):
+            self.events = []
+
+        def reserve(self, **_kwargs):
+            return "reservation-1"
+
+        def settle(self, *_args, **_kwargs):
+            self.events.append("settled")
+
+        def reject(self, *_args, **_kwargs):
+            self.events.append("rejected")
+
+        def mark_unknown(self, _reservation_id, *, reason):
+            self.events.append(("unknown", reason))
+
+    budget = Budget()
+    gen = OpenAICompatibleGenerator(
+        "https://openrouter.ai/api/v1",
+        "sk-test",
+        model="openai/gpt-5.5",
+        openrouter_provider="openai/flex",
+        openrouter_service_tier="flex",
+        openrouter_max_price={"prompt": 2.50, "completion": 15.00},
+        budget_guard=budget,
+    )
+    gen._http_client.close()
+    gen._http_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _request: httpx.Response(
+                200,
+                json={
+                    "model": "openai/gpt-5.5",
+                    "provider": "DeepInfra",
+                    "choices": [
+                        {"finish_reason": "stop", "message": {"content": '{"ok":true}'}}
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 4, "cost": "0.001"},
+                },
+            )
+        )
+    )
+    try:
+        with pytest.raises(ValueError, match="provider differs"):
+            gen.generate([{"role": "user", "content": "hi"}], {"type": "object"})
+    finally:
+        gen.close()
+
+    assert budget.events == [("unknown", "provider_mismatch")]
+
+
 def test_openai_compatible_budget_guard_holds_unknown_429_without_retry():
     import httpx
 

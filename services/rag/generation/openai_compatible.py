@@ -795,7 +795,14 @@ class OpenAICompatibleGenerator:
         if not isinstance(response_provider, str) or not response_provider:
             response_provider = self.openrouter_provider
         if self.budget_guard is not None:
-            if response_provider.casefold() != self.openrouter_provider.casefold():
+            reported_provider = response_provider.casefold()
+            pinned_provider = self.openrouter_provider.casefold()
+            provider_matches = reported_provider == pinned_provider or (
+                pinned_provider == "openai/flex"
+                and self.openrouter_service_tier == "flex"
+                and reported_provider == "openai"
+            )
+            if not provider_matches:
                 if reservation_id is not None:
                     self.budget_guard.mark_unknown(reservation_id, reason="provider_mismatch")
                 raise ValueError("OpenRouter provider differs from the pinned route")
