@@ -1,5 +1,6 @@
 import logging
 import os
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -7,6 +8,7 @@ from alembic import command
 from alembic.config import Config
 from conftest import ANALYTICS, INTERNAL, authorization
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.common.db import Database
 from app.common.logging import RedactionFilter, logger
@@ -109,3 +111,33 @@ def test_postgres_migrations(monkeypatch):
         database.ping()
     finally:
         database.close()
+
+
+@pytest.mark.parametrize(
+    ("revision", "expected_ready"),
+    [
+        ("0006_practice_analytics_and_model_answer", True),
+        ("0005_exam_export_jobs", False),
+    ],
+)
+def test_database_ping_requires_current_migration_head(revision, expected_ready):
+    connection = SimpleNamespace(
+        scalars=lambda _statement: SimpleNamespace(all=lambda: [revision])
+    )
+
+    class ConnectionContext:
+        def __enter__(self):
+            return connection
+
+        def __exit__(self, *_args):
+            return False
+
+    database = Database.__new__(Database)
+    database.engine = SimpleNamespace(connect=ConnectionContext)
+    database._is_sqlite = False
+
+    if expected_ready:
+        database.ping()
+    else:
+        with pytest.raises(SQLAlchemyError, match="expected revision"):
+            database.ping()
