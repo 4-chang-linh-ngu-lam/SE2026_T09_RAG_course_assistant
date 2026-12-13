@@ -157,6 +157,9 @@ services:
       - "127.0.0.1:${AI_PORT:-8002}:8001"
     volumes:
       - ai_index:/var/lib/lumi-ai-index
+    networks:
+      - default
+      - data_plane
     depends_on:
       ai-migrate:
         condition: service_completed_successfully
@@ -176,14 +179,165 @@ services:
       AI_WORKER_LLM_SLOTS: ${AI_WORKER_LLM_SLOTS:-}
     volumes:
       - ai_index:/var/lib/lumi-ai-index
+    networks:
+      - default
+      - data_plane
     depends_on:
       ai-migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+  document:
+    networks:
+      - default
+      - data_plane
   document-worker:
     environment:
       AI_API_URL: ${AI_API_URL:-http://ai:8001}
       AI_INTERNAL_SERVICE_SECRET: ${AI_INTERNAL_SERVICE_SECRET:-local-ai-internal-secret}
+    networks:
+      - default
+      - data_plane
+  rustfs-document:
+    image: rustfs/rustfs:1.0.5
+    restart: unless-stopped
+    command: ["/data"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${DOCUMENT_S3_ACCESS_KEY:-doc-rustfs-local}
+      RUSTFS_SECRET_KEY: ${DOCUMENT_S3_SECRET_KEY:-change-me-doc-rustfs-local-only}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_OBS_LOGGER_LEVEL: error
+    ports:
+      - "127.0.0.1:${RUSTFS_DOCUMENT_API_PORT:-9000}:9000"
+      - "127.0.0.1:${RUSTFS_DOCUMENT_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - rustfs_document_data:/data
+    networks:
+      - data_plane
+  rustfs-document-init:
+    image: rag-course-ai:local
+    build:
+      context: ./services
+      dockerfile: ai/Dockerfile
+    command: ["python", "-m", "rag.storage.bootstrap"]
+    environment:
+      S3_ENDPOINT_URL: http://rustfs-document:9000
+      S3_ACCESS_KEY: ${DOCUMENT_S3_ACCESS_KEY:-doc-rustfs-local}
+      S3_SECRET_KEY: ${DOCUMENT_S3_SECRET_KEY:-change-me-doc-rustfs-local-only}
+      S3_REGION: ${DOCUMENT_S3_REGION:-us-east-1}
+      S3_BUCKETS: ${DOCUMENT_S3_BUCKET:-lumi-documents},${DOCUMENT_BACKUP_S3_BUCKET:-lumi-documents-backup}
+    depends_on:
+      rustfs-document:
+        condition: service_started
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - data_plane
+  rustfs-ai:
+    image: rustfs/rustfs:1.0.5
+    restart: unless-stopped
+    command: ["/data"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${AI_S3_ACCESS_KEY:-ai-rustfs-local}
+      RUSTFS_SECRET_KEY: ${AI_S3_SECRET_KEY:-change-me-ai-rustfs-local-only}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_OBS_LOGGER_LEVEL: error
+    ports:
+      - "127.0.0.1:${RUSTFS_AI_API_PORT:-9010}:9000"
+      - "127.0.0.1:${RUSTFS_AI_CONSOLE_PORT:-9011}:9001"
+    volumes:
+      - rustfs_ai_data:/data
+    networks:
+      - data_plane
+  rustfs-ai-init:
+    image: rag-course-ai:local
+    build:
+      context: ./services
+      dockerfile: ai/Dockerfile
+    command: ["python", "-m", "rag.storage.bootstrap"]
+    environment:
+      S3_ENDPOINT_URL: http://rustfs-ai:9000
+      S3_ACCESS_KEY: ${AI_S3_ACCESS_KEY:-ai-rustfs-local}
+      S3_SECRET_KEY: ${AI_S3_SECRET_KEY:-change-me-ai-rustfs-local-only}
+      S3_REGION: ${AI_S3_REGION:-us-east-1}
+      S3_BUCKETS: ${AI_S3_BUCKET:-lumi-ai-index},${AI_BACKUP_S3_BUCKET:-lumi-ai-backup}
+    depends_on:
+      rustfs-ai:
+        condition: service_started
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - data_plane
+  qdrant:
+    image: qdrant/qdrant:v1.15.4
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: ${AI_QDRANT_API_KEY:-change-me-qdrant-local-only}
+    ports:
+      - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - data_plane
+  redis-cache:
+    image: redis:7-alpine
+    restart: unless-stopped
+    user: "999:999"
+    environment:
+      REDIS_PASSWORD: ${AI_REDIS_CACHE_PASSWORD:-change-me-redis-cache-local-only}
+    command: ["sh", "-c", "exec redis-server --save '' --appendonly no --maxmemory 256mb --maxmemory-policy allkeys-lru --requirepass \"$$REDIS_PASSWORD\""]
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - data_plane
+  redis-quota:
+    image: redis:7-alpine
+    restart: unless-stopped
+    user: "999:999"
+    environment:
+      REDIS_PASSWORD: ${AI_REDIS_QUOTA_PASSWORD:-change-me-redis-quota-local-only}
+    command: ["sh", "-c", "exec redis-server --save '' --appendonly no --maxmemory 64mb --maxmemory-policy noeviction --requirepass \"$$REDIS_PASSWORD\""]
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - data_plane
   web:
     environment:
       LEARNING_API_URL: ${LEARNING_API_URL:-http://learning:8003}
@@ -192,3 +346,10 @@ services:
 volumes:
   learning_blobs:
   ai_index:
+  rustfs_document_data:
+  rustfs_ai_data:
+  qdrant_data:
+
+networks:
+  data_plane:
+    internal: true
