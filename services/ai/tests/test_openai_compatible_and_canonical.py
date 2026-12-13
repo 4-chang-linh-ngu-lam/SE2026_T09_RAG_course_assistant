@@ -116,6 +116,59 @@ def test_openai_compatible_settings_reject_ambiguous_secret_sources(tmp_path):
         )
 
 
+def test_demo_external_only_policy_fails_closed_on_local_default_configuration():
+    with pytest.raises(ValueError, match="Demo inference must use external APIs"):
+        _base_settings(ai_require_external_inference=True)
+
+
+def test_demo_external_only_policy_accepts_pinned_api_backends(tmp_path):
+    settings = _base_settings(
+        ai_require_external_inference=True,
+        ai_index_root=tmp_path,
+        ai_embedding_backend="external",
+        ai_embedding_tokenizer_encoding="cl100k_base",
+        ai_embedding_external_endpoint="https://openrouter.ai/api/v1/embeddings",
+        ai_embedding_external_api_key="test-embedding-key",
+        ai_embedding_external_model="openai/text-embedding-3-small",
+        ai_embedding_external_provider="openrouter",
+        ai_embedding_external_openrouter_provider="openai",
+        ai_embedding_external_dimensions=1024,
+        ai_embedding_external_max_request_tokens=512,
+        ai_embedding_external_price_per_million="0.02",
+        ai_reranker_backend="external",
+        ai_reranker_external_endpoint="https://openrouter.ai/api/v1/rerank",
+        ai_reranker_external_api_key="test-reranker-key",
+        ai_reranker_external_model="cohere/rerank-5-fast",
+        ai_reranker_external_provider="openrouter",
+        ai_reranker_external_openrouter_provider="cohere",
+        ai_reranker_external_max_request_tokens=2048,
+        ai_reranker_external_price_per_million="0.02",
+        ai_ocr_backend="external",
+        ai_ocr_external_endpoint="https://openrouter.ai/api/v1/chat/completions",
+        ai_ocr_external_api_key="test-ocr-key",
+        ai_ocr_external_model="mistralai/mistral-small-3.2-24b-instruct",
+        ai_ocr_external_provider="openrouter",
+        llama_mode="openai_compatible",
+        llm_api_base="https://openrouter.ai/api/v1",
+        llm_api_key="test-llm-key",
+        llm_model="openai/gpt-5.5",
+        llm_openrouter_provider="openai",
+        llm_openrouter_service_tier="flex",
+        llm_openrouter_max_prompt_price="2.50",
+        llm_openrouter_max_completion_price="15.00",
+        ai_external_provider_approved=True,
+        ai_openrouter_billing_safety_confirmed=True,
+        ai_openrouter_local_rate_limits_enforced=True,
+        ai_openrouter_provider_rpm_limit=10,
+        ai_openrouter_provider_tpm_limit=250_000,
+    )
+
+    assert settings.ai_require_external_inference is True
+    assert settings.ai_embedding_backend == "external"
+    assert settings.ai_reranker_backend == "external"
+    assert settings.ai_ocr_backend == "external"
+
+
 def test_rag_runtime_selects_external_embedding_and_reranker_without_network_calls():
     from rag.embedding.external_embedding import ExternalEmbedding
     from rag.search.external_reranker import ExternalReranker

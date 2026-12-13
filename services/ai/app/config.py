@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     ai_database_connect_timeout_seconds: int = Field(default=3, ge=1, le=15)
     ai_cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
     ai_environment: Literal["service", "local_dev"] = "service"
+    ai_require_external_inference: bool = False
 
     core_api_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8000")
     core_jwt_secret: SecretStr | None = Field(default=None, min_length=32)
@@ -357,6 +358,26 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "LLAMA_CONTEXT_TOKENS is too small for the configured output ceiling"
                 )
+        if self.ai_require_external_inference:
+            if not all((
+                self.llama_mode == "openai_compatible",
+                self.ai_embedding_backend == "external",
+                self.ai_reranker_backend == "external",
+                self.ai_ocr_backend == "external",
+                self.ai_budget_ledger_backend == "postgres",
+                self.ai_database_url is not None,
+                self.ai_index_root is not None,
+            )):
+                raise ValueError("Demo inference must use external APIs and the PostgreSQL budget ledger")
+            if any((
+                self.llama_model_path,
+                self.llama_server_path,
+                self.ai_embedding_model_path,
+                self.ai_embedding_tokenizer_path,
+                self.ai_reranker_model_path,
+                self.ai_reranker_tokenizer_path,
+            )):
+                raise ValueError("Local neural model artifacts are forbidden in external-only demo mode")
         return self
 
     @property
