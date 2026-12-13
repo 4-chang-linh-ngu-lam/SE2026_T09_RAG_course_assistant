@@ -6,7 +6,6 @@ requires an external current-access decision; class/scope filters grant nothing.
 
 import hashlib
 import json
-import math
 import re
 import sqlite3
 from contextlib import closing
@@ -15,7 +14,7 @@ from pathlib import Path
 from typing import ClassVar
 
 if "." in __package__:
-    from ..chunking.chunking import chunk_text, validate_chunking
+    from ..chunking.chunking import chunk_text
     from ..search.retrieval_bridge import bridge_rank
     from ..search.retrieval_lexical import FieldedBM25
     from ..search.retrieval_plan import (
@@ -25,7 +24,7 @@ if "." in __package__:
         terms,
     )
 else:
-    from chunking.chunking import chunk_text, validate_chunking
+    from chunking.chunking import chunk_text
     from search.retrieval_bridge import bridge_rank
     from search.retrieval_lexical import FieldedBM25
     from search.retrieval_plan import (
@@ -54,7 +53,7 @@ def _digest(value):
 
 
 def _document_version(canonical):
-    from idp.canonical.contract import resolve_document_version
+    from services.rag.idp.canonical.contract import resolve_document_version
 
     return resolve_document_version(canonical)
 
@@ -76,7 +75,7 @@ def _retrievable(canonical, trusted_parsers=(), block_scoped_codes=(), policy=No
     drops weaker blocks, which then count as held. A line held only because
     a verified formula replaces it is not a gap.
     """
-    from idp.canonical.contract import retrievable_blocks_with_held
+    from services.rag.idp.canonical.contract import retrievable_blocks_with_held
 
     return retrievable_blocks_with_held(
         canonical,
@@ -199,7 +198,7 @@ def _weakest(tiers):
 
 def build_chunks(canonical, *, max_tokens=256, trusted_parsers=(), block_scoped_codes=(),
                  paragraph_windows=False, policy=None, min_verification=None):
-    from idp.canonical.contract import normalize_canonical
+    from services.rag.idp.canonical.contract import normalize_canonical
 
     canonical = normalize_canonical(canonical)
     blocks, held = _retrievable(canonical, trusted_parsers, block_scoped_codes, policy,

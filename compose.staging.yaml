@@ -1,0 +1,31 @@
+name: lumi-rag-staging
+services:
+  db:
+    ports: !override
+      - "127.0.0.1:${STAGING_POSTGRES_PORT:-15432}:5432"
+  rustfs:
+    ports: !override
+      - "127.0.0.1:${STAGING_RUSTFS_API_PORT:-19000}:9000"
+      - "127.0.0.1:${STAGING_RUSTFS_CONSOLE_PORT:-19001}:9001"
+  qdrant:
+    ports: !override
+      - "127.0.0.1:${STAGING_QDRANT_PORT:-16333}:6333"
+  rustfs-init:
+    environment:
+      RAG_S3_BUCKET: ${STAGING_RAG_S3_BUCKET:-lumi-rag-staging}
+      RAG_BACKUP_S3_BUCKET: ${STAGING_RAG_BACKUP_S3_BUCKET:-lumi-rag-backup-staging}
+  rag-api:
+    environment:
+      RAG_ENV: staging
+      RAG_API_READ_TOKEN: ${STAGING_RAG_API_READ_TOKEN:?set a staging read token}
+      RAG_API_WRITE_TOKEN: ${STAGING_RAG_API_WRITE_TOKEN:?set a staging write token}
+      RAG_API_ADMIN_TOKEN: ${STAGING_RAG_API_ADMIN_TOKEN:?set a staging admin token}
+      RAG_WORKER_CONCURRENCY: ${STAGING_RAG_WORKER_CONCURRENCY:-2}
+      RAG_S3_BUCKET: ${STAGING_RAG_S3_BUCKET:-lumi-rag-staging}
+      RAG_BACKUP_S3_BUCKET: ${STAGING_RAG_BACKUP_S3_BUCKET:-lumi-rag-backup-staging}
+    ports: !override
+      - "127.0.0.1:${STAGING_RAG_API_PORT:-18010}:8010"
+  rag-backup:
+    environment:
+      RAG_S3_BUCKET: ${STAGING_RAG_S3_BUCKET:-lumi-rag-staging}
+      RAG_BACKUP_S3_BUCKET: ${STAGING_RAG_BACKUP_S3_BUCKET:-lumi-rag-backup-staging}

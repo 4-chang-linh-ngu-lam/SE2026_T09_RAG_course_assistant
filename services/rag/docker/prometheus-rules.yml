@@ -1,0 +1,35 @@
+groups:
+  - name: lumi-rag-runtime
+    rules:
+      - alert: RagQueueAge
+        expr: rag_oldest_queued_seconds > 300
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Oldest queued RAG job exceeds five minutes
+      - alert: RagLeaseExpiry
+        expr: increase(rag_worker_events_total{event="lease_reclaimed"}[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Worker leases are being reclaimed
+      - alert: RagRetryStorm
+        expr: rag_retry_ratio > 0.2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Retry ratio exceeds the local baseline threshold
+      - alert: RagMissingArtifacts
+        expr: rag_missing_artifacts > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: Referenced RAG artifacts are missing
+      - alert: RagIncompleteCoverage
+        expr: rag_index_coverage < 1
+        labels:
+          severity: critical
+        annotations:
+          summary: Terminal jobs have incomplete publication coverage

@@ -1,0 +1,12 @@
+global:
+  resolve_timeout: 1m
+route:
+  receiver: lumi-test-webhook
+  group_wait: 1s
+  group_interval: 5s
+  repeat_interval: 1h
+receivers:
+  - name: lumi-test-webhook
+    webhook_configs:
+      - url: http://alert-sink:8099/alerts
+        send_resolved: true

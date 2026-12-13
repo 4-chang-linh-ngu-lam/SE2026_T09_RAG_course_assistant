@@ -357,7 +357,10 @@ def test_alembic_postgresql_schema(database):
     if database.dialect.name == "postgresql":
         inspector = inspect(database)
         assert set(inspector.get_table_names(schema="document")) == tables | {"alembic_version"}
-        assert database.scalar(text("SELECT version_num FROM document.alembic_version")) == "0001"
+        assert database.scalar(text("SELECT version_num FROM document.alembic_version")) == "0007_merge_document_schemas"
+        assert set(inspector.get_table_names(schema="document_data")) == {
+            "documents", "document_versions", "deletion_jobs", "ingestion_jobs", "operation_audit"
+        }
         checks = inspector.get_check_constraints("document_versions", schema="document")
         assert len(checks) == 4
         assert all("SUPERSEDED" not in check["sqltext"] for check in checks)
@@ -377,6 +380,7 @@ def test_alembic_postgresql_schema(database):
         command.upgrade(config, "head", sql=True)
         sql = output.getvalue()
         assert "CREATE SCHEMA IF NOT EXISTS document" in sql
+        assert "CREATE SCHEMA IF NOT EXISTS document_data" in sql
         assert all(f"CREATE TABLE document.{table}" in sql for table in tables)
         assert "JSONB" in sql
         assert "WHERE is_active = true" in sql

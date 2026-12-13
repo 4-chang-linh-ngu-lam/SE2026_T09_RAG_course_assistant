@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import math
 
+from ..chunking.chunk_views import eligible_with_context, materialize, partition
 from ..chunking.token_budget import contextualize
 from .neighbor_context import neighbor_context
-from ..chunking.chunk_views import eligible_with_context, materialize, partition
 
 
 def expand_context(bundle: dict, ranked_child_ids: list[str], *, allowed_child_ids: set[str],
@@ -24,8 +24,8 @@ def expand_context(bundle: dict, ranked_child_ids: list[str], *, allowed_child_i
     `child` and `parent` modes let the caller choose a narrower/broader scope;
     auto is a hit-coverage heuristic, not an inference of question intent.
     """
-    if mode not in {"auto", "child", "parent", "neighbors", "parent_then_neighbors"}:
-        raise ValueError("mode must be auto, child, parent or neighbors")
+    if mode not in {"auto", "child", "parent", "neighbors", "parent_then_neighbors", "protected_seeds"}:
+        raise ValueError("unsupported context expansion mode")
     if type(neighbor_radius) is not int or not 0 <= neighbor_radius <= 3:
         raise ValueError("neighbor_radius must be an integer in 0..3")
     if type(compact_seed_reservation) is not bool:
@@ -66,6 +66,49 @@ def expand_context(bundle: dict, ranked_child_ids: list[str], *, allowed_child_i
     def fits(record):
         view = materialize(record, children, parents, eligible)
         return view is not None and counter.count(render(selected + [view])) <= max_tokens
+
+    if mode == "protected_seeds":
+        skipped = []
+        for cid in ranked:
+            child = children[cid]
+            child_record = {
+                "id": cid,
+                "level": "child",
+                "source_id": child["source_id"],
+                "section_path": list(child["section_path"]),
+                "text": child["text"],
+                "context_path": list(child.get("context_path", child["section_path"])),
+                "parent_id": child["parent_id"],
+                "parent_start": child["parent_start"],
+                "parent_end": child["parent_end"],
+                "search_text": contextualize(
+                    child.get("context_path", child["section_path"]), child["text"]
+                ),
+                "source_spans": [dict(span) for span in child["source_spans"]],
+                "child_ids": [cid],
+            }
+            if child.get("quality_warnings"):
+                child_record["source_quality_warnings"] = list(child["quality_warnings"])
+            if fits(child_record):
+                selected.append(materialize(child_record, children, parents, eligible))
+            else:
+                skipped.append(cid)
+        context = render(selected)
+        seed_ids = [item["child_ids"][0] for item in selected]
+        return {
+            "context": context,
+            "items": selected,
+            "budget_count": counter.count(context),
+            "budget_unit": counter.identity["unit"],
+            "skipped_budget_child_ids": skipped,
+            "mode": mode,
+            "seed_child_ids": seed_ids,
+            "added_parent_child_ids": [],
+            "added_neighbor_child_ids": [],
+            "added_context_child_ids": [],
+            "parent_attempts": [],
+            "grants_authorization": False,
+        }
 
     for cid in ranked:
         if cid in covered:
