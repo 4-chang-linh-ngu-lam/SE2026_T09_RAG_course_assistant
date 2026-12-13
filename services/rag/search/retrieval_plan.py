@@ -8,17 +8,82 @@ from dataclasses import dataclass
 PLAN_VERSION = "idp-text-search-plan-5"
 _COMPARE = re.compile(r"^(?:so sánh|compare)\s+(.+?)\s+(?:và|với|and|with)\s+(.+?)[?.!]*$", re.IGNORECASE)
 # Numbered statement and table-caption labels match the chunker's units (text_units).
-_ANCHOR = re.compile(r"(?<!\w)(bài tập|câu hỏi|bài|câu|ví dụ|hoạt động|định nghĩa|định lý|định lí|"
-                     r"tính chất|hệ quả|bổ đề|bảng|exercise|problem|question|example|activity|definition|"
-                     r"theorem|lemma|corollary|table|section|mục|slide|trang|page)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)", re.IGNORECASE)
-_UNACCENTED_ANCHOR = re.compile(r"(?<!\w)(bai tap|cau hoi|bai|cau|vi du|hoat dong|dinh nghia|dinh ly|dinh li|"
-                                r"tinh chat|he qua|bo de|bang|muc)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)", re.IGNORECASE)
-_ACCENTED_LABEL = dict(zip(("bai tap", "cau hoi", "bai", "cau", "vi du", "hoat dong", "dinh nghia",
-                            "dinh ly", "dinh li", "tinh chat", "he qua", "bo de", "bang", "muc"),
-                          ("bài tập", "câu hỏi", "bài", "câu", "ví dụ", "hoạt động", "định nghĩa",
-                           "định lý", "định lý", "tính chất", "hệ quả", "bổ đề", "bảng", "mục")))
-# Both Vietnamese spellings name the same label.
-_LABEL_ALIAS = {"định lí": "định lý"}
+_ANCHOR = re.compile(
+    r"(?<!\w)(bài tập|câu hỏi|bài|câu|ví dụ|hoạt động|định nghĩa|định lý|định lí|"
+    r"tính chất|hệ quả|bổ đề|bảng|chương|chapter|phần|chủ đề|unit|exercise|problem|"
+    r"question|example|activity|definition|theorem|lemma|corollary|table|section|"
+    r"mục|slide|trang|page)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)",
+    re.IGNORECASE,
+)
+_UNACCENTED_ANCHOR = re.compile(
+    r"(?<!\w)(bai tap|cau hoi|bai|cau|vi du|hoat dong|dinh nghia|dinh ly|dinh li|"
+    r"tinh chat|he qua|bo de|bang|chuong|phan|chu de|muc)\s+(\d+(?:\.\d+)*)(?!\w|\.\d)",
+    re.IGNORECASE,
+)
+_ROMAN_TO_INT = {
+    "i": "1",
+    "ii": "2",
+    "iii": "3",
+    "iv": "4",
+    "v": "5",
+    "vi": "6",
+    "vii": "7",
+    "viii": "8",
+    "ix": "9",
+    "x": "10",
+    "xi": "11",
+    "xii": "12",
+}
+_ROMAN_ANCHOR_CASE_MIXED = re.compile(
+    r"(?<!\w)((?i:chương|chuong|chapter|phần|phan))\s+(XII|XI|X|IX|VIII|VII|VI|IV|V|III|II|I|xii|xi|ix|viii|vii|vi|iv|iii|ii)(?!\w)"
+)
+_ROMAN_ANCHOR_LOWER_CHAPTER = re.compile(
+    r"(?<!\w)((?i:chương|chuong|chapter))\s+(i|v|x)(?!\w)"
+)
+_ACCENTED_LABEL = dict(
+    zip(
+        (
+            "bai tap",
+            "cau hoi",
+            "bai",
+            "cau",
+            "vi du",
+            "hoat dong",
+            "dinh nghia",
+            "dinh ly",
+            "dinh li",
+            "tinh chat",
+            "he qua",
+            "bo de",
+            "bang",
+            "chuong",
+            "phan",
+            "chu de",
+            "muc",
+        ),
+        (
+            "bài tập",
+            "câu hỏi",
+            "bài",
+            "câu",
+            "ví dụ",
+            "hoạt động",
+            "định nghĩa",
+            "định lý",
+            "định lý",
+            "tính chất",
+            "hệ quả",
+            "bổ đề",
+            "bảng",
+            "chương",
+            "phần",
+            "chủ đề",
+            "mục",
+        ),
+    )
+)
+# Map variant/English structural labels onto canonical Vietnamese equivalents.
+_LABEL_ALIAS = {"định lí": "định lý", "chapter": "chương", "unit": "bài"}
 _STOP = set(
     ["a", "an", "the", "is", "are", "of", "in", "on", "for", "to", "and", "or", "with", "what", "how", "which", "compare", "versus", "và", "với", "của", "là", "có", "các", "những", "một", "về", "ở", "cho", "nào", "gì", "hãy", "so", "sánh", "sự", "giữa", "tại", "sao", "như", "thế", "trong", "khi", "được", "cần", "hỏi", "nêu", "biết", "theo", "từ", "đến", "này", "đó", "kia", "để", "mà", "hay", "hoặc", "nhưng", "nếu", "thì", "vì", "bởi", "do"]
 )
@@ -114,8 +179,9 @@ _GENERIC_REFERENCE = re.compile(
     r"phần\s+thứ|ví dụ trên|công thức trên|giải thích kỹ hơn|nói rõ hơn)\b",
     re.IGNORECASE,
 )
-_VN_SHORTHAND = {
+_VN_SHORTHAND_SAFE = {
     "ct": "công thức",
+    "cthuc": "công thức",
     "cthh": "công thức hóa học",
     "ctct": "công thức cấu tạo",
     "pt": "phương trình",
@@ -131,21 +197,134 @@ _VN_SHORTHAND = {
     "tcvl": "tính chất vật lí",
     "kl": "khối lượng",
     "tt": "thể tích",
-    "hs": "hàm số",
     "bdt": "bất đẳng thức",
+    "lkhh": "liên kết hóa học",
+    "sgk": "sách giáo khoa",
+    "bt": "bài tập",
+    "đl": "định luật",
+    "pưhh": "phản ứng hóa học",
+    "pư": "phản ứng",
     "đc": "được",
+    "dc": "được",
+    "ko": "không",
 }
-_VN_SHORTHAND_RE = re.compile(
-    r"\b(" + "|".join(re.escape(k) for k in sorted(_VN_SHORTHAND, key=len, reverse=True)) + r")\b",
+_VN_SHORTHAND_BY_SUBJECT = {
+    "math": {
+        "hs": "hàm số",
+        "dt": "diện tích",
+        "cv": "chu vi",
+        "tg": "tam giác",
+        "cm": "chứng minh",
+        "đt": "đường thẳng",
+        "hcn": "hình chữ nhật",
+        "htg": "hình tam giác",
+        "gtln": "giá trị lớn nhất",
+        "gtnn": "giá trị nhỏ nhất",
+        "txđ": "tập xác định",
+        "txd": "tập xác định",
+    },
+    "physics": {
+        "tg": "thời gian",
+        "vt": "vận tốc",
+        "qt": "quãng đường",
+        "cđ": "cường độ",
+        "hđt": "hiệu điện thế",
+    },
+    "chemistry": {
+        "lk": "liên kết",
+        "ntk": "nguyên tử khối",
+        "ptk": "phân tử khối",
+        "dd": "dung dịch",
+        "pu": "phản ứng",
+    },
+}
+_VN_SHORTHAND = {
+    **_VN_SHORTHAND_SAFE,
+    **{k: v for mapping in _VN_SHORTHAND_BY_SUBJECT.values() for k, v in mapping.items()},
+}
+
+
+def _compile_shorthand_re(mapping: dict[str, str]) -> re.Pattern[str]:
+    return re.compile(
+        r"\b(" + "|".join(re.escape(k) for k in sorted(mapping, key=len, reverse=True)) + r")\b",
+        re.IGNORECASE,
+    )
+
+
+_VN_SHORTHAND_SAFE_RE = _compile_shorthand_re(_VN_SHORTHAND_SAFE)
+_VN_SHORTHAND_SUBJECT_RE = {
+    subj: _compile_shorthand_re({**_VN_SHORTHAND_SAFE, **mapping})
+    for subj, mapping in _VN_SHORTHAND_BY_SUBJECT.items()
+}
+
+
+def _fold_basic(text: str) -> str:
+    folded = "".join(
+        ch for ch in unicodedata.normalize("NFD", text.casefold()) if unicodedata.category(ch) != "Mn"
+    )
+    return folded.replace("đ", "d")
+
+
+_CHEM_CUES = re.compile(
+    r"\b(?:nguyên tử|phân tử|nguyen tu|phan tu|mol|hóa trị|hoa tri|axit|acid|bazơ|bazo|base|"
+    r"muối|muoi|oxit|oxide|liên kết|lien ket|phản ứng|phan ung|dung dịch|dung dich|"
+    r"cthh|ctct|pthh|tchh|lkhh|ntk|ptk|pu|pư|pưhh|chất hóa|chat hoa)\b",
+    re.IGNORECASE,
+)
+_PHYS_CUES = re.compile(
+    r"\b(?:vận tốc|van toc|quãng đường|quang duong|chuyển động|chuyen dong|gia tốc|gia toc|"
+    r"điện trở|dien tro|định luật ohm|dinh luat ohm|công suất|cong suat|áp suất|ap suat|"
+    r"cường độ dòng điện|cuong do dong dien|hiệu điện thế|hieu dien the|tcvl|hđt)\b",
+    re.IGNORECASE,
+)
+_MATH_CUES = re.compile(
+    r"(?:\b(?:tam giác|tam giac|vuông|vuong|cạnh|canh|góc|goc|chu vi|diện tích|dien tich|"
+    r"đồ thị|do thi|bậc hai|bac hai|bậc nhất|bac nhat|đạo hàm|dao ham|hàm số|ham so|"
+    r"đường thẳng|duong thang|hình chữ nhật|hinh chu nhat|bất đẳng thức|bat dang thuc|"
+    r"phương trình|phuong trinh|bpt|hpt|bdt|gtln|gtnn|txđ|txd|chứng minh|chung minh)\b"
+    r"|\b(?:dt|cm|cv)\s+(?:tg|hcn)\b|\btg\s+(?:cân|can|vuông|vuong|đều|deu)\b|\bhs\s+bậc\b|\bhs\s+bac\b)",
     re.IGNORECASE,
 )
 
 
-def expand_vietnamese_shorthand(query: str) -> str:
-    """Expand common Vietnamese student abbreviations without mutating the user question."""
+def _detect_subject(query: str, subject_hint: str | None = None) -> str | None:
+    if isinstance(subject_hint, str) and subject_hint.strip():
+        folded_hint = _fold_basic(subject_hint)
+        if "khtn" not in folded_hint and "khoa hoc tu nhien" not in folded_hint:
+            if any(tok in folded_hint for tok in ("toan", "math", "hinh hoc", "dai so", "giai tich")):
+                return "math"
+            if any(tok in folded_hint for tok in ("vat li", "vat ly", "physics")):
+                return "physics"
+            if "hoa hoc" in folded_hint or "chemistry" in folded_hint or re.search(r"\bhoa\b", folded_hint):
+                return "chemistry"
+    if _CHEM_CUES.search(query) or _CHEM_CUES.search(_fold_basic(query)):
+        return "chemistry"
+    if _PHYS_CUES.search(query) or _PHYS_CUES.search(_fold_basic(query)):
+        return "physics"
+    if _MATH_CUES.search(query) or _MATH_CUES.search(_fold_basic(query)):
+        return "math"
+    return None
+
+
+def expand_vietnamese_shorthand(query: str, *, subject_hint: str | None = None) -> str:
+    """Expand Vietnamese student abbreviations into a secondary probe without mutating saved text."""
     if not isinstance(query, str) or not query.strip():
         return query
-    return _VN_SHORTHAND_RE.sub(lambda m: _VN_SHORTHAND[m.group(1).casefold()], query)
+    subject = _detect_subject(query, subject_hint)
+    if subject and subject in _VN_SHORTHAND_SUBJECT_RE:
+        pattern = _VN_SHORTHAND_SUBJECT_RE[subject]
+        mapping = {**_VN_SHORTHAND_SAFE, **_VN_SHORTHAND_BY_SUBJECT[subject]}
+    else:
+        pattern = _VN_SHORTHAND_SAFE_RE
+        mapping = _VN_SHORTHAND_SAFE
+
+    def _sub(match: re.Match[str]) -> str:
+        key = match.group(1).casefold()
+        if key == "cm" and re.search(r"\d\s*$", query[: match.start()]):
+            return match.group(0)
+        return mapping.get(key, match.group(0))
+
+    return pattern.sub(_sub, query)
 
 
 def has_anaphoric_reference(query: str) -> bool:
@@ -183,15 +362,68 @@ _UNACCENTED_BANG_PRE_EQ = re.compile(
 )
 
 
+_CHAPTER_ANCHOR_LABELS = frozenset({"chương", "chapter"})
+_LESSON_ANCHOR_LABELS = frozenset({"bài", "unit"})
+_EXERCISE_ANCHOR_LABELS = frozenset(
+    {"bài tập", "câu hỏi", "câu", "exercise", "problem", "question"}
+)
+_SECTION_ANCHOR_LABELS = frozenset(
+    {
+        "mục",
+        "phần",
+        "chủ đề",
+        "section",
+        "định lý",
+        "định nghĩa",
+        "tính chất",
+        "hệ quả",
+        "bổ đề",
+        "bảng",
+        "ví dụ",
+        "hoạt động",
+        "example",
+        "activity",
+        "definition",
+        "theorem",
+        "lemma",
+        "corollary",
+        "table",
+    }
+)
+
+
 def anchors(text, *, accept_unaccented=False):
-    text = normalized(text)
+    raw_text = unicodedata.normalize("NFC", text)
+    text = raw_text.casefold()
     result = {(_LABEL_ALIAS.get(m[1], m[1]), m[2]) for m in _ANCHOR.finditer(text)}
     if accept_unaccented:
         for m in _UNACCENTED_ANCHOR.finditer(text):
             if m[1] == "bang" and _UNACCENTED_BANG_PRE_EQ.search(text[: m.start()]):
                 continue
             result.add((_ACCENTED_LABEL[m[1]], m[2]))
+    for pat in (_ROMAN_ANCHOR_CASE_MIXED, _ROMAN_ANCHOR_LOWER_CHAPTER):
+        for m in pat.finditer(raw_text):
+            raw_lbl = m.group(1).casefold()
+            if not accept_unaccented and raw_lbl in {"chuong", "phan"}:
+                continue
+            lbl = _ACCENTED_LABEL.get(raw_lbl, _LABEL_ALIAS.get(raw_lbl, raw_lbl))
+            num = _ROMAN_TO_INT.get(m.group(2).casefold())
+            if num:
+                result.add((lbl, num))
     return result
+
+
+def extract_structural_anchors(query: str, *, accept_unaccented: bool = True) -> dict:
+    """Classify hard structural anchors (`Chương / Bài / Trang / Câu / Mục / Phần`) from a query."""
+    all_anchors = anchors(query, accept_unaccented=accept_unaccented) if isinstance(query, str) and query.strip() else set()
+    return {
+        "chapters": {num for lbl, num in all_anchors if lbl in _CHAPTER_ANCHOR_LABELS},
+        "lessons": {num for lbl, num in all_anchors if lbl in _LESSON_ANCHOR_LABELS},
+        "pages": {num for lbl, num in all_anchors if lbl in _PAGE_ANCHOR_LABELS},
+        "exercises": {num for lbl, num in all_anchors if lbl in _EXERCISE_ANCHOR_LABELS},
+        "sections": {num for lbl, num in all_anchors if lbl in _SECTION_ANCHOR_LABELS},
+        "all_anchors": all_anchors,
+    }
 
 
 def exercise_anchors(record):
@@ -229,6 +461,7 @@ def make_plan(
     decompose_comparisons=True,
     accent_fallback=False,
     expand_shorthand: bool = False,
+    subject_hint: str | None = None,
 ):
     if not isinstance(request, SearchRequest):
         raise ValueError("SearchRequest required")
@@ -252,7 +485,7 @@ def make_plan(
         facets, basis = [x.strip() for x in match.groups()], "simple_explicit_comparison"
     base_queries = [query]
     if expand_shorthand:
-        expanded = expand_vietnamese_shorthand(query)
+        expanded = expand_vietnamese_shorthand(query, subject_hint=subject_hint)
         if expanded != query:
             base_queries.append(expanded)
     raw_queries = list(dict.fromkeys(base_queries + facets))

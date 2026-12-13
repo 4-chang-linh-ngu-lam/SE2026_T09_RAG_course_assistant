@@ -385,6 +385,20 @@ class TextRetriever:
         }
         self._child_section_topics = self._section_terms
         self._exercise_anchors = {cid: exercise_anchors(c) for cid, c in children.items()}
+        self._page_anchors = {}
+        for cid, c in children.items():
+            page_nums: set[int] = set()
+            raw_page = c.get("page")
+            if isinstance(raw_page, int) and not isinstance(raw_page, bool) and raw_page > 0:
+                page_nums.add(raw_page)
+            for span in c.get("source_spans") or ():
+                if isinstance(span, dict):
+                    sp_page = span.get("page")
+                    if isinstance(sp_page, int) and not isinstance(sp_page, bool) and sp_page > 0:
+                        page_nums.add(sp_page)
+            self._page_anchors[cid] = {
+                pair for p in page_nums for pair in (("trang", str(p)), ("page", str(p)))
+            }
         # Children of one logical unit (task, example, definition), in bundle order.
         self._unit_members = defaultdict(list)
         for cid, child in children.items():
@@ -565,44 +579,63 @@ class TextRetriever:
                     arms.extend(("lexical_bridge", qi, ranking[:depth]) for ranking in rankings)
             if "structure" in self.config.arms:
                 wanted = set(plan["query_anchors"][qi])
-                structural_wanted = {a for a in wanted if a[0] not in _PAGE_ANCHOR_LABELS} or wanted
-                explicit_tasks = explicit_exercise_query_anchors(structural_wanted)
-                all_tasks = exercise_query_anchors(structural_wanted)
-                remaining = {a for a in structural_wanted if not exercise_query_anchors([a])}
-                task_matches = [
-                    cid for cid in eligible
-                    if all_tasks and all_tasks <= self._exercise_anchors[cid]
-                    and remaining <= self._path_anchors[cid]
-                ]
-                path_matches = [
-                    cid for cid in eligible
-                    if structural_wanted and structural_wanted <= self._path_anchors[cid]
-                ]
-                if explicit_tasks or _SOLVE_BAI_RE.search(raw_query):
-                    # Explicit exercise anchors ("Bài tập 3", "Câu 2", "Giải bài 2") prefer exercises.
-                    matches = task_matches or path_matches
-                elif all_tasks:
-                    # Prefer lesson matches only when query carries explicit theory cues or matches
-                    # >=2 section topic words; bare "Bài N" keeps exercise precedence.
-                    lesson_matches = [
-                        cid for cid in eligible
-                        if structural_wanted <= self._section_path_anchors[cid]
-                        and self.children[cid].get("unit_kind") != "exercise"
+                page_wanted = {a for a in wanted if a[0] in _PAGE_ANCHOR_LABELS}
+                structural_wanted = {a for a in wanted if a[0] not in _PAGE_ANCHOR_LABELS}
+                if not structural_wanted and page_wanted:
+                    matches = [
+                        cid
+                        for cid in eligible
+                        if (page_wanted & self._page_anchors[cid])
+                        or (page_wanted <= self._path_anchors[cid])
                     ]
-                    q_topic = {
-                        normalize_vi_orthography(t)
-                        for t in topic_terms(raw_query)
-                        if len(t) >= 2 and not t.isdigit() and t not in {"bài", "bai", "trang", "page"}
-                    }
-                    wants_lesson = bool(lesson_matches) and (
-                        bool(_LESSON_CUE_RE.search(raw_query))
-                        or any(len(q_topic & self._section_terms[cid]) >= 2 for cid in lesson_matches)
-                    )
-                    matches = lesson_matches if wants_lesson else (task_matches or path_matches)
                 else:
-                    matches = path_matches
+                    explicit_tasks = explicit_exercise_query_anchors(structural_wanted)
+                    all_tasks = exercise_query_anchors(structural_wanted)
+                    remaining = {a for a in structural_wanted if not exercise_query_anchors([a])}
+                    task_matches = [
+                        cid for cid in eligible
+                        if all_tasks and all_tasks <= self._exercise_anchors[cid]
+                        and remaining <= self._path_anchors[cid]
+                    ]
+                    path_matches = [
+                        cid for cid in eligible
+                        if structural_wanted and structural_wanted <= self._path_anchors[cid]
+                    ]
+                    if explicit_tasks or _SOLVE_BAI_RE.search(raw_query):
+                        # Explicit exercise anchors ("Bài tập 3", "Câu 2", "Giải bài 2") prefer exercises.
+                        matches = task_matches or path_matches
+                    elif all_tasks:
+                        # Prefer lesson matches only when query carries explicit theory cues or matches
+                        # >=2 section topic words; bare "Bài N" keeps exercise precedence.
+                        lesson_matches = [
+                            cid for cid in eligible
+                            if structural_wanted <= self._section_path_anchors[cid]
+                            and self.children[cid].get("unit_kind") != "exercise"
+                        ]
+                        q_topic = {
+                            normalize_vi_orthography(t)
+                            for t in topic_terms(raw_query)
+                            if len(t) >= 2 and not t.isdigit() and t not in {"bài", "bai", "trang", "page"}
+                        }
+                        wants_lesson = bool(lesson_matches) and (
+                            bool(_LESSON_CUE_RE.search(raw_query))
+                            or any(len(q_topic & self._section_terms[cid]) >= 2 for cid in lesson_matches)
+                        )
+                        matches = lesson_matches if wants_lesson else (task_matches or path_matches)
+                    else:
+                        matches = path_matches
+                    if page_wanted and matches:
+                        page_filtered = [
+                            cid
+                            for cid in matches
+                            if (page_wanted & self._page_anchors[cid])
+                            or (page_wanted <= self._path_anchors[cid])
+                        ]
+                        if page_filtered:
+                            matches = page_filtered
                 matches.sort(key=lambda cid: (-lex.get(cid, 0), -dense.get(cid, 0), cid))
-                arms.append(("structure", qi, [(cid, float(len(structural_wanted))) for cid in matches[:depth]]))
+                effective_count = max(len(structural_wanted), 1 if page_wanted else 0)
+                arms.append(("structure", qi, [(cid, float(effective_count)) for cid in matches[:depth]]))
             if "section" in self.config.arms:
                 raw_wanted = {
                     normalize_vi_orthography(t) for t in topic_terms(raw_query)
@@ -971,7 +1004,7 @@ class TextRetriever:
     def retrieve(self, request: SearchRequest, *, authorize, query_vector_cache: dict | None = None,
                  skip_rerank: bool = False, include_trace: bool = True,
                  soft_deadline_ms: float | None = None, dense_backend=None,
-                 expand_shorthand: bool = False):
+                 expand_shorthand: bool = False, subject_hint: str | None = None):
         started = time.perf_counter()
         if query_vector_cache is not None and not isinstance(query_vector_cache, dict):
             raise ValueError("query_vector_cache must be a dict")
@@ -1001,7 +1034,8 @@ class TextRetriever:
             raise ValueError("retrieval configuration/counter changed after index binding")
         plan = make_plan(request, decompose_comparisons=self.config.decompose_comparisons,
                          accent_fallback=self.config.accent_fallback,
-                         expand_shorthand=expand_shorthand)
+                         expand_shorthand=expand_shorthand,
+                         subject_hint=subject_hint)
         allowed = _authorization(authorize, set(self.children))
         raw_eligible = {cid for cid in allowed if self.children[cid]["retrieval_eligible"]
             and (request.scope_source_ids is None or self.children[cid]["source_id"] in request.scope_source_ids)}
