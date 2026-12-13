@@ -36,7 +36,7 @@ Thất bại xử lý (`FAILED`) và trạng thái `NEEDS_REVIEW` **không** ph�
 
 ## 3. Ánh xạ sang AI (publisher HTTP)
 
-Bật khi cấu hình `AI_API_URL` + `AI_INTERNAL_SERVICE_SECRET`. Nếu không, publisher chỉ log `{event_id, event_type, aggregate_id, aggregate_version}` và đánh dấu đã publish.
+Bật khi cấu hình `AI_API_URL` + `AI_INTERNAL_SERVICE_SECRET`. Nếu không, publisher log `{event_id, event_type, aggregate_id, aggregate_version}`; sự kiện **AI cần** (ba dòng có gọi AI ở bảng dưới) được giữ ở outbox với `last_error_code = OUTBOX_CONSUMER_UNCONFIGURED` và retry theo backoff, để worker được cấu hình AI sau đó gửi bù. Sự kiện còn lại được đánh dấu đã publish. Trước đây mọi sự kiện đều bị đánh dấu đã publish, nên phiên bản công bố khi chưa có AI không bao giờ được đánh chỉ mục.
 
 | Sự kiện | Gọi AI | Body |
 |---|---|---|
@@ -45,9 +45,9 @@ Bật khi cấu hình `AI_API_URL` + `AI_INTERNAL_SERVICE_SECRET`. Nếu không,
 | `document.deleted` | Như trên, với mọi phiên bản `SUCCESS` | — |
 | `document.grant.changed` với `is_active=true` | Không gọi. AI đọc `active-grants` ở lượt tiếp theo. | — |
 
-Header: `X-Service-Key: <AI_INTERNAL_SERVICE_SECRET>`, `X-Correlation-ID: <event_id>`. Timeout `AI_CLIENT_TIMEOUT_SECONDS` (60 s), không follow redirect, `trust_env=False`. Response khác `2xx` được tính là lỗi và sự kiện sẽ được retry với backoff.
+Header: `X-Service-Key: <AI_INTERNAL_SERVICE_SECRET>`, `X-Correlation-ID: <event_id>`. Timeout `AI_CLIENT_TIMEOUT_SECONDS` (15 s), không follow redirect, `trust_env=False`. Response khác `2xx` được tính là lỗi và sự kiện sẽ được retry với backoff.
 
-Phía AI (xem [AI DESIGN §3](../ai/DESIGN.md)): `index/build` tải `/canonical` rồi dựng corpus mới theo `canonical_sha256` (idempotent nếu SHA và corpus tương thích không đổi). `grant-invalidation` bỏ cache bản ghi canonical và retriever của phiên bản đó. Dù sự kiện có tới hay chưa, AI vẫn **kiểm lại grant qua `active-grants` trước mỗi lượt truy hồi và trước khi phát trích dẫn**. Sự kiện chỉ để tối ưu, không phải nguồn quyền.
+Phía AI (xem [AI DESIGN §3](../ai/DESIGN.md)): `index/build` chỉ ghi yêu cầu build rồi trả `202` ngay; ai-worker tải `/canonical` và dựng corpus mới theo nội dung (idempotent nếu nội dung và corpus tương thích không đổi). Trước đây AI build ngay trong request: sách dày quá timeout, Document gửi lại và AI build trùng. `grant-invalidation` bỏ cache bản ghi canonical và retriever của phiên bản đó. Dù sự kiện có tới hay chưa, AI vẫn **kiểm lại grant qua `active-grants` trước mỗi lượt truy hồi và trước khi phát trích dẫn**. Sự kiện chỉ để tối ưu, không phải nguồn quyền.
 
 ## 4. Bất biến
 

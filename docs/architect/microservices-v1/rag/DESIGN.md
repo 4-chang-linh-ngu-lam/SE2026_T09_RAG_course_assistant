@@ -1,6 +1,6 @@
 # RAG Engine — Thiết kế kiến trúc chi tiết (DESIGN)
 
-**Mã tài liệu:** `LUMI-LLD-RAG-001` · **Trạng thái:** `IMPLEMENTED — CODE GROUNDED (QAS-06 trên GGUF thật còn mở)` · **Cập nhật:** `2026-11-29` (sửa theo audit: deadline, re-auth, reveal policy)
+**Mã tài liệu:** `LUMI-LLD-RAG-001` · **Trạng thái:** `IMPLEMENTED — CODE GROUNDED (QAS-06 trên GGUF thật còn mở; đã đồng bộ code quyết định 2026-12-13)` · **Cập nhật:** `2026-12-13` (đồng bộ quyết định nghiệp vụ `GD-02`, `GD-06`, `D2`, luật hình ảnh `B7`)
 **Phạm vi code:** `services/rag/` (engine dùng chung) và điểm tích hợp trong `services/ai/app/` (Tutor, Indexing, Quiz).
 **Nguồn chuẩn:** [BUSINESS_RULES.md](../../BUSINESS_RULES.md) (`B6`, `B7`, `C1–C6`, `D1`, `D2`, `D5`, `D6`, `E5`, `F3`, `H4`, `H5`), [ADR-001](../ADR-001.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [QUALITY_ATTRIBUTES.md](../QUALITY_ATTRIBUTES.md) (`QAS-01`, `QAS-06`, `QAS-10`), [AI DESIGN](../ai/DESIGN.md).
 
@@ -409,14 +409,18 @@ flowchart LR
 | `route` | — | `OUT_OF_SCOPE → DECLINE`, `META → META`, `EXERCISE_HELP → STEP_BY_STEP` (C4: hướng dẫn, không giải hộ), còn lại theo chế độ hội thoại. |
 | `expand` | `qa-expand-1` | Khi lần truy hồi đầu rỗng: sinh 1–3 truy vấn giàu từ khóa (≤ 200 ký tự), có gợi ý tên tài liệu, giữ nguyên ký hiệu toán. |
 | `quick` | `qa-quick-1` / **`qa-quick-2`** (sentence-ID) | `status ∈ {answered, partially_answered, insufficient_evidence}`, ≤ 4 claim (≤ 600 ký tự), ≤ 2 claim `basis: "general"` (chỉ khi giáo viên bật), ≤ 3 `missing_parts`. Verifier: `lexical_verifier` rồi `judge_verifier` (khi `AI_QA_JUDGE_ENABLED`). Claim bị bỏ thì trạng thái hạ xuống (`answered → partially_answered → insufficient_evidence`). Có chế độ `guidance_only` cho bài tập cụ thể khi không cho xem lời giải; `guidance_verifier` (tất định) bỏ claim nêu kết quả (`x = 3`, "nghiệm là 2"). |
-| `step` (v1) | `qa-step-plan-1`, `qa-step-check-1` | Kế hoạch lời giải **ẩn** ≤ 6 bước (goal, hint, hint_more, expected, evidence). Bước kiểm dùng `deterministic_check` (số học) trước, rồi mới gọi model. |
-| `step` (v2) | **`qa-step-plan-2`**, **`qa-step-turn-1`** | Kế hoạch v2 + một lượt hội thoại tự nhiên mỗi bước (`STEP_TURN`). Chống lặp (so token overlap với câu trả lời trước) và chống lộ đáp án bước (`hint_leaks_step_result`, `meta_step_rejected`). Có hint dự phòng tất định khi model lỗi. Verdict `correct` do `STEP_TURN` đưa ra chỉ làm tiến bước khi qua lọc câu lệnh (prompt injection) và một lần `qa-step-check-1` (JUDGE, T=0) độc lập đồng ý; nếu không → `step_unconfirmed`, không tính là sai. |
+| `step` (v1) | `qa-step-plan-1`, `qa-step-check-1` | Kế hoạch lời giải **ẩn** ≤ 6 bước (goal, hint, hint_more, expected, evidence). Bước kiểm dùng `deterministic_check` (số học) trước: khớp `expected` thì chấp nhận; lệch số chỉ là kết luận cuối khi bước đã được kiểm chứng (xem v2), nếu không thì giao model chấm vì `expected` do model viết có thể sai. |
+| `step` (v2) | **`qa-step-plan-2`**, **`qa-step-turn-1`** | Kế hoạch v2 + một lượt hội thoại tự nhiên mỗi bước (`STEP_TURN`). Chống lặp (so token overlap với câu trả lời trước) và chống lộ đáp án bước (`hint_leaks_step_result`, `meta_step_rejected`). Có hint dự phòng tất định khi model lỗi. Bước có thể kèm `computation` (prompt `qa-step-plan-2.vi2`): biểu thức số học được `safe_math` tính lại; khi `expected` chứa đúng một số và khớp (theo độ làm tròn đã viết) thì bước được đánh dấu `verified` với `value`/`tolerance`, lệch thì kế hoạch bị từ chối (`step_arithmetic_mismatch`) và sinh lại. Chỉ bước `verified` mới chấm sai tất định khi học sinh trả lời bằng số. Verdict `correct` do `STEP_TURN` đưa ra chỉ làm tiến bước khi qua lọc câu lệnh (prompt injection) và một lần `qa-step-check-1` (JUDGE, T=0) độc lập đồng ý; nếu không → `step_unconfirmed`, không tính là sai. |
 | `explain` | — | "Vì sao mình sai?" cho Learning (`/internal/v1/explain-mistake`). |
 | `render` | — | `render_answer` ghép vị trí qua callback `locate`. `mask_revoked(rendered, allowed_source_ids)` che nguồn bị thu hồi (H4). |
 
 **`StepSession`** (`tasks/qa/step.py`) là máy trạng thái lưu phía server (`ai.messages.pedagogical_hint`): `PLANNED → HINT → … → SOLVED | REVEALED`, có `step_index`, `hint_level` (0–2), `wrong_attempts`. Sau `hint_reveal_after` lần sai, bước đó được mở (`step_revealed`) **chỉ khi `allow_solution_reveal=True`**; khi giáo viên tắt xem lời giải, sai nhiều lần không bao giờ mở kết quả bước hay `final_answer`. `public_view()` chỉ trả `state`, `step`, `total_steps`, `goal`. `expected` và `final_answer` **không bao giờ** gửi xuống client trước khi giải xong hoặc được phép mở.
 
 **`TutorConfig`** (`policy/config.py`): `allow_general_knowledge=False`, `hint_reveal_after=3`, `allow_solution_reveal=True`, `guidance_level ∈ {light, balanced, strong}`, `max_answer_words` (40–300, mặc định 220). Một số mặc định còn đánh dấu `PENDING GD-xx`. `style_instruction(grade)` chỉnh văn phong theo khối lớp 6–12.
+
+> **Quyết định đã chốt và đồng bộ code 2026-12-13 (`services/rag`, `services/ai`, `apps/web`):**
+> - **`GD-02` (`C1`, `C3`):** Mặc định **tắt** `allow_general_knowledge=False`. Khi giáo viên chủ động **bật** theo lớp, `quick` (`qa-quick-2`) cho phép trả lời độc lập bằng kiến thức phổ thông chung ngay cả khi lớp chưa có tài liệu hoặc tài liệu không phủ ý chính, kèm nhãn phân biệt rõ `"Kiến thức phổ thông chung (ngoài tài liệu lớp)"` và không bịa trích dẫn.
+> - **`GD-06` (`C4`, `C6`):** Tách riêng chế độ hướng dẫn ở `QUICK_QA` khỏi cờ `allow_solution_reveal`: mọi câu hỏi bài tập cụ thể ở `QUICK_QA` luôn chạy `guidance_only=True` bất kể cờ reveal; `StepSession.reveal_solution()` và luồng mở lời giải chỉ được kích hoạt sau tối thiểu `valid_attempts >= hint_reveal_after` lần thử hợp lệ (lọc câu trả lời rác/vô nghĩa thành `step_invalid_attempt`).
 
 ### 9.5 Tác vụ Quiz (`generation/tasks/quiz/`)
 
@@ -425,7 +429,7 @@ flowchart LR
   R[evidence records] --> K[knowledge_units<br/>build_knowledge_units]
   K --> F[facts.extract_facts<br/>cache theo fact key]
   S[QuizSpec<br/>blueprint.parse_quiz_spec] --> B[fill_blueprint<br/>slot × level]
-  F --> I[items: 4 loại D2<br/>quiz-item-1]
+  F --> I[items: 5 loại D2 - gồm short_essay<br/>quiz-item-4 / quiz-item-5]
   B --> I
   I --> C[checks + verify<br/>judge + safe_math solver]
   C --> A[assemble<br/>xáo có seed, cân bằng vị trí đáp án, dedup]
@@ -439,6 +443,89 @@ flowchart LR
 - Câu đúng/sai: ý sai phải bị evidence **phủ định** (`contradicted`), không chỉ là "không được nhắc tới".
 - Đáp án số được kiểm bằng `safe_math`.
 - Kết quả chỉ là **bản nháp**. Giáo viên duyệt (`review.review`) rồi mới xuất sang Learning (D1).
+- Với `short_essay` (chính thức hóa trong `D2` ngày 2026-12-13, **đã đồng bộ code `P0-1`**): tách riêng **`model_answer`** (đáp án/lời giải mẫu để học sinh tự đối chiếu) và **`rubric`** (`grading_rubric`, tiêu chí/biểu điểm chỉ dành cho giáo viên) xuyên suốt `items.py`, `checks.py`, `assemble.py`, `review.py`.
+
+#### 9.5.1 Nguồn câu hỏi: lý thuyết và bài tập
+
+Mỗi hàng ma trận có `source`:
+
+| `source` | Unit được dùng | Tác vụ trích | Item sinh ra |
+|---|---|---|---|
+| `theory` (mặc định) | Unit bài học (`exercise = False`) | `quiz.fact_extract` → fact (`definition`, `property`, …) | Câu hỏi kiểm tra fact, như trước. |
+| `exercise` | Unit bài tập (`exercise = True`, mục "Bài tập", "Luyện tập", `unit_kind ∈ {exercise, activity}`) | `quiz.exercise_extract` (`quiz-exercise-extract-1/-2`) → mẫu bài tập: `kind = "exercise"`, `level_hint = "van_dung"`, `statement` (đề bài với đúng số liệu của sách) và `method` (công thức/cách giải mà sách đưa ra, rỗng nếu không có) | **Bài tập biến thể**: cùng dạng, cùng phương pháp, đổi số liệu hoặc đối tượng. Chỉ `single_choice`, `short_answer`, `short_essay`. |
+
+Quy tắc giữ an toàn:
+
+- Unit bài tập **không bao giờ là kiến thức**. Hàng `theory` không thấy unit bài tập. `extract_facts` vẫn bỏ qua unit bài tập trừ khi caller truyền `allow_exercise=True` (chỉ khi dựng hàng `exercise`).
+- Đề biến thể có số mới nên evidence không thể "entail" đáp án. Vì vậy:
+  - Đáp án số **bắt buộc** có `computation` được `safe_math` tính lại khớp. Thiếu thì validator trả `exercise_variant_unverified` (item bị loại sau khi hết lượt thử).
+  - `support_verifier` (judge entailment / `quiz.verify_item`) được bỏ qua cho item `exercise`.
+  - `solver_verifier` chạy ở chế độ `exercise`: solver giải đề mới bằng phương pháp trong evidence. Không khớp thì gắn cờ, không loại.
+  - Cờ `exercise_variant` luôn có. Nếu mọi số trong đề trùng số của sách thì thêm `exercise_numbers_unchanged`. Cả hai để giáo viên biết cần soát kỹ (D1).
+- `resolve_exercise_units(units, section)` chỉ khớp đúng section hoặc tiêu đề bỏ dấu. Không có fallback rộng, nên hàng về "Bài 2" không lấy bài tập của bài khác.
+- Đề xuất ma trận (`propose_matrix(..., source="exercise")`) đặt nhãn hàng bằng bài học sở hữu bài tập (`exercise_owner_label`: "Bài 2. Vận tốc", không phải "Bài tập") và đổi loại câu không hỗ trợ sang `short_answer`.
+- `QuizSpec.content` ∈ `theory | exercise | mixed` chỉ điều khiển đề xuất. `mixed` dành `⌊total/2⌋` câu cho bài tập (0 khi `total = 1`), phần còn lại cho lý thuyết. Khi đã có ma trận, mỗi hàng tự mang `source`.
+
+#### 9.5.2 Đề kiểm tra THPT: preset, preflight, kiểm tra tự chứa, exam critic
+
+| Module | Việc |
+|---|---|
+| `presets.py` | Bốn khung đề: `thpt_2025_toan` (12 + 4 + 6 câu, 90 phút), `thpt_2025_khtn` (18 + 4 + 6, 50 phút), `thpt_2025_khxh` (24 + 4, 50 phút), `hybrid_70_30` (16 + 2 + 4 trắc nghiệm + 2 tự luận, 45 phút); mỗi khung tổng 10 điểm. Mỗi phần có `section_key` (`PART_1..4`), loại câu, điểm/câu, `answer_format`. `build_matrix_from_preset` (Web có bản sao `buildMatrixFromPreset` cùng quy tắc) dựng ma trận khởi đầu: xem bên dưới. |
+| `preflight.analyze_coverage` | Báo cáo **không gọi LLM** cho từng hàng: số unit, unit giàu nội dung (`job.is_content_rich`), unit đã/chưa có fact trong cache, fact theo mức độ, số câu ngân hàng cùng chủ đề và loại (dòng ngân hàng không có `topic` không được tính), ước lượng số lệnh gọi model. Trạng thái `ok` / `tight` / `uncached` / `shortage`. |
+| `checks.text_external_reference_issue` | Câu hỏi phải **tự chứa**: tham chiếu hình/sơ đồ/đồ thị chưa hiển thị ("quan sát hình 5", "hình 3.2"), số phương trình/mục/ví dụ (`(1.2)`, "ví dụ 2.1"), "bảng trên", "trong tài liệu", trang sách ("bài 5 trang 42", "SGK trang 12"), thẻ `[S1.2]` → item bị loại `non_self_contained` (có góp ý khi thử lại); fact và mẫu bài tập chứa tham chiếu như vậy bị bỏ ngay ở bước trích (cả fact lấy từ cache). Đếm hình ("trong hình 4 cạnh", "hình 3 lần") **không** bị coi là tham chiếu. |
+| `checks.deterministic_flags` | Thêm `thpt_4char_numeric_invalid` (đáp án Phần III phải là số 1–4 ký tự trong `-`, `,`, `0-9`) và `latex_math_syntax_issue` (văn bản mà bộ xuất đề của Learning sẽ từ chối hoặc in sai, xem §9.5.4). `checks_verifier` loại item có cờ này với mã `latex_unsupported`. |
+| `pipeline` `TaskSpec.retry_hint` | Lần thử lại của item nhận "RETRY FEEDBACK" theo mã lỗi lần trước (`non_self_contained`, `latex_unsupported`, `distractor_entailed`, `true_statement_not_entailed`, `false_statement_not_contradicted`, `duplicate_*`, `computation_*`, `exercise_variant_unverified`), chỉ khi prompt vẫn vừa ngân sách token. |
+| `exam_critic.evaluate_exam` | Kiểm cả đề sau khi sinh: fact dùng ở hai phần khác nhau (`cross_part_fact_overlap`), đáp án của câu này lộ trong đề/mệnh đề của phần khác (`possible_answer_leakage`: cosine ≥ 0,86 khi có embedder, chuỗi con hoặc trùng 3-gram), điểm và số câu theo phần, mức độ, phân bố vị trí đáp án. Với ma trận có `section_key` hoặc `purpose = ASSESSMENT_DRAFT`, cờ của critic chuyển draft `PASSED` sang `FLAGGED`. |
+
+Quy tắc dựng ma trận từ preset:
+
+- Trong mỗi phần, mức độ xoay vòng **theo từng câu** Biết → Hiểu → Vận dụng (tiếp nối qua các section), nên phần nào cũng có đủ ba mức. Phần dư khi chia câu cho các section được xoay vòng, không luôn dồn vào section đầu.
+- `source` của bộ dựng là chế độ nội dung: `theory` giữ mọi hàng ở lý thuyết; `mixed` lấy các câu **Vận dụng** của phần trắc nghiệm một đáp án / trả lời ngắn / tự luận từ bài tập; `exercise` lấy thêm các câu **Hiểu**. Câu Biết và phần Đúng/Sai luôn từ lý thuyết. Hàng bài tập mang mức `van_dung`.
+- Chỉ section có bài tập (`exercise_sections`; trên Web là section có `exercise_units > 0`) mới nhận hàng bài tập; section khác giữ các câu đó ở lý thuyết.
+- Ma trận chỉ là điểm khởi đầu, giáo viên chỉnh trước khi chạy preflight và job.
+
+Fact cache dùng chung giữa `ai` và `ai-worker` nằm ở bảng `ai.quiz_unit_fact_cache` (migration `0005`), khoá theo `cache_key` (phiên bản bộ trích + `unit.id`, vốn đã băm phiên bản tài liệu, nguồn, đường dẫn mục và nội dung). Fact chỉ được ghi khi key khớp đúng unit.
+
+#### 9.5.3 Lộ trình hoàn thiện sinh quiz
+
+| Hạng mục | Trạng thái |
+|---|---|
+| Trích fact theo nhu cầu ma trận (lô `max(count × 3, 6)`), `focus_topic` | Đã làm |
+| Nguồn `exercise`: bài tập biến thể có kiểm tra `safe_math` + solver | Đã làm |
+| Lựa chọn "Nội dung câu hỏi" (Lý thuyết / Bài tập / Kết hợp) trên Web | Đã làm |
+| Chia sẻ fact cache giữa `ai` (đề xuất) và `ai-worker` (job): bảng `ai.quiz_unit_fact_cache` | Đã làm |
+| Preset THPT 2025, preflight không gọi LLM, exam critic toàn đề, góp ý khi thử lại, kiểm tra tự chứa/LaTeX/đáp án 4 ký tự | Đã làm |
+| Ma trận từ preset trộn mức độ trong mỗi phần; bài tập chỉ cho câu Vận dụng (mixed) hoặc Hiểu + Vận dụng (exercise) | Đã làm |
+| Sinh lại cả ô ma trận song song (giới hạn theo slot LLM và một nửa executor) | Đã làm |
+| Ngữ cảnh phương pháp cho bài tập không có lời giải: ghép unit lý thuyết cùng bài học vào evidence của item `exercise` | Chưa làm |
+| Câu hỏi kèm bảng số liệu hoặc hình từ evidence (§9.5.5) | Đã làm |
+| Biến thể nhiều bước có kiểm tra từng bước | Chưa làm |
+| Hiệu chỉnh độ khó từ kết quả làm bài của học sinh (Learning analytics) | Chưa làm |
+| Hợp đồng ký hiệu toán dùng chung với Learning, kiểm tra + thử lại khi sinh, kiểm bản sửa của giáo viên, smoke XeLaTeX thật (§9.5.4) | Đã làm |
+| Hiển thị công thức trong câu hỏi trên Web (KaTeX + mhchem, xem trước khi duyệt và khi sửa) | Đã làm |
+| Hình ảnh trong câu hỏi và đề in (§9.5.5, luật hình ảnh) | Đã làm |
+
+#### 9.5.4 Hợp đồng ký hiệu toán (LaTeX) với bộ xuất đề Learning
+
+Câu hỏi AI sinh ra được Learning in thành PDF bằng XeLaTeX. Learning lint mọi câu khi tạo job xuất và **từ chối cả job** nếu một câu sai, nên AI kiểm theo đúng luật đó ngay khi sinh.
+
+- **Một danh sách duy nhất.** `services/learning/app/modules/exam_export/latex_allowlist.json` là bản gốc; `services/rag/generation/contracts/latex_allowlist.json` là bản sao **giống từng byte** (test hai phía so sánh). File gồm `math_commands`, `math_environments`, `forbidden_commands`. Sửa danh sách thì sửa cả hai bản và tăng `version`.
+- **Quy tắc văn bản** (stem, context, phương án, mệnh đề, lời giải, rubric):
+  - mọi công thức, số mũ/chỉ số, đơn vị lũy thừa, công thức/phương trình hoá học nằm trong `$…$`, `$$…$$`, `\(…\)` hoặc `\[…\]`; hoá học viết `$\ce{…}$`;
+  - ngoài vùng toán, `x^2`, `a_n` hoặc lệnh `\frac` bị in nguyên văn → báo `math_outside_delimiters` / `tex_outside_math:<lệnh>`;
+  - trong vùng toán: chỉ lệnh và môi trường trong danh sách; ngoặc `{}`, `\left…\right`, `\begin…\end` cân; `%`, `#` phải escape; `&` chỉ trong môi trường; lệnh cấm (`\write18`, `\input`, `\def`, …) → `forbidden_tex`.
+  - `answer.value` của câu trả lời ngắn và `computation` là văn bản thường, không thuộc hợp đồng này.
+- **Ba điểm áp dụng:** prompt item có `_MATH_RULE`; `checks_verifier` loại `latex_unsupported` để pipeline thử lại kèm góp ý; `review.validate_edit` từ chối bản sửa của giáo viên vi phạm (`edit_invalid_text`).
+- **Bằng chứng biên dịch thật:** `python -m app.modules.exam_export.smoke <thư mục>` trong image `learning-latex-worker` dựng một đề mẫu (tiếng Việt có dấu, bảng biến thiên `array` + `\nearrow`/`\searrow`, `cases`, vectơ, `\widehat`, `\ce` có điều kiện phản ứng, `\overset`, bảng số liệu, nhóm câu, đủ 4 phần THPT 2025, hai mã đề) và biên dịch 6 artifact. Compiler coi ký tự font không có glyph (log "Missing character") là lỗi biên dịch gắn với câu hỏi, vì XeLaTeX chỉ in khoảng trống. Template dùng `icomma` để số thập phân kiểu Việt `$5,85$` không bị chèn khoảng trắng.
+
+#### 9.5.5 Bảng số liệu và hình trong câu hỏi (`item.blocks`)
+
+Item có thể in kèm **một bảng** và/hoặc **một hình** lấy từ evidence. Model không bao giờ tự viết nội dung bảng hay mô tả hình: nó chỉ chọn một mã đã liệt kê, validator chép phần còn lại từ evidence.
+
+- **Bảng (`tables.py`).** Bảng pipe GFM trong text evidence được đánh số `T1…` (2–8 cột, 1–30 hàng, ô ≤120 ký tự, qua lint LaTeX, tối đa 6). Prompt có `_TABLE_RULE`; schema thêm `table` (enum `""` + mã). Validator chép bảng vào `item.blocks` = `[{kind: "table", caption, headers, rows}]`; mã lạ → `unknown_table`.
+- **Hình (`figures.py`).** AI gắn cho mỗi record canonical các khối `Picture/PictureGroup/Diagram/Chart` cùng trang (bbox ≥ 40 pt, không `excluded`) dưới dạng tham chiếu `{document_id, document_version_id, block_id, page, caption, description}`; `concat_records` giữ mỗi hình một lần. Hình được đánh số `F1…` (tối đa 4); prompt `_FIGURE_RULE` chỉ cho dùng hình khi **chính evidence text** mô tả hình đó, và đáp án vẫn phải suy ra từ câu trích dẫn. Schema thêm `figure`; validator chép `{kind: "image", caption, document_id, document_version_id, block_id, page}`; mã lạ → `unknown_figure`.
+- **Kiểm tra.** `checks` không coi "bảng sau"/"hình sau" là tham chiếu ngoài khi item có block tương ứng; caption và ô bảng thuộc hợp đồng LaTeX §9.5.4. Khi giáo viên sửa, `validate_edit` nhận `blocks` mới: bảng phải hợp lệ, còn hình chỉ được **giữ hoặc bỏ** hình gốc, không trỏ sang hình khác (`edit_invalid_blocks`).
+- **Ảnh.** Item chỉ mang tham chiếu. Document cắt PNG từ PDF gốc theo bbox (`GET …/figures/{block_id}`), và Web, Learning lấy ảnh với quyền của người xem. **Luật hình ảnh (đã chính thức hóa trong [BUSINESS_RULES.md](../../BUSINESS_RULES.md) — `B7`):** hình trong câu hỏi đi theo quyền của tài liệu chứa nó, tính tại thời điểm xem hoặc in. Học sinh và đề in `STUDENT_SAFE` chỉ thấy hình của tài liệu đang được chia sẻ cho lớp (`CLASS_GRANT`); hình từ thư viện riêng của giáo viên (`TEACHER_LIBRARY`) không bao giờ hiện cho học sinh. Thu hồi chia sẻ thì hình biến mất khỏi câu hỏi và khỏi các bản in mới (bản PDF đã tạo trước đó giữ nguyên). Learning chỉ lưu **tham chiếu** hình, không lưu bản sao ảnh.
 
 ---
 
@@ -524,7 +611,7 @@ Các quy tắc chính trong `generate_turn`:
 - **Kiểm quyền trước model:** `reauthorize()` trước mỗi lời gọi mang evidence (quick, step plan, step check/hint).
 - **Lỗi không lường trước** (encoder, reranker, `AccessChangedError`…) kết thúc lượt là `FAILED` với event SSE terminal, không phải `STOPPED`.
 - **Corpora:** `active_corpora` được tra một lần mỗi lượt và dùng lại cho mọi lần truy hồi (kể cả expand/rescue).
-- **Ép chế độ:** câu hỏi lý thuyết/phương pháp ("là gì", "vì sao", "cách giải…") ở chế độ STEP được chuyển sang QUICK_QA. Bài tập cụ thể (`_is_concrete_exercise`) khi `allow_solution_reveal=False` thì đặt `guidance_only=True` (C4/C6).
+- **Ép chế độ:** câu hỏi lý thuyết/phương pháp ("là gì", "vì sao", "cách giải…") ở chế độ STEP được chuyển sang QUICK_QA. Hiện tại trong code, bài tập cụ thể (`_is_concrete_exercise`) chỉ đặt `guidance_only=True` khi `allow_solution_reveal=False`; theo quyết định `GD-06` (chốt 2026-12-13), cần tách độc lập để `QUICK_QA` luôn đặt `guidance_only=True` với bài tập cụ thể.
 - **Hỏi làm rõ trong lúc giải từng bước:** giữ `StepSession`, trả lời bằng QUICK_QA và thêm `context_hint` "Đang hướng dẫn bài … Bước k: goal" vào truy hồi.
 - **Không có evidence và tắt kiến thức chung** thì trả `refusal("no_evidence")`, **không gọi model**.
 - **Nguồn của StepSession** được kiểm lại mỗi lượt (`step_session_sources_allowed`). Nguồn đã lập kế hoạch bị thu hồi thì không tiếp tục phiên.
@@ -568,7 +655,8 @@ Các quy tắc chính trong `generate_turn`:
 | Packing | `CONTEXT_VERSION` | `idp-text-context-2` |
 | QA | `qa-quick-1`, `qa-quick-2`, `qa-condense-1`, `qa-expand-1` | |
 | Step | `qa-step-plan-1`, `qa-step-plan-2`, `qa-step-check-1`, `qa-step-turn-1` | |
-| Judge / Quiz | `judge-entailment-1` / `quiz-job-1`, `quiz-item-1` | |
+| Judge / Quiz | `judge-entailment-1` / `quiz-job-1`, `quiz-item-4` (evidence trích dẫn), `quiz-item-5` (ID câu `[S1.1]`) | `-4`/`-5`: thêm luật ký hiệu toán (§9.5.4); khi evidence có bảng/hình, prompt thêm `_TABLE_RULE`/`_FIGURE_RULE` và schema có `table`/`figure` (§9.5.5) |
+| Ký hiệu toán | `latex-allowlist-1` (`generation/contracts/latex_allowlist.json`) | Bản sao giống từng byte của Learning |
 
 Tăng `CHUNKING_VERSION` hoặc đổi encoder làm mọi corpus cũ thành **stale**. `active_corpora` bỏ qua chúng (phục vụ qua canonical fallback) và worker dựng lại từ Canonical.
 
@@ -600,7 +688,7 @@ Benchmark IDP: `python -m tools.benchmark_idp` (trên `tests/fixtures/generated/
 ### 12.5 Việc còn mở
 
 - Benchmark `QAS-06` trên GGUF thật chưa hoàn tất. Không được tuyên bố KPI chất lượng trả lời khi chưa chạy lại bộ vàng.
-- Consumer tự động hóa outbox `document.version.published` → `/canonical` còn mở (xem [AI DESIGN](../ai/DESIGN.md)).
-- Các quyết định `GD-01..GD-07` (mặc định `TutorConfig`) còn `PENDING`.
-- Lớp an toàn nội dung cho trẻ vị thành niên và sinh biến thể từ bài tập có sẵn chưa làm.
+- Outbox relay từ Document (`services/document/app/worker.py` `relay_outbox_events`) đã đẩy `document.version.published`, `document.grant.changed`, `document.deleted` sang `POST /internal/v1/document-versions/{id}/index/build` & `/grant-invalidation` của `services/ai` (và `ai-worker` tự dựng/tải `/canonical` + tự phục hồi khi retriever lỗi).
+- Quyết định `GD-02` và `GD-06` (`TutorConfig` / hành vi chống làm hộ và kiến thức chung) đã chuyển sang **`DECIDED (2026-12-13)` — đã đồng bộ code**; các mặc định còn lại (`GD-01`, `GD-03`, `GD-04`, `GD-05`, `GD-07`, bao gồm hiệu chỉnh `max_answer_words` theo âm tiết tiếng Việt) vẫn `PENDING`.
+- Bộ lọc tiền-LLM `safety_blocked` cho học sinh đã được bổ sung ở lớp routing của AI Tutor; bộ phân loại/điều phối ngữ nghĩa sâu hơn theo LLM vẫn có thể mở rộng thêm. Sinh biến thể từ bài tập có sẵn đã có (§9.5.1); các hạng mục quiz còn mở xem §9.5.3.
 - `chunk boundary = cost`, `passages`, `lexical_bridge`, `lexical_probe` vẫn là tùy chọn thử nghiệm, mặc định tắt.

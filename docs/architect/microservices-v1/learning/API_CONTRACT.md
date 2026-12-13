@@ -1,6 +1,6 @@
 # Learning Service — Hợp đồng API v1 (API_CONTRACT)
 
-**Trạng thái:** `IMPLEMENTED L0–L4 — CODE GROUNDED` · **Cập nhật:** `2026-11-29` · **Mốc code:** `feat/rag-tutor-p1-p4-and-split-ux@98b88d3` (`services/learning/app/modules/*/router.py`, `schemas.py`).
+**Trạng thái:** `IMPLEMENTED L0–L4 — CODE GROUNDED (đã đồng bộ code 2026-12-13; migration 0006)` · **Cập nhật:** `2026-12-13` · **Mốc code:** `feat/rag-tutor-p1-p4-and-split-ux@98b88d3` (`services/learning/app/modules/*/router.py`, `schemas.py`).
 Xem [DESIGN](DESIGN.md) cho quyền, máy trạng thái, quy tắc chấm. Xem [EVENT_CONTRACT](EVENT_CONTRACT.md) cho sự kiện. Thay đổi endpoint, schema hay quyền phải cập nhật file này và test trong cùng PR (Quy tắc 3 AGENTS).
 
 ---
@@ -43,7 +43,7 @@ Xem [DESIGN](DESIGN.md) cho quyền, máy trạng thái, quy tắc chấm. Xem [
 | Method & path | Quyền | Body | Ghi chú |
 |---|---|---|---|
 | `POST /practices` | teacher | `{title, topic}` | `201` tạo activity + version 1 `DRAFT` |
-| `GET /{practice_id}/editor` | teacher_read | — | Draft + câu hỏi + `available_sources` (grant hiện hành) |
+| `GET /{practice_id}/editor` | teacher_read | — | Draft + `versionId` + câu hỏi + `available_sources` (grant hiện hành) |
 | `PUT /{practice_id}/draft` | teacher | `{expected_revision, title, topic, questions[]}` | Lưu nháp |
 | `POST /{practice_id}/items/attach` | teacher | `{expected_revision, learning_item_ids[]}` | Gắn câu từ ngân hàng |
 | `POST /{practice_id}/questions/{question_id}/review` | teacher | `{expected_revision, approved}` | Duyệt từng câu |
@@ -58,10 +58,10 @@ Xem [DESIGN](DESIGN.md) cho quyền, máy trạng thái, quy tắc chấm. Xem [
 | `POST /{practice_id}/attempts` | student | `{intent}` | `201` ghim version, trả câu hỏi **không key** |
 | `GET /{practice_id}/attempts/{attempt_id}` | own_history | — | |
 | `PUT /{practice_id}/attempts/{attempt_id}/draft` | student | `{answers, current_question_index}` | Lưu nháp |
-| `POST /{practice_id}/attempts/{attempt_id}/check` | student | `{question_id, answer}` | Chấm ngay một câu → feedback + nguồn (đã mask theo grant) |
-| `POST /{practice_id}/attempts/{attempt_id}/explain-mistake` | student | `{question_id}` | Chỉ câu đã check và sai (nếu không thì `409`). Trả `{explanation, citations, fallback}`. |
-| `POST /{practice_id}/attempts/{attempt_id}/finish` | student | — | `COMPLETED`, outbox `practice.attempt.completed` |
-| `GET /{practice_id}/attempts/{attempt_id}/result` | own_history | — | Kết quả + lời giải |
+| `POST /{practice_id}/attempts/{attempt_id}/check` | student | `{question_id, answer}` | Chấm ngay một câu → feedback + nguồn (đã mask theo grant). **Đã đồng bộ code 2026-12-13 (`P0-1`, `P0-2`, `P0-3`, `D6`):** khóa `D6` (`403 ASSESSMENT_LOCK_ACTIVE`, `explain-mistake` cũng bị khóa) khi đang có Assessment `IN_PROGRESS`; `short_essay` trả chế độ tự đối chiếu (`isCorrect: null`, `isSelfCheck: true`, `modelAnswer`, không lộ `rubric`); tôn trọng điểm bán phần (`tiered_2025`, `multiple_choice_partial`); cho phép thử lại và lưu riêng lần check đầu (`first_check_correct`, `first_check_score`, `check_count`) cho analytics. |
+| `POST /{practice_id}/attempts/{attempt_id}/explain-mistake` | student | `{question_id}` | Chỉ câu đã check và sai (nếu không thì `409`). Trả `{explanation, citations, fallback}`. **Mục tiêu chốt 2026-12-13:** khóa khi đang có Assessment `IN_PROGRESS` (`D6`) và không áp dụng cho `short_essay` tự đối chiếu. |
+| `POST /{practice_id}/attempts/{attempt_id}/finish` | student | — | `COMPLETED`, outbox `practice.attempt.completed` (chỉ tính điểm `%` theo thang điểm thực tế, loại `short_essay` tự đối chiếu, và xuất `first_check_correct` cho analytics). |
+| `GET /{practice_id}/attempts/{attempt_id}/result` | own_history | — | Kết quả + lời giải (`model_answer` với `short_essay`; không bao giờ trả `grading_rubric`). |
 
 Dạng `answer`: `{singleChoiceValue}` | `{multipleChoiceValues: []}` | `{trueFalseValues: {stmt_id: bool}}` | `{shortAnswerValue}` (hoặc `{value}` chung).
 
@@ -81,8 +81,8 @@ Dạng `answer`: `{singleChoiceValue}` | `{multipleChoiceValues: []}` | `{trueFa
 | `POST /{assessment_id}/decision` | **primary** | `{expected_revision, decision: APPROVE\|REJECT, reason}` | APPROVE → `PUBLISHED`, bản cũ → `SUPERSEDED` |
 | `POST /{assessment_id}/versions` | teacher | — | `201` DRAFT V+1 |
 
-`settings`: `{title, topic, code, opens_at, closes_at, duration_minutes, max_attempts, grading_policy: BEST|LATEST|AVERAGE, results_at, appeal_window_days}`.
-`Question`: `{id, type, prompt, points, key, options[{id,text,label}], statements[], explanation, rubric, reviewed, ai_proposed, manual_grading_required, accepted_answers[], tolerance, source, topic}`.
+`settings`: `{title, topic, code, opens_at, closes_at, duration_minutes, max_attempts, grading_policy: BEST|LATEST|AVERAGE, results_at, appeal_window_days, exam_format? ("STANDARD"|"THPT_2025"|"HYBRID"), paper_header?, sections[]?, question_groups[]?, matrix_snapshot[]?, scoring_rules?}`.
+`Question`: `{id, type ("single_choice"|"multiple_choice"|"true_false"|"short_answer"|"short_essay"), prompt, points, key, model_answer?, options[{id,text,label}], statements[], explanation, rubric, reviewed, ai_proposed, manual_grading_required, accepted_answers[], tolerance, source, topic, section_key?, group_id?, cognitive_level?, answer_format? ("text"|"thpt_4char_numeric"), lock_option_order?}` (**đã đồng bộ code `P0-1` 2026-12-13:** tách `model_answer` hiển thị cho học sinh sau check/công bố khỏi `rubric` chỉ dành cho giáo viên).
 
 ### 4.2 Học sinh
 
@@ -128,7 +128,7 @@ Dạng `answer`: `{singleChoiceValue}` | `{multipleChoiceValues: []}` | `{trueFa
 |---|---|---|---|
 | `GET /submissions/{submission_id}/files/{file_id}` | own_history (chủ bài) hoặc grader | — | Stream file |
 | `POST /submissions/{submission_id}/grade` | grader | `{expected_grade_version, score, feedback}` | Chỉ bản `is_graded_version` |
-| `POST /submissions/{submission_id}/grade-hint` | grader | — | Gợi ý từ AI, không phải điểm. AI tắt thì trả fallback. |
+| `POST /submissions/{submission_id}/grade-hint` | grader | — | Gợi ý từ AI, không phải điểm. AI tắt thì trả fallback. **Phạm vi MVP chốt 2026-12-13 (`D5`/`F1`):** chỉ đọc đề bài + `submission_note` (hiển thị giới hạn trên UI); đọc tệp PDF/ảnh chuyển hậu MVP. |
 
 ---
 
@@ -150,12 +150,55 @@ Dạng `answer`: `{singleChoiceValue}` | `{multipleChoiceValues: []}` | `{trueFa
 
 ---
 
+## 6A. Xuất đề thi LaTeX / PDF chuẩn THPT (`/api/v1/classes/{class_id}`)
+
+| Method & path | Quyền | Body | Ghi chú |
+|---|---|---|---|
+| `POST /activities/{activity_id}/versions/{version_id}/exports` | teacher | `{form_codes[], seed?, template_id?, audience_mode ("TEACHER_FULL"\|"STUDENT_SAFE"), artifacts[], sort_by_difficulty?, header_override?}` | `201` tạo tác vụ xuất PDF/LaTeX (`ExamExportJob` trạng thái `QUEUED`). Yêu cầu 100% câu hỏi đã duyệt (D1) và lint LaTeX hợp lệ. `STUDENT_SAFE` ẩn mọi nguồn `TEACHER_LIBRARY`/thu hồi (B6/B7). |
+| `GET /activities/{activity_id}/versions/{version_id}/exports` | teacher_read | — | Danh sách các job xuất PDF/LaTeX của phiên bản |
+| `GET /exam-exports/{export_id}` | teacher_read | — | Trạng thái biên dịch (`QUEUED\|RUNNING\|COMPLETED\|FAILED`), `forms_manifest`, danh sách `files[]` và `compile_errors[]` |
+| `GET /exam-exports/{export_id}/files/{file_id}` | teacher_read | — | Stream tệp PDF / `.tex.zip` (`Content-Disposition` UTF-8, `X-Content-Type-Options: nosniff`) |
+| `POST /exam-exports/lint` | teacher | `{questions[], question_groups[]}` | Kiểm tra tĩnh cú pháp toán học `$...$` và danh sách lệnh LaTeX bị chặn (không gọi compiler) |
+
+Danh sách lệnh/môi trường toán được phép và lệnh bị cấm nằm trong `app/modules/exam_export/latex_allowlist.json` (`latex-allowlist-1`). AI dùng bản sao giống từng byte (`services/rag/generation/contracts/latex_allowlist.json`) để kiểm câu khi sinh, nên câu AI đã duyệt không bị lint từ chối. Khi biên dịch, ký tự font không có glyph (XeLaTeX chỉ ghi "Missing character" và in khoảng trống) được trả về trong `compile_errors[]` kèm `question_id`, và job `FAILED` với `LATEX_COMPILE_FAILED`.
+
+**Ký tự Unicode không bao giờ bị in trống.** Mọi văn bản đưa vào `.tex` (câu hỏi, lời giải, trích dẫn nguồn, tiêu đề, đáp án) đều đi qua cùng một bộ chuyển đổi, sau khi chuẩn hoá NFC:
+
+- ký tự phông chữ chính (TeX Gyre Termes) có thì giữ nguyên;
+- ký hiệu toán đã biết đổi thành lệnh LaTeX (`∈` → `\in`, `′` → `{}^{\prime}`, `ℝ` → `\mathbb{R}`);
+- dãy chỉ số Unicode thành một nhóm (`x⁻¹` → `x^{-1}`, `CO₂` → `CO_{2}`);
+- ký hiệu còn lại in bằng phông dự phòng Latin Modern Math (`\lumisymbol`, khai báo trong mọi template);
+- trong công thức, chữ có dấu được đặt bằng phông chữ thường (`\mbox`); trong `\ce{…}` mũi tên Unicode đổi thành mũi tên ASCII của mhchem.
+
+Độ phủ của từng phông **được đo thật**, không đoán: `exam_export/font_coverage.json` (U+00A0–U+2BFF). Đo lại khi đổi phông hoặc TeX Live:
+`python -m app.modules.exam_export.font_coverage --write` trong image `learning-latex-worker`. Lỗi thiếu glyph ở bước biên dịch chỉ còn với chữ không phông nào có (CJK, emoji).
+
+**Bảng và hình trong câu hỏi (`blocks`).** Câu hỏi (draft Assessment, snapshot Practice/Assessment, bank `body_json`) có thể mang `blocks` (tối đa 3 với câu AI, `ContentBlock` tối đa 10):
+
+- `{kind: "table", caption, headers, rows}`;
+- `{kind: "note", caption, text}`;
+- `{kind: "image", caption, document_id, document_version_id, block_id, page?}`: tham chiếu hình của Document. Thiếu một trong ba mã thì `422`.
+
+Học sinh nhận câu hỏi đã lọc block theo grant hiện hành. Block ảnh không được phép bị xoá hẳn, kể cả các mã tài liệu. Web tải ảnh qua Document `GET /api/v1/classes/{class_id}/documents/{document_id}/versions/{version_id}/figures/{block_id}` bằng token của chính người xem.
+
+Khi tạo job xuất, Learning lấy PNG của các hình được phép qua Document internal `…/figures/{block_id}`. Hình thiếu, đã thu hồi hoặc Document lỗi thì bị bỏ qua, không làm hỏng job. PNG được lưu tạm trong blob store, worker ghi cạnh file `.tex` với tên sinh ra `fig-<sha256[:16]>.png` và in bằng `\includegraphics` (template có `graphicx`). Bản `.tex.zip` có kèm các file hình. Bản tạm bị xoá khi job kết thúc.
+
+**Luật hình ảnh (đã chính thức hóa trong [BUSINESS_RULES.md](../../BUSINESS_RULES.md) — `B7`):** hình trong câu hỏi đi theo quyền hiện hành của tài liệu chứa nó.
+- Học sinh và đề in `STUDENT_SAFE` chỉ thấy hình của tài liệu đang chia sẻ cho lớp (`CLASS_GRANT`).
+- Hình từ thư viện riêng của giáo viên (`TEACHER_LIBRARY`) không bao giờ hiện cho học sinh. Đề in `TEACHER_FULL` được in hình thư viện của chính giáo viên tạo job.
+- Thu hồi chia sẻ: hình biến mất khỏi câu hỏi và khỏi các bản in mới. PDF đã tạo trước đó giữ nguyên.
+- Learning chỉ lưu **tham chiếu**, không lưu bản sao ảnh lâu dài.
+
+---
+
 ## 7. Internal API
 
 | Method & path | Xác thực | Request | Response |
 |---|---|---|---|
-| `GET /internal/v1/assessment-lock` | `X-Service-Key` = `LEARNING_INTERNAL_SERVICE_SECRET` | `?user_id=&school_id=` | `{user_id, school_id, active_official_assessment: bool}` (D6, lazy close trước khi trả) |
-| `POST /internal/v1/quiz-items/import` | như trên + `Idempotency-Key: <draft UUID>` | `{class_id, school_id, idempotency_key, item, level, generated_by, approved_by, edited_after_generation, provenance, sources[]}` | `201` (mới) / `200` (replay) `{class_id, school_id, idempotency_key, learning_item_id}` |
+| `GET /internal/v1/assessment-lock` | `X-Service-Key` = `LEARNING_INTERNAL_SERVICE_SECRET` | `?user_id=&school_id=` | `{user_id, school_id, active_official_assessment: bool, active_assessment_id?: uuid, active_assessment_title?: string}` (D6, lazy close trước khi trả; **đã đồng bộ code 2026-12-13** để AI/Web báo rõ tên bài kiểm tra đang khóa). |
+| `POST /internal/v1/quiz-items/import` | như trên + `Idempotency-Key: <draft UUID>` | `{class_id, school_id, idempotency_key, item, level, generated_by, approved_by, edited_after_generation, provenance, sources[]}` | `201` (mới) / `200` (replay) `{class_id, school_id, idempotency_key, learning_item_id}`. `item.blocks` (bảng / tham chiếu hình, xem §6A) được kiểm và lưu vào `body_json.blocks`; block sai dạng thì `422`. |
+| `POST /internal/v1/bank/coverage` | như trên | `{class_id, school_id, limit_recent_texts?}` | `{total_items, by_type, by_topic_type[], recent_texts[]}` (zero-LLM pre-flight & dedup cho AI) |
+| `POST /internal/v1/exam-papers/import` | như trên + `Idempotency-Key` | `{class_id, school_id, idempotency_key, approved_by, target_kind, title, exam_format, sections[], matrix_snapshot[], items[]}` | `201`/`200` `{activity_id, version_id, target_kind, question_count, learning_item_ids[]}` |
 | `GET /internal/v1/classes/{class_id}/grades/confirmed` | `X-Service-Key` = `LEARNING_ANALYTICS_SERVICE_SECRET` | `?school_id=&since_version=0&limit&cursor` | Điểm đã công bố, theo `grade_version` (đối soát cho Learner Intelligence) |
 
 Người gọi `assessment-lock` và `quiz-items/import` là `services/ai/app/integrations/learning_client.py` (`LEARNING_ACTIVE_ASSESSMENT_PATH`, `LEARNING_QUIZ_EXPORT_PATH`).
@@ -172,4 +215,4 @@ Người gọi `assessment-lock` và `quiz-items/import` là `services/ai/app/in
 | Core | `PUT /internal/v1/calendar/learning-deadlines` | Worker, event `calendar.deadline.upsert` | Retry backoff |
 | Core | `POST /internal/v1/notifications/learning-events` | Worker, 10 loại notification | Retry backoff |
 | Document | `GET /internal/v1/classes/{id}/documents/active-grants?school_id=[&owner_user_id=]` (`DOCUMENT_SERVICE_KEY`) | Hiện nguồn, import câu AI. `DOCUMENT_MODE ∈ {disabled, http, local_dev}`. | Lỗi thì che nguồn |
-| AI | `POST /internal/v1/explain-mistake`, `POST /internal/v1/assignment/grade-hint` (`AI_SERVICE_KEY`) | `AI_MODE=http` | Rơi mềm `fallback: true` |
+| AI | `POST /internal/v1/explain-mistake`, `POST /internal/v1/assignment/grade-hint` (`AI_SERVICE_KEY`) | `AI_MODE=http`. Timeout riêng `LEARNING_AI_TIMEOUT_SECONDS` (mặc định `25 s`), không dùng `LEARNING_DEPENDENCY_TIMEOUT_SECONDS` (`3 s`) của các phụ thuộc khác: AI trả lời trong `20 s`, Web chờ hai thao tác này `30 s`. | Rơi mềm `fallback: true` |
