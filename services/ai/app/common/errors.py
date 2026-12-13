@@ -56,8 +56,11 @@ class AppError(HTTPException):
         merged_headers = dict(headers) if headers else {}
         if status_code == 401 and "WWW-Authenticate" not in merged_headers:
             merged_headers["WWW-Authenticate"] = "Bearer"
+        default_code, default_message = ERRORS.get(status_code, ("HTTP_ERROR", ""))
         super().__init__(
-            status_code=status_code, headers=merged_headers or None
+            status_code=status_code,
+            detail=message or default_message or code or default_code,
+            headers=merged_headers or None,
         )
         self._code = code
         self._message = message

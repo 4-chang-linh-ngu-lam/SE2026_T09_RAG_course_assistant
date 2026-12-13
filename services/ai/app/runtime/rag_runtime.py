@@ -13,11 +13,9 @@ from typing import Any, Literal
 from uuid import UUID
 
 import httpx
-from rag.embedding.bge_embedding import OnnxBgeM3
 from rag.embedding.http_embedding import HttpEmbeddingEncoder
 from rag.generation.openai_compatible import OpenAICompatibleGenerator
 from rag.generation.pipeline import GroundedTaskPipeline
-from rag.generation.rag_generation import LlamaGenerator
 from rag.generation.runtime.scheduler import SlotScheduler
 from rag.indexing.artifact_store import S3CorpusStore
 from rag.indexing.persistent import http_encoder_factory
@@ -25,7 +23,6 @@ from rag.indexing.qdrant_store import QdrantCorpusIndex
 from rag.retrieval.corpus import load_retriever
 from rag.retrieval.retrieval import TextRetriever
 from rag.search.http_reranking import HttpCrossEncoderReranker
-from rag.search.text_reranking import OnnxCrossEncoder
 from rag.serving.cache_quota import (
     AnswerCache,
     InMemoryQuotaLimiter,
@@ -42,10 +39,6 @@ from app.common.errors import AppError
 from app.common.logging import logger
 from app.config import Settings
 from app.modules.tutor.telemetry import TutorTelemetry
-from app.runtime.distributed_scheduler import (
-    DistributedSlotScheduler,
-    PostgresAdvisoryLockBackend,
-)
 from app.runtime.executor import RagExecutor
 from app.runtime.metrics import AiRuntimeMetrics
 
@@ -143,13 +136,7 @@ class RagRuntime:
             if process_role == "worker"
             else settings.effective_llm_slots
         )
-        dialect_name = getattr(getattr(getattr(database, "engine", None), "dialect", None), "name", None)
-        if database is not None and settings.llama_mode == "local" and dialect_name == "postgresql":
-            self.scheduler = DistributedSlotScheduler(
-                slots, PostgresAdvisoryLockBackend(database.engine)
-            )
-        else:
-            self.scheduler = SlotScheduler(slots)
+        self.scheduler = SlotScheduler(slots)
         rag_workers = 1 if process_role == "worker" else settings.ai_rag_workers
         retrieval_workers = 1 if process_role == "worker" else max(4, settings.ai_rag_workers)
         self.executor = RagExecutor(rag_workers, settings.ai_rag_admission_seconds)
@@ -170,10 +157,10 @@ class RagRuntime:
         self._model_ops_lock = Lock()
         self._pipeline: GroundedTaskPipeline | None = None
         self._pipeline_lock = Lock()
-        self._encoder: OnnxBgeM3 | HttpEmbeddingEncoder | None = None
+        self._encoder: HttpEmbeddingEncoder | None = None
         self._encoder_lock = Lock()
         self._encoder_last_used: float | None = None
-        self._reranker: OnnxCrossEncoder | HttpCrossEncoderReranker | None = None
+        self._reranker: HttpCrossEncoderReranker | None = None
         self._reranker_lock = Lock()
         self._reranker_last_used: float | None = None
         self._reranker_failed_until: float = 0.0
@@ -373,40 +360,24 @@ class RagRuntime:
         with self._pipeline_lock:
             if self._pipeline is None:
                 try:
-                    if settings.llama_mode == "openai_compatible":
-                        if settings.llm_api_base is None or settings.llm_api_key is None:
-                            raise ValueError("LLM_API_BASE and LLM_API_KEY are required")
-                        api_context_tokens = (
-                            settings.llm_context_tokens
-                            if settings.llm_context_tokens is not None
-                            else max(settings.llama_context_tokens, 16384)
-                        )
-                        generator = OpenAICompatibleGenerator(
-                            str(settings.llm_api_base),
-                            settings.llm_api_key.get_secret_value(),
-                            model=settings.llm_model,
-                            openrouter_provider=settings.llm_openrouter_provider,
-                            context_tokens=api_context_tokens,
-                            max_new_tokens=min(settings.llama_output_ceiling, 1024),
-                            output_ceiling=settings.llama_output_ceiling,
-                            timeout=settings.llama_timeout_seconds,
-                            circuit_breaker=self._llm_circuit_breaker,
-                        )
-                    else:
-                        generator = LlamaGenerator(
-                            str(settings.llama_url),
-                            model_path=settings.llama_model_path,
-                            server_path=settings.llama_server_path,
-                            provenance={
-                                "repo": settings.llama_model_repo,
-                                "revision": settings.llama_model_revision,
-                                "variant": settings.llama_model_variant,
-                                "sha256": settings.llama_model_sha256,
-                            },
-                            context_tokens=settings.llama_context_tokens,
-                            output_ceiling=settings.llama_output_ceiling,
-                            timeout=settings.llama_timeout_seconds,
-                        )
+                    if settings.llm_api_base is None or settings.llm_api_key is None:
+                        raise ValueError("LLM_API_BASE and LLM_API_KEY are required")
+                    api_context_tokens = (
+                        settings.llm_context_tokens
+                        if settings.llm_context_tokens is not None
+                        else max(settings.llama_context_tokens, 16384)
+                    )
+                    generator = OpenAICompatibleGenerator(
+                        str(settings.llm_api_base),
+                        settings.llm_api_key.get_secret_value(),
+                        model=settings.llm_model,
+                        openrouter_provider=settings.llm_openrouter_provider,
+                        context_tokens=api_context_tokens,
+                        max_new_tokens=min(settings.llama_output_ceiling, 1024),
+                        output_ceiling=settings.llama_output_ceiling,
+                        timeout=settings.llama_timeout_seconds,
+                        circuit_breaker=self._llm_circuit_breaker,
+                    )
                 except (OSError, ValueError):
                     raise AppError(503) from None
                 self._pipeline = GroundedTaskPipeline(generator, scheduler=self.scheduler)
@@ -422,61 +393,36 @@ class RagRuntime:
 
     def has_reranker_config(self) -> bool:
         config = self.settings
-        mode = getattr(config, "ai_reranker_mode", "local_onnx")
-        if mode == "disabled":
+        if getattr(config, "ai_reranker_mode", "disabled") != "http":
             return False
-        if mode == "http":
-            return bool(
-                getattr(config, "ai_reranker_api_url", None)
-                and getattr(config, "ai_reranker_model", None)
-            )
-        return all(
-            (
-                config.ai_reranker_model_path,
-                config.ai_reranker_tokenizer_path,
-                config.ai_reranker_repo,
-                config.ai_reranker_revision,
-                config.ai_reranker_variant,
-            )
+        return bool(
+            getattr(config, "ai_reranker_api_url", None)
+            and getattr(config, "ai_reranker_model", None)
         )
 
-    def reranker(self) -> OnnxCrossEncoder | HttpCrossEncoderReranker | None:
+    def reranker(self) -> HttpCrossEncoderReranker | None:
         if not self.has_reranker_config():
             return None
         config = self.settings
-        mode = getattr(config, "ai_reranker_mode", "local_onnx")
         with self._reranker_lock:
             if self._reranker is None:
                 try:
-                    if mode == "http":
-                        self._reranker = HttpCrossEncoderReranker(
-                            url=config.ai_reranker_api_url,
-                            model=config.ai_reranker_model,
-                            api_key=self._http_reranker_api_key(),
-                            api_format=config.ai_reranker_api_format,
-                            timeout_s=config.ai_reranker_timeout_seconds,
-                            max_pairs=config.ai_reranker_max_pairs,
-                            max_tokens=config.ai_reranker_max_tokens,
-                            circuit_breaker=self._reranker_circuit_breaker,
-                        )
-                    else:
-                        self._reranker = OnnxCrossEncoder(
-                            config.ai_reranker_model_path,
-                            config.ai_reranker_tokenizer_path,
-                            provenance={
-                                "repo": config.ai_reranker_repo,
-                                "revision": config.ai_reranker_revision,
-                                "variant": config.ai_reranker_variant,
-                            },
-                            threads=config.ai_reranker_threads,
-                            max_tokens=config.ai_reranker_max_tokens,
-                        )
+                    self._reranker = HttpCrossEncoderReranker(
+                        url=config.ai_reranker_api_url,
+                        model=config.ai_reranker_model,
+                        api_key=self._http_reranker_api_key(),
+                        api_format=config.ai_reranker_api_format,
+                        timeout_s=config.ai_reranker_timeout_seconds,
+                        max_pairs=config.ai_reranker_max_pairs,
+                        max_tokens=config.ai_reranker_max_tokens,
+                        circuit_breaker=self._reranker_circuit_breaker,
+                    )
                 except (ImportError, OSError, ValueError, RuntimeError):
                     raise AppError(503) from None
             self._reranker_last_used = time.monotonic()
             return self._reranker
 
-    def try_reranker(self) -> OnnxCrossEncoder | HttpCrossEncoderReranker | None:
+    def try_reranker(self) -> HttpCrossEncoderReranker | None:
         with self._reranker_lock:
             if (
                 self._reranker is None
@@ -619,17 +565,7 @@ class RagRuntime:
         )
         if root is None:
             return False
-        if getattr(config, "ai_embedding_mode", "local_onnx") == "http":
-            return bool(config.ai_embedding_api_url and config.ai_embedding_model)
-        return all(
-            (
-                config.ai_embedding_model_path,
-                config.ai_embedding_tokenizer_path,
-                config.ai_embedding_repo,
-                config.ai_embedding_revision,
-                config.ai_embedding_variant,
-            )
-        )
+        return bool(config.ai_embedding_api_url and config.ai_embedding_model)
 
     def _http_embedding_api_key(self) -> str | None:
         config = self.settings
@@ -642,8 +578,6 @@ class RagRuntime:
     def encoder_factory_spec(self):
         """Return a picklable (factory, kwargs) tuple for isolated HTTP builds, else (None, None)."""
         config = self.settings
-        if getattr(config, "ai_embedding_mode", "local_onnx") != "http":
-            return None, None
         enc = self._encoder
         if enc is not None and (
             not isinstance(enc, HttpEmbeddingEncoder) or enc._transport is not None
@@ -693,54 +627,28 @@ class RagRuntime:
                 )
             return self._qdrant_index
 
-    def encoder(self) -> OnnxBgeM3 | HttpEmbeddingEncoder:
+    def encoder(self) -> HttpEmbeddingEncoder:
         config = self.settings
         with self._encoder_lock:
             if self._encoder is None:
-                if getattr(config, "ai_embedding_mode", "local_onnx") == "http":
-                    if not config.ai_embedding_api_url or not config.ai_embedding_model:
-                        raise AppError(503)
-                    try:
-                        self._encoder = HttpEmbeddingEncoder(
-                            endpoint_url=config.ai_embedding_api_url,
-                            model=config.ai_embedding_model,
-                            api_key=self._http_embedding_api_key(),
-                            dimension=config.ai_embedding_dimension,
-                            max_tokens=config.ai_embedding_max_tokens,
-                            timeout_s=config.ai_embedding_timeout_seconds,
-                            max_retries=config.ai_embedding_max_retries,
-                            send_input_type=config.ai_embedding_send_input_type,
-                            query_prefix=config.ai_embedding_query_prefix,
-                            passage_prefix=config.ai_embedding_passage_prefix,
-                            circuit_breaker=self._embedding_circuit_breaker,
-                        )
-                    except (ImportError, OSError, ValueError, RuntimeError):
-                        raise AppError(503) from None
-                else:
-                    if not all(
-                        (
-                            config.ai_embedding_model_path,
-                            config.ai_embedding_tokenizer_path,
-                            config.ai_embedding_repo,
-                            config.ai_embedding_revision,
-                            config.ai_embedding_variant,
-                        )
-                    ):
-                        raise AppError(503)
-                    try:
-                        self._encoder = OnnxBgeM3(
-                            config.ai_embedding_model_path,
-                            config.ai_embedding_tokenizer_path,
-                            provenance={
-                                "repo": config.ai_embedding_repo,
-                                "revision": config.ai_embedding_revision,
-                                "variant": config.ai_embedding_variant,
-                            },
-                            threads=config.ai_embedding_threads,
-                            max_tokens=config.ai_embedding_max_tokens,
-                        )
-                    except (ImportError, OSError, ValueError, RuntimeError):
-                        raise AppError(503) from None
+                if not config.ai_embedding_api_url or not config.ai_embedding_model:
+                    raise AppError(503)
+                try:
+                    self._encoder = HttpEmbeddingEncoder(
+                        endpoint_url=config.ai_embedding_api_url,
+                        model=config.ai_embedding_model,
+                        api_key=self._http_embedding_api_key(),
+                        dimension=config.ai_embedding_dimension,
+                        max_tokens=config.ai_embedding_max_tokens,
+                        timeout_s=config.ai_embedding_timeout_seconds,
+                        max_retries=config.ai_embedding_max_retries,
+                        send_input_type=config.ai_embedding_send_input_type,
+                        query_prefix=config.ai_embedding_query_prefix,
+                        passage_prefix=config.ai_embedding_passage_prefix,
+                        circuit_breaker=self._embedding_circuit_breaker,
+                    )
+                except (ImportError, OSError, ValueError, RuntimeError):
+                    raise AppError(503) from None
             self._encoder_last_used = time.monotonic()
             return self._encoder
 
@@ -872,7 +780,7 @@ class RagRuntime:
         with self._source_texts_lock:
             self._source_texts.pop(generation_id, None)
 
-    def try_encoder(self) -> OnnxBgeM3 | HttpEmbeddingEncoder | None:
+    def try_encoder(self) -> HttpEmbeddingEncoder | None:
         try:
             return self.encoder()
         except AppError as exc:
@@ -1022,48 +930,43 @@ class RagRuntime:
         if self.settings.llama_mode == "disabled":
             return "disabled"
         ttl = float(getattr(self.settings, "ai_llama_probe_cache_seconds", 30.0))
-        if use_cache and self.settings.llama_mode == "openai_compatible" and ttl > 0:
+        if use_cache and ttl > 0:
             now = time.monotonic()
             with self._llama_probe_lock:
                 cached = self._llama_probe_cache
             if cached is not None and now < cached[0]:
                 return cached[1]
         try:
-            if self.settings.llama_mode == "openai_compatible":
-                base, key = self.settings.llm_api_base, self.settings.llm_api_key
-                if base is None or key is None or not key.get_secret_value().strip():
-                    raise AppError(503)
-                base_url = str(base).rstrip("/").removesuffix("/chat/completions")
-                response = await client.get(
-                    f"{base_url}/models",
-                    headers={"Authorization": f"Bearer {key.get_secret_value()}"},
-                    follow_redirects=False,
-                )
-                status: Literal["connected", "configured"] | None = None
-                if response.status_code in {404, 405}:
-                    status = "configured"
-                elif response.status_code == 200:
-                    payload = response.json()
-                    if (
-                        isinstance(payload, dict)
-                        and isinstance(payload.get("data"), list)
-                        and payload["data"]
-                    ):
-                        status = "connected"
-                if status is not None:
-                    if use_cache and ttl > 0:
-                        with self._llama_probe_lock:
-                            self._llama_probe_cache = (time.monotonic() + ttl, status)
-                    return status
+            base, key = self.settings.llm_api_base, self.settings.llm_api_key
+            if base is None or key is None or not key.get_secret_value().strip():
                 raise AppError(503)
-            response = await client.get(f"{str(self.settings.llama_url).rstrip('/')}/health")
-            if response.status_code == 200 and response.json() == {"status": "ok"}:
-                return "connected"
+            base_url = str(base).rstrip("/").removesuffix("/chat/completions")
+            response = await client.get(
+                f"{base_url}/models",
+                headers={"Authorization": f"Bearer {key.get_secret_value()}"},
+                follow_redirects=False,
+            )
+            status: Literal["connected", "configured"] | None = None
+            if response.status_code in {404, 405}:
+                status = "configured"
+            elif response.status_code == 200:
+                payload = response.json()
+                if (
+                    isinstance(payload, dict)
+                    and isinstance(payload.get("data"), list)
+                    and payload["data"]
+                ):
+                    status = "connected"
+            if status is not None:
+                if use_cache and ttl > 0:
+                    with self._llama_probe_lock:
+                        self._llama_probe_cache = (time.monotonic() + ttl, status)
+                return status
+            raise AppError(503)
         except (httpx.HTTPError, ValueError, AppError):
             pass
-        if self.settings.llama_mode == "openai_compatible":
-            with self._llama_probe_lock:
-                self._llama_probe_cache = None
+        with self._llama_probe_lock:
+            self._llama_probe_cache = None
         raise AppError(503)
 
     async def close(self) -> None:

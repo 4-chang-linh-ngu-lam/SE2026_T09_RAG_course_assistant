@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     ai_s3_sse: Literal["AES256", "aws:kms"] | None = None
     ai_s3_sse_kms_key_id: str | None = Field(default=None, min_length=1, max_length=256)
     ai_bundle_cache_root: Path | None = None
-    ai_embedding_mode: Literal["local_onnx", "http"] = "local_onnx"
+    ai_embedding_mode: Literal["http"] = "http"
     ai_embedding_api_url: str | None = None
     ai_embedding_api_key: SecretStr | None = None
     ai_embedding_model: str = Field(default=DEFAULT_EMBEDDING_MODEL, min_length=1, max_length=256)
@@ -52,12 +52,6 @@ class Settings(BaseSettings):
     ai_embedding_send_input_type: bool | None = None
     ai_embedding_query_prefix: str = ""
     ai_embedding_passage_prefix: str = ""
-    ai_embedding_model_path: Path | None = None
-    ai_embedding_tokenizer_path: Path | None = None
-    ai_embedding_repo: str | None = None
-    ai_embedding_revision: str | None = None
-    ai_embedding_variant: str | None = None
-    ai_embedding_threads: int = Field(default=2, ge=1, le=16)
     ai_embedding_max_tokens: int = Field(default=512, ge=8, le=8192)
     ai_embedding_batch_size: int = Field(default=4, ge=1, le=128)
     ai_qdrant_url: str | None = None
@@ -68,7 +62,7 @@ class Settings(BaseSettings):
     ai_qdrant_exact_threshold: int = Field(default=1000, ge=0, le=100000)
     ai_corpus_isolation_timeout_seconds: float | None = Field(default=None, gt=0, le=3600)
     ai_indexing_lease_seconds: int = Field(default=60, ge=15, le=600)
-    ai_reranker_mode: Literal["disabled", "local_onnx", "http"] = "local_onnx"
+    ai_reranker_mode: Literal["disabled", "http"] = "disabled"
     ai_reranker_api_url: str | None = None
     ai_reranker_api_key: SecretStr | None = None
     ai_reranker_model: str = Field(
@@ -77,12 +71,6 @@ class Settings(BaseSettings):
     ai_reranker_api_format: Literal["nim", "standard"] = "nim"
     ai_reranker_timeout_seconds: float = Field(default=8.0, gt=0, le=60)
     ai_reranker_max_pairs: int = Field(default=64, ge=1, le=256)
-    ai_reranker_model_path: Path | None = None
-    ai_reranker_tokenizer_path: Path | None = None
-    ai_reranker_repo: str | None = None
-    ai_reranker_revision: str | None = None
-    ai_reranker_variant: str | None = None
-    ai_reranker_threads: int = Field(default=2, ge=1, le=16)
     ai_reranker_max_tokens: int = Field(default=512, ge=8, le=8192)
     ai_redis_cache_url: str | None = None
     ai_redis_quota_url: str | None = None
@@ -111,8 +99,7 @@ class Settings(BaseSettings):
     learning_exam_paper_import_path: str = "/internal/v1/exam-papers/import"
     ai_dependency_timeout_seconds: float = Field(default=3, gt=0, le=30)
 
-    llama_mode: Literal["disabled", "local", "openai_compatible"] = "disabled"
-    llama_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8080")
+    llama_mode: Literal["disabled", "openai_compatible"] = "disabled"
     llm_api_base: AnyHttpUrl | None = None
     llm_api_key: SecretStr | None = None
     llm_model: str = Field(default="deepseek-chat", min_length=1, max_length=128)
@@ -120,12 +107,6 @@ class Settings(BaseSettings):
         default=None, max_length=128, pattern=r"^[a-z0-9-]+(?:/[a-z0-9-]+)*$"
     )
     llm_context_tokens: int | None = Field(default=None, ge=833, le=131072)
-    llama_model_path: Path | None = None
-    llama_server_path: Path | None = None
-    llama_model_repo: str | None = Field(default=None, min_length=1)
-    llama_model_revision: str | None = Field(default=None, min_length=1)
-    llama_model_variant: str | None = Field(default=None, min_length=1)
-    llama_model_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     llama_context_tokens: int = Field(default=4096, ge=833, le=32768)
     llama_output_ceiling: int = Field(default=768, ge=768, le=2048)
     llama_timeout_seconds: float = Field(default=180, gt=0, le=600)
@@ -172,7 +153,7 @@ class Settings(BaseSettings):
                 raise ValueError("AI_DATABASE_URL must be a psycopg PostgreSQL URL")
         return secret
 
-    @field_validator("core_api_url", "document_api_url", "learning_api_url", "llama_url")
+    @field_validator("core_api_url", "document_api_url", "learning_api_url")
     @classmethod
     def origin_only(cls, url: AnyHttpUrl | None) -> AnyHttpUrl | None:
         if url and (url.username or url.password or url.path != "/" or url.query or url.fragment):
@@ -260,39 +241,10 @@ class Settings(BaseSettings):
             raise ValueError(
                 "LLM_API_BASE and LLM_API_KEY are required when LLAMA_MODE=openai_compatible"
             )
-        if self.llama_mode == "local":
-            if self.ai_llm_slots is not None and self.ai_llm_slots > 1:
-                raise ValueError("LLAMA_MODE=local supports only 1 slot")
-            if self.ai_worker_llm_slots is not None and self.ai_worker_llm_slots > 1:
-                raise ValueError("LLAMA_MODE=local supports only 1 slot")
-            origin = self.llama_url
-            if (
-                origin.scheme != "http"
-                or origin.host not in {"localhost", "127.0.0.1", "[::1]"}
-                or urlsplit(str(origin)).port is None
-            ):
-                raise ValueError("LLAMA_URL must be a loopback HTTP origin with an explicit port")
-            if not all(
-                (
-                    self.llama_model_path,
-                    self.llama_server_path,
-                    self.llama_model_repo,
-                    self.llama_model_revision,
-                    self.llama_model_variant,
-                    self.llama_model_sha256,
-                )
-            ):
-                raise ValueError("Local llama mode requires pinned model and executable paths")
-            if self.llama_output_ceiling + 64 >= self.llama_context_tokens:
-                raise ValueError(
-                    "LLAMA_CONTEXT_TOKENS is too small for the configured output ceiling"
-                )
         return self
 
     @property
     def effective_llm_slots(self) -> int:
-        if self.llama_mode == "local":
-            return 1
         if self.ai_llm_slots is not None:
             return self.ai_llm_slots
         if self.llama_mode == "openai_compatible":
@@ -301,8 +253,6 @@ class Settings(BaseSettings):
 
     @property
     def effective_worker_llm_slots(self) -> int:
-        if self.llama_mode == "local":
-            return 1
         if self.ai_worker_llm_slots is not None:
             return self.ai_worker_llm_slots
         if self.llama_mode == "openai_compatible":

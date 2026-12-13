@@ -205,7 +205,7 @@ async def send_message(
             config=policy,
             config_version=policy_version,
             user_id=str(user.id),
-            user_role=user.role.value if hasattr(user.role, "value") else str(user.role),
+            user_role=",".join(sorted(user.roles)) if user.roles else "STUDENT",
             grade=klass.grade_level,
             class_name=klass.name,
             operation=payload.operation,

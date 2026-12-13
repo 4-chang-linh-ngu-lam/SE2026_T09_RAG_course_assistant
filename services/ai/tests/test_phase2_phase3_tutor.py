@@ -392,11 +392,9 @@ def test_runtime_try_reranker_backoff_and_degraded_retriever_recovery(tmp_path, 
         source_projection=PROJECTION_VERSION,
     )
     settings = _base_settings(
-        ai_reranker_model_path=tmp_path / "rerank.onnx",
-        ai_reranker_tokenizer_path=tmp_path / "tok.json",
-        ai_reranker_repo="BAAI/bge-reranker-v2-m3",
-        ai_reranker_revision="main",
-        ai_reranker_variant="fp32",
+        ai_reranker_mode="http",
+        ai_reranker_api_url="https://reranker.example.com/v1/reranking",
+        ai_reranker_model="nvidia/nemotron-3.5-rerank-1b",
     )
     runtime = RagRuntime(settings)
     gen_id = uuid4()

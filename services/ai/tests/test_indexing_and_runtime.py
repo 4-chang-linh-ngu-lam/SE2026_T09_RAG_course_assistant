@@ -7,7 +7,6 @@ from uuid import uuid4
 
 import httpx
 import numpy as np
-import pytest
 from fastapi.testclient import TestClient
 from rag.retrieval.retrieval import TextRetriever
 from rag.search.retrieval_plan import SearchRequest
@@ -81,18 +80,6 @@ def test_effective_llm_slots_policy():
         ).effective_llm_slots
         == 10
     )
-    with pytest.raises(ValueError, match="only 1 slot"):
-        _base_settings(
-            llama_mode="local",
-            llama_url="http://127.0.0.1:8080",
-            llama_model_path="m.gguf",
-            llama_server_path="llama-server",
-            llama_model_repo="org/repo",
-            llama_model_revision="r1",
-            llama_model_variant="q4",
-            llama_model_sha256="a" * 64,
-            ai_llm_slots=2,
-        )
 
 
 def test_index_build_skips_gracefully_when_embedding_unconfigured(sqlite_db):
@@ -150,11 +137,9 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(sqlite_db, tmp_
         document_api_url="http://document.test",
         document_service_key="doc-secret",
         ai_index_root=tmp_path,
-        ai_embedding_model_path=tmp_path / "model.onnx",
-        ai_embedding_tokenizer_path=tmp_path / "tokenizer.json",
-        ai_embedding_repo="BAAI/bge-m3",
-        ai_embedding_revision="rev1",
-        ai_embedding_variant="fp16",
+        ai_embedding_mode="http",
+        ai_embedding_api_url="https://embed.example.com/v1/embeddings",
+        ai_embedding_model="baai/bge-m3",
     )
     stub_encoder = _StubEncoder()
     monkeypatch.setattr(RagRuntime, "encoder", lambda self: stub_encoder)
@@ -549,11 +534,9 @@ def test_index_build_prewarms_retriever_cache_and_detects_manifest_edit(
         document_api_url="http://document.test",
         document_service_key="doc-secret",
         ai_index_root=tmp_path,
-        ai_embedding_model_path=tmp_path / "model.onnx",
-        ai_embedding_tokenizer_path=tmp_path / "tokenizer.json",
-        ai_embedding_repo="BAAI/bge-m3",
-        ai_embedding_revision="rev1",
-        ai_embedding_variant="fp16",
+        ai_embedding_mode="http",
+        ai_embedding_api_url="https://embed.example.com/v1/embeddings",
+        ai_embedding_model="baai/bge-m3",
     )
     stub_encoder = _StubEncoder()
     monkeypatch.setattr(RagRuntime, "encoder", lambda self: stub_encoder)
@@ -683,11 +666,9 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
         document_api_url="http://document.test",
         document_service_key="doc-secret",
         ai_index_root=tmp_path,
-        ai_embedding_model_path=tmp_path / "model.onnx",
-        ai_embedding_tokenizer_path=tmp_path / "tokenizer.json",
-        ai_embedding_repo="BAAI/bge-m3",
-        ai_embedding_revision="rev1",
-        ai_embedding_variant="fp16",
+        ai_embedding_mode="http",
+        ai_embedding_api_url="https://embed.example.com/v1/embeddings",
+        ai_embedding_model="baai/bge-m3",
     )
     active_encoder = {"value": _StubEncoder()}
     monkeypatch.setattr(RagRuntime, "encoder", lambda self: active_encoder["value"])
@@ -946,11 +927,9 @@ def test_index_build_without_inline_execution_waits_for_the_worker(
         document_api_url="http://document.test",
         document_service_key="doc-secret",
         ai_index_root=index_root,
-        ai_embedding_model_path=tmp_path / "model.onnx",
-        ai_embedding_tokenizer_path=tmp_path / "tokenizer.json",
-        ai_embedding_repo="BAAI/bge-m3",
-        ai_embedding_revision="rev1",
-        ai_embedding_variant="fp16",
+        ai_embedding_mode="http",
+        ai_embedding_api_url="https://embed.example.com/v1/embeddings",
+        ai_embedding_model="baai/bge-m3",
     )
     monkeypatch.setattr(RagRuntime, "encoder", lambda self: _StubEncoder())
     index_root.mkdir()

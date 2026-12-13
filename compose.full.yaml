@@ -42,7 +42,7 @@ x-ai-env: &ai-env
   LLAMA_CONTEXT_TOKENS: ${LLAMA_CONTEXT_TOKENS:-8192}
   LLAMA_OUTPUT_CEILING: ${LLAMA_OUTPUT_CEILING:-1024}
   AI_INDEX_ROOT: ${AI_INDEX_ROOT:-/var/lib/lumi-ai-index}
-  AI_STORAGE_MODE: ${AI_STORAGE_MODE:-local}
+  AI_STORAGE_MODE: ${AI_STORAGE_MODE:-s3}
   AI_S3_ENDPOINT_URL: ${AI_S3_ENDPOINT_URL:-http://rustfs-ai:9000}
   AI_S3_BUCKET: ${AI_S3_BUCKET:-lumi-ai-index}
   AI_S3_ACCESS_KEY: ${AI_S3_ACCESS_KEY:-ai-rustfs-local}
@@ -51,13 +51,8 @@ x-ai-env: &ai-env
   AI_S3_READ_SECRET_KEY: ${AI_S3_READ_SECRET_KEY:-}
   AI_S3_REGION: ${AI_S3_REGION:-us-east-1}
   AI_BUNDLE_CACHE_ROOT: ${AI_BUNDLE_CACHE_ROOT:-/var/lib/lumi-ai-index}
-  AI_EMBEDDING_MODEL_PATH: ${AI_EMBEDDING_MODEL_PATH:-}
-  AI_EMBEDDING_TOKENIZER_PATH: ${AI_EMBEDDING_TOKENIZER_PATH:-}
-  AI_EMBEDDING_REPO: ${AI_EMBEDDING_REPO:-}
-  AI_EMBEDDING_REVISION: ${AI_EMBEDDING_REVISION:-}
-  AI_EMBEDDING_VARIANT: ${AI_EMBEDDING_VARIANT:-}
   AI_EMBEDDING_BATCH_SIZE: ${AI_EMBEDDING_BATCH_SIZE:-2}
-  AI_EMBEDDING_MODE: ${AI_EMBEDDING_MODE:-local_onnx}
+  AI_EMBEDDING_MODE: ${AI_EMBEDDING_MODE:-http}
   AI_EMBEDDING_API_URL: ${AI_EMBEDDING_API_URL:-}
   AI_EMBEDDING_API_KEY: ${AI_EMBEDDING_API_KEY:-}
   AI_EMBEDDING_MODEL: ${AI_EMBEDDING_MODEL:-baai/bge-m3}
@@ -71,18 +66,13 @@ x-ai-env: &ai-env
   AI_QDRANT_EXACT_THRESHOLD: ${AI_QDRANT_EXACT_THRESHOLD:-1000}
   AI_CORPUS_ISOLATION_TIMEOUT_SECONDS: ${AI_CORPUS_ISOLATION_TIMEOUT_SECONDS:-}
   AI_INDEXING_LEASE_SECONDS: ${AI_INDEXING_LEASE_SECONDS:-60}
-  AI_RERANKER_MODE: ${AI_RERANKER_MODE:-local_onnx}
+  AI_RERANKER_MODE: ${AI_RERANKER_MODE:-disabled}
   AI_RERANKER_API_URL: ${AI_RERANKER_API_URL:-}
   AI_RERANKER_API_KEY: ${AI_RERANKER_API_KEY:-}
   AI_RERANKER_MODEL: ${AI_RERANKER_MODEL:-nvidia/nemotron-3.5-rerank-1b}
   AI_RERANKER_API_FORMAT: ${AI_RERANKER_API_FORMAT:-nim}
   AI_RERANKER_TIMEOUT_SECONDS: ${AI_RERANKER_TIMEOUT_SECONDS:-8}
   AI_RERANKER_MAX_PAIRS: ${AI_RERANKER_MAX_PAIRS:-64}
-  AI_RERANKER_MODEL_PATH: ${AI_RERANKER_MODEL_PATH:-}
-  AI_RERANKER_TOKENIZER_PATH: ${AI_RERANKER_TOKENIZER_PATH:-}
-  AI_RERANKER_REPO: ${AI_RERANKER_REPO:-}
-  AI_RERANKER_REVISION: ${AI_RERANKER_REVISION:-}
-  AI_RERANKER_VARIANT: ${AI_RERANKER_VARIANT:-}
   AI_REDIS_CACHE_URL: ${AI_REDIS_CACHE_URL:-}
   AI_REDIS_QUOTA_URL: ${AI_REDIS_QUOTA_URL:-}
   AI_CACHE_ENABLED: ${AI_CACHE_ENABLED:-false}
@@ -210,6 +200,10 @@ services:
     depends_on:
       ai-migrate:
         condition: service_completed_successfully
+      rustfs-ai-init:
+        condition: service_completed_successfully
+      qdrant:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/ready', timeout=5)"]
       interval: 10s
@@ -232,15 +226,22 @@ services:
     depends_on:
       ai-migrate:
         condition: service_completed_successfully
+      rustfs-ai-init:
+        condition: service_completed_successfully
+      qdrant:
+        condition: service_started
     restart: unless-stopped
   document:
     environment:
-      DOCUMENT_STORAGE_MODE: ${DOCUMENT_STORAGE_MODE:-local}
+      DOCUMENT_STORAGE_MODE: ${DOCUMENT_STORAGE_MODE:-s3}
       DOCUMENT_S3_ENDPOINT_URL: ${DOCUMENT_S3_ENDPOINT_URL:-http://rustfs-document:9000}
       DOCUMENT_S3_BUCKET: ${DOCUMENT_S3_BUCKET:-lumi-documents}
       DOCUMENT_S3_ACCESS_KEY: ${DOCUMENT_S3_ACCESS_KEY:-doc-rustfs-local}
       DOCUMENT_S3_SECRET_KEY: ${DOCUMENT_S3_SECRET_KEY:-change-me-doc-rustfs-local-only}
       DOCUMENT_S3_REGION: ${DOCUMENT_S3_REGION:-us-east-1}
+    depends_on:
+      rustfs-document-init:
+        condition: service_completed_successfully
     networks:
       - default
       - data_plane
@@ -248,12 +249,15 @@ services:
     environment:
       AI_API_URL: ${AI_API_URL:-http://ai:8001}
       AI_INTERNAL_SERVICE_SECRET: ${AI_INTERNAL_SERVICE_SECRET:-local-ai-internal-secret}
-      DOCUMENT_STORAGE_MODE: ${DOCUMENT_STORAGE_MODE:-local}
+      DOCUMENT_STORAGE_MODE: ${DOCUMENT_STORAGE_MODE:-s3}
       DOCUMENT_S3_ENDPOINT_URL: ${DOCUMENT_S3_ENDPOINT_URL:-http://rustfs-document:9000}
       DOCUMENT_S3_BUCKET: ${DOCUMENT_S3_BUCKET:-lumi-documents}
       DOCUMENT_S3_ACCESS_KEY: ${DOCUMENT_S3_ACCESS_KEY:-doc-rustfs-local}
       DOCUMENT_S3_SECRET_KEY: ${DOCUMENT_S3_SECRET_KEY:-change-me-doc-rustfs-local-only}
       DOCUMENT_S3_REGION: ${DOCUMENT_S3_REGION:-us-east-1}
+    depends_on:
+      rustfs-document-init:
+        condition: service_completed_successfully
     networks:
       - default
       - data_plane

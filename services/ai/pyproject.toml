@@ -15,7 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "ruff>=0.8,<1"]
-rag = ["onnxruntime>=1.20,<2", "tokenizers>=0.22,<1"]
+rag = ["tokenizers>=0.22,<1"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]

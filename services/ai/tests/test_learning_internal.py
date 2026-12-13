@@ -73,13 +73,9 @@ def local_app(monkeypatch, tmp_path, scope):
     app = create_app(
         Settings(
             ai_internal_service_secret=HEADERS["X-Service-Key"],
-            llama_mode="local",
-            llama_model_path="test.gguf",
-            llama_server_path="llama-server",
-            llama_model_repo="fixture",
-            llama_model_revision="fixture",
-            llama_model_variant="fixture",
-            llama_model_sha256="a" * 64,
+            llama_mode="openai_compatible",
+            llm_api_base="https://llm.example.com/v1",
+            llm_api_key="sk-test",
         )
     )
     with TestClient(app) as client:
@@ -327,13 +323,9 @@ def test_explain_mistake_canonical_out_of_bounds_fails_closed_and_multi_window_e
             ai_internal_service_secret=HEADERS["X-Service-Key"],
             document_mode="local_dev",
             ai_environment="local_dev",
-            llama_mode="local",
-            llama_model_path="test.gguf",
-            llama_server_path="llama-server",
-            llama_model_repo="fixture",
-            llama_model_revision="fixture",
-            llama_model_variant="fixture",
-            llama_model_sha256="a" * 64,
+            llama_mode="openai_compatible",
+            llm_api_base="https://llm.example.com/v1",
+            llm_api_key="sk-test",
         )
     )
     grant = scope.grants[0]
