@@ -55,7 +55,9 @@ page to AI's authenticated internal `/internal/v1/idp-ocr/page` route. Provider
 credentials and the shared spend ledger stay in AI. The route must have
 `AI_OCR_BACKEND=external` and pass its provider, quota, and budget gates. Errors
 fail closed without falling back to Tesseract. With the setting off, the existing
-Tesseract path remains in use.
+Tesseract path remains in use for local development only. `compose.full.yaml`
+enables the external OCR relay by default; turn it off only when OCR is explicitly
+disabled and scanned PDFs are outside the supported demo inputs.
 
 ```powershell
 python -m app.worker

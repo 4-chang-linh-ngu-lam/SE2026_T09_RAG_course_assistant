@@ -121,7 +121,16 @@ def test_demo_external_only_policy_fails_closed_on_local_default_configuration()
         _base_settings(ai_require_external_inference=True)
 
 
-def test_demo_external_only_policy_accepts_pinned_api_backends(tmp_path):
+@pytest.mark.parametrize("ocr_backend", ["external", "disabled"])
+def test_demo_external_only_policy_accepts_pinned_api_backends(tmp_path, ocr_backend):
+    ocr_settings = {"ai_ocr_backend": ocr_backend}
+    if ocr_backend == "external":
+        ocr_settings.update(
+            ai_ocr_external_endpoint="https://openrouter.ai/api/v1/chat/completions",
+            ai_ocr_external_api_key="test-ocr-key",
+            ai_ocr_external_model="mistralai/mistral-small-3.2-24b-instruct",
+            ai_ocr_external_provider="openrouter",
+        )
     settings = _base_settings(
         ai_require_external_inference=True,
         ai_index_root=tmp_path,
@@ -143,11 +152,7 @@ def test_demo_external_only_policy_accepts_pinned_api_backends(tmp_path):
         ai_reranker_external_openrouter_provider="cohere",
         ai_reranker_external_max_request_tokens=2048,
         ai_reranker_external_price_per_million="0.02",
-        ai_ocr_backend="external",
-        ai_ocr_external_endpoint="https://openrouter.ai/api/v1/chat/completions",
-        ai_ocr_external_api_key="test-ocr-key",
-        ai_ocr_external_model="mistralai/mistral-small-3.2-24b-instruct",
-        ai_ocr_external_provider="openrouter",
+        **ocr_settings,
         llama_mode="openai_compatible",
         llm_api_base="https://openrouter.ai/api/v1",
         llm_api_key="test-llm-key",
@@ -166,7 +171,7 @@ def test_demo_external_only_policy_accepts_pinned_api_backends(tmp_path):
     assert settings.ai_require_external_inference is True
     assert settings.ai_embedding_backend == "external"
     assert settings.ai_reranker_backend == "external"
-    assert settings.ai_ocr_backend == "external"
+    assert settings.ai_ocr_backend == ocr_backend
 
 
 def test_rag_runtime_selects_external_embedding_and_reranker_without_network_calls():

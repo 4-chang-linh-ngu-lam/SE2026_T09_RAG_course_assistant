@@ -281,7 +281,7 @@ services:
     environment:
       AI_API_URL: ${AI_API_URL:-http://ai:8001}
       AI_INTERNAL_SERVICE_SECRET: ${AI_INTERNAL_SERVICE_SECRET:-local-ai-internal-secret}
-      IDP_EXTERNAL_OCR_ENABLED: ${IDP_EXTERNAL_OCR_ENABLED:-false}
+      IDP_EXTERNAL_OCR_ENABLED: ${IDP_EXTERNAL_OCR_ENABLED:-true}
   web:
     environment:
       LEARNING_API_URL: ${LEARNING_API_URL:-http://learning:8003}

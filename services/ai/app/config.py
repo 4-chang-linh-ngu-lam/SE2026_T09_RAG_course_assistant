@@ -388,7 +388,7 @@ class Settings(BaseSettings):
                 self.llama_mode == "openai_compatible",
                 self.ai_embedding_backend == "external",
                 self.ai_reranker_backend == "external",
-                self.ai_ocr_backend == "external",
+                self.ai_ocr_backend in {"external", "disabled"},
                 self.ai_budget_ledger_backend == "postgres",
                 self.ai_database_url is not None,
                 self.ai_index_root is not None,
