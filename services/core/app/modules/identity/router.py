@@ -144,7 +144,7 @@ def _validate_cached_tokens(response: Response, service: IdentityService) -> Non
 def introspect_token(
     body: IntrospectTokenRequest, scopes: ServiceScopes, service: Service
 ) -> Response:
-    if "core:introspect_auth" not in scopes:
+    if "core:auth:introspect" not in scopes:
         raise AppError(403)
     try:
         claims = decode_access_token(body.token.get_secret_value())

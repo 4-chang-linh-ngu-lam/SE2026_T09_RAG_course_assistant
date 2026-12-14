@@ -8,10 +8,16 @@ Xem đặc tả kiến trúc tại [DESIGN.md](../../docs/architect/microservice
 
 ```powershell
 cd services/learning
+python -m pip install -e "../../packages/service-auth"
 python -m pip install -e ".[dev]"
 python -m alembic upgrade head
 python -m app
 ```
+
+Cloud Run dùng `LEARNING_CORE_API_URL`, `LEARNING_CLOUD_RUN_IAM_AUTH_ENABLED=true`
+và `LEARNING_SERVICE_JWT_*` để gọi Core. User JWT được Core xác minh qua
+`GET /api/v1/users/me`; Learning không cần bản sao `CORE_JWT_SECRET`. Local tests
+có thể cấp `CORE_JWT_SECRET` và `CORE_SERVICE_KEY` để kiểm tra adapter giả lập.
 
 Chạy worker nền (auto-submit sweeper + outbox deadline/notification dispatcher):
 

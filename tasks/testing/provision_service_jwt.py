@@ -30,6 +30,8 @@ CALLS: dict[str, dict[str, tuple[str, ...]]] = {
             "core:auth:introspect",
             "core:check_access",
             "core:analytics:school-class-ids:read",
+            "core:calendar:learning-deadlines:write",
+            "core:notifications:learning-events:write",
         ),
         "notification": ("notification:events:write",),
         "document": ("document:rag_scope:read", "document:rag_scope:validate"),

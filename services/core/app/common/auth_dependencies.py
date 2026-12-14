@@ -4,8 +4,16 @@ from typing import Annotated, Protocol
 from uuid import UUID
 
 import jwt
-from fastapi import Depends, Header
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from lumi_service_auth import (
+    InsufficientServiceScope,
+    InvalidServiceJwt,
+    ServiceAuthConfig,
+    ServiceJwtConfigurationError,
+    ServiceJwtError,
+    verify_service_jwt,
+)
 from pydantic import BaseModel, ConfigDict
 
 from app.common.config import settings
@@ -13,6 +21,7 @@ from app.common.errors import AppError
 from app.common.security import SYSTEM_ROLES, decode_access_token
 
 bearer = HTTPBearer(auto_error=False)
+ServiceCredentials = Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
 
 
 class CurrentUser(BaseModel):
@@ -83,14 +92,70 @@ def require_roles(*roles: str) -> Callable:
     return check_roles
 
 
+def _required_internal_scope(path: str) -> str:
+    if path == "/internal/v1/auth/introspect":
+        return "core:auth:introspect"
+    if path.startswith("/internal/v1/classes/") and path.endswith("/access"):
+        return "core:check_access"
+    if path == "/internal/v1/calendar/learning-deadlines":
+        return "core:calendar:learning-deadlines:write"
+    if path == "/internal/v1/notifications/learning-events":
+        return "core:notifications:learning-events:write"
+    raise AppError(404)
+
+
 def verify_internal_service_key(
-    service_key: Annotated[str | None, Header(alias="X-Service-Key")] = None,
+    request: Request,
+    credentials: ServiceCredentials,
 ) -> frozenset[str]:
+    trust_map = settings.service_jwt_trusted_keys_json
+    if trust_map:
+        if credentials is not None and credentials.scheme.lower() == "bearer":
+            config = ServiceAuthConfig(
+                service_identity=None,
+                issuer=None,
+                key_id=None,
+                private_key_file=None,
+                trusted_keys_json=trust_map,
+                expected_audience="core",
+            )
+            try:
+                principal = verify_service_jwt(
+                    credentials.credentials,
+                    config,
+                    required_scopes={_required_internal_scope(request.url.path)},
+                    audience="core",
+                )
+            except InsufficientServiceScope as exc:
+                raise AppError(403) from exc
+            except ServiceJwtConfigurationError as exc:
+                raise AppError(503, "Service authentication unavailable") from exc
+            except (InvalidServiceJwt, ServiceJwtError) as exc:
+                raise AppError(401) from exc
+            return principal.scopes
+
+        # Compatibility is limited to the pre-existing class access route; all
+        # other internal operations require a scoped Service JWT.
+        if request.url.path.startswith("/internal/v1/classes/") and request.url.path.endswith("/access"):
+            return _verify_legacy_class_access_key(request)
+        raise AppError(401)
+
+    # Local/legacy tests may still exercise the pre-Service-JWT adapter. A
+    # configured Cloud Run trust map always selects the Service JWT branch.
+    return _verify_legacy_service_key(request)
+
+
+def _verify_legacy_class_access_key(request: Request) -> frozenset[str]:
+    return _verify_legacy_service_key(request)
+
+
+def _verify_legacy_service_key(request: Request) -> frozenset[str]:
     expected = settings.internal_service_secret
     if expected is None:
         raise AppError(503, "Internal authentication unavailable")
+    service_key = request.headers.get("X-Service-Key")
     if service_key is None or not secrets.compare_digest(
         service_key.encode("utf-8"), expected.get_secret_value().encode("utf-8")
     ):
         raise AppError(401)
-    return frozenset({"core:check_access", "core:introspect_auth"})
+    return frozenset({"core:check_access", "core:auth:introspect", "core:introspect_auth"})

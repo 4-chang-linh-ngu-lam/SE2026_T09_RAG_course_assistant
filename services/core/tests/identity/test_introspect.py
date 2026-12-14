@@ -197,7 +197,7 @@ def test_openapi_includes_internal_auth_introspection():
     spec = app.openapi()
     operation = spec["paths"][PATH]["post"]
     assert operation["tags"] == ["Internal"]
-    assert [p["name"] for p in operation["parameters"] if p["in"] == "header"] == ["X-Service-Key"]
+    assert operation["security"] == [{"HTTPBearer": []}]
     assert operation["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith(
         "/IntrospectTokenRequest"
     )

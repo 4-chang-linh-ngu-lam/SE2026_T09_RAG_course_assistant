@@ -1,8 +1,8 @@
 x-learning: &learning
   image: rag-course-learning:local
   build:
-    context: .
-    dockerfile: Dockerfile
+    context: ../..
+    dockerfile: services/learning/Dockerfile
   env_file: ${LEARNING_ENV_FILE:-.env}
   read_only: true
   tmpfs:

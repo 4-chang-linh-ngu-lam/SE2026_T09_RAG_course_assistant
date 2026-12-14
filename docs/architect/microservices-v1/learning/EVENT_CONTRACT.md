@@ -24,6 +24,10 @@ Mỗi chu kỳ (`SWEEPER_INTERVAL_SECONDS`, mặc định 10 s):
 
 `PUT {CORE_API_URL}/internal/v1/calendar/learning-deadlines`
 
+Cloud Run caller `learning` xác thực bằng Service JWT `aud=core`, scope
+`core:calendar:learning-deadlines:write`; IAM ID token đi riêng trong
+`X-Serverless-Authorization`.
+
 ```jsonc
 { "school_id", "class_id",
   "external_ref": "learning:activity:<activity_id>",
@@ -38,6 +42,10 @@ Gia hạn **riêng một học sinh** ghi `assignment.deadline.extended` (có `s
 ### 2.2 Notification → Core
 
 `POST {CORE_API_URL}/internal/v1/notifications/learning-events`. Body: `{source_event_id = event.id, event_type, school_id, class_id, resource_type, resource_id, student_id?}`. Core dedupe theo `source_event_id` và tự chọn người nhận theo quyền lớp hiện hành.
+
+Cloud Run caller `learning` xác thực bằng Service JWT `aud=core`, scope
+`core:notifications:learning-events:write`; IAM ID token đi riêng trong
+`X-Serverless-Authorization`.
 
 | `event_type` | Phát khi | `resource_type` | `student_id` |
 |---|---|---|---|

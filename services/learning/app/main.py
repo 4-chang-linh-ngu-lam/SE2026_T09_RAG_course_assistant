@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from lumi_service_auth import cloud_run_iam_auth
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.common.db import Database
@@ -51,7 +52,13 @@ def create_app(
         if db is None and config.learning_database_url is not None:
             db = Database(config)
         app.state.database = db
-        async with httpx.AsyncClient(timeout=config.learning_dependency_timeout_seconds) as client:
+        iam_auth = cloud_run_iam_auth(
+            config.cloud_run_iam_auth_enabled,
+            (config.core_api_url, config.ai_api_url, config.document_api_url),
+        )
+        async with httpx.AsyncClient(
+            timeout=config.learning_dependency_timeout_seconds, auth=iam_auth
+        ) as client:
             app.state.core = core if core is not None else CoreClient(client, config)
             app.state.ai = ai if ai is not None else HttpAiClient(client, config)
             if document is not None:

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from app.common.errors import AppError
 from app.config import Settings
 from app.integrations.http import request_model, service_headers
+from app.integrations.service_auth import service_jwt_headers
 
 Role = Literal["STUDENT", "LECTURER", "ADMIN"]
 ClassStatus = Literal["ACTIVE", "ARCHIVED"]
@@ -126,8 +127,19 @@ class CorePort(Protocol):
 class CoreClient:
     def __init__(self, client: httpx.AsyncClient, settings: Settings):
         self.client = client
+        self.settings = settings
         self.origin = settings.core_api_url
         self.key = settings.core_service_key
+
+    def _internal_headers(self, *, scope: str, correlation_id: str) -> dict[str, str]:
+        if self.settings.service_jwt_private_key_file is None:
+            return service_headers(self.key, correlation_id)
+        return service_jwt_headers(
+            self.settings,
+            audience="core",
+            scopes={scope},
+            correlation_id=correlation_id,
+        )
 
     async def verify_session(self, token: str, user_id: UUID, correlation_id: str) -> CurrentUser:
         user = await request_model(
@@ -229,7 +241,7 @@ class CoreClient:
             f"/internal/v1/classes/{class_id}/access",
             AccessDecision,
             params={"user_id": str(user.id), "action": action.value},
-            headers=service_headers(self.key, correlation_id),
+            headers=self._internal_headers(scope="core:check_access", correlation_id=correlation_id),
         )
         if (decision.class_id, decision.user_id, decision.action) != (class_id, user.id, action):
             raise AppError(503)
@@ -257,7 +269,10 @@ class CoreClient:
             "/internal/v1/calendar/learning-deadlines",
             DeadlineProjectionReceipt,
             method="PUT",
-            headers=service_headers(self.key, correlation_id),
+            headers=self._internal_headers(
+                scope="core:calendar:learning-deadlines:write",
+                correlation_id=correlation_id,
+            ),
             payload={
                 "school_id": str(school_id),
                 "class_id": str(class_id),
@@ -288,7 +303,10 @@ class CoreClient:
             "/internal/v1/notifications/learning-events",
             NotificationDispatchReceipt,
             method="POST",
-            headers=service_headers(self.key, correlation_id),
+            headers=self._internal_headers(
+                scope="core:notifications:learning-events:write",
+                correlation_id=correlation_id,
+            ),
             payload={
                 "source_event_id": str(source_event_id),
                 "event_type": event_type,
