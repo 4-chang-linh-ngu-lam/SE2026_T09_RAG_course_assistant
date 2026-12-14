@@ -172,6 +172,28 @@ test('live workspaces stitch Document DTOs to current Core classroom context', a
   assert.equal(live.loadWorkspace('t.feed', { classId }), undefined);
 });
 
+test('teacher library remains readable when the optional upload-policy route is absent', async () => {
+  const live = liveFor(async input => {
+    const path = new URL(String(input), 'http://web').pathname;
+    if (path === '/api/v1/documents/policy') {
+      return Response.json({ error: { code: 'VALIDATION_ERROR', message: 'Unsupported route' } }, { status: 422 });
+    }
+    if (path === '/api/v1/documents') return Response.json(page([document]));
+    throw new Error(`Unexpected request ${path}`);
+  });
+  await live.session.identity.restore();
+
+  const workspace = await live.loadWorkspace('t.library', {});
+
+  assert.equal(workspace?.kind, 'ready');
+  assert.equal(workspace?.kind === 'ready' && workspace.libraryDocuments?.[0].id, id);
+  assert.equal(workspace?.kind === 'ready' && workspace.capabilityPolicy?.maxSizeBytes, 50_000_000);
+  assert.deepEqual(
+    workspace?.kind === 'ready' && workspace.capabilityPolicy?.allowedExtensions,
+    ['.pdf', '.pptx', '.docx', '.txt', '.md', '.markdown'],
+  );
+});
+
 test('live Document mutations use the contracted paths, confirm flags and narrow note edits', async () => {
   const calls: string[] = [];
   const adapter = liveFor(async (input, init) => {

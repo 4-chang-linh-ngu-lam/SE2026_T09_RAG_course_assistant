@@ -83,6 +83,33 @@ export function decodeDocumentPolicy(value: unknown): DocumentCapabilityPolicy {
   };
 }
 
+const DEFAULT_DOCUMENT_POLICY: DocumentCapabilityPolicy = {
+  maxSizeBytes: 50_000_000,
+  maxPages: 300,
+  allowedExtensions: ['.pdf', '.pptx', '.docx', '.txt', '.md', '.markdown'],
+  allowedMimeTypes: [
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'text/plain',
+    'text/markdown',
+  ],
+};
+
+async function loadDocumentPolicy(
+  request: HttpRequest,
+  signal?: AbortSignal,
+): Promise<DocumentCapabilityPolicy> {
+  try {
+    return decodeDocumentPolicy(await request('documentPolicy', { signal }));
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 422)) {
+      return DEFAULT_DOCUMENT_POLICY;
+    }
+    throw error;
+  }
+}
+
 export function decodeDocumentVersion(value: unknown): DocumentVersion {
   const dto = record(value);
   const size = integer(dto.file_size_bytes);
@@ -434,7 +461,7 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
       case 't.library':
         return session.authenticated(async request => {
           const [capabilityPolicy, libraryDocuments] = await Promise.all([
-            request('documentPolicy', { signal }).then(decodeDocumentPolicy),
+            loadDocumentPolicy(request, signal),
             readPages(request, 'documents', decodeDocumentItem, signal),
           ]);
           return { kind: 'ready', capabilityPolicy, libraryDocuments };
@@ -442,7 +469,7 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
       case 't.libraryDocument':
         return session.authenticated(async request => {
           const [capabilityPolicy, detail, classList] = await Promise.all([
-            request('documentPolicy', { signal }).then(decodeDocumentPolicy),
+            loadDocumentPolicy(request, signal),
             request('documentDetail', { pathParams: { documentId }, signal }),
             classes.list(signal),
           ]);
