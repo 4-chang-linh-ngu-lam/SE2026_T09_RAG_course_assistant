@@ -38,6 +38,7 @@ from app.modules.identity.schemas import (
     AdminCreateStudentRequest,
     CreateDataRequest,
     DataRequestResponse,
+    FlatIntrospectTokenResponse,
     ForgotPasswordRequest,
     ForgotPasswordResponse,
     IntrospectedUserDTO,
@@ -140,18 +141,26 @@ def _validate_cached_tokens(response: Response, service: IdentityService) -> Non
     response.raw_headers = _tokens(AuthTokens(model, SecretStr(refresh), expiry)).raw_headers
 
 
-@internal_router.post("/auth/introspect", response_model=IntrospectTokenResponse)
+@internal_router.post(
+    "/auth/introspect",
+    response_model=IntrospectTokenResponse | FlatIntrospectTokenResponse,
+)
 def introspect_token(
     body: IntrospectTokenRequest, scopes: ServiceScopes, service: Service
 ) -> Response:
     if "core:auth:introspect" not in scopes:
         raise AppError(403)
     try:
-        claims = decode_access_token(body.token.get_secret_value())
+        claims = decode_access_token(body.token_value)
     except RuntimeError as exc:
         raise AppError(503, "Authentication unavailable") from exc
     except jwt.InvalidTokenError:
-        return _json(IntrospectTokenResponse(active=False), exclude_unset=True)
+        response = (
+            FlatIntrospectTokenResponse(active=False)
+            if body.uses_flat_response
+            else IntrospectTokenResponse(active=False)
+        )
+        return _json(response, exclude_unset=True)
 
     try:
         subject = get_introspection_subject(service.session, claims.sub)
@@ -163,7 +172,21 @@ def introspect_token(
         or subject.session_version != claims.session_version
         or not subject.roles
     ):
-        return _json(IntrospectTokenResponse(active=False), exclude_unset=True)
+        response = (
+            FlatIntrospectTokenResponse(active=False)
+            if body.uses_flat_response
+            else IntrospectTokenResponse(active=False)
+        )
+        return _json(response, exclude_unset=True)
+    if body.uses_flat_response:
+        return _json(
+            FlatIntrospectTokenResponse(
+                active=True,
+                sub=subject.id,
+                roles=subject.roles,
+                school_id=subject.school_id,
+            )
+        )
     return _json(
         IntrospectTokenResponse(
             active=True,

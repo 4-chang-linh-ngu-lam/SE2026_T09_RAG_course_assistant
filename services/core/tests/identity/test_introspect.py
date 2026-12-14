@@ -99,6 +99,23 @@ def test_valid_token_returns_current_database_identity(introspection):
     session.execute.assert_called_once()
 
 
+def test_access_token_alias_returns_flat_identity_for_legacy_consumers(introspection):
+    client, session, subject = introspection
+    set_subject(session, subject)
+    token = create_access_token(subject.id, ["STUDENT"], subject.session_version)
+
+    response = client.post(PATH, json={"access_token": token}, headers=SERVICE_HEADERS)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "active": True,
+        "sub": str(subject.id),
+        "roles": ["LECTURER", "ADMIN"],
+        "school_id": str(subject.school_id),
+    }
+    session.execute.assert_called_once()
+
+
 @pytest.mark.parametrize("invalid", ["expired", "tampered-signature", "malformed"])
 def test_invalid_token_is_inactive_without_database_lookup(introspection, invalid):
     client, session, subject = introspection
@@ -115,6 +132,28 @@ def test_invalid_token_is_inactive_without_database_lookup(introspection, invali
         token = "invalid.jwt"
 
     assert_inactive(client.post(PATH, json={"token": token}, headers=SERVICE_HEADERS))
+    session.execute.assert_not_called()
+
+
+def test_invalid_access_token_alias_is_inactive_without_database_lookup(introspection):
+    client, session, _ = introspection
+
+    assert_inactive(client.post(PATH, json={"access_token": "invalid.jwt"}, headers=SERVICE_HEADERS))
+    session.execute.assert_not_called()
+
+
+def test_introspection_rejects_multiple_token_fields(introspection):
+    client, session, _ = introspection
+    token = create_access_token(uuid4(), ["STUDENT"], 1)
+
+    response = client.post(
+        PATH,
+        json={"token": token, "access_token": token},
+        headers=SERVICE_HEADERS,
+    )
+
+    assert response.status_code == 422
+    assert token not in response.text
     session.execute.assert_not_called()
 
 
@@ -201,9 +240,11 @@ def test_openapi_includes_internal_auth_introspection():
     assert operation["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith(
         "/IntrospectTokenRequest"
     )
-    assert operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"].endswith(
-        "/IntrospectTokenResponse"
-    )
+    response_schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    assert {entry["$ref"].rsplit("/", 1)[-1] for entry in response_schema["anyOf"]} == {
+        "IntrospectTokenResponse",
+        "FlatIntrospectTokenResponse",
+    }
     assert set(operation["responses"]) == {"200", "400", "401", "403", "422", "500", "503"}
 
 

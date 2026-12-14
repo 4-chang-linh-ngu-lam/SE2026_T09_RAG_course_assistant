@@ -122,7 +122,25 @@ class TokenResponse(BaseModel):
 
 
 class IntrospectTokenRequest(RequestModel):
-    token: SecretStr = Field(min_length=1, max_length=4096)
+    token: SecretStr | None = Field(default=None, min_length=1, max_length=4096)
+    access_token: SecretStr | None = Field(default=None, min_length=1, max_length=4096)
+
+    @model_validator(mode="after")
+    def require_token(self) -> "IntrospectTokenRequest":
+        if (self.token is None) == (self.access_token is None):
+            raise ValueError("Provide exactly one user access token field")
+        return self
+
+    @property
+    def token_value(self) -> str:
+        token = self.access_token if self.access_token is not None else self.token
+        if token is None:
+            raise ValueError("A user access token is required")
+        return token.get_secret_value()
+
+    @property
+    def uses_flat_response(self) -> bool:
+        return self.access_token is not None
 
 
 class IntrospectedUserDTO(BaseModel):
@@ -139,6 +157,13 @@ class IntrospectTokenResponse(BaseModel):
     active: bool
     user: IntrospectedUserDTO | None = None
     exp: int | None = None
+
+
+class FlatIntrospectTokenResponse(BaseModel):
+    active: bool
+    sub: UUID | None = None
+    roles: list[Role] | None = None
+    school_id: UUID | None = None
 
 
 class ForgotPasswordRequest(EmailRequest):
