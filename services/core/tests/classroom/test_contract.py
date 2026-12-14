@@ -3,15 +3,20 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from lumi_service_auth import ServicePrincipal
 from pydantic import SecretStr, ValidationError
 
 from app.common.config import settings
 from app.common.db import get_db
 from app.common.errors import AppError
 from app.main import app
-from app.modules.classroom import public
+from app.modules.classroom import public, router
+from app.modules.classroom.authorization import service_may_authorize
 from app.modules.classroom.models import ClassStatus, TeachingRole
 from app.modules.classroom.schemas import (
+    AuthorizationAction,
+    AuthorizationCheckRequest,
+    AuthorizationResourceType,
     ClassAccessAction,
     ClassCreateRequest,
     TeachingAssignmentsRequest,
@@ -30,6 +35,7 @@ def test_openapi_exposes_admin_classroom_without_legacy_join_flows():
     assert "/api/v1/admin/classes/{class_id}/management" in paths
     assert "/api/v1/admin/classes/{class_id}/members" in paths
     assert "/internal/v1/classes/{class_id}/access" in paths
+    assert "/internal/v1/authorization/check" in paths
     assert "manage_class_documents" in spec["components"]["schemas"]["ClassAccessAction"]["enum"]
     assert not any(
         "join-request" in path
@@ -40,6 +46,67 @@ def test_openapi_exposes_admin_classroom_without_legacy_join_flows():
     )
     assert "/api/v1/classes" in paths
     assert "post" not in paths["/api/v1/classes"]
+
+
+def test_document_authorization_actions_are_service_scoped():
+    assert service_may_authorize("document", AuthorizationAction.DOCUMENT_READ)
+    assert service_may_authorize("document", AuthorizationAction.DOCUMENT_SHARE)
+    assert service_may_authorize("document", AuthorizationAction.DOCUMENT_MANAGE)
+    assert not service_may_authorize("ai", AuthorizationAction.DOCUMENT_READ)
+    assert not service_may_authorize("learning", AuthorizationAction.DOCUMENT_MANAGE)
+
+
+@pytest.mark.parametrize(
+    ("action", "expected_class_action"),
+    [
+        (AuthorizationAction.DOCUMENT_READ, ClassAccessAction.READ_DOCUMENT_SOURCE),
+        (AuthorizationAction.DOCUMENT_SHARE, ClassAccessAction.MANAGE_CLASS_DOCUMENTS),
+        (AuthorizationAction.DOCUMENT_MANAGE, ClassAccessAction.MANAGE_CLASS_DOCUMENTS),
+    ],
+)
+def test_document_authorization_reuses_current_class_gate(
+    monkeypatch, action, expected_class_action
+):
+    class_id, user_id = uuid4(), uuid4()
+    calls = []
+
+    def check(requested_class, requested_user, requested_action, *, session=None):
+        calls.append((requested_class, requested_user, requested_action, session))
+        return SimpleNamespace(allowed=True)
+
+    session = object()
+    monkeypatch.setattr(public, "check_class_action", check)
+
+    assert public.check_class_authorization_action(
+        class_id, user_id, action, session=session
+    ) is True
+    assert calls == [(class_id, user_id, expected_class_action, session)]
+
+
+def test_document_authorization_route_returns_only_core_class_decision(monkeypatch):
+    class_id, user_id = uuid4(), uuid4()
+    session = object()
+    principal = ServicePrincipal(
+        issuer="urn:lumi:service:document",
+        service_id="document",
+        audience="core",
+        scopes=frozenset({"core:check_access"}),
+        key_id="document-test",
+    )
+    monkeypatch.setattr(router, "check_class_authorization_action", lambda *args, **kwargs: True)
+
+    response = router.check_authorization(
+        AuthorizationCheckRequest(
+            user_id=user_id,
+            resource_type=AuthorizationResourceType.CLASS,
+            resource_id=class_id,
+            action=AuthorizationAction.DOCUMENT_READ,
+        ),
+        principal,
+        SimpleNamespace(session=session),
+    )
+
+    assert response.model_dump() == {"allowed": True}
 
 
 def test_classroom_requests_validate_grade_and_teacher_assignment():

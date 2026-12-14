@@ -29,6 +29,27 @@ class ClassAccessAction(StrEnum):
     GRADE_SUBMITTED_WORK = "grade_submitted_work"
 
 
+class AuthorizationResourceType(StrEnum):
+    CLASS = "class"
+
+
+class AuthorizationAction(StrEnum):
+    DOCUMENT_READ = "DOCUMENT_READ"
+    DOCUMENT_SHARE = "DOCUMENT_SHARE"
+    DOCUMENT_MANAGE = "DOCUMENT_MANAGE"
+
+
+class AuthorizationCheckRequest(RequestModel):
+    user_id: UUID
+    resource_type: AuthorizationResourceType
+    resource_id: UUID
+    action: AuthorizationAction
+
+
+class AuthorizationCheckResponse(BaseModel):
+    allowed: bool
+
+
 class CourseCreateRequest(RequestModel):
     code: str = Field(min_length=1, max_length=50)
     name: str = Field(min_length=1, max_length=200)

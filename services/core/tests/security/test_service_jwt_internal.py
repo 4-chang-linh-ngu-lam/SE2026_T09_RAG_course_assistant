@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request
 
-from app.common.auth_dependencies import verify_internal_service_key
+from app.common.auth_dependencies import require_service_scopes, verify_internal_service_key
 from app.common.config import settings
 from app.common.errors import AppError
 
@@ -101,3 +101,24 @@ def test_configured_service_jwt_trust_does_not_fall_back_to_x_service_key(servic
             _request("/internal/v1/auth/introspect", legacy_key="legacy-secret"), None
         )
     assert error.value.status_code == 401
+
+
+def test_service_scope_dependency_returns_verified_service_principal(service_jwt):
+    credential = HTTPAuthorizationCredentials(scheme="Bearer", credentials=_token(service_jwt))
+
+    principal = require_service_scopes("core:check_access", audience="core")(credential)
+
+    assert principal.service_id == "learning"
+    assert principal.audience == "core"
+    assert principal.scopes == frozenset({"core:check_access"})
+
+
+def test_service_scope_dependency_fails_closed_for_wrong_scope(service_jwt):
+    credential = HTTPAuthorizationCredentials(
+        scheme="Bearer", credentials=_token(service_jwt, scope="core:auth:introspect")
+    )
+
+    with pytest.raises(AppError) as error:
+        require_service_scopes("core:check_access", audience="core")(credential)
+
+    assert error.value.status_code == 403

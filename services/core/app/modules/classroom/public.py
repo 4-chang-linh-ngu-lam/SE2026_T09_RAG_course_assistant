@@ -16,6 +16,7 @@ from app.modules.classroom.maintenance import (
 from app.modules.classroom.models import ClassStatus
 from app.modules.classroom.repository import ClassroomRepository
 from app.modules.classroom.schemas import (
+    AuthorizationAction,
     ClassAccessAction,
     ClassAccessDTO,
     NotificationAudienceDTO,
@@ -25,6 +26,7 @@ from app.modules.identity.public import get_user_roles, get_user_summary
 
 __all__ = ["ClassAccessAction", "ClassAccessDTO", "check_class_action", "get_class_lecturer_ids"]
 __all__ += ["NotificationAudienceDTO", "get_notification_audience"]
+__all__ += ["check_class_authorization_action"]
 __all__ += ["RosterImportSnapshot", "admin_append_roster", "admin_preview_roster"]
 __all__ += ["maintenance_provision_schools", "maintenance_schools", "seed_dev_classroom"]
 __all__ += ["maintenance_user_schools"]
@@ -188,6 +190,30 @@ def check_class_action(
             class_status=klass.status,
             teaching_role=assignment.role if current_teacher else None,
         )
+
+
+def check_class_authorization_action(
+    class_id: UUID,
+    user_id: UUID,
+    action: AuthorizationAction | str,
+    *,
+    session: Session | None = None,
+) -> bool:
+    try:
+        action = AuthorizationAction(action)
+    except ValueError as exc:
+        raise AppError(400, "Unknown authorization action") from exc
+    class_action = (
+        ClassAccessAction.READ_DOCUMENT_SOURCE
+        if action == AuthorizationAction.DOCUMENT_READ
+        else ClassAccessAction.MANAGE_CLASS_DOCUMENTS
+    )
+    return check_class_action(
+        class_id,
+        user_id,
+        class_action,
+        session=session,
+    ).allowed
 
 
 def get_class_lecturer_ids(class_id: UUID, *, session: Session | None = None) -> list[UUID]:

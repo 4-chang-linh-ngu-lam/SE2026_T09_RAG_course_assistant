@@ -12,6 +12,7 @@ from lumi_service_auth import (
     ServiceAuthConfig,
     ServiceJwtConfigurationError,
     ServiceJwtError,
+    ServicePrincipal,
     verify_service_jwt,
 )
 from pydantic import BaseModel, ConfigDict
@@ -21,6 +22,7 @@ from app.common.errors import AppError
 from app.common.security import SYSTEM_ROLES, decode_access_token
 
 bearer = HTTPBearer(auto_error=False)
+service_bearer = HTTPBearer(auto_error=False, scheme_name="ServiceJWT")
 ServiceCredentials = Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
 
 
@@ -104,6 +106,58 @@ def _required_internal_scope(path: str) -> str:
     raise AppError(404)
 
 
+def _verify_scoped_service_token(
+    token: str, *, required_scopes: frozenset[str], audience: str
+) -> ServicePrincipal:
+    trust_map = settings.service_jwt_trusted_keys_json
+    if not trust_map:
+        raise AppError(503, "Service authentication unavailable")
+    config = ServiceAuthConfig(
+        service_identity=None,
+        issuer=None,
+        key_id=None,
+        private_key_file=None,
+        trusted_keys_json=trust_map,
+        expected_audience=audience,
+    )
+    try:
+        return verify_service_jwt(
+            token,
+            config,
+            required_scopes=required_scopes,
+            audience=audience,
+        )
+    except InsufficientServiceScope as exc:
+        raise AppError(403) from exc
+    except ServiceJwtConfigurationError as exc:
+        raise AppError(503, "Service authentication unavailable") from exc
+    except (InvalidServiceJwt, ServiceJwtError) as exc:
+        raise AppError(401) from exc
+
+
+def require_service_scopes(*required_scopes: str, audience: str | None = None) -> Callable:
+    scopes = frozenset(required_scopes)
+    expected_audience = audience or "core"
+    if not scopes or any(not scope for scope in scopes):
+        raise ValueError("At least one non-empty service scope is required")
+
+    def check_service(
+        credentials: Annotated[
+            HTTPAuthorizationCredentials | None,
+            Depends(service_bearer),
+        ],
+    ) -> ServicePrincipal:
+        if credentials is None:
+            raise AppError(401)
+        return _verify_scoped_service_token(
+            credentials.credentials,
+            required_scopes=scopes,
+            audience=expected_audience,
+        )
+
+    return check_service
+
+
 def verify_internal_service_key(
     request: Request,
     credentials: ServiceCredentials,
@@ -111,27 +165,11 @@ def verify_internal_service_key(
     trust_map = settings.service_jwt_trusted_keys_json
     if trust_map:
         if credentials is not None and credentials.scheme.lower() == "bearer":
-            config = ServiceAuthConfig(
-                service_identity=None,
-                issuer=None,
-                key_id=None,
-                private_key_file=None,
-                trusted_keys_json=trust_map,
-                expected_audience="core",
+            principal = _verify_scoped_service_token(
+                credentials.credentials,
+                required_scopes=frozenset({_required_internal_scope(request.url.path)}),
+                audience="core",
             )
-            try:
-                principal = verify_service_jwt(
-                    credentials.credentials,
-                    config,
-                    required_scopes={_required_internal_scope(request.url.path)},
-                    audience="core",
-                )
-            except InsufficientServiceScope as exc:
-                raise AppError(403) from exc
-            except ServiceJwtConfigurationError as exc:
-                raise AppError(503, "Service authentication unavailable") from exc
-            except (InvalidServiceJwt, ServiceJwtError) as exc:
-                raise AppError(401) from exc
             return principal.scopes
 
         # Compatibility is limited to the pre-existing class access route; all
