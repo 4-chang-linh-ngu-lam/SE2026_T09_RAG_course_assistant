@@ -193,7 +193,7 @@ export type HistoryClassData = {
 };
 
 // Stage 2: Document, Library, Reader, Notes and AI Tutor View Models
-export type DocumentFormat = 'PDF' | 'PPTX' | 'DOCX' | 'TXT' | 'MD';
+export type DocumentFormat = 'PDF' | 'PPTX' | 'DOCX' | 'TXT' | 'MD' | 'UNKNOWN';
 export type ProcessingStatus = 'READY' | 'PROCESSING' | 'PENDING' | 'NEEDS_REVIEW' | 'FAILED';
 
 export type DocumentCapabilityPolicy = {
@@ -240,6 +240,7 @@ export type DocumentVersion = {
 };
 
 export type ClassDocumentGrant = {
+  grantId?: string;
   classId: string;
   className: string;
   classCode: string;

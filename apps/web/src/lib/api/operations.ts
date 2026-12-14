@@ -35,6 +35,8 @@ const documentOperations = {
   createDocument: ['POST', '/documents'],
   documentDetail: ['GET', '/documents/:documentId'],
   documentVersions: ['GET', '/documents/:documentId/versions'],
+  documentVersion: ['GET', '/documents/:documentId/versions/:versionId'],
+  documentGrants: ['GET', '/documents/:documentId/grants'],
   updateDocument: ['PATCH', '/documents/:documentId'],
   deleteDocument: ['DELETE', '/documents/:documentId'],
   uploadDocumentVersion: ['POST', '/documents/:documentId/versions'],
@@ -42,6 +44,8 @@ const documentOperations = {
   retryDocumentVersion: ['POST', '/documents/:documentId/versions/:versionId/retry'],
   grantClassDocument: ['POST', '/classes/:classId/documents/grants'],
   revokeClassDocument: ['DELETE', '/classes/:classId/documents/grants/:documentId'],
+  grantDocument: ['POST', '/documents/:documentId/grants'],
+  deleteDocumentGrant: ['DELETE', '/documents/:documentId/grants/:grantId'],
   classDocuments: ['GET', '/classes/:classId/documents'],
   classDocumentReader: ['GET', '/classes/:classId/documents/:documentId/reader'],
   classDocumentDownload: ['GET', '/classes/:classId/documents/:documentId/download'],
@@ -84,14 +88,14 @@ export const successStatus: Record<OperationId, number> = {
   adminSyncEnrollment: 200, adminAddClassMember: 201, adminEndClassMember: 204, adminTransferClassMember: 200,
   adminSetManualRoster: 200,
   adminArchiveClass: 200, adminRestoreClass: 200,
-  documentPolicy: 200, documents: 200, createDocument: 201, documentDetail: 200, documentVersions: 200, updateDocument: 200,
+  documentPolicy: 200, documents: 200, createDocument: 201, documentDetail: 200, documentVersions: 200, documentVersion: 200, documentGrants: 200, updateDocument: 200,
   deleteDocument: 204, uploadDocumentVersion: 201, acceptDocumentVersion: 200, retryDocumentVersion: 200,
-  grantClassDocument: 201, revokeClassDocument: 204, classDocuments: 200, classDocumentReader: 200, classDocumentDownload: 200, classDocumentFigure: 200,
+  grantClassDocument: 201, revokeClassDocument: 204, grantDocument: 201, deleteDocumentGrant: 204, classDocuments: 200, classDocumentReader: 200, classDocumentDownload: 200, classDocumentFigure: 200,
   myNotes: 200, createClassNote: 201, updateNote: 200, deleteNote: 204, myBookmarks: 200, toggleClassBookmark: 200,
 };
 
 export function isExpectedSuccessStatus(id: OperationId, status: number): boolean {
-  return status === successStatus[id] || (id === 'grantClassDocument' && status === 200);
+  return status === successStatus[id] || (['grantClassDocument', 'grantDocument'].includes(id) && status === 200);
 }
 
 export const operationQueryParameters: Partial<Record<OperationId, readonly string[]>> = {
@@ -100,7 +104,7 @@ export const operationQueryParameters: Partial<Record<OperationId, readonly stri
   calendarEvents: ['cursor', 'limit', 'from', 'to'], notifications: ['cursor', 'limit', 'unread_only', 'type', 'class_id'],
   adminAuditEvents: ['cursor', 'limit', 'actor_id', 'action', 'since', 'until'],
   adminDataRequests: ['cursor', 'limit'], adminUsers: ['cursor', 'limit', 'user_id', 'account_type', 'role', 'status', 'search', 'username_missing'],
-  documents: ['cursor', 'limit', 'status', 'format', 'search'], documentVersions: ['cursor', 'limit'],
+  documents: ['cursor', 'limit', 'status', 'format', 'search'], documentVersions: ['cursor', 'limit'], documentGrants: ['cursor', 'limit'],
   deleteDocument: ['confirm_multi_class'],
   classDocuments: ['cursor', 'limit', 'format', 'search'],
   classDocumentReader: ['version'], classDocumentDownload: ['version'],

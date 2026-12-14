@@ -37,6 +37,21 @@ const reader = {
   outline: [{ id: 'outline-1', label: 'Mở đầu', page_number: 1 }],
   pages: [{ page_number: 1, title: 'Mở đầu', paragraphs: ['Nội dung'] }], notes: [],
 };
+const runtimeDocument = {
+  id, owner_id: owner, title: 'Mẫu PDF', status: 'ACTIVE',
+  latest_version: { id: versionId, version_number: 2, file_status: 'STORED' },
+  active_rag_version: { id: versionId, version_number: 2, file_status: 'STORED' },
+  ingestion_status: 'SUCCEEDED', rag_ready: true, created_at: created, updated_at: created,
+};
+const runtimeVersion = {
+  id: versionId, document_id: id, version_number: 2, original_filename: 'source.pdf',
+  mime_type: 'application/pdf', size_bytes: 2048, file_status: 'STORED',
+  created_at: created, stored_at: created,
+};
+const runtimeGrant = {
+  id: noteId, document_id: id, classroom_id: classId, granted_by: owner,
+  granted_at: created, revoked_at: null,
+};
 const page = (items: unknown[], next_cursor: string | null = null) => ({ items, next_cursor });
 
 function liveFor(fetcher: typeof fetch) {
@@ -194,14 +209,74 @@ test('teacher library remains readable when the optional upload-policy route is 
   );
 });
 
+test('live Document runtime DTOs load teacher library and grant detail', async () => {
+  const live = liveFor(async input => {
+    const path = new URL(String(input), 'http://web');
+    switch (path.pathname) {
+      case '/api/v1/documents/policy':
+        return Response.json({ error: { code: 'VALIDATION_ERROR', message: 'Unsupported route' } }, { status: 422 });
+      case '/api/v1/documents':
+        return Response.json(page([runtimeDocument]));
+      case `/api/v1/documents/${id}`:
+        return Response.json(runtimeDocument);
+      case `/api/v1/documents/${id}/versions`:
+        return Response.json(page([runtimeVersion]));
+      case `/api/v1/documents/${id}/grants`:
+        return Response.json(page([runtimeGrant]));
+      case '/api/v1/classes':
+        return Response.json(page([klass]));
+      default:
+        throw new Error(`Unexpected request ${path.pathname}`);
+    }
+  });
+  await live.session.identity.restore();
+
+  const library = await live.loadWorkspace('t.library', {});
+  assert.equal(library?.kind === 'ready' && library.libraryDocuments?.[0].format, 'PDF');
+  assert.equal(library?.kind === 'ready' && library.libraryDocuments?.[0].processingStatus, 'READY');
+
+  const detail = await live.loadWorkspace('t.libraryDocument', { documentId: id });
+  assert.ok(detail?.kind === 'ready' && detail.sourceDocumentDetail);
+  if (detail?.kind !== 'ready' || !detail.sourceDocumentDetail) throw new Error('Expected document detail');
+  assert.equal(detail.sourceDocumentDetail.versions[0].isServing, true);
+  assert.equal(detail.sourceDocumentDetail.grants[0].grantId, noteId);
+  assert.deepEqual(detail.sourceDocumentDetail.shareableClasses?.map(item => item.id), [classId]);
+});
+
+test('class document enrichment fetches only the currently granted version', async () => {
+  const calls: string[] = [];
+  const live = liveFor(async input => {
+    const path = new URL(String(input), 'http://web').pathname;
+    calls.push(path);
+    if (path === `/api/v1/classes/${classId}`) return Response.json(klass);
+    if (path === `/api/v1/classes/${classId}/documents`) return Response.json(page([runtimeDocument]));
+    if (path === `/api/v1/documents/${id}/versions/${versionId}`) return Response.json(runtimeVersion);
+    throw new Error(`Unexpected request ${path}`);
+  });
+  await live.session.identity.restore();
+
+  const workspace = await live.loadWorkspace('s.documents', { classId });
+
+  assert.equal(workspace?.kind === 'ready' && workspace.classDocuments?.[0].format, 'PDF');
+  assert.ok(calls.includes(`/api/v1/documents/${id}/versions/${versionId}`));
+  assert.equal(calls.some(path => path === `/api/v1/documents/${id}/versions`), false);
+});
+
 test('live Document mutations use the contracted paths, confirm flags and narrow note edits', async () => {
   const calls: string[] = [];
   const adapter = liveFor(async (input, init) => {
     const path = String(input);
+    const pathname = new URL(path, 'http://web').pathname;
     calls.push(`${init?.method} ${path}`);
-    if (path.endsWith('/grants')) {
-      assert.deepEqual(JSON.parse(String(init?.body)), { document_id: id });
-      return Response.json(grant, { status: 200 });
+    if (pathname === `/api/v1/documents/${id}/grants` && init?.method === 'POST') {
+      assert.deepEqual(JSON.parse(String(init?.body)), { classroom_id: classId });
+      return Response.json(runtimeGrant, { status: 201 });
+    }
+    if (pathname === `/api/v1/documents/${id}/grants` && init?.method === 'GET') {
+      return Response.json(page([runtimeGrant]));
+    }
+    if (pathname === `/api/v1/documents/${id}/grants/${noteId}` && init?.method === 'DELETE') {
+      return new Response(null, { status: 204 });
     }
     if (path.endsWith('/retry')) return Response.json({ ...version, processing_status: 'PENDING' });
     if (init?.method === 'GET' && path.startsWith('/api/v1/documents/')) return Response.json(detail);
@@ -226,7 +301,7 @@ test('live Document mutations use the contracted paths, confirm flags and narrow
   await adapter.toggleBookmark(id, classId, edit.locator, edit.version, edit.pageNumber);
   await adapter.deleteDocument(id, { confirmMultiClass: true });
   assert.deepEqual(calls, [
-    `POST /api/v1/classes/${classId}/documents/grants`, `DELETE /api/v1/classes/${classId}/documents/grants/${id}`,
+    `POST /api/v1/documents/${id}/grants`, `GET /api/v1/documents/${id}/grants?limit=100`, `DELETE /api/v1/documents/${id}/grants/${noteId}`,
     `GET /api/v1/documents/${id}`, `POST /api/v1/documents/${id}/versions/${versionId}/retry`, `GET /api/v1/documents/${id}`,
     `POST /api/v1/classes/${classId}/notes`, `PATCH /api/v1/notes/${noteId}`, `DELETE /api/v1/notes/${noteId}`,
     `POST /api/v1/classes/${classId}/bookmarks/toggle`, `DELETE /api/v1/documents/${id}?confirm_multi_class=true`,

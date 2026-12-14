@@ -59,7 +59,7 @@ function list<T>(value: unknown, decode: (item: unknown) => T): T[] {
 export function decodeDocumentFormat(value: unknown): DocumentFormat {
   switch (value) {
     case 'MARKDOWN': return 'MD';
-    case 'PDF': case 'PPTX': case 'DOCX': case 'TXT': return value;
+    case 'PDF': case 'PPTX': case 'DOCX': case 'TXT': case 'UNKNOWN': return value;
     default: return invalid();
   }
 }
@@ -291,7 +291,8 @@ function decodeClassSourcePreview(value: unknown, classId: string, documentId: s
 }
 
 async function readPages<T>(
-  request: HttpRequest, id: 'documents' | 'classDocuments' | 'myNotes' | 'myBookmarks',
+  request: HttpRequest,
+  id: 'documents' | 'documentVersions' | 'documentGrants' | 'classDocuments' | 'myNotes' | 'myBookmarks',
   decode: (value: unknown) => T, signal?: AbortSignal, pathParams?: Record<string, string>,
   extraQuery: Record<string, string | number | undefined> = {},
 ): Promise<T[]> {
@@ -306,6 +307,131 @@ async function readPages<T>(
     cursor = next;
   }
   throw new ApiError('PAGE_LIMIT', 'Dữ liệu tài liệu có quá nhiều trang để tải an toàn.', 413);
+}
+
+function runtimeDocumentFormat(filename: unknown, mimeType: unknown): DocumentFormat {
+  const name = typeof filename === 'string' ? filename.toLowerCase() : '';
+  const mime = typeof mimeType === 'string' ? mimeType.toLowerCase() : '';
+  if (name.endsWith('.pdf') || mime === 'application/pdf') return 'PDF';
+  if (name.endsWith('.pptx') || mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') return 'PPTX';
+  if (name.endsWith('.docx') || mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'DOCX';
+  if (name.endsWith('.txt') || mime === 'text/plain') return 'TXT';
+  if (name.endsWith('.md') || name.endsWith('.markdown') || mime === 'text/markdown') return 'MD';
+  return invalid();
+}
+
+function runtimeIngestionStatus(value: unknown, fileStatus: unknown): ProcessingStatus {
+  switch (value) {
+    case 'SUCCEEDED': return 'READY';
+    case 'PENDING': case 'PROCESSING': case 'FAILED': return value;
+    case null: case undefined:
+      return fileStatus === 'FAILED' ? 'FAILED' : 'PENDING';
+    default: return invalid();
+  }
+}
+
+function runtimeDocumentItem(
+  value: unknown,
+  versionRows: Record<string, unknown>[],
+  classScoped = false,
+): DocumentItem {
+  const dto = record(value);
+  const documentId = identifier(dto.id);
+  const latest = dto.latest_version === null ? null : record(dto.latest_version);
+  const selected = classScoped
+    ? dto.active_rag_version === null ? null : record(dto.active_rag_version)
+    : latest;
+  const selectedId = selected === null ? undefined : identifier(selected.id);
+  const version = selectedId ? versionRows.find(row => identifier(row.id) === selectedId) : undefined;
+  const format = version
+    ? runtimeDocumentFormat(version.original_filename, version.mime_type)
+    : classScoped ? 'UNKNOWN' : invalid();
+  return {
+    id: documentId,
+    title: text(dto.title),
+    format,
+    currentVersion: latest ? integer(latest.version_number) : 0,
+    processingStatus: runtimeIngestionStatus(dto.ingestion_status, version?.file_status ?? latest?.file_status),
+    ownerId: identifier(dto.owner_id),
+    ownerName: 'Giáo viên',
+    createdAt: timestamp(dto.created_at),
+    updatedAt: timestamp(dto.updated_at),
+  };
+}
+
+async function loadDocumentItem(
+  request: HttpRequest,
+  value: unknown,
+  signal?: AbortSignal,
+  classId?: string,
+): Promise<DocumentItem> {
+  const dto = record(value);
+  if (dto.owner_id === undefined) return classId ? decodeClassDocument(dto) : decodeDocumentItem(dto);
+  const documentId = identifier(dto.id);
+  if (classId) {
+    const active = dto.active_rag_version === null ? null : record(dto.active_rag_version);
+    const versions = active
+      ? [record(await request('documentVersion', {
+          pathParams: { documentId, versionId: identifier(active.id) }, signal,
+        }))]
+      : [];
+    return runtimeDocumentItem(dto, versions, true);
+  }
+  const versions = await readPages(request, 'documentVersions', record, signal, { documentId });
+  return runtimeDocumentItem(dto, versions);
+}
+
+async function loadDocumentDetail(
+  request: HttpRequest,
+  documentId: string,
+  signal?: AbortSignal,
+  classes?: ReadonlyMap<string, ClassSummary>,
+) {
+  const dto = record(await request('documentDetail', { pathParams: { documentId }, signal }));
+  if (dto.document !== undefined) return decodeDocumentDetail(dto, classes);
+  const [versions, grants] = await Promise.all([
+    readPages(request, 'documentVersions', record, signal, { documentId }),
+    readPages(request, 'documentGrants', record, signal, { documentId }),
+  ]);
+  const document = runtimeDocumentItem(dto, versions);
+  const latest = record(dto.latest_version);
+  const servingVersion = dto.active_rag_version === null
+    ? undefined
+    : integer(record(dto.active_rag_version).version_number);
+  const decodedVersions: DocumentVersion[] = versions.map(version => {
+    const versionId = identifier(version.id);
+    const number = integer(version.version_number);
+    runtimeDocumentFormat(version.original_filename, version.mime_type);
+    const size = integer(version.size_bytes, 0);
+    const isServing = dto.active_rag_version !== null
+      && identifier(record(dto.active_rag_version).id) === versionId;
+    return {
+      id: versionId,
+      versionNumber: number,
+      filename: optional(version.original_filename, text) ?? document.title,
+      fileSizeFormatted: size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / (1024 * 1024)).toFixed(1)} MB`,
+      uploadedAt: timestamp(version.created_at),
+      status: isServing ? 'READY' : version.file_status === 'FAILED' ? 'FAILED' : 'PENDING',
+      isServing,
+      isSuperseded: number < integer(latest.version_number),
+    };
+  });
+  const decodedGrants = grants.map(grant => {
+    const classId = identifier(grant.classroom_id ?? grant.class_id);
+    const klass = classes?.get(classId);
+    return {
+      grantId: identifier(grant.id),
+      classId,
+      className: klass?.name ?? optional(grant.class_name, text) ?? 'Lớp học',
+      classCode: klass?.code ?? optional(grant.class_code, text) ?? '',
+      classStatus: klass?.status,
+      isShared: grant.revoked_at == null,
+      grantedAt: optional(grant.granted_at, timestamp),
+      servingVersion: servingVersion ?? document.currentVersion,
+      canRevoke: klass?.status === 'ACTIVE' && klass.teachingRole !== undefined,
+    } satisfies ClassDocumentGrant;
+  });
+  return { document: { ...document, canManageSource: true }, versions: decodedVersions, grants: decodedGrants };
 }
 
 function uploadBody(input: { name: string; file?: Blob }): FormData {
@@ -355,7 +481,7 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
     async retryProcessing(documentId, versionNumber, versionId) {
       return session.authenticated(async request => {
         if (!versionId) {
-          const detail = decodeDocumentDetail(await request('documentDetail', { pathParams: { documentId } }));
+          const detail = await loadDocumentDetail(request, documentId);
           const { latest, ordered } = documentVersionState(detail.versions);
           const target = versionNumber === undefined ? latest : ordered.find(version => version.versionNumber === versionNumber);
           if (!target?.id) throw new ApiError('NOT_FOUND', 'Không tìm thấy phiên bản tài liệu.', 404);
@@ -363,7 +489,7 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
         }
         decodeMutation(decodeDocumentVersion, await request('retryDocumentVersion', { pathParams: { documentId, versionId } }));
         try {
-          return decodeDocumentDetail(await request('documentDetail', { pathParams: { documentId } })).document;
+          return (await loadDocumentDetail(request, documentId)).document;
         } catch (error) {
           if (error instanceof ApiError) error.outcome = 'unknown';
           throw error;
@@ -374,12 +500,16 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
       const targets = [...new Set(classIds)];
       if (!targets.length) throw new ApiError('VALIDATION_ERROR', 'Vui lòng chọn ít nhất một lớp để chia sẻ.', 422);
       operationPath('documentDetail', { documentId });
-      for (const classId of targets) operationPath('grantClassDocument', { classId });
+      operationPath('grantDocument', { documentId });
       await session.authenticated(async request => {
         const results = await Promise.allSettled(targets.map(async classId => {
-          decodeMutation(decodeClassDocumentGrant, await request('grantClassDocument', {
-            pathParams: { classId }, body: { document_id: documentId },
-          }));
+          try {
+            await request('grantDocument', { pathParams: { documentId }, body: { classroom_id: classId } });
+          } catch (error) {
+            if (!(error instanceof ApiError) || (error.status !== 404 && error.status !== 422)) throw error;
+            operationPath('grantClassDocument', { classId });
+            await request('grantClassDocument', { pathParams: { classId }, body: { document_id: documentId } });
+          }
         }));
         const rejected = results.filter(result => result.status === 'rejected');
         const uncertain = rejected.find(({ reason }) => !(reason instanceof ApiError) || reason.outcome === 'unknown');
@@ -388,7 +518,23 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
       }, true);
     },
     async revokeShare(documentId, classId) {
-      await session.authenticated(request => request('revokeClassDocument', { pathParams: { documentId, classId } }), true);
+      await session.authenticated(async request => {
+        try {
+          const grants = await readPages(request, 'documentGrants', record, undefined, { documentId });
+          const grant = grants.find(item =>
+            identifier(item.classroom_id ?? item.class_id) === classId.toLowerCase()
+            && item.revoked_at == null
+            && item.is_active !== false,
+          );
+          if (!grant) return;
+          await request('deleteDocumentGrant', {
+            pathParams: { documentId, grantId: identifier(grant.id) },
+          });
+        } catch (error) {
+          if (!(error instanceof ApiError) || (error.status !== 404 && error.status !== 422)) throw error;
+          await request('revokeClassDocument', { pathParams: { documentId, classId } });
+        }
+      }, true);
     },
     async deleteDocument(documentId, options) {
       const query = options?.confirmMultiClass ? { confirm_multi_class: 'true' } : undefined;
@@ -442,7 +588,10 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
   };
 
   function listClassDocuments(classId: string, signal?: AbortSignal): Promise<DocumentItem[]> {
-    return session.authenticated(request => readPages(request, 'classDocuments', decodeClassDocument, signal, { classId }));
+    return session.authenticated(async request => {
+      const rows = await readPages(request, 'classDocuments', record, signal, { classId });
+      return Promise.all(rows.map(row => loadDocumentItem(request, row, signal, classId)));
+    });
   }
 
   async function listClassNotes(classId: string, signal?: AbortSignal): Promise<PersonalNoteItem[]> {
@@ -462,30 +611,32 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
         return session.authenticated(async request => {
           const [capabilityPolicy, libraryDocuments] = await Promise.all([
             loadDocumentPolicy(request, signal),
-            readPages(request, 'documents', decodeDocumentItem, signal),
+            readPages(request, 'documents', record, signal).then(rows =>
+              Promise.all(rows.map(row => loadDocumentItem(request, row, signal))),
+            ),
           ]);
           return { kind: 'ready', capabilityPolicy, libraryDocuments };
         });
       case 't.libraryDocument':
         return session.authenticated(async request => {
-          const [capabilityPolicy, detail, classList] = await Promise.all([
+          const [capabilityPolicy, classList] = await Promise.all([
             loadDocumentPolicy(request, signal),
-            request('documentDetail', { pathParams: { documentId }, signal }),
             classes.list(signal),
           ]);
           const byId = new Map(classList.map(klass => [klass.id.toLowerCase(), klass]));
           const shareableClasses = classList.filter(klass => klass.status === 'ACTIVE' && klass.teachingRole !== undefined);
-          const sourceDocumentDetail = decodeDocumentDetail(detail, byId);
+          const sourceDocumentDetail = await loadDocumentDetail(request, documentId, signal, byId);
           if (sourceDocumentDetail.document.id !== documentId.toLowerCase()) return invalid();
           return { kind: 'ready', capabilityPolicy, sourceDocumentDetail: { ...sourceDocumentDetail, shareableClasses } };
         });
       case 't.documents':
       case 's.documents':
         return session.authenticated(async request => {
-          const [classSummary, documents] = await Promise.all([
+          const [classSummary, rows] = await Promise.all([
             classes.detail(classId, signal),
-            readPages(request, 'classDocuments', decodeClassDocument, signal, { classId }),
+            readPages(request, 'classDocuments', record, signal, { classId }),
           ]);
+          const documents = await Promise.all(rows.map(row => loadDocumentItem(request, row, signal, classId)));
           if (classSummary.id.toLowerCase() !== classId.toLowerCase()) return invalid();
           const viewer = session.currentUser();
           const teacher = routeId === 't.documents' && viewer?.roles.includes('LECTURER') === true;
