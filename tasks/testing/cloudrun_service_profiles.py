@@ -11,7 +11,13 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
-from tasks.testing.cloudrun_migration_jobs import _IMAGE, _REGION, PROJECT, SERVICES
+from tasks.testing.cloudrun_migration_jobs import (
+    _IMAGE,
+    _REGION,
+    PROJECT,
+    SERVICES,
+    runtime_database_secret_name,
+)
 from tasks.testing.cloudrun_service_env import (
     database_environment_name,
     service_key_file_environment_name,
@@ -38,7 +44,7 @@ class ServiceProfile:
         environment = validate_service_environment(self.service, self.environment_file)
         identity = f"lumi-mvp-{self.service}@{PROJECT}.iam.gserviceaccount.com"
         secret_refs = [
-            f"{database_environment_name(self.service)}=lumi-mvp-{self.service}-database-url:latest",
+            f"{database_environment_name(self.service)}={runtime_database_secret_name(self.service)}:latest",
             f"/var/run/lumi/service-jwt.pem=lumi-mvp-{self.service}-service-jwt-key:latest",
         ]
         if environment[service_key_file_environment_name(self.service)] != "/var/run/lumi/service-jwt.pem":

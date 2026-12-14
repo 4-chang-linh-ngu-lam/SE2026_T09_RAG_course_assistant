@@ -62,7 +62,12 @@ def test_worker_jobs_are_one_shot_and_use_immutable_state(tmp_path, service):
     assert command[command.index("--parallelism") + 1] == "1"
     assert command[command.index("--max-retries") + 1] == "0"
     assert f"--args=-m,{WORKERS[service][0]},--once" in command
-    assert "lumi-mvp-" + service + "-database-url:latest" in " ".join(command)
+    database_secret = (
+        "lumi-mvp-learning-v2-database-url"
+        if service == "learning"
+        else f"lumi-mvp-{service}-database-url"
+    )
+    assert database_secret + ":latest" in " ".join(command)
     if service == "ai":
         secret_flags = command[command.index("--set-secrets") + 1]
         assert secret_flags.count("/run/secrets/ai-openrouter.key=") == 1
@@ -88,6 +93,9 @@ def test_reconciliation_job_is_bounded_and_uses_durable_cli(tmp_path, service):
     command = WorkerJob(service, IMAGE, "asia-southeast1", env, kind="reconcile").command()
     assert command[4] == f"lumi-mvp-{service}-reconcile"
     args = next(argument for argument in command if argument.startswith("--args="))
-    assert "reconcile_tasks" in args
-    assert "--limit,100" in args
+    if service == "learning":
+        assert args == "--args=-m,app.background_worker,--once"
+    else:
+        assert "reconcile_tasks" in args
+        assert "--limit,100" in args
     assert command[command.index("--max-retries") + 1] == "0"

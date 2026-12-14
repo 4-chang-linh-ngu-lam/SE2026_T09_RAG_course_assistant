@@ -14,6 +14,7 @@ from tasks.testing.cloudrun_migration_jobs import (
     PROJECT,
     SCHEDULER_SERVICE_ACCOUNTS,
     SERVICES,
+    migration_secret_name,
 )
 from tasks.testing.gcloud_cli import run_gcloud
 
@@ -29,7 +30,7 @@ SERVICE_CALLERS = {
 RUNTIME_SECRETS = {
     "core": ("core-database-url", "core-service-jwt-key", "core-user-jwt-secret", "smtp-username", "smtp-password"),
     "document": ("document-database-url", "document-service-jwt-key"),
-    "learning": ("learning-database-url", "learning-service-jwt-key"),
+    "learning": ("learning-database-url", "learning-v2-database-url", "learning-service-jwt-key"),
     "notification": ("notification-database-url", "notification-service-jwt-key"),
     "ai": ("ai-database-url", "ai-service-jwt-key"),
 }
@@ -87,7 +88,7 @@ def render_bindings(
         ])
     for service in SERVICES:
         commands.append([
-            "gcloud", "secrets", "add-iam-policy-binding", f"lumi-mvp-{service}-migration-database-url",
+            "gcloud", "secrets", "add-iam-policy-binding", migration_secret_name(service),
             "--project", PROJECT, "--member",
             f"serviceAccount:lumi-mvp-migration@{PROJECT}.iam.gserviceaccount.com",
             "--role", "roles/secretmanager.secretAccessor", "--quiet",

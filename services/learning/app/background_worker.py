@@ -1,9 +1,11 @@
+import argparse
 import asyncio
 from datetime import datetime, timedelta
 from logging.config import dictConfig
 from uuid import UUID, uuid4
 
 import httpx
+from lumi_service_auth import cloud_run_iam_auth
 from sqlalchemy import or_, select
 
 from app.common.db import Database, utcnow, write_transaction
@@ -108,16 +110,25 @@ async def run_worker_cycle(
     return counts
 
 
-async def run_worker() -> None:
+async def run_worker(*, once: bool = False) -> None:
     settings = Settings()
     load_metadata()
     database = Database(settings)
     store = LocalFsBlobStore(settings.blob_storage_dir)
     try:
         async with httpx.AsyncClient(
-            timeout=settings.learning_dependency_timeout_seconds
+            timeout=settings.learning_dependency_timeout_seconds,
+            auth=cloud_run_iam_auth(
+                settings.cloud_run_iam_auth_enabled,
+                (settings.core_api_url, settings.ai_api_url, settings.document_api_url),
+            ),
         ) as client:
             core = CoreClient(client, settings)
+            if once:
+                await run_worker_cycle(database, core, str(uuid4()))
+                with database.SessionLocal() as session:
+                    discard_expired_uploads(session, store)
+                return
             while True:
                 try:
                     await run_worker_cycle(database, core, str(uuid4()))
@@ -130,6 +141,13 @@ async def run_worker() -> None:
         database.close()
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Run Learning worker cycles")
+    parser.add_argument("--once", action="store_true", help="Run one bounded worker cycle and exit")
+    args = parser.parse_args(argv)
     dictConfig(server_log_config())
-    asyncio.run(run_worker())
+    asyncio.run(run_worker(once=args.once))
+
+
+if __name__ == "__main__":
+    main()

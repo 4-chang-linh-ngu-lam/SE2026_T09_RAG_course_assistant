@@ -55,7 +55,12 @@ def test_backend_profile_is_private_bounded_and_uses_scoped_identity(tmp_path, s
     assert command[command.index("--min-instances") + 1] == "0"
     assert command[command.index("--max-instances") + 1] == "1"
     assert f"lumi-mvp-{service}@lumi-mvp-se2026-20261205.iam.gserviceaccount.com" in command
-    assert f"lumi-mvp-{service}-database-url:latest" in " ".join(command)
+    database_secret = (
+        "lumi-mvp-learning-v2-database-url"
+        if service == "learning"
+        else f"lumi-mvp-{service}-database-url"
+    )
+    assert database_secret + ":latest" in " ".join(command)
     assert f"lumi-mvp-{service}-service-jwt-key:latest" in " ".join(command)
     assert ("--use-http2" in command) is (service == "document")
     if service == "document":

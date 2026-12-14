@@ -7,21 +7,27 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
-from tasks.testing.cloudrun_migration_jobs import _IMAGE, _REGION, PROJECT, SERVICES
+from tasks.testing.cloudrun_migration_jobs import (
+    _IMAGE,
+    _REGION,
+    PROJECT,
+    SERVICES,
+    runtime_database_secret_name,
+)
 from tasks.testing.cloudrun_service_env import validate_service_environment
 from tasks.testing.gcloud_cli import run_gcloud
 
 WORKERS = {
     "core": ("app.background_worker", "--once"),
     "document": ("document_service.worker_main", "--once"),
-    "learning": ("learning_service.worker_main", "--once"),
+    "learning": ("app.background_worker", "--once"),
     "notification": ("notification_service.worker_main", "--once"),
     "ai": ("app.background_worker", "--once"),
 }
 RECONCILIERS = {
     "core": ("app.reconcile_tasks", ("--limit", "100")),
     "document": ("document_service.reconcile_tasks", ("--limit", "100")),
-    "learning": ("learning_service.reconcile_tasks", ("--limit", "100")),
+    "learning": ("app.background_worker", ("--once",)),
     "notification": ("notification_service.reconcile_tasks", ("--limit", "100")),
     "ai": ("app.reconcile_tasks", ("--limit", "100")),
 }
@@ -52,8 +58,9 @@ class WorkerJob:
             job_name = f"lumi-mvp-{self.service}-worker"
         command_args = ("-m", module, *arguments)
         database_variable = "DATABASE_URL" if self.service == "core" else f"{self.service.upper()}_DATABASE_URL"
+        database_secret = runtime_database_secret_name(self.service)
         secrets = [
-            f"{database_variable}=lumi-mvp-{self.service}-database-url:latest",
+            f"{database_variable}={database_secret}:latest",
             f"/var/run/lumi/service-jwt.pem=lumi-mvp-{self.service}-service-jwt-key:latest",
         ]
         if self.service == "core":

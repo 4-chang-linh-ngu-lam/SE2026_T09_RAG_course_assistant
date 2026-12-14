@@ -23,6 +23,18 @@ _REGION = re.compile(r"^[a-z]+(?:-[a-z0-9]+)+[0-9]$")
 _IMAGE = re.compile(r"^[a-z0-9.-]+-docker\.pkg\.dev/[^\s@]+@sha256:[0-9a-f]{64}$")
 
 
+def runtime_database_secret_name(service: str) -> str:
+    if service == "learning":
+        return "lumi-mvp-learning-v2-database-url"
+    return f"lumi-mvp-{service}-database-url"
+
+
+def migration_secret_name(service: str) -> str:
+    if service == "learning":
+        return "lumi-mvp-learning-v2-migration-database-url"
+    return f"lumi-mvp-{service}-migration-database-url"
+
+
 @dataclass(frozen=True)
 class MigrationJob:
     service: str
@@ -34,7 +46,7 @@ class MigrationJob:
         if not _IMAGE.fullmatch(self.image):
             raise ValueError("Image must use an immutable Artifact Registry digest")
         variable = "DATABASE_URL" if self.service == "core" else f"{self.service.upper()}_DATABASE_URL"
-        secret = f"lumi-mvp-{self.service}-migration-database-url"
+        secret = migration_secret_name(self.service)
         identity = f"lumi-mvp-migration@{PROJECT}.iam.gserviceaccount.com"
         return [
             "gcloud", "run", "jobs", "deploy", f"lumi-mvp-{self.service}-migration",
