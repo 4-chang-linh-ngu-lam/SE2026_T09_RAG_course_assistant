@@ -127,7 +127,7 @@ def _token(user_id, roles):
     )
 
 
-def _setup_app(sqlite_db):
+def _setup_app(sqlite_db, ai_service_auth):
     school_id, class_id = uuid4(), uuid4()
     teacher_id, student_id = uuid4(), uuid4()
     doc_id, version_id = uuid4(), uuid4()
@@ -145,12 +145,9 @@ def _setup_app(sqlite_db):
                 200,
                 json={
                     "active": True,
-                    "user": {
-                        "id": str(uid),
-                        "school_id": str(school_id),
-                        "roles": [state["current_role"]],
-                        "status": "ACTIVE",
-                    },
+                    "sub": str(uid),
+                    "school_id": str(school_id),
+                    "roles": [state["current_role"]],
                 },
             )
         if path == f"/api/v1/classes/{class_id}":
@@ -182,21 +179,22 @@ def _setup_app(sqlite_db):
                     "teaching_role": "PRIMARY" if allowed else None,
                 },
             )
-        if path == f"/internal/v1/classes/{class_id}/documents/active-grants":
-            grants = (
-                [
-                    {
-                        "document_id": str(doc_id),
-                        "document_version_id": str(version_id),
-                        "source_id": "textbook",
-                    }
-                ]
+        if path == f"/internal/v1/classrooms/{class_id}/rag-scope":
+            documents = (
+                [{"document_id": str(doc_id), "version_id": str(version_id), "index_ref": "textbook"}]
                 if state["grant_active"]
                 else []
             )
             return httpx.Response(
-                200, json={"class_id": str(class_id), "school_id": str(school_id), "grants": grants}
+                200, json={"classroom_id": str(class_id), "documents": documents}
             )
+        if path == "/internal/v1/rag-scope/validate":
+            body = json.loads(request.content)
+            valid = state["grant_active"] and all(
+                item["index_ref"] == "textbook" for item in body["documents"]
+            )
+            invalid = [] if valid else body["documents"]
+            return httpx.Response(200, json={"valid": valid, "invalid_documents": invalid})
         if path == "/internal/v1/bank/coverage" and request.method == "POST":
             body = json.loads(request.content)
             coverage_calls.append(body)
@@ -252,16 +250,15 @@ def _setup_app(sqlite_db):
         return httpx.Response(404)
 
     settings = Settings(
-        core_service_key="core-key",
         core_api_url="http://core.test",
         document_mode="http",
         document_api_url="http://document.test",
-        document_service_key="doc-key",
         learning_mode="http",
         learning_api_url="http://learning.test",
         learning_service_key="learn-key",
         learning_quiz_export_path="/internal/test/export",
         ai_inline_quiz_execution=True,
+        **ai_service_auth,
     )
     app = create_app(settings)
     http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
@@ -379,7 +376,7 @@ def _build_units(version_id) -> list[KnowledgeUnit]:
         records.append(
             {
                 "id": f"r-{i}",
-                "source_id": "textbook",
+                "source_id": str(version_id),
                 "section_path": ["Chương 1", f"Bài {i + 1}"],
                 "text": text,
                 "source_spans": [
@@ -404,10 +401,11 @@ def _build_units(version_id) -> list[KnowledgeUnit]:
     return units
 
 
-_EVIDENCE = [{"source_id": "textbook", "source_spans": [[0, 40]], "quote": "Nội dung bài"}]
+def _evidence(source_id: str) -> list[dict]:
+    return [{"source_id": source_id, "source_spans": [[0, 40]], "quote": "Nội dung bài"}]
 
 
-def _item_for(slot_type: str, text: str) -> dict:
+def _item_for(slot_type: str, text: str, source_id: str) -> dict:
     if slot_type == "single_choice":
         return {
             "type": "single_choice",
@@ -418,7 +416,7 @@ def _item_for(slot_type: str, text: str) -> dict:
                 for n in range(1, 4)
             ],
             "explanation": "Theo nội dung bài học.",
-            "evidence": list(_EVIDENCE),
+            "evidence": _evidence(source_id),
         }
     if slot_type == "true_false_4":
         return {
@@ -426,7 +424,7 @@ def _item_for(slot_type: str, text: str) -> dict:
             "context": f"Bối cảnh: {text}",
             "statements": [
                 {"text": f"Mệnh đề {label} liên quan {text}", "truth": n % 2 == 0,
-                 "evidence": list(_EVIDENCE)}
+                 "evidence": _evidence(source_id)}
                 for n, label in enumerate("abcd")
             ],
             "explanation": "Xét từng mệnh đề.",
@@ -437,13 +435,13 @@ def _item_for(slot_type: str, text: str) -> dict:
             "stem": f"Tính giá trị liên quan {text}.",
             "answer": {"kind": "number", "value": "1.25"},
             "explanation": "Áp dụng công thức trong bài.",
-            "evidence": list(_EVIDENCE),
+            "evidence": _evidence(source_id),
         }
     return {
         "type": "short_essay",
         "stem": f"Trình bày và giải thích {text}.",
         "rubric": "Nêu đúng khái niệm (0.5đ); giải thích (1.0đ).",
-        "evidence": list(_EVIDENCE),
+        "evidence": _evidence(source_id),
     }
 
 
@@ -479,7 +477,7 @@ class _ItemStub:
             "seed": slot["seed"] if seed is None else seed,
             "attempts": 1,
             "flags": [],
-            "item": _item_for(slot["type"], text),
+            "item": _item_for(slot["type"], text, unit.source_id),
             "error_code": None,
             "provenance": {"task": f"quiz.item.{slot['type']}", "task_version": "stub-1"},
             "generation_records": [],
@@ -507,8 +505,8 @@ def _job_request(version_id, *, blueprint=None) -> dict:
     }
 
 
-def test_presets_endpoint_lists_thpt_2025_presets_for_teachers_only(sqlite_db):
-    ctx = _setup_app(sqlite_db)
+def test_presets_endpoint_lists_thpt_2025_presets_for_teachers_only(sqlite_db, ai_service_auth):
+    ctx = _setup_app(sqlite_db, ai_service_auth)
     with TestClient(ctx.app) as client:
         _attach(ctx, sqlite_db)
         url = f"/api/v1/classes/{ctx.class_id}/quiz/presets"
@@ -525,12 +523,12 @@ def test_presets_endpoint_lists_thpt_2025_presets_for_teachers_only(sqlite_db):
 
 
 def test_thpt_exam_flow_fact_cache_preflight_cell_regenerate_and_paper_export(
-    sqlite_db, monkeypatch
+    sqlite_db, monkeypatch, ai_service_auth
 ):
     from rag.generation.pipeline import GroundedTaskPipeline
     from rag.generation.runtime.scheduler import SlotScheduler
 
-    ctx = _setup_app(sqlite_db)
+    ctx = _setup_app(sqlite_db, ai_service_auth)
     units = _build_units(ctx.version_id)
     monkeypatch.setattr(quiz_service, "load_quiz_units", lambda *_a, **_kw: units)
     generator = _FactGenerator()
@@ -771,10 +769,10 @@ def _unit(
     return KnowledgeUnit(
         id=unit_id,
         document_version_id=str(version_id),
-        source_id="textbook",
+        source_id=str(version_id),
         section_path=("Chương 2", "Bài 3"),
         text=text,
-        record={"source_id": "textbook"},
+        record={"source_id": str(version_id)},
         token_count=12,
     )
 
@@ -908,37 +906,24 @@ def test_draft_view_defaults_layout_for_rows_saved_before_blueprints():
     assert rendered.blueprint is None and rendered.exam_critic is None
 
 
-def test_list_quiz_sources_returns_class_and_teacher_library_and_forbids_students(sqlite_db):
-    ctx = _setup_app(sqlite_db)
-    lib_doc_id, lib_ver_id = uuid4(), uuid4()
+def test_list_quiz_sources_returns_class_scope_and_forbids_students(sqlite_db, ai_service_auth):
+    ctx = _setup_app(sqlite_db, ai_service_auth)
+    class_doc_id = uuid4()
 
     def upstream_with_items(request: httpx.Request) -> httpx.Response:
         path = request.url.path
-        if path == f"/internal/v1/classes/{ctx.class_id}/documents/active-grants":
-            assert request.url.params.get("owner_user_id") == str(ctx.teacher_id)
+        if path == f"/internal/v1/classrooms/{ctx.class_id}/rag-scope":
+            assert "owner_user_id" not in request.url.params
             return httpx.Response(
                 200,
                 json={
-                    "class_id": str(ctx.class_id),
-                    "items": [
+                    "classroom_id": str(ctx.class_id),
+                    "documents": [
                         {
-                            "document_id": str(uuid4()),
-                            "school_id": str(ctx.school_id),
-                            "title": "Sinh học 12",
-                            "format": "PDF",
-                            "serving_version_id": str(ctx.version_id),
-                            "serving_version_number": 2,
-                            "access_scope": "CLASS_GRANT",
-                        },
-                        {
-                            "document_id": str(lib_doc_id),
-                            "school_id": str(ctx.school_id),
-                            "title": "Bộ đề riêng GV",
-                            "format": "PDF",
-                            "serving_version_id": str(lib_ver_id),
-                            "serving_version_number": 1,
-                            "access_scope": "TEACHER_LIBRARY",
-                        },
+                            "document_id": str(class_doc_id),
+                            "version_id": str(ctx.version_id),
+                            "index_ref": "class-grant-index-ref",
+                        }
                     ],
                 },
             )
@@ -948,12 +933,9 @@ def test_list_quiz_sources_returns_class_and_teacher_library_and_forbids_student
                 200,
                 json={
                     "active": True,
-                    "user": {
-                        "id": str(uid),
-                        "school_id": str(ctx.school_id),
-                        "roles": [ctx.state["current_role"]],
-                        "status": "ACTIVE",
-                    },
+                    "sub": str(uid),
+                    "school_id": str(ctx.school_id),
+                    "roles": [ctx.state["current_role"]],
                 },
             )
         if path == f"/internal/v1/classes/{ctx.class_id}/access":
@@ -984,9 +966,11 @@ def test_list_quiz_sources_returns_class_and_teacher_library_and_forbids_student
         )
         assert res.status_code == 200, res.text
         items = res.json()
-        assert [row["title"] for row in items] == ["Sinh học 12", "Bộ đề riêng GV"]
-        assert [row["version_number"] for row in items] == [2, 1]
-        assert [row["access_scope"] for row in items] == ["CLASS_GRANT", "TEACHER_LIBRARY"]
+        assert len(items) == 1
+        assert items[0]["document_id"] == str(class_doc_id)
+        assert items[0]["document_version_id"] == str(ctx.version_id)
+        assert items[0]["title"].startswith("Tài liệu ")
+        assert items[0]["access_scope"] == "CLASS_GRANT"
 
         ctx.state["current_role"] = "STUDENT"
         denied = client.get(
@@ -999,13 +983,13 @@ def test_list_quiz_sources_returns_class_and_teacher_library_and_forbids_student
 
 
 def test_cell_regenerate_keeps_going_when_one_draft_fails_and_paper_keeps_bank_links(
-    sqlite_db, monkeypatch
+    sqlite_db, monkeypatch, ai_service_auth
 ):
     from rag.generation.contracts.errors import GenerationUnavailable
     from rag.generation.pipeline import GroundedTaskPipeline
     from rag.generation.runtime.scheduler import SlotScheduler
 
-    ctx = _setup_app(sqlite_db)
+    ctx = _setup_app(sqlite_db, ai_service_auth)
     units = _build_units(ctx.version_id)
     unit_loads: list[int] = []
 

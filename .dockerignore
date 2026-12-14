@@ -23,6 +23,16 @@
 !services/document/migrations/
 !services/document/migrations/**
 !services/document/alembic.ini
+!services/ai/
+!services/ai/pyproject.toml
+!services/ai/Dockerfile
+!services/ai/app/
+!services/ai/app/**
+!services/ai/migrations/
+!services/ai/migrations/**
+!services/ai/alembic.ini
+!services/rag/
+!services/rag/**
 !gateway/
 !gateway/cloudrun.conf
 **/__pycache__/

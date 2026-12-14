@@ -23,6 +23,28 @@ class Settings(BaseSettings):
 
     core_api_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8000")
     core_service_key: SecretStr | None = Field(default=None, min_length=1)
+    service_jwt_identity: str = "ai"
+    service_jwt_issuer: str | None = None
+    service_jwt_key_id: str | None = None
+    service_jwt_private_key_file: Path | None = None
+    service_jwt_trusted_keys_json: str | None = None
+    service_jwt_expected_audience: str = "ai"
+    service_jwt_issued_audiences: list[str] = Field(
+        default_factory=lambda: ["core", "document", "learning"]
+    )
+    service_jwt_issued_scopes: list[str] = Field(
+        default_factory=lambda: [
+            "core:auth:introspect",
+            "core:check_access",
+            "document:rag_scope:read",
+            "document:rag_scope:validate",
+            "document:file:read",
+            "learning:assessment-policy:check",
+        ]
+    )
+    service_jwt_ttl_seconds: int = Field(default=300, ge=1, le=300)
+    service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
+    cloud_run_iam_auth_enabled: bool = False
     ai_internal_service_secret: SecretStr | None = Field(default=None, min_length=1)
     ai_analytics_service_secret: SecretStr | None = Field(default=None, min_length=1)
     ai_index_root: Path | None = None
@@ -153,6 +175,10 @@ class Settings(BaseSettings):
     ai_internal_deadline_seconds: float = Field(default=20.0, ge=3, le=60)
     ai_worker_poll_seconds: float = Field(default=2.0, gt=0, le=60)
     ai_stale_operation_seconds: int = Field(default=300, ge=30, le=3600)
+    ai_ingestion_max_file_bytes: int = Field(default=52_428_800, ge=1, le=104_857_600)
+    ai_ingestion_timeout_seconds: float = Field(default=120, gt=0, le=300)
+    ai_ingestion_backoff_min_seconds: int = Field(default=5, gt=0, le=300)
+    ai_ingestion_backoff_max_seconds: int = Field(default=300, gt=0, le=3600)
     ai_index_gc_grace_seconds: int = Field(default=86400, ge=600, le=2_592_000)
     ai_index_gc_interval_seconds: int = Field(default=600, ge=60, le=86400)
     ai_max_cached_retrievers: int = Field(default=32, ge=1, le=256)
@@ -212,6 +238,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def check_modes(self) -> "Settings":
+        if self.ai_ingestion_backoff_min_seconds > self.ai_ingestion_backoff_max_seconds:
+            raise ValueError("AI ingestion backoff minimum must not exceed its maximum")
         for service, backend in (
             ("embedding", self.ai_embedding_backend),
             ("reranker", self.ai_reranker_backend),

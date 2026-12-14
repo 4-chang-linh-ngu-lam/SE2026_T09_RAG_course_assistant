@@ -4,6 +4,7 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 import httpx
+import jwt
 import pytest
 from fastapi import Depends
 from fastapi.testclient import TestClient
@@ -122,11 +123,51 @@ def test_worker_failures_log_the_error_class_but_never_its_message():
     assert redact.filter(busy)
     assert formatter.format(busy).endswith("error_type=AppError status=503")
 
+    tutor_failure = logging.LogRecord("app.ai", 30, "", 0, "tutor_turn_failed", (), None)
+    tutor_failure.__dict__.update(error_fields(AppError(403)))
+    tutor_failure.failure_stage = "citation_enrichment"
+    assert redact.filter(tutor_failure)
+    assert formatter.format(tutor_failure) == (
+        "WARNING tutor_turn_failed error_type=AppError status=403 stage=citation_enrichment"
+    )
+
+    startup_failure = logging.LogRecord("app.ai", 40, "", 0, "startup_failed", (), None)
+    startup_failure.error_type = "ValueError"
+    startup_failure.failure_stage = "startup_budget"
+    assert redact.filter(startup_failure)
+    assert formatter.format(startup_failure) == (
+        "ERROR startup_failed error_type=ValueError stage=startup_budget"
+    )
+
+    forged_stage = logging.LogRecord("app.ai", 30, "", 0, "tutor_turn_failed", (), None)
+    forged_stage.error_type = "RuntimeError"
+    forged_stage.failure_stage = "generation student question"
+    assert redact.filter(forged_stage)
+    assert formatter.format(forged_stage) == "WARNING tutor_turn_failed error_type=RuntimeError"
+
     # A forged type name cannot smuggle text into the log line.
     forged = logging.LogRecord("app.ai", 40, "", 0, "worker_cycle_failed", (), None)
     forged.error_type = "KeyError private text"
     assert redact.filter(forged)
     assert formatter.format(forged) == "ERROR worker_cycle_failed"
+
+
+def test_ingestion_logs_only_allowlisted_stage_events_without_source_content():
+    redact = RedactionFilter()
+    formatter = logging.Formatter("%(levelname)s %(message)s")
+    events = (
+        "ingestion_source_retry",
+        "ingestion_source_dependency_retry",
+        "ingestion_index_dependency_retry",
+        "ingestion_canonical_quality_formula_rejected",
+        "ingestion_canonical_quality_text_confidence_rejected",
+    )
+    for event in events:
+        record = logging.LogRecord("app.ai", 30, "", 0, event, (), None)
+        assert redact.filter(record)
+        assert formatter.format(record) == f"WARNING {event}"
+    forged = logging.LogRecord("app.ai", 30, "", 0, "private source text", (), None)
+    assert not redact.filter(forged)
 
 
 def test_internal_summary_checks_its_key_and_suppresses_small_topics():
@@ -181,12 +222,13 @@ def test_internal_summary_checks_its_key_and_suppresses_small_topics():
         )
 
 
-def test_jwt_requires_live_core_session_and_uses_current_roles(monkeypatch):
+def test_jwt_requires_live_core_session_and_uses_current_roles(monkeypatch, ai_service_auth):
     import json as json_mod
 
     settings = Settings(
         core_service_key="core-test-key",
         ai_internal_service_secret="internal-test-key",
+        **ai_service_auth,
     )
     app = create_app(settings)
     user_id, school_id = uuid4(), uuid4()
@@ -196,20 +238,23 @@ def test_jwt_requires_live_core_session_and_uses_current_roles(monkeypatch):
     def core(request):
         core_calls.append(request)
         assert request.url.path == "/internal/v1/auth/introspect"
-        assert request.headers["X-Service-Key"] == "core-test-key"
+        assert "X-Service-Key" not in request.headers
+        claims = jwt.decode(
+            request.headers["Authorization"].removeprefix("Bearer "),
+            options={"verify_signature": False},
+        )
+        assert claims["aud"] == "core"
+        assert claims["scope"] == ["core:auth:introspect"]
         body = json_mod.loads(request.content)
-        if body["token"] != valid_token or len(core_calls) >= 2:
+        if body["access_token"] != valid_token or len(core_calls) >= 2:
             return httpx.Response(200, json={"active": False})
         return httpx.Response(
             200,
             json={
                 "active": True,
-                "user": {
-                    "id": str(user_id),
-                    "school_id": str(school_id),
-                    "status": "ACTIVE",
-                    "roles": ["STUDENT"],
-                },
+                "sub": str(user_id),
+                "school_id": str(school_id),
+                "roles": ["STUDENT"],
             },
         )
 

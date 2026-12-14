@@ -76,8 +76,8 @@ x-ai-env: &ai-env
 x-ai: &ai
   image: rag-course-ai:local
   build:
-    context: ./services
-    dockerfile: ai/Dockerfile
+    context: .
+    dockerfile: services/ai/Dockerfile
   environment:
     <<: *ai-env
     AI_DATABASE_URL: ${AI_DATABASE_URL:-postgresql+psycopg://${AI_DATABASE_USER:-ai_svc}:${AI_DATABASE_PASSWORD:-ai-change-me-local-only}@db:5432/${POSTGRES_DB:-rag_course}}

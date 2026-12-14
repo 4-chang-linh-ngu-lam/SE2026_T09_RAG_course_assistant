@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager, suppress
 import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from lumi_service_auth import cloud_run_iam_auth
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -15,7 +16,7 @@ from app.common.errors import (
     UnexpectedErrorMiddleware,
     register_error_handlers,
 )
-from app.common.logging import logger
+from app.common.logging import error_fields, logger
 from app.config import Settings
 from app.integrations.core_client import CoreClient
 from app.integrations.document_client import (
@@ -27,6 +28,7 @@ from app.integrations.learning_client import HttpLearningClient
 from app.modules.analytics_export.router import router as analytics_router
 from app.modules.health.router import router as health_router
 from app.modules.idp_ocr.router import router as idp_ocr_router
+from app.modules.indexing.ingestion_router import router as ingestion_router
 from app.modules.indexing.router import router as indexing_router
 from app.modules.quiz.router import router as quiz_router
 from app.modules.tutor.learning_internal import router as learning_internal_router
@@ -47,8 +49,11 @@ def create_app(
         app.state.settings = config
         try:
             database = Database(config) if config.ai_database_url else None
-        except (ImportError, ValueError):
-            logger.error("startup_failed")
+        except (ImportError, ValueError) as exc:
+            logger.error(
+                "startup_failed",
+                extra={**error_fields(exc), "failure_stage": "startup_database"},
+            )
             raise
         if database is not None:
             try:
@@ -58,16 +63,22 @@ def create_app(
                     config.ai_stale_operation_seconds,
                     max_job_recoveries=config.ai_max_job_recoveries,
                 )
-            except SQLAlchemyError:
+            except SQLAlchemyError as exc:
                 database.close()
-                logger.error("startup_failed")
+                logger.error(
+                    "startup_failed",
+                    extra={**error_fields(exc), "failure_stage": "startup_recovery"},
+                )
                 raise
         try:
             external_budget = create_openrouter_budget(config, database=database)
-        except (OSError, ValueError, SQLAlchemyError):
+        except (OSError, ValueError, SQLAlchemyError) as exc:
             if database is not None:
                 database.close()
-            logger.error("startup_failed")
+            logger.error(
+                "startup_failed",
+                extra={**error_fields(exc), "failure_stage": "startup_budget"},
+            )
             raise
         runtime = RagRuntime(
             config,
@@ -80,6 +91,10 @@ def create_app(
                 timeout=config.ai_dependency_timeout_seconds,
                 follow_redirects=False,
                 trust_env=False,
+                auth=cloud_run_iam_auth(
+                    config.cloud_run_iam_auth_enabled,
+                    [config.core_api_url, config.document_api_url, config.learning_api_url],
+                ),
             ) as http:
                 app.state.http = http
                 app.state.database = database
@@ -134,6 +149,7 @@ def create_app(
     app.include_router(learning_internal_router)
     app.include_router(quiz_router)
     app.include_router(indexing_router)
+    app.include_router(ingestion_router)
     if config.ai_legacy_topic_summary_enabled:
         app.include_router(analytics_router)
     return app

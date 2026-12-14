@@ -5,7 +5,6 @@ import json
 from typing import ClassVar
 from uuid import uuid4
 
-import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -13,7 +12,7 @@ from rag.retrieval.retrieval import TextRetriever
 from rag.search.retrieval_plan import SearchRequest
 
 from app.config import Settings
-from app.integrations.document_client import ActiveGrant, GrantSnapshot, HttpDocumentClient
+from app.integrations.document_client import ActiveGrant, GrantSnapshot, SourceLocation
 from app.main import create_app
 from app.modules.indexing.builder import retry_next_index
 from app.modules.indexing.corpora import active_corpora
@@ -45,7 +44,22 @@ class _StubEncoder:
         return vectors, {"items": len(texts)}
 
 
-def _base_settings(**overrides) -> Settings:
+class _CanonicalDocument:
+    def __init__(self, canonical=None, *, location=None):
+        self.canonical = canonical
+        self.location = location
+
+    async def canonical_artifact(self, _grant, _correlation_id):
+        return self.canonical
+
+    def document_name(self, _version_id):
+        return "Tài liệu kiểm thử"
+
+    async def locate(self, *_args, **_kwargs):
+        return self.location() if callable(self.location) else self.location
+
+
+def _base_settings(*, service_auth=None, **overrides) -> Settings:
     defaults = {
         "ai_environment": "local_dev",
         "ai_database_url": "postgresql+psycopg://postgres:postgres@localhost:5432/test_ai",
@@ -57,7 +71,23 @@ def _base_settings(**overrides) -> Settings:
         "llama_mode": "disabled",
     }
     defaults.update(overrides)
+    if service_auth is not None:
+        auth_settings = service_auth.settings()
+        for name in (
+            "service_jwt_identity",
+            "service_jwt_issuer",
+            "service_jwt_key_id",
+            "service_jwt_private_key_file",
+            "service_jwt_trusted_keys_json",
+        ):
+            defaults[name] = getattr(auth_settings, name)
     return Settings(**defaults)
+
+
+def _document_index_headers(service_auth) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {service_auth.token('document', {'ai:ingestion:submit'})}"
+    }
 
 
 def test_effective_llm_slots_policy():
@@ -103,9 +133,9 @@ def test_effective_llm_slots_policy():
         )
 
 
-def test_index_build_skips_gracefully_when_embedding_unconfigured(sqlite_db):
+def test_index_build_skips_gracefully_when_embedding_unconfigured(sqlite_db, service_auth):
     doc_id, ver_id = uuid4(), uuid4()
-    settings = _base_settings(ai_database_url=None)
+    settings = _base_settings(ai_database_url=None, service_auth=service_auth)
     app = create_app(settings)
     with TestClient(app) as client:
         app.state.database = sqlite_db
@@ -113,7 +143,7 @@ def test_index_build_skips_gracefully_when_embedding_unconfigured(sqlite_db):
         resp = client.post(
             f"/internal/v1/document-versions/{ver_id}/index/build",
             json={"document_id": str(doc_id)},
-            headers={"X-Service-Key": "ai-internal-secret"},
+            headers=_document_index_headers(service_auth),
         )
         assert resp.status_code == 202
         assert resp.headers["X-Index-Build-Status"] == "skipped_unconfigured"
@@ -128,7 +158,9 @@ def test_index_build_skips_gracefully_when_embedding_unconfigured(sqlite_db):
             assert row.build_requested_at is not None
 
 
-def test_index_build_publishes_corpus_and_loads_active_retriever(sqlite_db, tmp_path, monkeypatch):
+def test_index_build_publishes_corpus_and_loads_active_retriever(
+    sqlite_db, tmp_path, monkeypatch, service_auth
+):
     doc_id, ver_id = uuid4(), uuid4()
     class_id, school_id = uuid4(), uuid4()
     canonical = {
@@ -147,12 +179,8 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(sqlite_db, tmp_
         ],
     }
 
-    def doc_handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == f"/internal/v1/documents/{doc_id}/versions/{ver_id}/canonical":
-            return httpx.Response(200, json=canonical)
-        return httpx.Response(404)
-
     settings = _base_settings(
+        service_auth=service_auth,
         ai_database_url=None,
         document_mode="http",
         document_api_url="http://document.test",
@@ -169,14 +197,13 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(sqlite_db, tmp_
 
     app = create_app(settings)
     with TestClient(app) as client:
-        http = httpx.AsyncClient(transport=httpx.MockTransport(doc_handler))
         app.state.database = sqlite_db
-        app.state.document = HttpDocumentClient(http, settings)
+        app.state.document = _CanonicalDocument(canonical)
 
         resp = client.post(
             f"/internal/v1/document-versions/{ver_id}/index/build",
             json={"document_id": str(doc_id), "canonical_sha256": "b" * 64},
-            headers={"X-Service-Key": "ai-internal-secret"},
+            headers=_document_index_headers(service_auth),
         )
         assert resp.status_code == 202
 
@@ -214,7 +241,7 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(sqlite_db, tmp_
             response = client.post(
                 f"/internal/v1/document-versions/{ver_id}/index/build",
                 json={"document_id": str(doc_id), "canonical_sha256": "b" * 64},
-                headers={"X-Service-Key": "ai-internal-secret"},
+                headers=_document_index_headers(service_auth),
             )
             assert response.status_code == 202
             with sqlite_db.SessionLocal() as session:
@@ -239,7 +266,6 @@ def test_index_build_publishes_corpus_and_loads_active_retriever(sqlite_db, tmp_
         rebuilt_generation, rebuilt_path = build_again()
         assert rebuilt_generation != first_generation and rebuilt_path != first_path
         assert len(list(active_corpora(sqlite_db, app.state.runtime, snapshot))) == 1
-        client.portal.call(http.aclose)
 
 
 def test_locate_citations_preserves_explicit_fallback_page():
@@ -249,42 +275,19 @@ def test_locate_citations_preserves_explicit_fallback_page():
     snapshot = GrantSnapshot(class_id=class_id, school_id=school_id, grants=(grant,))
     returned_page = {"value": 1}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/internal/v1/documents/locate":
-            body = json.loads(request.content)
-            return httpx.Response(
-                200,
-                json={
-                    "class_id": body["class_id"],
-                    "school_id": body["school_id"],
-                    "document_version_id": body["document_version_id"],
-                    "source_id": body["source_id"],
-                    "location": {
-                        "document_name": "Giải tích",
-                        "page": returned_page["value"],
-                        "section": "Mục 3",
-                    },
-                },
-            )
-        return httpx.Response(404)
-
-    settings = _base_settings(
-        document_mode="http",
-        document_api_url="http://document.test",
-        document_service_key="doc-secret",
-        document_locate_path="/internal/v1/documents/locate",
-    )
-
     async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-            doc_client = HttpDocumentClient(http, settings)
-            runtime = RagRuntime(settings)
-            from types import SimpleNamespace
+        from types import SimpleNamespace
 
-            services = SimpleNamespace(document=doc_client, runtime=runtime, correlation_id="corr")
-            # 1) When Document returns a different page from explicit fallback page,
-            #    stale section from the wrong page must be cleared rather than misattributed.
-            turn_mismatch = TurnResult(
+        document = _CanonicalDocument(
+            location=lambda: SourceLocation(
+                document_name="Giải tích", page=returned_page["value"], section="Mục 3"
+            )
+        )
+        runtime = RagRuntime(_base_settings())
+        services = SimpleNamespace(document=document, runtime=runtime, correlation_id="corr")
+
+        def result(start: int) -> TurnResult:
+            return TurnResult(
                 rendered={
                     "claims": [
                         {
@@ -292,42 +295,29 @@ def test_locate_citations_preserves_explicit_fallback_page():
                                 {
                                     "source_id": str(ver_id),
                                     "quote": "Nội dung trang 7",
-                                    "source_spans": [{"start": 0, "end": 16, "page": 7}],
+                                    "source_spans": [{"start": start, "end": start + 16, "page": 7}],
                                 }
                             ]
                         }
                     ]
                 }
             )
-            await locate_citations(services, turn_mismatch, snapshot)  # type: ignore[arg-type]
-            assert turn_mismatch.rendered["claims"][0]["citations"][0]["location"] == {
-                "document_name": "Giải tích",
-                "page": 7,
-            }
 
-            # 2) When Document agrees on page 7, section metadata is preserved cleanly.
-            returned_page["value"] = 7
-            turn_match = TurnResult(
-                rendered={
-                    "claims": [
-                        {
-                            "citations": [
-                                {
-                                    "source_id": str(ver_id),
-                                    "quote": "Nội dung trang 7",
-                                    "source_spans": [{"start": 100, "end": 116, "page": 7}],
-                                }
-                            ]
-                        }
-                    ]
-                }
-            )
-            await locate_citations(services, turn_match, snapshot)  # type: ignore[arg-type]
-            assert turn_match.rendered["claims"][0]["citations"][0]["location"] == {
-                "document_name": "Giải tích",
-                "page": 7,
-                "section": "Mục 3",
-            }
+        # A mismatching Document location keeps the explicit source page and clears its section.
+        mismatched = result(0)
+        await locate_citations(services, mismatched, snapshot)  # type: ignore[arg-type]
+        assert mismatched.rendered["claims"][0]["citations"][0]["location"] == {
+            "document_name": "Giải tích", "page": 7,
+        }
+
+        # A matching Document location can safely contribute its section.
+        returned_page["value"] = 7
+        matched = result(100)
+        await locate_citations(services, matched, snapshot)  # type: ignore[arg-type]
+        assert matched.rendered["claims"][0]["citations"][0]["location"] == {
+            "document_name": "Giải tích", "page": 7, "section": "Mục 3",
+        }
+        await runtime.close()
 
     asyncio.run(run())
 
@@ -531,7 +521,7 @@ def test_retriever_cache_hit_does_not_block_while_other_generation_loads(tmp_pat
 
 
 def test_index_build_prewarms_retriever_cache_and_detects_manifest_edit(
-    sqlite_db, tmp_path, monkeypatch
+    sqlite_db, tmp_path, monkeypatch, service_auth
 ):
     from rag.retrieval.corpus import chunking_is_current
 
@@ -546,12 +536,8 @@ def test_index_build_prewarms_retriever_cache_and_detects_manifest_edit(
         ],
     }
 
-    def doc_handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == f"/internal/v1/documents/{doc_id}/versions/{ver_id}/canonical":
-            return httpx.Response(200, json=canonical)
-        return httpx.Response(404)
-
     settings = _base_settings(
+        service_auth=service_auth,
         ai_database_url=None,
         document_mode="http",
         document_api_url="http://document.test",
@@ -568,13 +554,12 @@ def test_index_build_prewarms_retriever_cache_and_detects_manifest_edit(
 
     app = create_app(settings)
     with TestClient(app) as client:
-        http = httpx.AsyncClient(transport=httpx.MockTransport(doc_handler))
         app.state.database = sqlite_db
-        app.state.document = HttpDocumentClient(http, settings)
+        app.state.document = _CanonicalDocument(canonical)
         resp = client.post(
             f"/internal/v1/document-versions/{ver_id}/index/build",
             json={"document_id": str(doc_id)},
-            headers={"X-Service-Key": "ai-internal-secret"},
+            headers=_document_index_headers(service_auth),
         )
         assert resp.status_code == 202
         with sqlite_db.SessionLocal() as session:
@@ -586,7 +571,6 @@ def test_index_build_prewarms_retriever_cache_and_detects_manifest_edit(
         manifest.pop("chunking_version")
         (gen_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         assert not chunking_is_current(gen_dir)
-        client.portal.call(http.aclose)
 
 
 def test_ensure_canonical_cache_fetches_unindexed_grants_concurrently(sqlite_db):
@@ -659,7 +643,7 @@ def test_rag_runtime_close_drains_executors_before_closing_generator():
 
 
 def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
-    sqlite_db, tmp_path, monkeypatch
+    sqlite_db, tmp_path, monkeypatch, service_auth
 ):
     class _AltEncoder(_StubEncoder):
         identity: ClassVar = {
@@ -680,12 +664,8 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
         ],
     }
 
-    def doc_handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == f"/internal/v1/documents/{doc_id}/versions/{ver_id}/canonical":
-            return httpx.Response(200, json=canonical)
-        return httpx.Response(404)
-
     settings = _base_settings(
+        service_auth=service_auth,
         ai_database_url=None,
         document_mode="http",
         document_api_url="http://document.test",
@@ -702,9 +682,8 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
 
     app = create_app(settings)
     with TestClient(app) as client:
-        http = httpx.AsyncClient(transport=httpx.MockTransport(doc_handler))
         app.state.database = sqlite_db
-        app.state.document = HttpDocumentClient(http, settings)
+        app.state.document = _CanonicalDocument(canonical)
         snapshot = GrantSnapshot(
             class_id=class_id,
             school_id=school_id,
@@ -717,7 +696,7 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
         resp1 = client.post(
             f"/internal/v1/document-versions/{ver_id}/index/build",
             json={"document_id": str(doc_id)},
-            headers={"X-Service-Key": "ai-internal-secret"},
+            headers=_document_index_headers(service_auth),
         )
         assert resp1.status_code == 202
         assert resp1.headers["X-Index-Build-Status"] == "queued"
@@ -730,7 +709,7 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
         resp2 = client.post(
             f"/internal/v1/document-versions/{ver_id}/index/build",
             json={"document_id": str(doc_id)},
-            headers={"X-Service-Key": "ai-internal-secret"},
+            headers=_document_index_headers(service_auth),
         )
         assert resp2.status_code == 202
         assert resp2.headers["X-Index-Build-Status"] == "queued"
@@ -768,7 +747,6 @@ def test_encoder_change_rebuilds_and_serves_canonical_instead_of_503(
                 assert rebuilt.retry_after is None
         finally:
             client.portal.call(worker_runtime.close)
-            client.portal.call(http.aclose)
 
 
 def test_canonical_cache_refetches_when_document_reports_a_new_digest(sqlite_db):
@@ -928,7 +906,7 @@ def test_granted_version_without_index_row_is_queued_for_the_worker(sqlite_db):
 
 
 def test_index_build_without_inline_execution_waits_for_the_worker(
-    sqlite_db, tmp_path, monkeypatch
+    sqlite_db, tmp_path, monkeypatch, service_auth
 ):
     doc_id, ver_id = uuid4(), uuid4()
     index_root = tmp_path / "index"
@@ -942,12 +920,8 @@ def test_index_build_without_inline_execution_waits_for_the_worker(
         ],
     }
 
-    def doc_handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == f"/internal/v1/documents/{doc_id}/versions/{ver_id}/canonical":
-            return httpx.Response(200, json=canonical)
-        return httpx.Response(404)
-
     settings = _base_settings(
+        service_auth=service_auth,
         ai_database_url=None,
         ai_inline_quiz_execution=False,
         document_mode="http",
@@ -964,38 +938,34 @@ def test_index_build_without_inline_execution_waits_for_the_worker(
     index_root.mkdir()
     app = create_app(settings)
     with TestClient(app) as client:
-        http = httpx.AsyncClient(transport=httpx.MockTransport(doc_handler))
         app.state.database = sqlite_db
-        app.state.document = HttpDocumentClient(http, settings)
-        try:
-            for _ in range(2):  # a retried event does not start a second build
-                resp = client.post(
-                    f"/internal/v1/document-versions/{ver_id}/index/build",
-                    json={"document_id": str(doc_id), "canonical_sha256": "e" * 64},
-                    headers={"X-Service-Key": "ai-internal-secret"},
-                )
-                assert resp.status_code == 202
-                assert resp.headers["X-Index-Build-Status"] == "queued"
-            with sqlite_db.SessionLocal() as session:
-                row = session.get(IndexedDocumentVersion, ver_id)
-                assert row.status == IndexStatus.FAILED and row.build_requested_at is not None
-            assert not list(index_root.iterdir())  # nothing was built inside the request
+        app.state.document = _CanonicalDocument(canonical)
+        for _ in range(2):  # a retried event does not start a second build
+            resp = client.post(
+                f"/internal/v1/document-versions/{ver_id}/index/build",
+                json={"document_id": str(doc_id), "canonical_sha256": "e" * 64},
+                headers=_document_index_headers(service_auth),
+            )
+            assert resp.status_code == 202
+            assert resp.headers["X-Index-Build-Status"] == "queued"
+        with sqlite_db.SessionLocal() as session:
+            row = session.get(IndexedDocumentVersion, ver_id)
+            assert row.status == IndexStatus.FAILED and row.build_requested_at is not None
+        assert not list(index_root.iterdir())  # nothing was built inside the request
 
-            worker_runtime = RagRuntime(settings)
-            try:
-                client.portal.call(
-                    retry_next_index, sqlite_db, worker_runtime, app.state.document, "worker"
-                )
-                client.portal.call(
-                    retry_next_index, sqlite_db, worker_runtime, app.state.document, "worker"
-                )
-            finally:
-                client.portal.call(worker_runtime.close)
-            with sqlite_db.SessionLocal() as session:
-                row = session.get(IndexedDocumentVersion, ver_id)
-                assert row.status == IndexStatus.READY
-                assert row.build_requested_at is None and row.retry_after is None
-            generations = [p for p in index_root.iterdir() if p.is_dir()]
-            assert len(generations) == 1
+        worker_runtime = RagRuntime(settings)
+        try:
+            client.portal.call(
+                retry_next_index, sqlite_db, worker_runtime, app.state.document, "worker"
+            )
+            client.portal.call(
+                retry_next_index, sqlite_db, worker_runtime, app.state.document, "worker"
+            )
         finally:
-            client.portal.call(http.aclose)
+            client.portal.call(worker_runtime.close)
+        with sqlite_db.SessionLocal() as session:
+            row = session.get(IndexedDocumentVersion, ver_id)
+            assert row.status == IndexStatus.READY
+            assert row.build_requested_at is None and row.retry_after is None
+        generations = [p for p in index_root.iterdir() if p.is_dir()]
+        assert len(generations) == 1

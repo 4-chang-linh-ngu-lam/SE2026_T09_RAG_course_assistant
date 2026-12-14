@@ -2309,10 +2309,10 @@ def _export_payload_for_draft(draft: QuizItemDraft, scope: GrantSnapshot) -> dic
     )
     # Learning also accepts imports when its Document adapter is offline. Preserve
     # source spans but never copy canonical passage text into its separate store.
-    private = {g.source_id: g for g in scope.grants if g.access_scope == "TEACHER_LIBRARY"}
+    grants_by_source = {grant.source_id: grant for grant in scope.grants}
     for source in payload["sources"]:
         source.pop("quote", None)
-        if grant := private.get(source["source_id"]):
+        if grant := grants_by_source.get(source["source_id"]):
             source.update(
                 document_id=str(grant.document_id),
                 document_version_id=str(grant.document_version_id),

@@ -4,7 +4,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from fastapi import Request
-from sqlalchemy import DateTime, MetaData, create_engine, func, text
+from sqlalchemy import DateTime, MetaData, create_engine, func, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
@@ -12,7 +12,10 @@ from app.common.errors import AppError
 from app.config import Settings
 
 SCHEMA = "ai"
-AI_SCHEMA_REVISION = "0008_ai_merge_budget_index"
+AI_SCHEMA_REVISION = "0010_ai_document_ingestion_jobs"
+AI_COMPATIBLE_SCHEMA_REVISIONS = frozenset(
+    {"0009_ai_runtime_compatibility", AI_SCHEMA_REVISION}
+)
 MIGRATION_LOCK = 41_900_281_055
 
 
@@ -60,10 +63,35 @@ class Database:
 
     def ping(self) -> None:
         with self.engine.connect() as connection:
-            if connection.scalars(text("SELECT version_num FROM ai.alembic_version")).all() != [
-                AI_SCHEMA_REVISION
-            ]:
+            revisions = connection.scalars(
+                text("SELECT version_num FROM ai.alembic_version")
+            ).all()
+            if len(revisions) != 1 or revisions[0] not in AI_COMPATIBLE_SCHEMA_REVISIONS:
                 raise SQLAlchemyError("AI schema requires an upgrade to the current revision")
+            columns = {
+                column["name"]
+                for column in inspect(connection).get_columns("ingestion_jobs", schema=SCHEMA)
+            }
+            required = {
+                "local_job_id",
+                "document_id",
+                "version_id",
+                "idempotency_key",
+                "file_url",
+                "file_headers",
+                "status",
+                "run_id",
+                "heartbeat_at",
+                "attempts",
+                "next_action_at",
+                "index_ref",
+                "error_code",
+                "id",
+                "created_at",
+                "updated_at",
+            }
+            if not required <= columns:
+                raise SQLAlchemyError("AI ingestion schema is unavailable")
 
     def close(self) -> None:
         self.engine.dispose()

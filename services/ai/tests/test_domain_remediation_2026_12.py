@@ -17,7 +17,7 @@ from app.integrations.learning_client import HttpLearningClient
 from app.main import create_app
 from app.modules.quiz import service as quiz_service
 from app.modules.quiz.models import DraftStatus, JobStatus, QuizItemDraft, QuizJob
-from app.modules.tutor import generation
+from app.modules.tutor import generation, streaming
 from app.modules.tutor.models import Message, MessageRole, TutorConfigRow
 
 JWT_SECRET = "domain-remediation-ai-jwt-secret-01"
@@ -44,7 +44,7 @@ def _sse_events(response) -> list[tuple[str, dict]]:
     return events
 
 
-def _tutor_app(sqlite_db, tmp_path, *, lock_state: dict):
+def _tutor_app(sqlite_db, tmp_path, *, lock_state: dict, ai_service_auth: dict):
     school_id = uuid4()
     class_id = uuid4()
     student_id = uuid4()
@@ -56,18 +56,15 @@ def _tutor_app(sqlite_db, tmp_path, *, lock_state: dict):
         path = request.url.path
         if path == "/internal/v1/auth/introspect":
             body = json.loads(request.content)
-            uid = jwt.decode(body["token"], JWT_SECRET, algorithms=["HS256"])["sub"]
+            uid = jwt.decode(body["access_token"], JWT_SECRET, algorithms=["HS256"])["sub"]
             role = "LECTURER" if uid == str(teacher_id) else "STUDENT"
             return httpx.Response(
                 200,
                 json={
                     "active": True,
-                    "user": {
-                        "id": uid,
-                        "school_id": str(school_id),
-                        "roles": [role],
-                        "status": "ACTIVE",
-                    },
+                    "sub": uid,
+                    "school_id": str(school_id),
+                    "roles": [role],
                 },
             )
         if path == f"/api/v1/classes/{class_id}":
@@ -94,50 +91,37 @@ def _tutor_app(sqlite_db, tmp_path, *, lock_state: dict):
                     "teaching_role": None,
                 },
             )
-        if path == f"/internal/v1/classes/{class_id}/documents/active-grants":
+        if path == f"/internal/v1/classrooms/{class_id}/rag-scope":
             return httpx.Response(
                 200,
                 json={
-                    "class_id": str(class_id),
-                    "items": [
+                    "classroom_id": str(class_id),
+                    "documents": [
                         {
                             "document_id": str(doc_id),
-                            "school_id": str(school_id),
-                            "document_version_id": str(version_id),
-                            "version_number": 1,
-                            "source_id": str(version_id),
-                            "title": "Vật lí 8",
-                            "format": "PDF",
-                            "serving_version_id": str(version_id),
-                            "serving_version_number": 1,
-                            "access_scope": "CLASS_GRANT",
+                            "version_id": str(version_id),
+                            "index_ref": "fixture-index-ref",
                         }
                     ],
                 },
             )
-        if path.endswith("/locate"):
-            body = json.loads(request.content)
+        if path == "/internal/v1/rag-scope/validate":
             return httpx.Response(
                 200,
-                json={
-                    "class_id": body["class_id"],
-                    "school_id": body["school_id"],
-                    "document_version_id": body["document_version_id"],
-                    "source_id": body["source_id"],
-                    "location": {"document_name": "Vật lí 8", "page": 1, "section": "Chương 1"},
-                },
+                json={"valid": True, "invalid_documents": []},
             )
-        if path == "/internal/v1/assessment-lock":
+        if path == "/internal/v1/assessment-policy/check":
             if lock_state.get("offline"):
                 return httpx.Response(503)
             return httpx.Response(
                 200,
                 json={
-                    "user_id": str(student_id),
-                    "school_id": str(school_id),
-                    "active_official_assessment": bool(lock_state.get("locked")),
-                    "active_assessment_id": lock_state.get("assessment_id"),
-                    "active_assessment_title": lock_state.get("title"),
+                    "policy": "BLOCK" if lock_state.get("locked") else "ALLOW",
+                    "reason": (
+                        "OFFICIAL_ASSESSMENT_IN_PROGRESS"
+                        if lock_state.get("locked")
+                        else "NO_OFFICIAL_ASSESSMENT_IN_PROGRESS"
+                    ),
                 },
             )
         return httpx.Response(404)
@@ -151,18 +135,20 @@ def _tutor_app(sqlite_db, tmp_path, *, lock_state: dict):
         learning_mode="http",
         learning_api_url="http://learning.test",
         learning_service_key=LEARN_KEY,
-        learning_active_assessment_path="/internal/v1/assessment-lock",
         ai_index_root=tmp_path,
         ai_inline_quiz_execution=True,
+        **ai_service_auth,
     )
     app = create_app(settings)
     return app, upstream, school_id, class_id, student_id, str(version_id)
 
 
-def test_d6_history_lock_and_title_metadata_and_fail_closed(sqlite_db, tmp_path, monkeypatch):
+def test_d6_history_lock_and_title_metadata_and_fail_closed(
+    sqlite_db, tmp_path, monkeypatch, ai_service_auth
+):
     lock_state: dict = {"locked": False, "assessment_id": None, "title": None, "offline": False}
     app, upstream, _school_id, class_id, student_id, _ver_id = _tutor_app(
-        sqlite_db, tmp_path, lock_state=lock_state
+        sqlite_db, tmp_path, lock_state=lock_state, ai_service_auth=ai_service_auth
     )
     hdrs = {"Authorization": f"Bearer {_token(student_id, ['STUDENT'])}"}
 
@@ -185,13 +171,12 @@ def test_d6_history_lock_and_title_metadata_and_fail_closed(sqlite_db, tmp_path,
 
             assert client.get(msg_url, headers=hdrs).status_code == 200
 
-            # Active official assessment locks BOTH sending new turns and reading history with title.
+            # An active official assessment blocks a new turn and hides private history.
             ass_id = str(uuid4())
             lock_state.update(locked=True, assessment_id=ass_id, title="Kiểm tra giữa kỳ Vật lí 8")
             hist_locked = client.get(msg_url, headers=hdrs)
-            assert hist_locked.status_code == 403
-            assert hist_locked.json()["error"]["code"] == "ASSESSMENT_LOCK_ACTIVE"
-            assert "Kiểm tra giữa kỳ Vật lí 8" in hist_locked.json()["error"]["message"]
+            assert hist_locked.status_code == 200
+            assert hist_locked.json() == []
 
             turn_locked = client.post(msg_url, headers=hdrs, json={"text": "Xin chào"})
             assert turn_locked.status_code == 403
@@ -205,11 +190,11 @@ def test_d6_history_lock_and_title_metadata_and_fail_closed(sqlite_db, tmp_path,
 
 
 def test_gd06_quick_qa_always_guidance_only_and_reveal_requires_attempts(
-    sqlite_db, tmp_path, monkeypatch
+    sqlite_db, tmp_path, monkeypatch, ai_service_auth
 ):
     lock_state: dict = {"locked": False, "offline": False}
     app, upstream, school_id, class_id, student_id, ver_id = _tutor_app(
-        sqlite_db, tmp_path, lock_state=lock_state
+        sqlite_db, tmp_path, lock_state=lock_state, ai_service_auth=ai_service_auth
     )
     hdrs = {"Authorization": f"Bearer {_token(student_id, ['STUDENT'])}"}
     calls: list[tuple[str, dict]] = []
@@ -334,6 +319,10 @@ def test_gd06_quick_qa_always_guidance_only_and_reveal_requires_attempts(
         app.state.document = HttpDocumentClient(http, app.state.settings)
         app.state.learning = HttpLearningClient(http, app.state.settings)
         try:
+            async def empty_canonical_cache(*_args, **_kwargs):
+                return {}
+
+            monkeypatch.setattr(streaming, "ensure_canonical_cache", empty_canonical_cache)
             monkeypatch.setattr(generation, "_retrieve", lambda *_a, **_kw: evidence)
             monkeypatch.setattr(app.state.runtime, "pipeline", lambda: SimpleNamespace(run=fake_run))
 
@@ -389,10 +378,12 @@ def test_gd06_quick_qa_always_guidance_only_and_reveal_requires_attempts(
             client.portal.call(http.aclose)
 
 
-def test_gd02_allow_general_knowledge_zero_evidence_end_to_end(sqlite_db, tmp_path, monkeypatch):
+def test_gd02_allow_general_knowledge_zero_evidence_end_to_end(
+    sqlite_db, tmp_path, monkeypatch, ai_service_auth
+):
     lock_state: dict = {"locked": False, "offline": False}
     app, upstream, school_id, class_id, student_id, _ver_id = _tutor_app(
-        sqlite_db, tmp_path, lock_state=lock_state
+        sqlite_db, tmp_path, lock_state=lock_state, ai_service_auth=ai_service_auth
     )
     hdrs = {"Authorization": f"Bearer {_token(student_id, ['STUDENT'])}"}
 
@@ -446,6 +437,10 @@ def test_gd02_allow_general_knowledge_zero_evidence_end_to_end(sqlite_db, tmp_pa
         app.state.document = HttpDocumentClient(http, app.state.settings)
         app.state.learning = HttpLearningClient(http, app.state.settings)
         try:
+            async def empty_canonical_cache(*_args, **_kwargs):
+                return {}
+
+            monkeypatch.setattr(streaming, "ensure_canonical_cache", empty_canonical_cache)
             monkeypatch.setattr(generation, "_retrieve", lambda *_a, **_kw: [])
             monkeypatch.setattr(generation, "_retrieve_multi", lambda *_a, **_kw: [])
             monkeypatch.setattr(app.state.runtime, "pipeline", lambda: SimpleNamespace(run=run_with_schema))
@@ -479,7 +474,7 @@ def test_gd02_allow_general_knowledge_zero_evidence_end_to_end(sqlite_db, tmp_pa
 
 
 def test_p0_4_dedup_excludes_unreviewed_and_other_teacher_library_and_p0_7_parallel_form_export(
-    sqlite_db, tmp_path, monkeypatch
+    sqlite_db, tmp_path, monkeypatch, ai_service_auth
 ):
     school_id, class_id = uuid4(), uuid4()
     teacher_a, teacher_b = uuid4(), uuid4()
@@ -489,11 +484,11 @@ def test_p0_4_dedup_excludes_unreviewed_and_other_teacher_library_and_p0_7_paral
     def upstream(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/internal/v1/auth/introspect":
-            tok = json.loads(request.content)["token"]
+            tok = json.loads(request.content)["access_token"]
             uid = teacher_a if tok == "tok-a" else teacher_b
             return httpx.Response(
                 200,
-                json={"active": True, "user": {"id": str(uid), "school_id": str(school_id), "roles": ["LECTURER"], "status": "ACTIVE"}},
+                json={"active": True, "sub": str(uid), "school_id": str(school_id), "roles": ["LECTURER"]},
             )
         if path == f"/internal/v1/classes/{class_id}/access":
             return httpx.Response(
@@ -510,38 +505,21 @@ def test_p0_4_dedup_excludes_unreviewed_and_other_teacher_library_and_p0_7_paral
             )
         if path == f"/api/v1/classes/{class_id}":
             return httpx.Response(200, json={"id": str(class_id), "school_id": str(school_id), "status": "ACTIVE", "grade_level": 10, "teaching_role": "PRIMARY"})
-        if path == f"/internal/v1/classes/{class_id}/documents/active-grants":
-            owner = request.url.params.get("owner_user_id")
-            items = [
-                {
-                    "document_id": str(uuid4()),
-                    "school_id": str(school_id),
-                    "document_version_id": str(ver_shared),
-                    "version_number": 1,
-                    "source_id": str(ver_shared),
-                    "title": "Shared Doc",
-                    "format": "PDF",
-                    "serving_version_id": str(ver_shared),
-                    "serving_version_number": 1,
-                    "access_scope": "CLASS_GRANT",
-                }
-            ]
-            if owner == str(teacher_a):
-                items.append(
-                    {
-                        "document_id": str(uuid4()),
-                        "school_id": str(school_id),
-                        "document_version_id": str(ver_private),
-                        "version_number": 1,
-                        "source_id": str(ver_private),
-                        "title": "Private Lib",
-                        "format": "PDF",
-                        "serving_version_id": str(ver_private),
-                        "serving_version_number": 1,
-                        "access_scope": "TEACHER_LIBRARY",
-                    }
-                )
-            return httpx.Response(200, json={"class_id": str(class_id), "items": items})
+        if path == f"/internal/v1/classrooms/{class_id}/rag-scope":
+            assert "owner_user_id" not in request.url.params
+            return httpx.Response(
+                200,
+                json={
+                    "classroom_id": str(class_id),
+                    "documents": [
+                        {
+                            "document_id": str(uuid4()),
+                            "version_id": str(ver_shared),
+                            "index_ref": "class-grant-index-ref",
+                        }
+                    ],
+                },
+            )
         if "exam-papers" in path:
             body = json.loads(request.content)
             exported_papers.append(body)
@@ -682,6 +660,7 @@ def test_p0_4_dedup_excludes_unreviewed_and_other_teacher_library_and_p0_7_paral
         learning_api_url="http://learning.test",
         learning_service_key="learn-key",
         ai_index_root=tmp_path,
+        **ai_service_auth,
     )
     app = create_app(settings)
     captured_bank: list[list[tuple[str, str]]] = []

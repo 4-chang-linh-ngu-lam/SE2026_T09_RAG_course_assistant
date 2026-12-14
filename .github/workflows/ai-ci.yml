@@ -44,6 +44,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: pip install -e ../../packages/service-auth
       - run: pip install -e '.[dev,rag]'
       - name: Lint
         run: ruff check app tests
@@ -69,4 +70,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build AI Docker image
-        run: docker build -t rag-course-ai:ci -f services/ai/Dockerfile services
+        run: docker build -t rag-course-ai:ci -f services/ai/Dockerfile .

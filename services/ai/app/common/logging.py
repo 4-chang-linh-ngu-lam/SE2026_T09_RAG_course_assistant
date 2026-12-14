@@ -20,11 +20,44 @@ SAFE_EVENTS = frozenset(
         "idle_models_unloaded",
         "index_build_inline_failed",
         "index_build_exhausted",
+        "ingestion_source_retry",
+        "ingestion_source_dependency_retry",
+        "ingestion_index_dependency_retry",
+        "ingestion_index_not_ready",
+        "ingestion_app_rejected",
+        "ingestion_runtime_rejected",
+        "ingestion_canonical_report_rejected",
+        "ingestion_canonical_structure_rejected",
+        "ingestion_canonical_quality_rejected",
+        "ingestion_canonical_review_rejected",
+        "ingestion_canonical_output_validation_rejected",
+        "ingestion_canonical_publish_policy_rejected",
+        "ingestion_canonical_quality_formula_rejected",
+        "ingestion_canonical_quality_layout_rejected",
+        "ingestion_canonical_quality_text_confidence_rejected",
+        "ingestion_canonical_quality_text_recovery_rejected",
+        "ingestion_canonical_quality_text_unscored_rejected",
+        "ingestion_canonical_quality_text_rejected",
+        "ingestion_canonical_quality_page_rejected",
         "tutor_turn_failed",
         "tutor_status_callback_error",
     }
 )
 _ERROR_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+_SAFE_FAILURE_STAGES = frozenset(
+    {
+        "startup_database",
+        "startup_recovery",
+        "startup_budget",
+        "turn_setup",
+        "canonical_cache",
+        "generation",
+        "citation_enrichment",
+        "authorization_recheck",
+        "persistence",
+        "response_projection",
+    }
+)
 
 
 def error_fields(exc: BaseException) -> dict:
@@ -48,6 +81,9 @@ def _safe_suffix(record: logging.LogRecord) -> str:
     status = getattr(record, "status_code", None)
     if type(status) is int and 100 <= status <= 599:
         suffix += f" status={status}"
+    failure_stage = getattr(record, "failure_stage", None)
+    if isinstance(failure_stage, str) and failure_stage in _SAFE_FAILURE_STAGES:
+        suffix += f" stage={failure_stage}"
     return suffix
 
 

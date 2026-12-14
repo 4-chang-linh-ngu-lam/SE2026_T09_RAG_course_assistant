@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import httpx
+from lumi_service_auth import cloud_run_iam_auth
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
@@ -26,6 +27,10 @@ from app.integrations.document_client import (
 )
 from app.integrations.learning_client import HttpLearningClient, LearningPort
 from app.modules.indexing.builder import retry_next_index
+from app.modules.indexing.ingestion import (
+    process_next_ingestion_job,
+    recover_stale_ingestion_jobs,
+)
 from app.modules.indexing.service import collect_unreferenced_generations
 from app.modules.quiz.models import JobStatus, QuizJob
 from app.modules.quiz.service import retry_pending_exports, run_queued_job
@@ -205,6 +210,7 @@ async def run_worker_cycle(
     stale_after_seconds: int = 300,
     export_limit: int = 20,
     max_job_recoveries: int = 2,
+    http: httpx.AsyncClient | None = None,
 ) -> dict[str, int]:
     recovered = await run_in_threadpool(
         recover_stale_state,
@@ -215,12 +221,26 @@ async def run_worker_cycle(
     jobs_completed, jobs_failed = await run_quiz_step(
         database, runtime, core, document, learning, correlation_id
     )
+    ingestion_recovered = await run_in_threadpool(
+        recover_stale_ingestion_jobs, database, stale_after_seconds
+    )
+    ingestion_counts = {
+        "ingestion_completed": 0,
+        "ingestion_failed": 0,
+        "ingestion_retried": 0,
+    }
+    if http is not None and runtime.settings.document_mode == "http":
+        ingestion_counts = await process_next_ingestion_job(
+            database, runtime, runtime.settings, http, correlation_id
+        )
     export_counts = await run_export_step(
         database, core, document, learning, correlation_id, export_limit=export_limit
     )
     await run_index_step(database, runtime, document, correlation_id)
     return {
         **recovered,
+        "ingestion_recovered": ingestion_recovered,
+        **ingestion_counts,
         "jobs_completed": jobs_completed,
         "jobs_failed": jobs_failed,
         **export_counts,
@@ -228,6 +248,10 @@ async def run_worker_cycle(
 
 
 _GC_STATE_FILENAME = ".gc_seen.json"
+
+
+def _new_correlation_id() -> str:
+    return str(uuid4())
 
 
 def _load_gc_seen(root: Path, seen: dict[UUID, float]) -> None:
@@ -334,7 +358,12 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
     )
     try:
         async with httpx.AsyncClient(
-            timeout=config.ai_dependency_timeout_seconds, trust_env=False
+            timeout=config.ai_dependency_timeout_seconds,
+            trust_env=False,
+            auth=cloud_run_iam_auth(
+                config.cloud_run_iam_auth_enabled,
+                [config.core_api_url, config.document_api_url, config.learning_api_url],
+            ),
         ) as http:
             core = CoreClient(http, config)
             document: DocumentPort = (
@@ -351,9 +380,10 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
                         core,
                         document,
                         learning,
-                        uuid4().hex,
+                        _new_correlation_id(),
                         stale_after_seconds=config.ai_stale_operation_seconds,
                         max_job_recoveries=config.ai_max_job_recoveries,
+                        http=http,
                     )
                     logger.info("worker_cycle_completed")
                 except Exception as exc:  # noqa: BLE001 - worker supervisor boundary.
@@ -366,7 +396,7 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
                 while True:
                     try:
                         await run_quiz_step(
-                            database, runtime, core, document, learning, uuid4().hex
+                            database, runtime, core, document, learning, _new_correlation_id()
                         )
                         logger.info("worker_cycle_completed")
                     except Exception as exc:  # noqa: BLE001 - worker supervisor boundary.
@@ -376,7 +406,7 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
             async def _index_loop() -> None:
                 while True:
                     try:
-                        await run_index_step(database, runtime, document, uuid4().hex)
+                        await run_index_step(database, runtime, document, _new_correlation_id())
                     except Exception as exc:  # noqa: BLE001 - worker supervisor boundary.
                         logger.error("worker_cycle_failed", extra=error_fields(exc))
                     await asyncio.sleep(config.ai_worker_poll_seconds)
@@ -391,7 +421,7 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
                             max_job_recoveries=config.ai_max_job_recoveries,
                         )
                         await run_export_step(
-                            database, core, document, learning, uuid4().hex
+                            database, core, document, learning, _new_correlation_id()
                         )
                     except Exception as exc:  # noqa: BLE001 - worker supervisor boundary.
                         logger.error("worker_cycle_failed", extra=error_fields(exc))

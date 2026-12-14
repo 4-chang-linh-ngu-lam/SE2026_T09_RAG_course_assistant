@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import shutil
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -10,6 +11,7 @@ from rag.citations.source_quotes import unavailable_parts
 from rag.indexing.canonical_text import PROJECTION_VERSION, canonical_to_markdown
 from rag.indexing.rag_corpus import TextDocument, build_corpus
 from rag.retrieval.corpus import corpus_is_compatible
+from sqlalchemy import update
 from starlette.concurrency import run_in_threadpool
 
 from app.common.db import Database
@@ -33,6 +35,29 @@ from app.runtime.executor import operation_heartbeat
 from app.runtime.rag_runtime import RagRuntime, trim_process_memory
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _complete_ingestion_fence(session, fence: tuple[UUID, UUID], index_ref: str) -> None:
+    from app.modules.indexing.ingestion_models import IngestionJob, IngestionJobStatus
+
+    completed = session.execute(
+        update(IngestionJob)
+        .where(
+            IngestionJob.id == fence[0],
+            IngestionJob.status == IngestionJobStatus.PROCESSING,
+            IngestionJob.run_id == fence[1],
+        )
+        .values(
+            status=IngestionJobStatus.SUCCEEDED,
+            run_id=None,
+            heartbeat_at=datetime.now(UTC),
+            index_ref=index_ref,
+            error_code=None,
+            updated_at=datetime.now(UTC),
+        )
+    )
+    if completed.rowcount != 1:
+        raise AppError(409)
 
 
 class _DeterministicBuildError(AppError):
@@ -110,6 +135,7 @@ async def build_and_publish_version(
     document_version_id: UUID,
     correlation_id: str,
     canonical_sha256: str | None = None,
+    ingestion_fence: tuple[UUID, UUID] | None = None,
     cache_retriever: bool = True,
     load_reranker: bool = True,
     record_failure: bool = True,
@@ -157,7 +183,7 @@ async def build_and_publish_version(
         source_id = str(document_version_id)
         source_sha256 = sha256(full_text.encode("utf-8")).hexdigest()
         encoder = runtime.encoder()
-        with database.SessionLocal() as session:
+        with database.SessionLocal.begin() as session:
             existing = session.get(IndexedDocumentVersion, document_version_id)
             # A corpus from an older chunker or different encoder no longer loads;
             # rebuild it from source instead of reporting it ready.
@@ -175,6 +201,12 @@ async def build_and_publish_version(
                     directory, encoder=encoder, projection_version=PROJECTION_VERSION
                 )
             ):
+                if ingestion_fence is not None:
+                    if existing.corpus_generation_id is None:
+                        raise AppError(409)
+                    _complete_ingestion_fence(
+                        session, ingestion_fence, str(existing.corpus_generation_id)
+                    )
                 runtime.clear_index_needs_rebuild(document_version_id)
                 return "already_ready"
             expected_gen_id = (
@@ -218,6 +250,8 @@ async def build_and_publish_version(
                     encoder=encoder,
                     reranker=runtime.try_reranker() if load_reranker else None,
                 )
+                if ingestion_fence is not None:
+                    _complete_ingestion_fence(session, ingestion_fence, str(generation_id))
         except AppError:
             shutil.rmtree(target_dir, ignore_errors=True)
             if record_failure:

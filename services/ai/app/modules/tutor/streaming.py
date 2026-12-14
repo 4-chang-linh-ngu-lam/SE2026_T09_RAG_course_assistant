@@ -259,6 +259,7 @@ async def stream_turn(
     with runtime.cancellations.track(message_id) as cancelled:
         terminal = False
         terminal_recorded = False
+        failure_stage = "turn_setup"
 
         def record_terminal(outcome: str) -> None:
             nonlocal terminal_recorded
@@ -293,6 +294,7 @@ async def stream_turn(
 
                 prefetched_corpora: dict[str, list] = {}
                 cache_kwargs: dict = {}
+                failure_stage = "canonical_cache"
                 if _accepts(ensure_canonical_cache, "corpora_out"):
                     cache_kwargs["corpora_out"] = prefetched_corpora
                 if _accepts(ensure_canonical_cache, "deadline"):
@@ -364,6 +366,7 @@ async def stream_turn(
                 if _accepts(generate, "on_status"):
                     gen_kwargs["on_status"] = set_stage
                 gen_fn = partial(generate, **gen_kwargs) if gen_kwargs else generate
+                failure_stage = "generation"
                 run_task = asyncio.create_task(runtime.executor.run(gen_fn, *args))
                 try:
                     while not run_task.done():
@@ -396,6 +399,7 @@ async def stream_turn(
                     yield sse_status(message_id, final_stage)
                 if not cancelled.is_set() and enrich is not None:
                     yield sse_status(message_id, "locating")
+                    failure_stage = "citation_enrichment"
                     enrich_params = inspect.signature(enrich).parameters
                     if "canonical_records" in enrich_params or any(
                         p.kind == inspect.Parameter.VAR_KEYWORD for p in enrich_params.values()
@@ -403,23 +407,30 @@ async def stream_turn(
                         await enrich(result, initial, canonical_records=turn_canonical)
                     else:
                         await enrich(result, initial)
+                failure_stage = "authorization_recheck"
                 current = await authorize_new_turn(
                     core, document, learning, user, conversation.class_id, correlation_id
                 )
             if not set(initial.grants) <= set(current.grants):
                 raise AppError(403)
             if cancelled.is_set():
+                failure_stage = "persistence"
                 message = await run_in_threadpool(finish, MessageStatus.STOPPED)
                 record_terminal("stopped")
             else:
+                failure_stage = "persistence"
                 message = await run_in_threadpool(finish, MessageStatus.COMPLETED, result)
                 record_terminal("completed")
             terminal = True
+            failure_stage = "response_projection"
             yield sse_message(project_history_message(message, current.source_ids))
         except (AppError, GenerationUnavailable, SchedulerBusy, GenerationCancelled) as exc:
             terminal_status = MessageStatus.STOPPED if cancelled.is_set() else MessageStatus.FAILED
             record_terminal("stopped" if cancelled.is_set() else "failed")
-            logger.warning("tutor_turn_failed", extra=error_fields(exc))
+            logger.warning(
+                "tutor_turn_failed",
+                extra={**error_fields(exc), "failure_stage": failure_stage},
+            )
             message = await run_in_threadpool(finish, terminal_status)
             terminal = True
             yield sse_message(project_history_message(message, frozenset()))
@@ -429,7 +440,10 @@ async def stream_turn(
             # stream without a terminal event. Only exception types are logged.
             terminal_status = MessageStatus.STOPPED if cancelled.is_set() else MessageStatus.FAILED
             record_terminal("stopped" if cancelled.is_set() else "failed")
-            logger.warning("tutor_turn_failed", extra=error_fields(exc))
+            logger.warning(
+                "tutor_turn_failed",
+                extra={**error_fields(exc), "failure_stage": failure_stage},
+            )
             message = await run_in_threadpool(finish, terminal_status)
             terminal = True
             yield sse_message(project_history_message(message, frozenset()))

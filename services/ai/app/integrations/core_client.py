@@ -50,16 +50,19 @@ class AccessDecision(BaseModel):
 
 
 class _IntrospectResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     active: StrictBool
-    user: CurrentUser | None = None
-    exp: int | None = None
+    sub: UUID | None = None
+    roles: list[Role] | None = None
+    school_id: UUID | None = None
 
 
 class CoreClient:
     def __init__(self, client: httpx.AsyncClient, settings: Settings):
         self.client = client
+        self.settings = settings
         self.origin = settings.core_api_url
-        self.key = settings.core_service_key
 
     async def introspect_token(self, token: str, correlation_id: str) -> CurrentUser:
         if not token or not token.strip() or len(token) > 4096:
@@ -70,17 +73,25 @@ class CoreClient:
             "/internal/v1/auth/introspect",
             _IntrospectResponse,
             method="POST",
-            payload={"token": token},
-            headers=service_headers(self.key, correlation_id),
+            payload={"access_token": token},
+            headers=service_headers(
+                self.settings,
+                correlation_id,
+                audience="core",
+                scope="core:auth:introspect",
+            ),
+            preserve_statuses=(401, 403),
         )
-        if (
-            not result.active
-            or result.user is None
-            or result.user.status != "ACTIVE"
-            or not result.user.roles
-        ):
+        if not result.active:
             raise AppError(401)
-        return result.user
+        if result.sub is None or result.roles is None or not result.roles:
+            raise AppError(503)
+        return CurrentUser(
+            id=result.sub,
+            roles=tuple(result.roles),
+            school_id=result.school_id,
+            status="ACTIVE",
+        )
 
     async def verify_session(self, token: str, user_id: UUID, correlation_id: str) -> CurrentUser:
         user = await self.introspect_token(token, correlation_id)
@@ -114,12 +125,16 @@ class CoreClient:
             f"/internal/v1/classes/{class_id}/access",
             AccessDecision,
             params={"user_id": str(user.id), "action": action.value},
-            headers=service_headers(self.key, correlation_id),
+            headers=service_headers(
+                self.settings,
+                correlation_id,
+                audience="core",
+                scope="core:check_access",
+            ),
+            preserve_statuses=(401, 403),
         )
         if (decision.class_id, decision.user_id, decision.action) != (class_id, user.id, action):
             raise AppError(503)
-        if decision.allowed and (
-            decision.school_id != user.school_id or decision.class_status is None
-        ):
+        if decision.allowed and decision.school_id != user.school_id:
             raise AppError(503)
         return decision

@@ -1,10 +1,36 @@
 import httpx
+from lumi_service_auth import ServiceJwtError, issue_service_jwt
 from pydantic import AnyHttpUrl, BaseModel, SecretStr
 
 from app.common.errors import AppError
+from app.common.logging import error_fields, logger
+from app.config import Settings
+from app.service_auth import service_auth_config
 
 
-def service_headers(key: SecretStr | None, correlation_id: str) -> dict[str, str]:
+def service_headers(
+    settings: Settings,
+    correlation_id: str,
+    *,
+    audience: str,
+    scope: str,
+) -> dict[str, str]:
+    if settings.service_jwt_identity != "ai":
+        raise AppError(503)
+    try:
+        token = issue_service_jwt(
+            service_auth_config(settings), audience=audience, scopes={scope}
+        )
+    except ServiceJwtError as exc:
+        logger.warning("dependency_unready", extra=error_fields(exc))
+        raise AppError(503) from None
+    return {
+        "Authorization": f"Bearer {token}",
+        "X-Correlation-ID": correlation_id,
+    }
+
+
+def legacy_service_headers(key: SecretStr | None, correlation_id: str) -> dict[str, str]:
     if key is None:
         raise AppError(503)
     return {"X-Service-Key": key.get_secret_value(), "X-Correlation-ID": correlation_id}
@@ -41,5 +67,6 @@ async def request_model[ResponseModel: BaseModel](
         if response.status_code not in expected_statuses:
             raise AppError(503)
         return model.model_validate_json(response.content)
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("dependency_unready", extra=error_fields(exc))
         raise AppError(503) from None

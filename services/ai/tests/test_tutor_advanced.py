@@ -51,7 +51,7 @@ def _sse_events(response) -> list[tuple[str, dict]]:
 
 
 @contextmanager
-def _make_harness(sqlite_db, monkeypatch, tmp_path):
+def _make_harness(sqlite_db, monkeypatch, tmp_path, ai_service_auth):
     school_id = uuid4()
     class_id = uuid4()
     student_id = uuid4()
@@ -64,16 +64,15 @@ def _make_harness(sqlite_db, monkeypatch, tmp_path):
 
     def upstream(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/internal/v1/auth/introspect":
+            token = json.loads(request.content)["access_token"]
+            user_id = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])["sub"]
             return httpx.Response(
                 200,
                 json={
                     "active": True,
-                    "user": {
-                        "id": str(student_id),
-                        "school_id": str(school_id),
-                        "roles": ["STUDENT"],
-                        "status": "ACTIVE",
-                    },
+                    "sub": user_id,
+                    "school_id": str(school_id),
+                    "roles": ["STUDENT"],
                 },
             )
         if request.url.path == f"/api/v1/classes/{class_id}":
@@ -106,57 +105,38 @@ def _make_harness(sqlite_db, monkeypatch, tmp_path):
                     "teaching_role": None,
                 },
             )
-        if request.url.path == f"/internal/v1/classes/{class_id}/documents/active-grants":
-            grants = []
+        if request.url.path == f"/internal/v1/classrooms/{class_id}/rag-scope":
+            docs = []
             if "textbook" in state["active_sources"]:
-                grants.append(
-                    {
-                        "document_id": str(doc_id),
-                        "document_version_id": str(version_id),
-                        "source_id": "textbook",
-                    }
-                )
+                docs.append({"document_id": str(doc_id), "version_id": str(version_id), "index_ref": "textbook"})
             if "notes" in state["active_sources"]:
-                grants.append(
-                    {
-                        "document_id": str(second_doc_id),
-                        "document_version_id": str(second_version_id),
-                        "source_id": "notes",
-                    }
-                )
+                docs.append({"document_id": str(second_doc_id), "version_id": str(second_version_id), "index_ref": "notes"})
             return httpx.Response(
                 200,
-                json={"class_id": str(class_id), "school_id": str(school_id), "grants": grants},
+                json={"classroom_id": str(class_id), "documents": docs},
             )
-        if request.url.path == "/internal/test/locate":
+        if request.url.path == "/internal/v1/rag-scope/validate":
             body = json.loads(request.content)
+            active_refs = set(state["active_sources"])
+            invalid = [ref for ref in body["documents"] if ref["index_ref"] not in active_refs]
             return httpx.Response(
                 200,
-                json={
-                    "class_id": str(class_id),
-                    "school_id": str(school_id),
-                    "document_version_id": body["document_version_id"],
-                    "source_id": body["source_id"],
-                    "location": {"document_name": "Sinh học 8", "page": 12},
-                },
+                json={"valid": not invalid, "invalid_documents": invalid},
             )
-        if request.url.path == "/internal/test/assessment":
+        if request.url.path == "/internal/v1/assessment-policy/check":
             return httpx.Response(
                 200,
                 json={
-                    "user_id": str(student_id),
-                    "school_id": str(school_id),
-                    "active_official_assessment": False,
+                    "policy": "ALLOW",
+                    "reason": "NO_OFFICIAL_ASSESSMENT_IN_PROGRESS",
                 },
             )
         return httpx.Response(404)
 
     settings = Settings(
-        core_service_key=CORE_KEY,
         core_api_url="http://core.test",
         document_mode="http",
         document_api_url="http://document.test",
-        document_service_key=DOC_KEY,
         document_locate_path="/internal/test/locate",
         learning_mode="http",
         learning_api_url="http://learning.test",
@@ -164,6 +144,7 @@ def _make_harness(sqlite_db, monkeypatch, tmp_path):
         learning_active_assessment_path="/internal/test/assessment",
         ai_index_root=tmp_path,
         ai_inline_quiz_execution=True,
+        **ai_service_auth,
     )
     app = create_app(settings)
 
@@ -198,7 +179,8 @@ def _make_harness(sqlite_db, monkeypatch, tmp_path):
             }
 
     texts = {
-        "textbook": "SECRET_REVOKED_QUOTE Quang hợp chuyển hóa ánh sáng thành năng lượng hóa học.",
+        str(version_id): "SECRET_REVOKED_QUOTE Quang hợp chuyển hóa ánh sáng thành năng lượng hóa học.",
+        str(second_version_id): "Ghi chú bổ sung về hô hấp tế bào tạo năng lượng ATP.",
         "notes": "Ghi chú bổ sung về hô hấp tế bào tạo năng lượng ATP.",
     }
 
@@ -233,9 +215,9 @@ def _make_harness(sqlite_db, monkeypatch, tmp_path):
 
 
 def test_multiturn_condense_masks_revoked_quotes_and_persists_metadata(
-    sqlite_db, monkeypatch, tmp_path
+    sqlite_db, monkeypatch, tmp_path, ai_service_auth
 ):
-    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+    with _make_harness(sqlite_db, monkeypatch, tmp_path, ai_service_auth) as h:
         intent_state = {"next": "DOC_QUESTION", "general_only": False}
 
         def run(spec, task, evidence, **_kwargs):
@@ -448,9 +430,9 @@ def test_multiturn_condense_masks_revoked_quotes_and_persists_metadata(
 
 
 def test_retry_of_message_id_reuses_user_message_and_validates_target(
-    sqlite_db, monkeypatch, tmp_path
+    sqlite_db, monkeypatch, tmp_path, ai_service_auth
 ):
-    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+    with _make_harness(sqlite_db, monkeypatch, tmp_path, ai_service_auth) as h:
         seen_calls = []
 
         def run(spec, task, evidence, **_kwargs):
@@ -551,8 +533,10 @@ def test_retry_of_message_id_reuses_user_message_and_validates_target(
             assert retry_assistant.retry_of_message_id == u1_id
 
 
-def test_step_side_questions_hints_config_and_terminal_summaries(sqlite_db, monkeypatch, tmp_path):
-    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+def test_step_side_questions_hints_config_and_terminal_summaries(
+    sqlite_db, monkeypatch, tmp_path, ai_service_auth
+):
+    with _make_harness(sqlite_db, monkeypatch, tmp_path, ai_service_auth) as h:
 
         def run(spec, task, evidence, **_kwargs):
             h.pipeline_calls.append((spec.name, task))
@@ -729,7 +713,7 @@ def test_step_side_questions_hints_config_and_terminal_summaries(sqlite_db, monk
 
         # 6) New session + REVEAL renders step breakdown and final answer
         monkeypatch.undo()
-        with _make_harness(sqlite_db, monkeypatch, tmp_path) as h2:
+        with _make_harness(sqlite_db, monkeypatch, tmp_path, ai_service_auth) as h2:
             monkeypatch.setattr(h2.app.state.runtime, "pipeline", lambda: SimpleNamespace(run=run))
             c2 = h2.client.post(
                 f"/api/v1/classes/{h2.class_id}/tutor/conversations",
@@ -762,7 +746,7 @@ def test_step_side_questions_hints_config_and_terminal_summaries(sqlite_db, monk
 
 
 def test_revoked_step_session_never_leaks_to_ask_clarify_or_step_operations(
-    sqlite_db, monkeypatch, tmp_path
+    sqlite_db, monkeypatch, tmp_path, ai_service_auth
 ):
     from threading import Event
 
@@ -772,7 +756,7 @@ def test_revoked_step_session_never_leaks_to_ask_clarify_or_step_operations(
     from app.integrations.document_client import ActiveGrant, GrantSnapshot
     from app.modules.tutor.models import TutorMode
 
-    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+    with _make_harness(sqlite_db, monkeypatch, tmp_path, ai_service_auth) as h:
         secret_problem = "SECRET_REVOKED_PROBLEM_991 Giải phương trình f(x) = 0"
         secret_goal = "SECRET_REVOKED_GOAL_992 Tách nhân tử"
 
@@ -927,9 +911,9 @@ def test_revoked_step_session_never_leaks_to_ask_clarify_or_step_operations(
 
 
 def test_exercise_and_conceptual_routing_and_recent_history_context(
-    sqlite_db, monkeypatch, tmp_path
+    sqlite_db, monkeypatch, tmp_path, ai_service_auth
 ):
-    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+    with _make_harness(sqlite_db, monkeypatch, tmp_path, ai_service_auth) as h:
 
         def run(spec, task, evidence, **_kwargs):
             h.pipeline_calls.append((spec.name, task))
@@ -1054,7 +1038,7 @@ def test_exercise_and_conceptual_routing_and_recent_history_context(
 
 
 def test_p2_exercise_without_keyword_fallbacks_and_five_gate_soft_landing(
-    sqlite_db, monkeypatch, tmp_path
+    sqlite_db, monkeypatch, tmp_path, ai_service_auth
 ):
     from threading import Event
 
@@ -1064,7 +1048,7 @@ def test_p2_exercise_without_keyword_fallbacks_and_five_gate_soft_landing(
     from app.modules.tutor.models import TutorMode
     from app.modules.tutor.streaming import TurnResult
 
-    with _make_harness(sqlite_db, monkeypatch, tmp_path) as h:
+    with _make_harness(sqlite_db, monkeypatch, tmp_path, ai_service_auth) as h:
         scenarios = {
             "step_plan_fail": False,
             "quick_mode": "ok",  # "ok" | "incomplete" | "schema_fail" | "insufficient"

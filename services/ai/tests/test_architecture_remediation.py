@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
 from threading import Event
 from types import SimpleNamespace
 from typing import ClassVar
@@ -119,53 +118,46 @@ def test_published_corpora_avoids_write_tx_when_versions_already_indexed(sqlite_
         sqlite_db.SessionLocal.begin = orig_begin
 
 
-def test_locate_409_projection_mismatch_omits_page_despite_canonical_and_explicit_page(tmp_path):
+def test_document_scope_validation_preserves_canonical_page_mapping(tmp_path, ai_service_auth):
     class_id, school_id = uuid4(), uuid4()
     doc_id, ver_id = uuid4(), uuid4()
     grant = ActiveGrant(
         document_id=doc_id,
         document_version_id=ver_id,
         source_id=str(ver_id),
+        index_ref="index-ref",
         canonical_sha256="c" * 64,
     )
     snap = GrantSnapshot(class_id=class_id, school_id=school_id, grants=(grant,))
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/active-grants"):
-            return httpx.Response(
-                200,
-                json={
-                    "class_id": str(class_id),
-                    "items": [
-                        {
-                            "document_id": str(doc_id),
-                            "document_version_id": str(ver_id),
-                            "document_title": "Giải tích 12",
-                            "source_id": str(ver_id),
-                            "canonical_sha256": "c" * 64,
-                            "granted_at": datetime.now(UTC).isoformat(),
-                        }
-                    ],
-                },
-            )
-        if request.url.path.endswith("/locate"):
-            return httpx.Response(409, json={"detail": "projection_version mismatch"})
-        raise AssertionError(f"unexpected path {request.url.path}")
+        assert request.url.path == "/internal/v1/rag-scope/validate"
+        assert json.loads(request.content) == {
+            "classroom_id": str(class_id),
+            "documents": [
+                {
+                    "document_id": str(doc_id),
+                    "version_id": str(ver_id),
+                    "index_ref": "index-ref",
+                }
+            ],
+        }
+        return httpx.Response(200, json={"valid": True, "invalid_documents": []})
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
             settings = _base_settings(
                 document_mode="http",
                 document_api_url="http://doc.test",
-                document_service_key="doc-secret",
-                document_locate_path="/internal/v1/documents/locate",
+                **ai_service_auth,
             )
             doc_client = HttpDocumentClient(http, settings)
             doc_client._document_names[ver_id] = "Giải tích 12"
 
-            with pytest.raises(AppError) as err:
-                await doc_client.locate(class_id, school_id, grant, [(0, 12)], "cid-409", verified_snapshot=snap)
-            assert err.value.status_code == 409
+            location = await doc_client.locate(
+                class_id, school_id, grant, [(0, 12)], "cid-409", verified_snapshot=snap
+            )
+            assert location is not None
 
             rt = RagRuntime(settings)
             rt.store_canonical_records(
@@ -202,8 +194,7 @@ def test_locate_409_projection_mismatch_omits_page_despite_canonical_and_explici
             services = SimpleNamespace(document=doc_client, runtime=rt, correlation_id="cid-409")
             await generation.locate_citations(services, result, snap)
             loc = result.rendered["claims"][0]["citations"][0]["location"]
-            assert loc == {"document_name": "Giải tích 12"}
-            assert "page" not in loc and "slide" not in loc
+            assert loc == {"document_name": "Giải tích 12", "page": 9}
 
     asyncio.run(run())
 

@@ -1,5 +1,6 @@
 import asyncio
 import concurrent.futures
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import ClassVar
@@ -45,7 +46,7 @@ def _token(user_id, roles):
     )
 
 
-def _setup_app(sqlite_db):
+def _setup_app(sqlite_db, ai_service_auth):
     school_id = uuid4()
     class_id = uuid4()
     teacher_id = uuid4()
@@ -63,12 +64,9 @@ def _setup_app(sqlite_db):
                 200,
                 json={
                     "active": True,
-                    "user": {
-                        "id": str(uid),
-                        "school_id": str(school_id),
-                        "roles": roles,
-                        "status": "ACTIVE",
-                    },
+                    "sub": str(uid),
+                    "school_id": str(school_id),
+                    "roles": roles,
                 },
             )
         if request.url.path == f"/api/v1/classes/{class_id}":
@@ -102,21 +100,22 @@ def _setup_app(sqlite_db):
                     "teaching_role": "PRIMARY" if allowed else None,
                 },
             )
-        if request.url.path == f"/internal/v1/classes/{class_id}/documents/active-grants":
-            grants = (
-                [
-                    {
-                        "document_id": str(doc_id),
-                        "document_version_id": str(version_id),
-                        "source_id": "textbook",
-                    }
-                ]
+        if request.url.path == f"/internal/v1/classrooms/{class_id}/rag-scope":
+            documents = (
+                [{"document_id": str(doc_id), "version_id": str(version_id), "index_ref": "textbook"}]
                 if state["grant_active"]
                 else []
             )
             return httpx.Response(
-                200, json={"class_id": str(class_id), "school_id": str(school_id), "grants": grants}
+                200, json={"classroom_id": str(class_id), "documents": documents}
             )
+        if request.url.path == "/internal/v1/rag-scope/validate":
+            body = json.loads(request.content)
+            valid = state["grant_active"] and all(
+                item["index_ref"] == "textbook" for item in body["documents"]
+            )
+            invalid = [] if valid else body["documents"]
+            return httpx.Response(200, json={"valid": valid, "invalid_documents": invalid})
         if request.url.path == "/internal/test/export":
             payload = httpx.Response(200)
             _ = payload
@@ -143,6 +142,7 @@ def _setup_app(sqlite_db):
         learning_service_key=LEARN_KEY,
         learning_quiz_export_path="/internal/test/export",
         ai_inline_quiz_execution=True,
+        **ai_service_auth,
     )
     app = create_app(settings)
     state["current_role"] = "LECTURER"
@@ -168,15 +168,15 @@ def _setup_app(sqlite_db):
     )
 
 
-def test_list_jobs_and_regenerate_draft_endpoint(sqlite_db, monkeypatch):
-    ctx = _setup_app(sqlite_db)
+def test_list_jobs_and_regenerate_draft_endpoint(sqlite_db, monkeypatch, ai_service_auth):
+    ctx = _setup_app(sqlite_db, ai_service_auth)
     unit = KnowledgeUnit(
         id="ku-1",
         document_version_id=str(ctx.version_id),
-        source_id="textbook",
+        source_id=str(ctx.version_id),
         section_path=("Chương 1",),
         text="Một hình vuông có bốn cạnh bằng nhau.",
-        record={"source_id": "textbook"},
+        record={"source_id": str(ctx.version_id)},
         token_count=10,
     )
     monkeypatch.setattr(quiz_service, "load_quiz_units", lambda *_a, **_kw: [unit])
@@ -209,7 +209,7 @@ def test_list_jobs_and_regenerate_draft_endpoint(sqlite_db, monkeypatch):
                 "prompt": "Câu hỏi mới?",
                 "options": [{"id": "a", "text": "Bốn"}, {"id": "b", "text": "Hai"}],
                 "correct": "a",
-                "evidence": [{"source_id": "textbook", "source_spans": [[0, 10]]}],
+                "evidence": [{"source_id": str(ctx.version_id), "source_spans": [[0, 10]]}],
             },
         }
 
@@ -272,7 +272,7 @@ def test_list_jobs_and_regenerate_draft_endpoint(sqlite_db, monkeypatch):
                 seed=7,
                 item_json={
                     "type": "single_choice",
-                    "evidence": [{"source_id": "textbook", "source_spans": [[0, 10]]}],
+                    "evidence": [{"source_id": str(ctx.version_id), "source_spans": [[0, 10]]}],
                 },
                 slot_meta_json={
                     "type": "single_choice",
@@ -330,7 +330,7 @@ def test_list_jobs_and_regenerate_draft_endpoint(sqlite_db, monkeypatch):
             == 200
         )
         regen_resp = client.post(regen_url, headers=ctx.teacher_headers)
-        assert regen_resp.status_code == 200
+        assert regen_resp.status_code == 200, regen_resp.text
         assert regen_resp.json()["status"] == "PASSED"
         assert regen_resp.json()["item"]["prompt"] == "Câu hỏi mới?"
 
@@ -345,8 +345,8 @@ def test_list_jobs_and_regenerate_draft_endpoint(sqlite_db, monkeypatch):
         client.portal.call(ctx.http.aclose)
 
 
-def test_recover_stale_state_and_worker_cycle(sqlite_db, monkeypatch):
-    ctx = _setup_app(sqlite_db)
+def test_recover_stale_state_and_worker_cycle(sqlite_db, monkeypatch, ai_service_auth):
+    ctx = _setup_app(sqlite_db, ai_service_auth)
     old = datetime.now(UTC) - timedelta(seconds=600)
     fresh = datetime.now(UTC) - timedelta(seconds=10)
     conv_id = uuid4()
@@ -435,7 +435,7 @@ def test_recover_stale_state_and_worker_cycle(sqlite_db, monkeypatch):
                     seed=1,
                     item_json={
                         "type": "single_choice",
-                        "evidence": [{"source_id": "textbook", "source_spans": [[0, 5]]}],
+                        "evidence": [{"source_id": str(ctx.version_id), "source_spans": [[0, 5]]}],
                     },
                     slot_meta_json={
                         "type": "single_choice",
@@ -481,7 +481,7 @@ def test_recover_stale_state_and_worker_cycle(sqlite_db, monkeypatch):
                         "prompt": "Resumed question?",
                         "options": [{"id": "a", "text": "1"}, {"id": "b", "text": "2"}],
                         "correct": "a",
-                        "evidence": [{"source_id": "textbook", "source_spans": [[0, 5]]}],
+                        "evidence": [{"source_id": str(ctx.version_id), "source_spans": [[0, 5]]}],
                     },
                 },
             ]
@@ -507,7 +507,7 @@ def test_recover_stale_state_and_worker_cycle(sqlite_db, monkeypatch):
                         "prompt": "Export ready",
                         "options": [{"id": "a", "text": "1"}],
                         "correct": "a",
-                        "evidence": [{"source_id": "textbook", "source_spans": [[0, 4]]}],
+                        "evidence": [{"source_id": str(ctx.version_id), "source_spans": [[0, 4]]}],
                     },
                 ),
                 QuizItemDraft(
@@ -552,6 +552,10 @@ def test_recover_stale_state_and_worker_cycle(sqlite_db, monkeypatch):
         assert counts == {
             "stale_messages": 0,
             "recovered_jobs": 0,
+            "ingestion_recovered": 0,
+            "ingestion_completed": 0,
+            "ingestion_failed": 0,
+            "ingestion_retried": 0,
             "jobs_completed": 1,
             "jobs_failed": 0,
             "exports_sent": 1,
@@ -690,11 +694,13 @@ def test_worker_cycle_survives_an_unexpected_job_error(sqlite_db, monkeypatch, c
     assert [record.error_type for record in failed] == ["KeyError"]
 
 
-def test_canonical_fallback_quiz_proposal_and_job_share_fact_cache(sqlite_db, monkeypatch):
+def test_canonical_fallback_quiz_proposal_and_job_share_fact_cache(
+    sqlite_db, monkeypatch, ai_service_auth
+):
     from rag.generation.openai_compatible import OpenAICompatibleGenerator
     from rag.generation.pipeline import GroundedTaskPipeline
 
-    ctx = _setup_app(sqlite_db)
+    ctx = _setup_app(sqlite_db, ai_service_auth)
     quote_p1 = (
         "Khoảng biến thiên, kí hiệu là R, là hiệu số giữa giá trị lớn nhất "
         "và giá trị nhỏ nhất trong mẫu số liệu."
@@ -872,25 +878,25 @@ def test_canonical_fallback_quiz_proposal_and_job_share_fact_cache(sqlite_db, mo
 
 
 def test_quiz_progress_checkpoints_drafts_and_regenerate_rejects_missing_section(
-    sqlite_db, monkeypatch
+    sqlite_db, monkeypatch, ai_service_auth
 ):
-    ctx = _setup_app(sqlite_db)
+    ctx = _setup_app(sqlite_db, ai_service_auth)
     unit_a = KnowledgeUnit(
         id="ku-a",
         document_version_id=str(ctx.version_id),
-        source_id="textbook",
+        source_id=str(ctx.version_id),
         section_path=("Chương 1",),
         text="Một hình vuông có bốn cạnh bằng nhau.",
-        record={"source_id": "textbook"},
+        record={"source_id": str(ctx.version_id)},
         token_count=10,
     )
     unit_b = KnowledgeUnit(
         id="ku-b",
         document_version_id=str(ctx.version_id),
-        source_id="textbook",
+        source_id=str(ctx.version_id),
         section_path=("Chương 2",),
         text="Hình chữ nhật có bốn góc vuông.",
-        record={"source_id": "textbook"},
+        record={"source_id": str(ctx.version_id)},
         token_count=10,
     )
     monkeypatch.setattr(quiz_service, "load_quiz_units", lambda *_a, **_kw: [unit_a])
@@ -946,7 +952,7 @@ def test_quiz_progress_checkpoints_drafts_and_regenerate_rejects_missing_section
                         "prompt": "Checkpoint item?",
                         "options": [{"id": "a", "text": "4"}],
                         "correct": "a",
-                        "evidence": [{"source_id": "textbook", "source_spans": [[0, 5]]}],
+                        "evidence": [{"source_id": str(ctx.version_id), "source_spans": [[0, 5]]}],
                     },
                 },
             }
@@ -1022,7 +1028,7 @@ def test_quiz_progress_checkpoints_drafts_and_regenerate_rejects_missing_section
                     seed=1,
                     item_json={
                         "type": "single_choice",
-                        "evidence": [{"source_id": "textbook", "source_spans": [[0, 4]]}],
+                        "evidence": [{"source_id": str(ctx.version_id), "source_spans": [[0, 4]]}],
                     },
                     slot_meta_json={"type": "single_choice", "ku_id": "ku-missing", "fact_ids": []},
                 )
@@ -1035,8 +1041,10 @@ def test_quiz_progress_checkpoints_drafts_and_regenerate_rejects_missing_section
         client.portal.call(ctx.http.aclose)
 
 
-def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
-    seen_grant_params: list[tuple[str, str | None]] = []
+def test_quiz_hardening_uses_class_rag_scope_and_preserves_fail_closed_exports(
+    sqlite_db, monkeypatch, ai_service_auth
+):
+    seen_grant_params: list[tuple[str, bool]] = []
     school_id = uuid4()
     class_id = uuid4()
     teacher_id = uuid4()
@@ -1051,12 +1059,9 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
                 200,
                 json={
                     "active": True,
-                    "user": {
-                        "id": str(teacher_id),
-                        "school_id": str(school_id),
-                        "roles": ["LECTURER"],
-                        "status": "ACTIVE",
-                    },
+                    "sub": str(teacher_id),
+                    "school_id": str(school_id),
+                    "roles": ["LECTURER"],
                 },
             )
         if request.url.path == f"/internal/v1/classes/{class_id}/access":
@@ -1072,32 +1077,26 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
                     "teaching_role": "PRIMARY",
                 },
             )
-        if request.url.path == f"/internal/v1/classes/{class_id}/documents/active-grants":
-            owner = request.url.params.get("owner_user_id")
-            seen_grant_params.append((request.url.path, owner))
-            items = (
-                [
-                    {
-                        "document_id": str(doc_id),
-                        "school_id": str(school_id),
-                        "title": "Private Library Doc",
-                        "format": "TXT",
-                        "serving_version_id": str(version_id),
-                        "serving_version_number": 1,
-                        "canonical_schema_version": "idp-canonical-1",
-                        "canonical_sha256": "a" * 64,
-                        "access_scope": "TEACHER_LIBRARY",
-                    }
-                ]
-                if grant_active and owner == str(teacher_id)
+        if request.url.path == f"/internal/v1/classrooms/{class_id}/rag-scope":
+            seen_grant_params.append((request.url.path, "owner_user_id" not in request.url.params))
+            documents = (
+                [{"document_id": str(doc_id), "version_id": str(version_id), "index_ref": "class-index-ref"}]
+                if grant_active
                 else []
             )
-            return httpx.Response(200, json={"class_id": str(class_id), "items": items})
+            return httpx.Response(
+                200, json={"classroom_id": str(class_id), "documents": documents}
+            )
+        if request.url.path == "/internal/v1/rag-scope/validate":
+            body = json.loads(request.content)
+            valid = grant_active and all(
+                item["index_ref"] == "class-index-ref" for item in body["documents"]
+            )
+            invalid = [] if valid else body["documents"]
+            return httpx.Response(200, json={"valid": valid, "invalid_documents": invalid})
         if request.url.path == "/internal/test/export":
-            import json
-
             source = json.loads(request.content)["sources"][0]
-            assert source["access_scope"] == "TEACHER_LIBRARY"
+            assert source["access_scope"] == "CLASS_GRANT"
             assert source["document_version_id"] == str(version_id)
             assert source["document_id"] == str(doc_id)
             assert "quote" not in source
@@ -1115,6 +1114,7 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
         learning_service_key=LEARN_KEY,
         learning_quiz_export_path="/internal/test/export",
         ai_inline_quiz_execution=True,
+        **ai_service_auth,
     )
     app = create_app(settings)
     http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
@@ -1147,7 +1147,7 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
         monkeypatch.setattr(app.state.runtime, "pipeline", lambda: SimpleNamespace(generator=None))
         headers = {"Authorization": f"Bearer {_token(teacher_id, ('LECTURER',))}"}
 
-        # 1) _teacher_grants passes owner_user_id and keeps TEACHER_LIBRARY grant
+        # Class RAG scope is returned without forwarding a teacher-library identity.
         from functools import partial
 
         grant_snapshot = client.portal.call(
@@ -1159,11 +1159,11 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
                 owner_user_id=teacher_id,
             )
         )
-        assert grant_snapshot.grants[0].access_scope == "TEACHER_LIBRARY"
+        assert grant_snapshot.grants[0].access_scope == "CLASS_GRANT"
         tutor_snapshot = client.portal.call(
             app.state.document.active_grants, class_id, school_id, "corr-tutor"
         )
-        assert tutor_snapshot.grants == ()
+        assert tutor_snapshot.grants[0].access_scope == "CLASS_GRANT"
 
         # 2) finish() preserves already EXPORTED draft and CancelledError requeues job
         cancel_job_id = uuid4()
@@ -1578,7 +1578,7 @@ def test_quiz_hardening_and_teacher_library_grants(sqlite_db, monkeypatch):
             assert blocked_row.status == DraftStatus.BLOCKED
             assert blocked_row.review_reason == "export_rejected"
 
-        assert all(owner == str(teacher_id) for path, owner in seen_grant_params[2:])
+        assert all(not_owner_forwarded for _, not_owner_forwarded in seen_grant_params)
         client.portal.call(http.aclose)
 
 
@@ -1745,13 +1745,13 @@ class _QuotingGenerator:
 
 @pytest.mark.parametrize(("empty_first", "expected_extractions"), [(0, 6), (6, 12)])
 def test_quiz_job_extracts_facts_for_matrix_needs_not_whole_section(
-    sqlite_db, monkeypatch, empty_first, expected_extractions
+    sqlite_db, monkeypatch, empty_first, expected_extractions, ai_service_auth
 ):
     from rag.generation.pipeline import GroundedTaskPipeline
     from rag.generation.runtime.scheduler import SlotScheduler
     from rag.generation.tasks.quiz.knowledge_units import build_knowledge_units
 
-    ctx = _setup_app(sqlite_db)
+    ctx = _setup_app(sqlite_db, ai_service_auth)
     records = []
     for i in range(84):
         text = (
@@ -1762,7 +1762,7 @@ def test_quiz_job_extracts_facts_for_matrix_needs_not_whole_section(
         records.append(
             {
                 "id": f"r-{i}",
-                "source_id": "textbook",
+                "source_id": str(ctx.version_id),
                 "section_path": ["Chương 1", f"Bài {i + 1}"],
                 "text": text,
                 "source_spans": [
@@ -1857,13 +1857,15 @@ def test_proposal_unit_selection_prefers_focus_topic():
     assert [u.id for u in focused] == sorted((u.id for u in focused), key=lambda x: int(x[3:]))
 
 
-def test_exercise_content_proposes_and_generates_verified_variants(sqlite_db, monkeypatch):
+def test_exercise_content_proposes_and_generates_verified_variants(
+    sqlite_db, monkeypatch, ai_service_auth
+):
     import json as _json
 
     from rag.generation.pipeline import GroundedTaskPipeline
     from rag.generation.tasks.quiz.knowledge_units import build_knowledge_units
 
-    ctx = _setup_app(sqlite_db)
+    ctx = _setup_app(sqlite_db, ai_service_auth)
     lesson = (
         "Vận tốc cho biết mức độ nhanh hay chậm của chuyển động. Công thức tính vận tốc là "
         "v = s / t, trong đó s là quãng đường và t là thời gian chuyển động của vật."
@@ -1873,7 +1875,7 @@ def test_exercise_content_proposes_and_generates_verified_variants(sqlite_db, mo
     def rec(text, path, rid, offset):
         return {
             "id": rid,
-            "source_id": "textbook",
+            "source_id": str(ctx.version_id),
             "section_path": list(path),
             "text": text,
             "source_spans": [
@@ -2087,15 +2089,17 @@ def test_provenance_records_exercise_extract_and_quiz_flags(sqlite_db):
     assert saved[1].error_code == "exercise_variant_unverified"
 
 
-def test_draft_and_job_views_expose_metadata_shortages_and_reject_422(sqlite_db, monkeypatch):
-    ctx = _setup_app(sqlite_db)
+def test_draft_and_job_views_expose_metadata_shortages_and_reject_422(
+    sqlite_db, monkeypatch, ai_service_auth
+):
+    ctx = _setup_app(sqlite_db, ai_service_auth)
     unit = KnowledgeUnit(
         id="ku-ex-1",
         document_version_id=str(ctx.version_id),
-        source_id="textbook",
+        source_id=str(ctx.version_id),
         section_path=("Chương 1", "Bài tập"),
         text="Bài 1. Một ô tô đi 15 km trong 1 giờ.",
-        record={"source_id": "textbook"},
+        record={"source_id": str(ctx.version_id)},
         token_count=12,
         exercise=True,
     )
@@ -2132,7 +2136,7 @@ def test_draft_and_job_views_expose_metadata_shortages_and_reject_422(sqlite_db,
                         "correct_answer": "12 km/h",
                         "distractors": [{"text": "24 km/h", "misconception": "nhân"}],
                         "explanation": "v = s / t",
-                        "evidence": [{"source_id": "textbook", "source_spans": [[0, 10]]}],
+                        "evidence": [{"source_id": str(ctx.version_id), "source_spans": [[0, 10]]}],
                     },
                 }
             ],
@@ -2164,7 +2168,7 @@ def test_draft_and_job_views_expose_metadata_shortages_and_reject_422(sqlite_db,
                 "correct_answer": "15 km/h",
                 "distractors": [{"text": "30 km/h", "misconception": "nhân"}],
                 "explanation": "v = s / t",
-                "evidence": [{"source_id": "textbook", "source_spans": [[0, 10]]}],
+                "evidence": [{"source_id": str(ctx.version_id), "source_spans": [[0, 10]]}],
             },
         }
 
@@ -2276,13 +2280,13 @@ def test_draft_and_job_views_expose_metadata_shortages_and_reject_422(sqlite_db,
         client.portal.call(ctx.http.aclose)
 
 
-def test_parallel_forms_and_explanations_false_http_flow(sqlite_db, monkeypatch):
+def test_parallel_forms_and_explanations_false_http_flow(sqlite_db, monkeypatch, ai_service_auth):
     import json as _json
 
     from rag.generation.pipeline import GroundedTaskPipeline
     from rag.generation.tasks.quiz.knowledge_units import build_knowledge_units
 
-    ctx = _setup_app(sqlite_db)
+    ctx = _setup_app(sqlite_db, ai_service_auth)
     text = (
         "Vận tốc cho biết mức độ nhanh hay chậm của chuyển động. "
         "Công thức tính vận tốc là v = s / t trong vật lí. "
@@ -2290,7 +2294,7 @@ def test_parallel_forms_and_explanations_false_http_flow(sqlite_db, monkeypatch)
     )
     record = {
         "id": "rec-pf",
-        "source_id": "textbook",
+        "source_id": str(ctx.version_id),
         "section_path": ["Chương 1", "Bài 1"],
         "text": text,
         "source_spans": [
@@ -2477,13 +2481,15 @@ def test_parallel_forms_and_explanations_false_http_flow(sqlite_db, monkeypatch)
         client.portal.call(ctx.http.aclose)
 
 
-def test_sections_cancel_instruction_reedit_item_types_and_batches(sqlite_db, monkeypatch):
+def test_sections_cancel_instruction_reedit_item_types_and_batches(
+    sqlite_db, monkeypatch, ai_service_auth
+):
     import json as _json
 
     from rag.generation.pipeline import GroundedTaskPipeline
     from rag.generation.tasks.quiz.knowledge_units import build_knowledge_units
 
-    ctx = _setup_app(sqlite_db)
+    ctx = _setup_app(sqlite_db, ai_service_auth)
     t1 = (
         "Vận tốc cho biết mức độ nhanh hay chậm của chuyển động. "
         "Công thức tính vận tốc là v = s / t. "
@@ -2494,7 +2500,7 @@ def test_sections_cancel_instruction_reedit_item_types_and_batches(sqlite_db, mo
         [
             {
                 "id": "rec-sec-1",
-                "source_id": "textbook",
+                "source_id": str(ctx.version_id),
                 "section_path": ["Chương 1", "Bài 1"],
                 "text": t1,
                 "source_spans": [
@@ -2510,7 +2516,7 @@ def test_sections_cancel_instruction_reedit_item_types_and_batches(sqlite_db, mo
             },
             {
                 "id": "rec-sec-2",
-                "source_id": "textbook",
+                "source_id": str(ctx.version_id),
                 "section_path": ["Chương 1", "Bài 2"],
                 "text": t2,
                 "exercise": True,

@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import UTC, datetime
 from threading import Event
 from uuid import uuid4
@@ -34,7 +35,7 @@ from app.runtime.rag_runtime import CancelRegistry
         ("archived", 403),
     ],
 )
-def test_new_tutor_turn_is_fail_closed(decision, expected):
+def test_new_tutor_turn_is_fail_closed(decision, expected, ai_service_auth):
     user = CurrentUser(id=uuid4(), school_id=uuid4(), status="ACTIVE", roles=("STUDENT",))
     class_id, doc_id, version = uuid4(), uuid4(), uuid4()
     touched = []
@@ -46,15 +47,14 @@ def test_new_tutor_turn_is_fail_closed(decision, expected):
         learning_mode="http",
         learning_api_url="http://learning.test",
         learning_service_key="learn-key",
-        learning_active_assessment_path="/internal/test/assessment",
+        **ai_service_auth,
     )
 
     def upstream(request):
         touched.append(request)
-        assert request.headers.get("Authorization") is None
+        assert request.headers.get("Authorization", "").startswith("Bearer ")
         if request.url.path.endswith("/access"):
             assert request.url.params["action"] == ClassAction.USE_AI_TUTOR
-            assert request.headers["X-Service-Key"] == "core-key"
             return httpx.Response(
                 200,
                 json={
@@ -67,30 +67,34 @@ def test_new_tutor_turn_is_fail_closed(decision, expected):
                 },
             )
         if request.url.host == "learning.test":
-            assert request.headers["X-Service-Key"] == "learn-key"
+            body = json.loads(request.content)
+            assert request.url.path == "/internal/v1/assessment-policy/check"
+            assert body["classroom_id"] == str(class_id)
             if decision == "down":
                 raise httpx.ConnectError("host unavailable")
             return httpx.Response(
                 200,
-                json={
-                    "user_id": str(user.id if decision != "mismatch" else uuid4()),
-                    "school_id": str(user.school_id),
-                    "active_official_assessment": "false"
-                    if decision == "malformed"
-                    else decision == "active",
-                },
+                json=(
+                    {"policy": "invalid", "reason": "UNSUPPORTED_POLICY_ACTION"}
+                    if decision in {"malformed", "mismatch"}
+                    else {
+                        "policy": "BLOCK" if decision == "active" else "ALLOW",
+                        "reason": "OFFICIAL_ASSESSMENT_IN_PROGRESS"
+                        if decision == "active"
+                        else "NO_OFFICIAL_ASSESSMENT_IN_PROGRESS",
+                    }
+                ),
             )
-        assert request.url.path == f"/internal/v1/classes/{class_id}/documents/active-grants"
+        assert request.url.path == f"/internal/v1/classrooms/{class_id}/rag-scope"
         return httpx.Response(
             200,
             json={
-                "class_id": str(class_id),
-                "school_id": str(user.school_id),
-                "grants": [
+                "classroom_id": str(class_id),
+                "documents": [
                     {
                         "document_id": str(doc_id),
-                        "document_version_id": str(version),
-                        "source_id": "source",
+                        "version_id": str(version),
+                        "index_ref": "index-ref",
                     }
                 ],
             },
@@ -108,7 +112,7 @@ def test_new_tutor_turn_is_fail_closed(decision, expected):
             )
             if expected is None:
                 snapshot = await authorize_new_turn(*args)
-                assert snapshot.source_ids == {"source"}
+                assert snapshot.source_ids == {str(version)}
                 assert snapshot.grants[0].document_version_id == version
             else:
                 with pytest.raises(AppError) as error:
@@ -119,7 +123,7 @@ def test_new_tutor_turn_is_fail_closed(decision, expected):
     asyncio.run(run())
 
 
-def test_private_history_masks_revoked_sources_and_step_state():
+def test_private_history_masks_revoked_sources_and_step_state(ai_service_auth):
     owner = CurrentUser(id=uuid4(), school_id=uuid4(), status="ACTIVE", roles=("STUDENT",))
     admin = CurrentUser(id=uuid4(), school_id=owner.school_id, status="ACTIVE", roles=("ADMIN",))
     conversation = Conversation(
@@ -161,11 +165,12 @@ def test_private_history_masks_revoked_sources_and_step_state():
             ],
         },
     )
-    settings = Settings(core_service_key="core-key")
+    settings = Settings(core_service_key="core-key", **ai_service_auth)
 
     def check(request):
         action = request.url.params["action"]
         assert action in (ClassAction.READ_OWN_HISTORY, ClassAction.READ_DOCUMENT_SOURCE)
+        assert request.headers.get("Authorization", "").startswith("Bearer ")
         return httpx.Response(
             200,
             json={
