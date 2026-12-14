@@ -515,6 +515,8 @@ def judge_verifier(answer, ctx) -> Verdict:
     judge_unavailable = False
     question = ctx.task_input["question"]
     verdicts_map: dict[int, tuple[str | None, list[tuple[str, str]]]] = {}
+    audit_map: dict[int, dict] = {}
+    batch_audit: list[dict] = []
 
     if len(source_positions) >= 2 and answer.get("version") == VERSION_V2:
         try:
@@ -523,6 +525,7 @@ def judge_verifier(answer, ctx) -> Verdict:
                 [claims[i] for i in source_positions],
                 by_id,
                 question=question,
+                audit_out=batch_audit,
             )
         except DeadlineExceeded:
             judge_deadline = True
@@ -536,6 +539,8 @@ def judge_verifier(answer, ctx) -> Verdict:
             if batch_out is not None:
                 for pos, pair in zip(source_positions, batch_out):
                     verdicts_map[pos] = pair
+                for pos, aud in zip(source_positions, batch_audit):
+                    audit_map[pos] = aud
 
     if not verdicts_map:
         use_window = answer.get("version") == VERSION_V2
@@ -560,6 +565,9 @@ def judge_verifier(answer, ctx) -> Verdict:
             verdicts_map[pos] = (verdict, [])
 
     cached_enums: dict[str, list[str]] | None = None
+    saw_premise_mismatch = False
+    premise_mismatches: list[str] = []
+    use_v2 = answer.get("version") == VERSION_V2
     for idx, claim in enumerate(claims):
         if claim["basis"] != "source":
             kept.append(claim)
@@ -567,6 +575,14 @@ def judge_verifier(answer, ctx) -> Verdict:
         verdict, support_pairs = verdicts_map.get(idx, (None, []))
         if verdict != "entailed":
             dropped += 1
+            aud = audit_map.get(idx)
+            if aud and aud.get("premise_mismatch"):
+                saw_premise_mismatch = True
+                reason = str(aud.get("mismatch_reason") or "").strip()
+                if reason and reason not in premise_mismatches:
+                    premise_mismatches.append(reason)
+            elif use_v2 and verdict == "contradicted":
+                saw_premise_mismatch = True
             continue
         if support_pairs:
             if cached_enums is None:
@@ -599,6 +615,10 @@ def judge_verifier(answer, ctx) -> Verdict:
     if not dropped:
         return Verdict(answer)
     flags = _downgrade(answer, "claim_dropped_by_judge")
+    if saw_premise_mismatch:
+        flags.append("premise_mismatch")
+        if premise_mismatches:
+            answer["premise_mismatches"] = premise_mismatches[:4]
     if judge_deadline:
         flags.append("judge_deadline_exceeded")
     if judge_unavailable:
@@ -673,6 +693,22 @@ def refusal(reason: str) -> dict:
             "semantic_grounding_verified": False, "refusal_reason": reason}
 
 
+def _answer_sha256(claims: list[dict]) -> str:
+    return hashlib.sha256(
+        json.dumps(claims, ensure_ascii=False, sort_keys=True).encode()
+    ).hexdigest()
+
+
+_MISCONCEPTION_RECOVERY_HINT = (
+    "LƯU Ý ĐÍNH CHÍNH GIẢ THIẾT: Câu hỏi của học sinh có chi tiết chưa khớp hoặc ngược chiều với tài liệu lớp. "
+    "Hãy nêu rõ và đính chính lại đúng theo tài liệu (basis='source' có trích dẫn), tuyệt đối không hùa theo giả thiết sai; "
+    "nếu tài liệu không đủ để đính chính, trả về insufficient_evidence."
+)
+_CORRECTION_NOTICE = (
+    "Lưu ý: Câu hỏi có điểm chưa khớp với tài liệu lớp; câu trả lời dưới đây đã đính chính lại theo đúng nguồn tài liệu."
+)
+
+
 def answer_quick(pipeline: GroundedTaskPipeline, *, question: str, evidence, config=None, grade=None,
                  context_hint: str = "", class_name: str | None = None, doc_titles=(),
                  judge: bool = False, use_sentence_ids: bool = False,
@@ -709,6 +745,49 @@ def answer_quick(pipeline: GroundedTaskPipeline, *, question: str, evidence, con
     if not result.ok:
         return {**refusal(result.error_code or "generation_failed"), "flags": result.flags,
                 "provenance": result.provenance}
-    return {**result.value, "flags": result.flags, "provenance": result.provenance,
-            "answer_sha256": hashlib.sha256(json.dumps(result.value["claims"], ensure_ascii=False,
-                                                       sort_keys=True).encode()).hexdigest()}
+    val = result.value
+    all_flags = list(result.flags)
+    all_prov = list(result.provenance)
+    if (
+        judge
+        and evidence
+        and "premise_mismatch" in all_flags
+        and val.get("status") in ("insufficient_evidence", "partially_answered")
+    ):
+        mismatch_note = "; ".join(val.get("premise_mismatches") or ())
+        hint_block = (
+            f"{_MISCONCEPTION_RECOVERY_HINT} ({mismatch_note})"
+            if mismatch_note
+            else _MISCONCEPTION_RECOVERY_HINT
+        )
+        rec_hint = f"{context_hint}\n{hint_block}".strip() if context_hint else hint_block
+        recovery_input = {**task_input, "context_hint": rec_hint}
+        rec = pipeline.run(spec, recovery_input, evidence, **run_kwargs)
+        all_prov.extend(rec.provenance)
+        for fl in rec.flags:
+            if fl not in all_flags:
+                all_flags.append(fl)
+        rec_claims = list(rec.value.get("claims") or ()) if rec.ok and isinstance(rec.value, dict) else []
+        if (
+            rec.ok
+            and isinstance(rec.value, dict)
+            and rec.value.get("status") in ("answered", "partially_answered")
+            and any(c.get("basis") == "source" for c in rec_claims)
+            and "premise_mismatch" not in (rec.flags or ())
+        ):
+            if "misconception_recovered" not in all_flags:
+                all_flags.append("misconception_recovered")
+            return {
+                **rec.value,
+                "misconception_corrected": True,
+                "correction_note": _CORRECTION_NOTICE,
+                "flags": all_flags,
+                "provenance": all_prov,
+                "answer_sha256": _answer_sha256(rec_claims),
+            }
+    return {
+        **val,
+        "flags": all_flags,
+        "provenance": all_prov,
+        "answer_sha256": _answer_sha256(val["claims"]),
+    }

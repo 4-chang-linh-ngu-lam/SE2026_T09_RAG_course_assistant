@@ -424,3 +424,151 @@ def test_judge_verifier_source_bound_error_catch_and_v1_rollback_isolation(fake_
     verdict = quick_mod.judge_verifier(_fake_validate_v2(None, None, ev), ctx)
     assert len(verdict.value["claims"]) == 2
     assert verdict.value["claims"][0]["evidence"][0]["quote"] == "Hàm số bậc hai có đồ thị là parabol."
+
+
+def test_premise_verifier_triple_audit_and_misconception_recovery(fake_generator, record):
+    from rag.generation.tasks.qa.render import render_answer
+
+    ev = evidence_items(
+        [
+            record("Nhiệt phân CaCO3 tạo ra CaO và khí CO2.", record_id="r1", offset=0),
+            record("Phản ứng cần nung ở nhiệt độ cao khoảng 900 độ C.", record_id="r2", offset=200),
+        ]
+    )
+
+    # (a) CLAIM_JUDGE coerces entailed + relation_direction_match=False -> contradicted + premise_mismatch=True.
+    validated = CLAIM_JUDGE.validate(
+        {
+            "c1": {
+                "verdict": "entailed",
+                "support_ids": ["W1"],
+                "subject_match": True,
+                "relation_direction_match": False,
+                "premise_and_scope_match": True,
+                "mismatch_reason": "Nhiệt phân CaCO3 tạo CaO + CO2, không phải ngược lại.",
+            }
+        },
+        {"question": "Tại sao CaO tác dụng O2 sinh ra CaCO3?", "claims": [{"claim_id": "c1", "window_ids": ["W1"]}]},
+        [],
+    )
+    assert validated["c1"]["verdict"] == "contradicted"
+    assert validated["c1"]["support_ids"] == []
+    assert validated["c1"]["premise_mismatch"] is True
+
+    # (b) Happy path makes 0 extra calls.
+    happy_calls: list[str] = []
+
+    def responder_happy(task, payload, _schema, _call):
+        happy_calls.append(task)
+        if task == "qa.quick":
+            return {
+                "status": "answered",
+                "claims": [
+                    {"text": "Nhiệt phân CaCO3 sinh ra CaO và CO2.", "basis": "source", "cite": ["S1.1"]},
+                    {"text": "Phản ứng cần nung ở khoảng 900 độ C.", "basis": "source", "cite": ["S2.1"]},
+                ],
+                "missing_parts": [],
+            }
+        if task == "qa.claim_judge":
+            return {
+                c["claim_id"]: {"verdict": "entailed", "support_ids": [c["window"].splitlines()[0].split("] ")[0][1:]]}
+                for c in payload["claims"]
+            }
+        raise AssertionError(f"unexpected task: {task}")
+
+    ans_happy = answer_quick(
+        GroundedTaskPipeline(fake_generator(responder_happy)),
+        question="Nhiệt phân CaCO3 tạo thành gì?",
+        evidence=ev,
+        judge=True,
+        use_sentence_ids=True,
+    )
+    assert ans_happy["status"] == "answered"
+    assert happy_calls == ["qa.quick", "qa.claim_judge"]
+
+    # (c) premise_mismatch triggers 1 recovery pass yielding misconception_corrected=True + backward-compatible rendered status.
+    rec_calls: list[tuple[str, str]] = []
+
+    def responder_recover(task, payload, _schema, _call):
+        rec_calls.append((task, str(payload.get("context_hint") or "")))
+        if task == "qa.quick":
+            if "ĐÍNH CHÍNH GIẢ THIẾT" not in str(payload.get("context_hint") or ""):
+                return {
+                    "status": "answered",
+                    "claims": [
+                        {"text": "CaO tác dụng tạo CaCO3 theo chiều thuận.", "basis": "source", "cite": ["S1.1"]},
+                        {"text": "Nhiệt độ phản ứng khoảng 900 độ C.", "basis": "source", "cite": ["S2.1"]},
+                    ],
+                    "missing_parts": [],
+                }
+            return {
+                "status": "answered",
+                "claims": [
+                    {"text": "Theo tài liệu, nhiệt phân CaCO3 tạo ra CaO và CO2.", "basis": "source", "cite": ["S1.1"]},
+                    {"text": "Phản ứng cần nung ở khoảng 900 độ C.", "basis": "source", "cite": ["S2.1"]},
+                ],
+                "missing_parts": [],
+            }
+        if task == "qa.claim_judge":
+            if len([t for t, _ in rec_calls if t == "qa.claim_judge"]) == 1:
+                return {
+                    "c1": {
+                        "verdict": "entailed",
+                        "support_ids": ["W1"],
+                        "relation_direction_match": False,
+                        "mismatch_reason": "Đảo chiều phản ứng CaCO3 -> CaO + CO2.",
+                    },
+                    "c2": {
+                        "verdict": "entailed",
+                        "support_ids": [payload["claims"][1]["window"].splitlines()[0].split("] ")[0][1:]],
+                    },
+                }
+            return {
+                c["claim_id"]: {"verdict": "entailed", "support_ids": [c["window"].splitlines()[0].split("] ")[0][1:]]}
+                for c in payload["claims"]
+            }
+        raise AssertionError(f"unexpected task: {task}")
+
+    ans_rec = answer_quick(
+        GroundedTaskPipeline(fake_generator(responder_recover)),
+        question="Tại sao nung CaO tạo CaCO3?",
+        evidence=ev,
+        judge=True,
+        use_sentence_ids=True,
+    )
+    assert [t for t, _ in rec_calls] == ["qa.quick", "qa.claim_judge", "qa.quick", "qa.claim_judge"]
+    assert ans_rec["status"] == "answered"
+    assert ans_rec["misconception_corrected"] is True
+    assert "misconception_recovered" in ans_rec["flags"]
+    rendered_rec = render_answer(ans_rec, lambda sid, spans: {"document_name": sid, "page": 1})
+    assert rendered_rec["status"] == "answered"
+    assert "chưa khớp" in (rendered_rec["notice"] or "")
+
+    # (d) Unverified recovery fails closed to insufficient_evidence.
+    def responder_unverified_rec(task, _payload, _schema, _call):
+        if task == "qa.quick":
+            return {
+                "status": "answered",
+                "claims": [
+                    {"text": "Nhiệt phân CaCO3 tạo CaO và CO2.", "basis": "source", "cite": ["S1.1"]},
+                    {"text": "Nhiệt độ nung 900 độ C.", "basis": "source", "cite": ["S2.1"]},
+                ],
+                "missing_parts": [],
+            }
+        if task == "qa.claim_judge":
+            return {
+                "c1": {"verdict": "contradicted", "support_ids": [], "subject_match": False},
+                "c2": {"verdict": "not_mentioned", "support_ids": []},
+            }
+        raise AssertionError(f"unexpected task: {task}")
+
+    ans_fail = answer_quick(
+        GroundedTaskPipeline(fake_generator(responder_unverified_rec)),
+        question="Nung CaO ra gì?",
+        evidence=ev,
+        judge=True,
+        use_sentence_ids=True,
+    )
+    assert ans_fail["status"] == "insufficient_evidence"
+    assert ans_fail.get("misconception_corrected") is not True
+

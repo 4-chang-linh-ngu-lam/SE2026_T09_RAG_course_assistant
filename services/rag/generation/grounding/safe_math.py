@@ -15,11 +15,64 @@ MAX_NODES = 64
 MAX_ABS = 1e15
 MAX_EXPONENT = 64
 
-_FUNCTIONS = {"sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan,
-              "asin": math.asin, "acos": math.acos, "atan": math.atan, "log": math.log,
-              "log10": math.log10, "log2": math.log2, "exp": math.exp, "abs": abs,
-              "floor": math.floor, "ceil": math.ceil, "radians": math.radians,
-              "degrees": math.degrees, "round": round}
+def _require_int(value: float, code: str = "integer_required") -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise MathError(code)
+    fval = float(value)
+    if not math.isfinite(fval) or not fval.is_integer():
+        raise MathError(code)
+    return int(fval)
+
+
+def _safe_factorial(n: float) -> float:
+    iv = _require_int(n, "factorial_integer_required")
+    if not 0 <= iv <= 170:
+        raise MathError("factorial_out_of_range")
+    return _check(math.factorial(iv))
+
+
+def _safe_gcd(a: float, b: float) -> float:
+    return _check(math.gcd(_require_int(a, "gcd_integer_required"), _require_int(b, "gcd_integer_required")))
+
+
+def _safe_lcm(a: float, b: float) -> float:
+    return _check(math.lcm(_require_int(a, "lcm_integer_required"), _require_int(b, "lcm_integer_required")))
+
+
+def _pct_change(old: float, new: float) -> float:
+    if old == 0:
+        raise MathError("zero base")
+    return _check(((new - old) / old) * 100.0)
+
+
+_FUNCTIONS = {
+    "sqrt": math.sqrt,
+    "sin": math.sin,
+    "cos": math.cos,
+    "tan": math.tan,
+    "asin": math.asin,
+    "acos": math.acos,
+    "atan": math.atan,
+    "log": math.log,
+    "ln": math.log,
+    "log10": math.log10,
+    "log2": math.log2,
+    "exp": math.exp,
+    "abs": abs,
+    "floor": math.floor,
+    "ceil": math.ceil,
+    "radians": math.radians,
+    "degrees": math.degrees,
+    "round": round,
+    "factorial": _safe_factorial,
+    "gcd": _safe_gcd,
+    "lcm": _safe_lcm,
+    "pct_change": _pct_change,
+    "min": min,
+    "max": max,
+}
+_TWO_ARG_REQUIRED = frozenset({"gcd", "lcm", "pct_change", "min", "max"})
+_MULTI_ARG_FUNCTIONS = _TWO_ARG_REQUIRED | {"log", "round"}
 _CONSTANTS = {"pi": math.pi, "e": math.e}
 _BINARY = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
 _DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d)")
@@ -77,7 +130,7 @@ def _replace_decimal_commas(text: str) -> str:
                 continue
             if call_stack:
                 open_idx, func_name = call_stack[-1]
-                if func_name in {"log", "round"} and comma_counts.get(open_idx, 0) <= 1:
+                if func_name in _MULTI_ARG_FUNCTIONS and comma_counts.get(open_idx, 0) <= 1:
                     continue
             buf[idx] = "."
     return "".join(buf)
@@ -177,11 +230,16 @@ def _eval(node):
         return _check(result)
     if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _FUNCTIONS
             and not node.keywords and 1 <= len(node.args) <= 2):
+        fname = node.func.id
         args = [_eval(a) for a in node.args]
-        if len(args) == 2 and node.func.id not in {"log", "round"}:
+        if len(args) == 2 and fname not in _MULTI_ARG_FUNCTIONS:
+            raise MathError("arity")
+        if len(args) == 1 and fname in _TWO_ARG_REQUIRED:
             raise MathError("arity")
         try:
-            return _check(_FUNCTIONS[node.func.id](*([args[0], int(args[1])] if node.func.id == "round" and len(args) == 2 else args)))
+            return _check(_FUNCTIONS[fname](*([args[0], int(args[1])] if fname == "round" and len(args) == 2 else args)))
+        except MathError:
+            raise
         except (ValueError, OverflowError, ZeroDivisionError):
             raise MathError("domain error") from None
     raise MathError(f"forbidden syntax: {type(node).__name__}")
@@ -192,3 +250,41 @@ def close(a: float, b: float, tolerance: float = 0.0) -> bool:
     if tolerance > 0:
         return abs(a - b) <= tolerance + 1e-12
     return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
+
+
+def solve_quadratic(a: float, b: float, c: float) -> tuple[float, ...]:
+    """Solve a*x^2 + b*x + c = 0 deterministically for real roots sorted ascending."""
+    ca, cb, cc = _check(a), _check(b), _check(c)
+    if ca == 0.0:
+        raise MathError("a cannot be zero")
+    disc = cb * cb - 4.0 * ca * cc
+    if disc < -1e-12:
+        return ()
+    if disc <= 1e-12:
+        return (_check(-cb / (2.0 * ca)),)
+    sq = math.sqrt(disc)
+    r1 = _check((-cb - sq) / (2.0 * ca))
+    r2 = _check((-cb + sq) / (2.0 * ca))
+    return tuple(sorted((r1, r2)))
+
+
+def verify_computation_claim(
+    expression: str,
+    claimed_value: str | int | float,
+    *,
+    rel_tol: float = 1e-6,
+) -> dict[str, object]:
+    """Verify a claimed numerical value against AST-only evaluation (fail-closed on MathError)."""
+    try:
+        computed = evaluate(expression)
+        claimed = parse_number(claimed_value)
+    except MathError as exc:
+        return {"ok": False, "computed": None, "claimed": None, "error": str(exc)}
+    tol = max(abs(computed) * rel_tol, 1e-9)
+    matched = close(computed, claimed, tol)
+    return {
+        "ok": matched,
+        "computed": computed,
+        "claimed": claimed,
+        "error": None if matched else "mismatch",
+    }

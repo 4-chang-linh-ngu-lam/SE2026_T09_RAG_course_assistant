@@ -419,7 +419,7 @@ def extract_message_metadata(rendered: dict | None) -> tuple[str | None, int | N
     bases = {
         claim.get("basis")
         for claim in claims
-        if isinstance(claim, dict) and claim.get("basis") in {"source", "general"}
+        if isinstance(claim, dict) and claim.get("basis") in {"source", "general", "computed"}
     }
     knowledge_type = (
         "CLASS_SOURCE" if "source" in bases else "GENERAL_KNOWLEDGE" if "general" in bases else None

@@ -57,7 +57,8 @@ def _schema(_task_input, _evidence):
                 "type": "array",
                 "maxItems": MAX_QUERIES,
                 "items": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY_CHARS},
-            }
+            },
+            "normalized_query": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY_CHARS},
         },
     }
 
@@ -72,7 +73,13 @@ def _validate(value, _task_input, _evidence):
             continue
         seen.add(key)
         queries.append(cleaned)
-    return {"queries": queries}
+    out: dict = {"queries": queries}
+    raw_norm = value.get("normalized_query")
+    if isinstance(raw_norm, str) and raw_norm.strip():
+        out["normalized_query"] = clean_text(
+            raw_norm, max_chars=MAX_QUERY_CHARS, code="invalid_expanded_query"
+        )
+    return out
 
 
 EXPAND_QUERY = TaskSpec(
@@ -120,7 +127,11 @@ def expand_query(
             "error_code": result.error_code,
             "provenance": result.provenance,
         }
-    return {"queries": result.value["queries"], "provenance": result.provenance}
+    out = {"queries": result.value["queries"], "provenance": result.provenance}
+    norm_q = result.value.get("normalized_query")
+    if isinstance(norm_q, str) and norm_q.strip():
+        out["normalized_query"] = norm_q
+    return out
 
 
 _FOLLOWUP_SYSTEM = """Inspect the authorized class-document excerpts retrieved in round 1 for a Vietnamese secondary-school question.

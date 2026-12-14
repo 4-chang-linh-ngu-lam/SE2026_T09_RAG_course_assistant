@@ -9,8 +9,10 @@ from rag.generation.registry import catalog
 from rag.generation.tasks.qa.condense import CONDENSE, PLAN, PLAN_VERSION, condense
 from rag.generation.tasks.qa.expand import (
     EVIDENCE_FOLLOWUP,
+    EXPAND_QUERY,
     FOLLOWUP_VERSION,
     evidence_followup,
+    expand_query,
 )
 from rag.retrieval.multihop import (
     check_branch_coverage,
@@ -19,6 +21,7 @@ from rag.retrieval.multihop import (
     is_exercise_query,
     is_usable_sub_query,
     needs_bridge_check,
+    needs_query_normalization,
     query_anchor_terms,
 )
 
@@ -228,3 +231,60 @@ def test_condense_and_evidence_followup_contracts_and_registry():
     )
     assert helper_out["queries"] == ["Natri Na tác dụng với nước"]
     assert "resolved_entity" not in helper_out
+
+
+def test_query_normalization_gate_and_optional_normalized_query():
+    # Clean accented Vietnamese or concrete exercises do NOT trigger extra planner normalization calls.
+    assert needs_query_normalization("Liên kết cộng hóa trị là gì?") is False
+    assert needs_query_normalization("Giải thích phương trình đặc trưng là gì?") is False
+    assert needs_query_normalization("Giai pt x^2 - 5x + 6 = 0") is False
+    # Unaccented/slang Vietnamese queries DO trigger normalization.
+    assert needs_query_normalization("Phuong trinh vi phan tuyen tinh la gi") is True
+    assert needs_query_normalization("giai thich ntn ve dao ham?") is True
+    assert needs_query_normalization("pt nay ko giai dc a") is True
+
+    # qa.plan accepts optional normalized_query and remains backward-compatible when omitted.
+    def fake_plan_norm(spec, _task_in, _ev, **_kw):
+        assert spec.name == "qa.plan"
+        val = spec.validate(
+            {
+                "standalone_question": "Phuong trinh vi phan tuyen tinh la gi?",
+                "intent": "DOC_QUESTION",
+                "needs_retrieval": True,
+                "sub_queries": [],
+                "needs_bridge": False,
+                "normalized_query": "Phương trình vi phân tuyến tính là gì?",
+            },
+            {"question": "Phuong trinh vi phan tuyen tinh la gi"},
+            [],
+        )
+        return TaskResult(spec.name, spec.version, ok=True, value=val)
+
+    norm_res = condense(
+        SimpleNamespace(run=fake_plan_norm),
+        "Phuong trinh vi phan tuyen tinh la gi",
+        [],
+        force=True,
+        include_plan=True,
+    )
+    assert norm_res["normalized_query"] == "Phương trình vi phân tuyến tính là gì?"
+
+    def fake_expand_norm(spec, task_in, _ev, **_kw):
+        assert spec.name == "qa.expand_query"
+        val = spec.validate(
+            {
+                "queries": ["phương trình vi phân tuyến tính"],
+                "normalized_query": "Phương trình vi phân tuyến tính",
+            },
+            task_in,
+            [],
+        )
+        return TaskResult(spec.name, spec.version, ok=True, value=val)
+
+    exp_res = expand_query(
+        SimpleNamespace(run=fake_expand_norm),
+        "pt vi phan tuyen tinh la gi",
+    )
+    assert exp_res["queries"] == ["phương trình vi phân tuyến tính"]
+    assert exp_res["normalized_query"] == "Phương trình vi phân tuyến tính"
+

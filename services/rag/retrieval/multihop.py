@@ -325,6 +325,34 @@ def needs_bridge_check(query: str) -> bool:
     )
 
 
+_VN_DIACRITIC_RE = re.compile(r"[\u00C0-\u024F\u1E00-\u1EFF]")
+_VN_STRONG_SHORTHAND_RE = re.compile(
+    r"\b(?:ntn|ko|dc|dk|bpt|hpt|gtln|gtnn)\b",
+    re.IGNORECASE,
+)
+_UNACCENTED_VN_CUE_RE = re.compile(
+    r"\b(?:pt|k|giai\s+thich|la\s+gi|nhu\s+the\s+nao|tai\s+sao|vi\s+sao|"
+    r"phuong\s+trinh|vi\s+phan|tuyen\s+tinh|ham\s+so|tich\s+phan|dao\s+ham|"
+    r"khong|duoc|cua|trong|so\s+sanh|phan\s+biet|dinh\s+nghia|dinh\s+ly|"
+    r"tinh\s+chat|nguyen\s+ham|luong\s+giac|hinh\s+hoc|vat\s+li|hoa\s+hoc|sinh\s+hoc)\b",
+    re.IGNORECASE,
+)
+
+
+def needs_query_normalization(query: str) -> bool:
+    """Detect noisy unaccented/teencode Vietnamese queries needing normalization."""
+    if not isinstance(query, str) or not query.strip() or is_exercise_query(query):
+        return False
+    stripped = " ".join(query.strip().split())
+    if len(stripped.split()) < 3:
+        return False
+    if _VN_DIACRITIC_RE.search(stripped):
+        return False
+    if _VN_STRONG_SHORTHAND_RE.search(stripped):
+        return True
+    return len(_UNACCENTED_VN_CUE_RE.findall(stripped)) >= 2
+
+
 def needs_llm_decompose(query: str) -> bool:
     """True only when a non-exercise turn contains 2+ interrogative clauses not caught by rules."""
     if not isinstance(query, str) or not query.strip() or is_exercise_query(query):
