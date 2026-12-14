@@ -1,3 +1,5 @@
+import re
+
 import pytest
 import yaml
 
@@ -66,3 +68,12 @@ def test_gateway_nginx_is_configured_for_cleartext_http2_and_local_web_sidecar()
     assert "client_max_body_size 52m;" in config
     assert '"~*^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"' in config
     assert '"~*^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"' in local_config
+    encoded_path_guard = '"^[^?]*(%2f|%5c|%2e)"'
+    directive = 'if ($request_uri ~* ' + encoded_path_guard + ') { return 400; }'
+    assert directive in config
+    assert directive in local_config
+    path_guard = re.compile(encoded_path_guard.strip('"'), re.IGNORECASE)
+    assert path_guard.search('/%2e%2e/internal')
+    assert path_guard.search('/api/%5cinternal')
+    assert path_guard.search('/api/%2fadmin')
+    assert not path_guard.search('/login?next=%2Fstudent%2Fclasses%2Fdemo')
