@@ -19,7 +19,7 @@ from tasks.testing.cloudrun_service_env import (
 )
 from tasks.testing.gcloud_cli import run_gcloud
 
-PORTS = {"core": 8000, "document": 8100, "learning": 8200, "notification": 8300, "ai": 8001}
+PORTS = {"core": 8000, "document": 8001, "learning": 8200, "notification": 8300, "ai": 8001}
 MEMORY = {"core": "512Mi", "document": "4Gi", "learning": "512Mi", "notification": "512Mi", "ai": "1Gi"}
 
 

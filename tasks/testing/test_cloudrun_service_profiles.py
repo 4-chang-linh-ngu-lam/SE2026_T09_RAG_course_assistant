@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 import yaml
@@ -60,6 +61,9 @@ def test_backend_profile_is_private_bounded_and_uses_scoped_identity(tmp_path, s
     if service == "document":
         assert command[command.index("--memory") + 1] == "4Gi"
         assert command[command.index("--concurrency") + 1] == "1"
+        dockerfile = (Path(__file__).resolve().parents[2] / "services/document/Dockerfile").read_text()
+        assert "EXPOSE 8001" in dockerfile
+        assert '"--port", "8001"' in dockerfile
 
 
 def test_profile_rejects_mutable_images_and_missing_configuration(tmp_path):

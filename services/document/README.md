@@ -49,11 +49,13 @@ layout artifacts, but those are not part of the deployed demo profile.
 Every first upload and new document version is scanned before storage. Configure
 `DOCUMENT_MALWARE_SCANNER_MODE=clamd` with a trusted host/port for a local scanner,
 or `on_demand` with a `clamscan` executable and signature directory. A missing or
-unhealthy scanner rejects the upload with `UPLOAD_SECURITY_UNAVAILABLE`. The MVP
-Cloud Run image uses a read-only Cloud Storage signature mount at
-`/var/lib/clamav`; its scanner refresh job writes the versioned signatures to that
-bucket. `compose.full.yaml` enables the external OCR relay by default; turn it off
-only when scanned PDFs are outside the supported demo inputs.
+unhealthy scanner rejects the upload with `UPLOAD_SECURITY_UNAVAILABLE`. Cloud Run
+uses `DOCUMENT_STORAGE_BACKEND=gcs` and `DOCUMENT_GCS_BUCKET_NAME` for durable source
+and Canonical objects. The on-demand scanner mirrors the active, versioned signature
+snapshot from `DOCUMENT_MALWARE_SIGNATURES_BUCKET` into its ephemeral instance cache,
+verifies manifest checksums and freshness, and fails closed when the snapshot is
+invalid or unavailable. `compose.full.yaml` enables the external OCR relay by
+default; turn it off only when scanned PDFs are outside the supported demo inputs.
 
 ```powershell
 python -m app.worker

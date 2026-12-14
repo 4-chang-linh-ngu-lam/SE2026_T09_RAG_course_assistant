@@ -10,6 +10,7 @@ import re
 import shutil
 import struct
 import tempfile
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import BinaryIO, Protocol
@@ -54,6 +55,102 @@ class MalwareScanner(Protocol):
     async def scan(self, stream: BinaryIO, *, filename: str, mime_type: str) -> None: ...
 
 
+class GcsClamAVSignatureMirror:
+    def __init__(self, bucket, *, prefix: str, directory: Path | str):
+        self.bucket = bucket
+        self.prefix = prefix.strip("/")
+        self.directory = Path(directory)
+        self._lock = threading.Lock()
+
+    def _blob(self, name: str):
+        object_name = f"{self.prefix}/{name}" if self.prefix else name
+        return self.bucket.blob(object_name)
+
+    @staticmethod
+    def _matches(path: Path, *, size: int, expected_sha256: str) -> bool:
+        try:
+            if not path.is_file() or path.stat().st_size != size:
+                return False
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                while chunk := stream.read(_CHUNK_BYTES):
+                    digest.update(chunk)
+            return digest.hexdigest() == expected_sha256
+        except OSError:
+            return False
+
+    @staticmethod
+    def _atomic_write(path: Path, data: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=".lumi-signature-", dir=path.parent)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
+    def sync(self) -> None:
+        with self._lock:
+            try:
+                active_bytes = self._blob("active.json").download_as_bytes(timeout=30)
+                pointer = json.loads(active_bytes)
+                snapshot = pointer.get("snapshot") if isinstance(pointer, dict) else None
+                if not isinstance(snapshot, str) or not _SNAPSHOT_ID.fullmatch(snapshot):
+                    raise ValueError("invalid active ClamAV snapshot")
+                manifest_bytes = self._blob(f"snapshots/{snapshot}/manifest.json").download_as_bytes(timeout=30)
+                manifest = json.loads(manifest_bytes)
+                files = manifest.get("files") if isinstance(manifest, dict) else None
+                if (
+                    manifest.get("format") != "lumi-clamav-signatures-v1"
+                    or manifest.get("snapshot") != snapshot
+                    or not isinstance(files, list)
+                    or not 2 <= len(files) <= _SIGNATURE_MAX_FILES
+                ):
+                    raise ValueError("invalid ClamAV snapshot manifest")
+                snapshot_dir = self.directory / "snapshots" / snapshot
+                total_size = 0
+                for item in files:
+                    if not isinstance(item, dict):
+                        raise TypeError("invalid ClamAV signature entry")
+                    name, size, checksum = item.get("name"), item.get("size"), item.get("sha256")
+                    if (
+                        not isinstance(name, str)
+                        or not _SIGNATURE_NAME.fullmatch(name)
+                        or type(size) is not int
+                        or size <= 0
+                        or not isinstance(checksum, str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", checksum)
+                    ):
+                        raise ValueError("invalid ClamAV signature metadata")
+                    total_size += size
+                    if total_size > _SIGNATURE_MAX_BYTES:
+                        raise ValueError("ClamAV signature snapshot is too large")
+                    target = snapshot_dir / name
+                    if self._matches(target, size=size, expected_sha256=checksum):
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    descriptor, temporary = tempfile.mkstemp(prefix=".lumi-signature-", dir=target.parent)
+                    os.close(descriptor)
+                    try:
+                        self._blob(f"snapshots/{snapshot}/{name}").download_to_filename(
+                            temporary, timeout=120
+                        )
+                        if not self._matches(Path(temporary), size=size, expected_sha256=checksum):
+                            raise ValueError("ClamAV signature checksum mismatch")
+                        os.replace(temporary, target)
+                    finally:
+                        Path(temporary).unlink(missing_ok=True)
+                self._atomic_write(snapshot_dir / "manifest.json", manifest_bytes)
+                self._atomic_write(self.directory / "active.json", active_bytes)
+            except MalwareScannerUnavailable:
+                raise
+            except Exception as exc:
+                raise MalwareScannerUnavailable("GCS ClamAV signatures are unavailable or invalid") from exc
+
+
 class OnDemandClamAVScanner:
     def __init__(
         self,
@@ -63,12 +160,14 @@ class OnDemandClamAVScanner:
         timeout: float,
         max_file_bytes: int,
         max_signature_age_seconds: int = 259_200,
+        signature_mirror: GcsClamAVSignatureMirror | None = None,
     ) -> None:
         self.executable = executable
         self.signatures = Path(signatures)
         self.timeout = timeout
         self.max_file_bytes = max_file_bytes
         self.max_signature_age_seconds = max_signature_age_seconds
+        self.signature_mirror = signature_mirror
 
     def _signature_directory(self) -> Path:
         pointer_path = self.signatures / "active.json"
@@ -137,6 +236,8 @@ class OnDemandClamAVScanner:
             raise MalwareScannerUnavailable("ClamAV signature snapshot is invalid or stale") from None
 
     async def check_ready(self) -> Path:
+        if self.signature_mirror is not None:
+            await asyncio.to_thread(self.signature_mirror.sync)
         if shutil.which(self.executable) is None or not self.signatures.is_dir():
             raise MalwareScannerUnavailable("ClamAV executable or signatures unavailable")
         return self._signature_directory()
@@ -321,12 +422,22 @@ class ClamAVScanner:
 
 def create_upload_scanner(configuration: Settings) -> MalwareScanner:
     if configuration.document_malware_scanner_mode == "on_demand":
+        signature_mirror = None
+        if configuration.document_malware_signatures_bucket:
+            from google.cloud import storage
+
+            signature_mirror = GcsClamAVSignatureMirror(
+                storage.Client().bucket(configuration.document_malware_signatures_bucket),
+                prefix=configuration.document_malware_signatures_prefix,
+                directory=configuration.document_malware_scanner_signatures,
+            )
         return OnDemandClamAVScanner(
             configuration.document_malware_scanner_executable,
             configuration.document_malware_scanner_signatures,
             timeout=configuration.document_malware_scanner_read_timeout_seconds,
             max_file_bytes=configuration.document_max_size_bytes,
             max_signature_age_seconds=configuration.document_malware_signatures_max_age_seconds,
+            signature_mirror=signature_mirror,
         )
     if configuration.document_malware_scanner_host is None:
         raise AppError(503, code="UPLOAD_SECURITY_UNAVAILABLE")

@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Depends
-from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,9 +14,18 @@ class Settings(BaseSettings):
         default="postgresql+psycopg://document@localhost:5432/document",
         validation_alias=AliasChoices("DATABASE_URL", "DOCUMENT_DATABASE_URL"),
     )
-    core_api_url: str | None = None
-    internal_service_secret: SecretStr | None = None
+    core_api_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("DOCUMENT_CORE_API_URL", "CORE_API_URL"),
+    )
+    internal_service_secret: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("DOCUMENT_INTERNAL_SERVICE_SECRET", "INTERNAL_SERVICE_SECRET"),
+    )
     document_storage_path: Path = Path("./storage")
+    document_storage_backend: Literal["local", "gcs"] = "local"
+    document_gcs_bucket_name: str | None = None
+    document_gcs_prefix: str = "documents"
     document_max_size_bytes: int = Field(default=20_971_520, gt=0)
     document_max_pages: int = Field(default=300, gt=0)
     idp_package_path: Path | None = None
@@ -49,8 +58,14 @@ class Settings(BaseSettings):
     document_worker_poll_seconds: float = Field(default=1.0, gt=0, allow_inf_nan=False)
     document_worker_max_attempts: int = Field(default=3, ge=1)
     core_client_timeout_seconds: float = Field(default=3.0, gt=0)
-    ai_api_url: str | None = None
-    ai_internal_service_secret: SecretStr | None = None
+    ai_api_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("DOCUMENT_AI_API_URL", "AI_API_URL"),
+    )
+    ai_internal_service_secret: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("DOCUMENT_AI_INTERNAL_SERVICE_SECRET", "AI_INTERNAL_SERVICE_SECRET"),
+    )
     # The relay holds the outbox row lock during these short index/revocation calls.
     ai_client_timeout_seconds: float = Field(default=15.0, gt=0)
     idp_external_ocr_enabled: bool = False
@@ -59,10 +74,22 @@ class Settings(BaseSettings):
     document_malware_scanner_port: int = Field(default=3310, ge=1, le=65535)
     document_malware_scanner_executable: str = "clamscan"
     document_malware_scanner_signatures: Path = Path("/var/lib/clamav")
+    document_malware_signatures_bucket: str | None = None
+    document_malware_signatures_prefix: str = "clamav/signatures"
     document_malware_signatures_max_age_seconds: int = Field(default=259200, gt=0, le=604800)
     document_malware_scanner_connect_timeout_seconds: float = Field(default=3, gt=0, le=30)
     document_malware_scanner_read_timeout_seconds: float = Field(default=180, gt=0, le=600)
     cors_origins: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_storage_configuration(self) -> "Settings":
+        if self.document_storage_backend == "gcs":
+            bucket_name = self.document_gcs_bucket_name
+            if not bucket_name or not bucket_name.strip():
+                raise ValueError("DOCUMENT_GCS_BUCKET_NAME is required for GCS storage")
+            if any(char in bucket_name for char in "/\\?#@"):
+                raise ValueError("DOCUMENT_GCS_BUCKET_NAME must be a bucket name")
+        return self
 
     @field_validator(
         "idp_package_path",
@@ -75,6 +102,7 @@ class Settings(BaseSettings):
         "ai_api_url",
         "ai_internal_service_secret",
         "document_malware_scanner_host",
+        "document_malware_signatures_bucket",
         mode="before",
     )
     @classmethod
