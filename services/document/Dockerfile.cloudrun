@@ -1,0 +1,15 @@
+ARG DOCUMENT_BASE_IMAGE
+FROM ${DOCUMENT_BASE_IMAGE}
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends clamav \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -m 755 -o document -g document /var/lib/clamav
+
+USER document
+ENV DOCUMENT_MALWARE_SCANNER_MODE=on_demand \
+    DOCUMENT_MALWARE_SCANNER_EXECUTABLE=clamscan \
+    DOCUMENT_MALWARE_SCANNER_SIGNATURES=/var/lib/clamav
+
+CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1", "--no-proxy-headers"]

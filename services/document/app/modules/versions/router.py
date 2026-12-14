@@ -1,13 +1,15 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Request, UploadFile
 
 from app.common.auth import Lecturer
 from app.common.config import Config
 from app.common.db import Db
 from app.common.errors import correlation_id
 from app.common.storage import Storage
+from app.common.upload_security import create_upload_scanner
+from app.modules.library.public import require_owned_document
 from app.modules.versions.schemas import (
     ApproveBlocksRequest,
     DocumentVersionDTO,
@@ -27,6 +29,7 @@ router = APIRouter(prefix="/api/v1/documents/{document_id}/versions", tags=["Ver
 
 @router.post("", status_code=201)
 def create_version(
+    request: Request,
     document_id: UUID,
     actor: Lecturer,
     session: Db,
@@ -35,7 +38,11 @@ def create_version(
     request_id: Annotated[UUID, Depends(correlation_id)],
     file: Annotated[UploadFile, File()],
 ) -> DocumentVersionDTO:
-    return upload_version(session, storage, config, actor, document_id, file, request_id)
+    require_owned_document(session, document_id, actor)
+    scanner = request.app.state.upload_scanner or create_upload_scanner(config)
+    return upload_version(
+        session, storage, config, actor, document_id, file, request_id, scanner
+    )
 
 
 @router.post("/{version_id}/accept")

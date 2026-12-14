@@ -100,3 +100,28 @@ def test_enabled_document_external_ocr_fails_closed_without_ai_service_config(tm
         configure_external_ocr(None, required=False)
 
     assert outcome.status == "FAILED"
+
+
+def test_disabled_external_ocr_fails_scanned_documents_without_local_tesseract(
+    tmp_path: Path, monkeypatch
+):
+    source = Path(__file__).resolve().parents[2] / "rag/tests/fixtures/generated/scan.pdf"
+    assert source.is_file()
+    config = Settings(
+        idp_package_path=Path(__file__).resolve().parents[2] / "rag",
+        idp_external_ocr_enabled=False,
+    )
+    from app.modules.versions.idp_runner import _ensure_idp_importable
+
+    _ensure_idp_importable(config)
+    from idp.backends import text_ocr
+
+    monkeypatch.setattr(
+        text_ocr.subprocess,
+        "run",
+        lambda *_args, **_kwargs: pytest.fail("local Tesseract must not run in the demo"),
+    )
+    outcome = run_idp_for_version(source, tmp_path / "out", config=config, file_type="PDF")
+
+    assert outcome.status == "FAILED"
+    assert outcome.error_code == "OCR_UNAVAILABLE"

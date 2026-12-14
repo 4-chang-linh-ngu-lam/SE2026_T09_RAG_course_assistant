@@ -16,6 +16,7 @@ from app.common.db import transaction, utc_now
 from app.common.errors import AppError
 from app.common.outbox import record_outbox_event
 from app.common.storage import StorageBackend, staged_upload
+from app.common.upload_security import MalwareScanner, scan_upload
 from app.modules.library.public import ValidatedFile, require_owned_document, validate_upload
 from app.modules.versions.models import DocumentVersion
 from app.modules.versions.projection import (
@@ -102,9 +103,11 @@ def upload_version(
     document_id: UUID,
     upload: UploadFile,
     correlation_id: UUID,
+    scanner: MalwareScanner,
 ) -> DocumentVersionDTO:
     require_owned_document(session, document_id, actor)
     file = validate_upload(upload, config)
+    scan_upload(scanner, upload, file)
     version_id = uuid4()
     key = source_storage_key(document_id, version_id)
     with (

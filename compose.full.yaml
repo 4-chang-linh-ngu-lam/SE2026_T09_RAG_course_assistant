@@ -187,6 +187,28 @@ x-learning-runtime: &learning-runtime
       condition: service_completed_successfully
 
 services:
+  document:
+    environment:
+      DOCUMENT_MALWARE_SCANNER_MODE: ${DOCUMENT_MALWARE_SCANNER_MODE:-clamd}
+      DOCUMENT_MALWARE_SCANNER_HOST: ${DOCUMENT_MALWARE_SCANNER_HOST:-clamav}
+      DOCUMENT_MALWARE_SCANNER_PORT: ${DOCUMENT_MALWARE_SCANNER_PORT:-3310}
+      DOCUMENT_MALWARE_SCANNER_CONNECT_TIMEOUT_SECONDS: ${DOCUMENT_MALWARE_SCANNER_CONNECT_TIMEOUT_SECONDS:-3}
+      DOCUMENT_MALWARE_SCANNER_READ_TIMEOUT_SECONDS: ${DOCUMENT_MALWARE_SCANNER_READ_TIMEOUT_SECONDS:-180}
+    depends_on:
+      clamav:
+        condition: service_started
+  clamav:
+    image: clamav/clamav:1.4.7_base-debian
+    expose:
+      - "3310"
+    volumes:
+      - clamav-db:/var/lib/clamav
+    environment:
+      CLAMD_CONF_STREAM_MAX_LENGTH: ${CLAMD_CONF_STREAM_MAX_LENGTH:-60M}
+      CLAMD_CONF_READ_TIMEOUT: ${CLAMD_CONF_READ_TIMEOUT:-180}
+    restart: unless-stopped
+    mem_limit: 4g
+    cpus: 2.0
   learning-migrate:
     <<: *learning
     command: ["python", "-m", "alembic", "upgrade", "head"]
@@ -290,6 +312,7 @@ services:
 volumes:
   learning_blobs:
   ai_index:
+  clamav-db:
 
 secrets:
   ai_openrouter_key:

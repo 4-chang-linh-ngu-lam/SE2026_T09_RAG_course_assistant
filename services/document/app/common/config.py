@@ -54,6 +54,14 @@ class Settings(BaseSettings):
     # The relay holds the outbox row lock during these short index/revocation calls.
     ai_client_timeout_seconds: float = Field(default=15.0, gt=0)
     idp_external_ocr_enabled: bool = False
+    document_malware_scanner_mode: Literal["clamd", "on_demand"] = "clamd"
+    document_malware_scanner_host: str | None = None
+    document_malware_scanner_port: int = Field(default=3310, ge=1, le=65535)
+    document_malware_scanner_executable: str = "clamscan"
+    document_malware_scanner_signatures: Path = Path("/var/lib/clamav")
+    document_malware_signatures_max_age_seconds: int = Field(default=259200, gt=0, le=604800)
+    document_malware_scanner_connect_timeout_seconds: float = Field(default=3, gt=0, le=30)
+    document_malware_scanner_read_timeout_seconds: float = Field(default=180, gt=0, le=600)
     cors_origins: list[str] = Field(default_factory=list)
 
     @field_validator(
@@ -66,6 +74,7 @@ class Settings(BaseSettings):
         "idp_model_service_key",
         "ai_api_url",
         "ai_internal_service_secret",
+        "document_malware_scanner_host",
         mode="before",
     )
     @classmethod
@@ -80,6 +89,16 @@ class Settings(BaseSettings):
         if value.startswith("postgresql://"):
             return value.replace("postgresql://", "postgresql+psycopg://", 1)
         return value
+
+    @field_validator("document_malware_scanner_host")
+    @classmethod
+    def validate_malware_scanner_host(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        host = value.strip()
+        if not host or any(character in host for character in "/\\@?#"):
+            raise ValueError("DOCUMENT_MALWARE_SCANNER_HOST must be a hostname or IP address")
+        return host
 
 
 @lru_cache

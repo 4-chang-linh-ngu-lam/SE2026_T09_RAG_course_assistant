@@ -36,28 +36,24 @@ settings as the API. The worker uses the Monorepo's `services/rag/idp` package w
 containing `idp` to override that fallback. The runtime dependencies include OpenCV
 and a bundled Pandoc for DOCX parsing.
 
-Scanned pages are read by Tesseract by default. To make PaddleOCR-VL 1.6 the
-primary reader of those pages, run its GGUF model on a `llama-server` with the alias
-`paddleocr-vl-1.6`. Set `IDP_VL_OCR_URL` to that server's origin and
-`IDP_VL_OCR_REVISION` to a name for the served weights. Optionally, run
-`PP-DocLayoutV3` via `python -m tools.gpu_layout_server` and set `IDP_LAYOUT_URL`,
-`IDP_LAYOUT_REVISION`, and `IDP_LAYOUT_POLICY=v3_vl16`. Both URLs must be loopback:
-use `compose.vl.yaml` when the GPU is local, or `compose.remote-ocr.yaml` (see
-[deploy/gpu-ocr/README.md](../../deploy/gpu-ocr/README.md)) to forward loopback ports
-over SSH (`ocr-tunnel`) to a remote GPU server or Google Colab instance, then verify
-with `python -m idp.verify_remote` inside `document-worker`.
-Tesseract still finds the lines and confirms words. Lines VL scores below 0.60 stay
-held from retrieval. If the server fails, the affected regions keep Tesseract's text.
+The deployed demo does not run OCR/layout model weights locally. For scanned pages,
+set `IDP_EXTERNAL_OCR_ENABLED=true`, `AI_API_URL`, and `AI_INTERNAL_SERVICE_SECRET`
+on `document-worker`. It sends each rendered PNG/JPEG page to AI's authenticated
+internal `/internal/v1/idp-ocr/page` route. Provider credentials and the shared spend
+ledger stay in AI. The route must have `AI_OCR_BACKEND=external` and pass its provider,
+quota, and budget gates. Errors fail closed without falling back to Tesseract. When
+external OCR is disabled, scanned files fail with `OCR_UNAVAILABLE`; native-text
+documents remain supported. Offline IDP evaluation tools may use local Tesseract or
+layout artifacts, but those are not part of the deployed demo profile.
 
-For external page OCR, set `IDP_EXTERNAL_OCR_ENABLED=true`, `AI_API_URL`, and
-`AI_INTERNAL_SERVICE_SECRET` on `document-worker`. It sends each rendered PNG/JPEG
-page to AI's authenticated internal `/internal/v1/idp-ocr/page` route. Provider
-credentials and the shared spend ledger stay in AI. The route must have
-`AI_OCR_BACKEND=external` and pass its provider, quota, and budget gates. Errors
-fail closed without falling back to Tesseract. With the setting off, the existing
-Tesseract path remains in use for local development only. `compose.full.yaml`
-enables the external OCR relay by default; turn it off only when OCR is explicitly
-disabled and scanned PDFs are outside the supported demo inputs.
+Every first upload and new document version is scanned before storage. Configure
+`DOCUMENT_MALWARE_SCANNER_MODE=clamd` with a trusted host/port for a local scanner,
+or `on_demand` with a `clamscan` executable and signature directory. A missing or
+unhealthy scanner rejects the upload with `UPLOAD_SECURITY_UNAVAILABLE`. The MVP
+Cloud Run image uses a read-only Cloud Storage signature mount at
+`/var/lib/clamav`; its scanner refresh job writes the versioned signatures to that
+bucket. `compose.full.yaml` enables the external OCR relay by default; turn it off
+only when scanned PDFs are outside the supported demo inputs.
 
 ```powershell
 python -m app.worker

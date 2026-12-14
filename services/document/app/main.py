@@ -9,6 +9,7 @@ from app.common.errors import register_error_handlers
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Document Service", version="0.1.0")
+    app.state.upload_scanner = None
     app.add_middleware(
         CORSMiddleware,
         allow_origins=get_settings().cors_origins,

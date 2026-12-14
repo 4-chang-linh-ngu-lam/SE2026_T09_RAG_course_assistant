@@ -11,6 +11,7 @@ from app.common.errors import AppError
 from app.common.outbox import record_outbox_event
 from app.common.pagination import Page, Pagination, paginate
 from app.common.storage import StorageBackend, staged_upload
+from app.common.upload_security import MalwareScanner, scan_upload
 from app.modules.grants.public import (
     ClassDocumentGrantDTO,
     deactivate_document_grants,
@@ -110,8 +111,10 @@ def create_document(
     title: str,
     description: str | None,
     correlation_id: UUID,
+    scanner: MalwareScanner,
 ) -> DocumentSummaryDTO:
     file = validate_upload(upload, config)
+    scan_upload(scanner, upload, file)
     document_id, version_id = uuid4(), uuid4()
     key = source_storage_key(document_id, version_id)
     with (

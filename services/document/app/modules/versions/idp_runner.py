@@ -192,7 +192,7 @@ def run_idp_for_version(
             from idp.pipeline.scheduler import GLOBAL_MODEL_POOL
 
             if config.idp_external_ocr_enabled:
-                from idp.backends.text_ocr import configure_external_ocr
+                from idp.backends.text_ocr import OCRProviderUnavailable, configure_external_ocr
 
                 from app.modules.versions.ai_ocr_client import AIServiceOCRClient
 
@@ -210,9 +210,11 @@ def run_idp_for_version(
                     ocr_client = _AI_OCR_CLIENT
                 configure_external_ocr(ocr_client, required=True)
             else:
-                from idp.backends.text_ocr import configure_external_ocr
+                from idp.backends.text_ocr import OCRProviderUnavailable, configure_external_ocr
 
-                configure_external_ocr(None, required=False)
+                # OCR is an API capability in the deployed demo. If it is off,
+                # scanned inputs fail clearly instead of using Tesseract weights.
+                configure_external_ocr(None, required=True)
 
             allowed_hosts = tuple(config.idp_allowed_model_hosts)
             service_key = (
@@ -259,28 +261,36 @@ def run_idp_for_version(
                     serving_mode=config.idp_model_serving_mode,
                 )
 
-            result = ingest_file(
-                source_path,
-                work_out_dir,
-                limits=InputLimits(
-                    max_bytes=config.document_max_size_bytes, max_pages=config.document_max_pages
-                ),
-                profile=config.idp_profile,
-                language=config.idp_ocr_language,
-                tables=config.idp_tables,
-                table_engine=config.idp_table_engine,
-                vlm_mode=config.idp_vlm_mode,
-                region_recovery=config.idp_region_recovery,
-                vl_reader=vl_reader,
-                dual_reader=dual_reader,
-                layout_detector=layout_detector,
-                workers=config.idp_cpu_workers,
-                gpu_concurrency=config.idp_vl_ocr_parallel,
-                page_batch_size=config.idp_page_batch_size,
-                serving_mode=config.idp_model_serving_mode,
-                allowed_model_hosts=allowed_hosts,
-                model_service_key=service_key,
-            )
+            try:
+                result = ingest_file(
+                    source_path,
+                    work_out_dir,
+                    limits=InputLimits(
+                        max_bytes=config.document_max_size_bytes,
+                        max_pages=config.document_max_pages,
+                    ),
+                    profile=config.idp_profile,
+                    language=config.idp_ocr_language,
+                    tables=config.idp_tables,
+                    table_engine=config.idp_table_engine,
+                    vlm_mode=config.idp_vlm_mode,
+                    region_recovery=config.idp_region_recovery,
+                    vl_reader=vl_reader,
+                    dual_reader=dual_reader,
+                    layout_detector=layout_detector,
+                    workers=config.idp_cpu_workers,
+                    gpu_concurrency=config.idp_vl_ocr_parallel,
+                    page_batch_size=config.idp_page_batch_size,
+                    serving_mode=config.idp_model_serving_mode,
+                    allowed_model_hosts=allowed_hosts,
+                    model_service_key=service_key,
+                )
+            except OCRProviderUnavailable:
+                return IdpRunOutcome(
+                    "FAILED",
+                    error_code="OCR_UNAVAILABLE",
+                    error_message="Dịch vụ OCR API chưa sẵn sàng cho tài liệu scan.",
+                )
             return _read_outcome(work_out_dir, result, file_type)
         except InputError as exc:
             return IdpRunOutcome(

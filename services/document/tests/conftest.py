@@ -114,6 +114,16 @@ class FakeCoreClient:
         )
 
 
+class AllowingUploadScanner:
+    def __init__(self):
+        self.scanned = []
+
+    async def scan(self, stream, *, filename, mime_type):
+        stream.seek(0)
+        self.scanned.append((filename, mime_type, stream.read()))
+        stream.seek(0)
+
+
 @pytest.fixture(scope="session")
 def postgres():
     url = os.environ.get("TEST_DATABASE_URL")
@@ -199,6 +209,7 @@ def client(monkeypatch, db_session, core, storage):
     monkeypatch.setenv("INTERNAL_SERVICE_SECRET", SECRET)
     get_settings.cache_clear()
     app = create_app()
+    app.state.upload_scanner = AllowingUploadScanner()
 
     def override_db():
         with db_session() as session:

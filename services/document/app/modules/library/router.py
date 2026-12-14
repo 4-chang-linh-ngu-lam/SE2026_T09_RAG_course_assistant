@@ -1,7 +1,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 
 from app.common.auth import Actor, Lecturer
 from app.common.config import Config
@@ -10,6 +10,7 @@ from app.common.errors import correlation_id
 from app.common.pagination import Page, PageRequest
 from app.common.storage import Storage
 from app.common.types import DocumentFormat, ProcessingStatus
+from app.common.upload_security import create_upload_scanner
 from app.modules.library.public import require_owned_document
 from app.modules.library.schemas import (
     Description,
@@ -50,6 +51,7 @@ def documents(
 
 @router.post("", status_code=201)
 def upload_document(
+    request: Request,
     actor: Lecturer,
     session: Db,
     storage: Storage,
@@ -59,7 +61,10 @@ def upload_document(
     title: Annotated[Title, Form()],
     description: Annotated[Description | None, Form()] = None,
 ) -> DocumentSummaryDTO:
-    return create_document(session, config, storage, actor, file, title, description, request_id)
+    scanner = request.app.state.upload_scanner or create_upload_scanner(config)
+    return create_document(
+        session, config, storage, actor, file, title, description, request_id, scanner
+    )
 
 
 @router.get("/{document_id}")
