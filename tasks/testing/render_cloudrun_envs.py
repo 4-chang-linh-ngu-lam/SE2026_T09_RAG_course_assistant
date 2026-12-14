@@ -141,7 +141,7 @@ def render_environment_files(
         "DOCUMENT_MALWARE_SIGNATURES_MAX_AGE_SECONDS": "259200",
     })
     service_envs["learning"].update({
-        "LEARNING_ENVIRONMENT": "production", "LEARNING_AI_MODE": "http",
+        "LEARNING_ENVIRONMENT": "service", "LEARNING_AI_MODE": "http",
         "LEARNING_CORE_API_URL": origins["core"], "LEARNING_NOTIFICATION_API_URL": origins["notification"],
         "LEARNING_DOCUMENT_API_URL": origins["document"], "LEARNING_AI_API_URL": origins["ai"],
         "LEARNING_CLOUD_RUN_IAM_AUTH_ENABLED": "true",

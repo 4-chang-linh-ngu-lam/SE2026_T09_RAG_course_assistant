@@ -55,6 +55,8 @@ def test_generated_cloudrun_environments_have_inline_public_trust_and_no_secret_
     assert core["SERVICE_JWT_PRIVATE_KEY_FILE"] == "/var/run/lumi/service-jwt.pem"
     document = yaml.safe_load((output / "document.yaml").read_text(encoding="utf-8"))
     assert document["DOCUMENT_CORE_AUTHORIZATION_TIMEOUT_SECONDS"] == "3"
+    learning = yaml.safe_load((output / "learning.yaml").read_text(encoding="utf-8"))
+    assert learning["LEARNING_ENVIRONMENT"] == "service"
     ai = yaml.safe_load((output / "ai.yaml").read_text(encoding="utf-8"))
     assert json.loads(ai["AI_CORS_ORIGINS"]) == ["https://lumi.example.edu"]
     assert ai["AI_BUDGET_LEDGER_BACKEND"] == "postgres"
