@@ -40,6 +40,7 @@ Thumbs.db
 !.env.example
 !.dockerignore
 !.gcloudignore
+!**/.gcloudignore
 # Keep the Document CI workflow trackable despite the local-dotfile ignore above.
 !.github/
 !.github/workflows/
