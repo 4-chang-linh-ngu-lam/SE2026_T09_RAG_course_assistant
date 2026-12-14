@@ -138,6 +138,73 @@ test('live uploads transmit file bytes and accept explicitly by version UUID', a
   assert.deepEqual(calls, ['/api/v1/documents', `/api/v1/documents/${id}/versions`, `/api/v1/documents/${id}/versions/${versionId}/accept`]);
 });
 
+test('live upload resolves the deployed DocumentRead response before returning', async () => {
+  const calls: string[] = [];
+  const file = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], 'scan.pdf', { type: 'application/pdf' });
+  const adapter = liveFor(async (input, init) => {
+    const path = new URL(String(input), 'http://web').pathname;
+    calls.push(path);
+    if (path === '/api/v1/documents') {
+      assert.equal(init?.method, 'POST');
+      assert.ok(init?.body instanceof FormData);
+      return Response.json(
+        { ...runtimeDocument, active_rag_version: null, ingestion_status: 'PENDING' },
+        { status: 201 },
+      );
+    }
+    if (path === `/api/v1/documents/${id}/versions`) {
+      return Response.json(page([runtimeVersion]));
+    }
+    throw new Error(`Unexpected request ${path}`);
+  }).document;
+
+  const result = await adapter.uploadDocument({
+    file,
+    name: file.name,
+    size: file.size,
+    type: file.type,
+    title: 'Đề Toán kiểm thử',
+  });
+
+  assert.equal(result.id, id);
+  assert.equal(result.format, 'PDF');
+  assert.equal(result.processingStatus, 'PENDING');
+  assert.equal(result.currentVersion, 2);
+  assert.deepEqual(calls, ['/api/v1/documents', `/api/v1/documents/${id}/versions`]);
+});
+
+test('live version upload resolves the deployed DocumentVersionRead response', async () => {
+  const nextVersionId = '00000000-0000-4000-8000-000000000007';
+  const nextVersion = {
+    id: nextVersionId, document_id: id, version_number: 3, original_filename: 'scan.pdf',
+    mime_type: 'application/pdf', size_bytes: 4096, file_status: 'STORED',
+    created_at: created, stored_at: created,
+  };
+  const currentDocument = {
+    ...runtimeDocument,
+    latest_version: { id: nextVersionId, version_number: 3, file_status: 'STORED' },
+    ingestion_status: 'PENDING',
+  };
+  const adapter = liveFor(async (input, init) => {
+    const path = new URL(String(input), 'http://web').pathname;
+    if (path === `/api/v1/documents/${id}/versions` && init?.method === 'POST') {
+      return Response.json(nextVersion, { status: 201 });
+    }
+    if (path === `/api/v1/documents/${id}/versions`) return Response.json(page([runtimeVersion, nextVersion]));
+    if (path === `/api/v1/documents/${id}`) return Response.json(currentDocument);
+    if (path === `/api/v1/documents/${id}/grants`) return Response.json(page([runtimeGrant]));
+    throw new Error(`Unexpected request ${path}`);
+  }).document;
+
+  const file = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], 'scan.pdf', { type: 'application/pdf' });
+  const result = await adapter.uploadVersion(id, { file, name: file.name, size: file.size, type: file.type });
+
+  assert.equal(result.id, nextVersionId);
+  assert.equal(result.versionNumber, 3);
+  assert.equal(result.status, 'PENDING');
+  assert.equal(result.isServing, false);
+});
+
 test('live workspaces stitch Document DTOs to current Core classroom context', async () => {
   const readerQueries: (string | null)[] = [];
   const live = liveFor(async input => {

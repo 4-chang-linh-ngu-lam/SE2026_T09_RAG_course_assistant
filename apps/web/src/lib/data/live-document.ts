@@ -465,13 +465,39 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
       const body = uploadBody(input);
       body.set('title', input.title);
       if (input.description !== undefined) body.set('description', input.description);
-      return session.authenticated(async request => decodeMutation(decodeDocumentItem, await request('createDocument', { body })), true);
+      return session.authenticated(async request => {
+        const created = await request('createDocument', { body });
+        const dto = record(created);
+        if (dto.owner_id !== undefined) {
+          try {
+            return await loadDocumentItem(request, dto);
+          } catch (error) {
+            if (error instanceof ApiError) error.outcome = 'unknown';
+            throw error;
+          }
+        }
+        return decodeMutation(decodeDocumentItem, created);
+      }, true);
     },
     async uploadVersion(documentId, input) {
       const body = uploadBody(input);
-      return session.authenticated(async request => decodeMutation(
-        decodeDocumentVersion, await request('uploadDocumentVersion', { pathParams: { documentId }, body }),
-      ), true);
+      return session.authenticated(async request => {
+        const uploaded = await request('uploadDocumentVersion', { pathParams: { documentId }, body });
+        const dto = record(uploaded);
+        if (dto.file_status !== undefined) {
+          try {
+            const detail = await loadDocumentDetail(request, documentId);
+            const versionId = identifier(dto.id);
+            const version = detail.versions.find(item => item.id === versionId);
+            if (!version) return invalid();
+            return version;
+          } catch (error) {
+            if (error instanceof ApiError) error.outcome = 'unknown';
+            throw error;
+          }
+        }
+        return decodeMutation(decodeDocumentVersion, uploaded);
+      }, true);
     },
     async acceptVersion(documentId, versionId) {
       return session.authenticated(async request => decodeMutation(
