@@ -3,7 +3,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 
-from app.common.auth import verify_analytics_service_key, verify_internal_service_key
+from app.common.auth import (
+    require_service_jwt,
+    verify_analytics_service_key,
+    verify_internal_service_key,
+)
 from app.common.pagination import Pagination, get_pagination
 from app.common.routes import DbSession, check_operation_header
 from app.integrations.document_client import optional_grants
@@ -12,6 +16,8 @@ from app.modules.bank import service as bank
 from app.modules.grading import service as grading
 from app.modules.internal.schemas import (
     AssessmentLock,
+    AssessmentPolicyCheck,
+    AssessmentPolicyDecision,
     BankCoverageRequest,
     BankCoverageResponse,
     ExamPaperImportReceipt,
@@ -32,6 +38,31 @@ def assessment_lock(user_id: UUID, school_id: UUID, session: DbSession) -> Asses
         active_official_assessment=info is not None,
         active_assessment_id=info["assessment_id"] if info else None,
         active_assessment_title=(info["title"] or None) if info else None,
+    )
+
+
+@router.post(
+    "/assessment-policy/check",
+    response_model=AssessmentPolicyDecision,
+    dependencies=[Depends(require_service_jwt(scopes={"learning:assessment-policy:check"}, callers={"ai"}))],
+)
+def assessment_policy_check(
+    body: AssessmentPolicyCheck,
+    session: DbSession,
+) -> AssessmentPolicyDecision:
+    if body.action != "AI_TUTOR":
+        return AssessmentPolicyDecision(policy="BLOCK", reason="UNSUPPORTED_POLICY_ACTION")
+    blocked = assessment.ai_tutor_blocked_by_assessment(
+        session,
+        body.user_id,
+        body.classroom_id,
+    )
+    if blocked:
+        return AssessmentPolicyDecision(
+            policy="BLOCK", reason="OFFICIAL_ASSESSMENT_IN_PROGRESS"
+        )
+    return AssessmentPolicyDecision(
+        policy="ALLOW", reason="NO_OFFICIAL_ASSESSMENT_IN_PROGRESS"
     )
 
 

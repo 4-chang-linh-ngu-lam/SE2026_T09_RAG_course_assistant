@@ -15,6 +15,7 @@ from sqlalchemy import select
 from app.background_worker import run_worker_cycle
 from app.common.db import utcnow
 from app.common.outbox import OutboxEvent
+from app.modules.assessment import service as assessment_service
 from app.modules.assessment.models import AssessmentAttempt
 from app.modules.bank.models import ActivityVersion
 from app.modules.grading.models import GradeRevision
@@ -209,6 +210,41 @@ def test_ack_conflict_lazy_auto_submit_and_d6(world):
         assert row.status == "AUTO_SUBMITTED"
         rev = session.scalar(select(GradeRevision))
         assert rev.change_kind == "INITIAL_AUTO" and rev.total_score == 5
+
+
+def test_ai_tutor_policy_uses_exact_class_attempt_and_server_time(world):
+    path, _ = publish_assessment(world)
+    _, started = start_attempt(world, path)
+    started_at = datetime.fromisoformat(started["server_now"])
+    ends_at = datetime.fromisoformat(started["ends_at"])
+
+    with world.database.SessionLocal() as session:
+        assert not assessment_service.ai_tutor_blocked_by_assessment(
+            session,
+            world.student.id,
+            world.core.class_id,
+            now=started_at - timedelta(seconds=1),
+        )
+        assert assessment_service.ai_tutor_blocked_by_assessment(
+            session,
+            world.student.id,
+            world.core.class_id,
+            now=started_at,
+        )
+        assert not assessment_service.ai_tutor_blocked_by_assessment(
+            session,
+            world.student.id,
+            world.core.other_class,
+            now=started_at,
+        )
+        assert not assessment_service.ai_tutor_blocked_by_assessment(
+            session,
+            world.student.id,
+            world.core.class_id,
+            now=ends_at + timedelta(microseconds=1),
+        )
+        attempt = session.scalar(select(AssessmentAttempt))
+        assert attempt.status == "IN_PROGRESS"
 
 
 def test_d6_itself_lazy_closes_expired_attempt(world):

@@ -6,12 +6,63 @@ from uuid import UUID
 import jwt
 from fastapi import Depends, Header, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from lumi_service_auth import (
+    InsufficientServiceScope,
+    InvalidServiceJwt,
+    ServiceJwtConfigurationError,
+    ServiceJwtError,
+    ServicePrincipal,
+    verify_service_jwt,
+)
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from app.common.errors import AppError
+from app.config import Settings
 from app.integrations.core_client import CorePort, CurrentUser, Role
+from app.integrations.service_auth import service_auth_config
 
 bearer = HTTPBearer(auto_error=False)
+service_bearer = HTTPBearer(auto_error=False, scheme_name="ServiceJWT")
+
+
+def require_service_jwt(*, scopes: set[str], callers: set[str]):
+    required_scopes = frozenset(scopes)
+    allowed_callers = frozenset(callers)
+    if not required_scopes or any(not scope for scope in required_scopes):
+        raise ValueError("At least one non-empty service scope is required")
+    if not allowed_callers or any(not caller for caller in allowed_callers):
+        raise ValueError("At least one service caller is required")
+
+    def verify(
+        request: Request,
+        credentials: Annotated[
+            HTTPAuthorizationCredentials | None,
+            Depends(service_bearer),
+        ],
+    ) -> ServicePrincipal:
+        if credentials is None:
+            raise AppError(401)
+        configuration: Settings = request.app.state.settings
+        if configuration.service_jwt_identity != "learning":
+            raise AppError(503)
+        try:
+            principal = verify_service_jwt(
+                credentials.credentials,
+                service_auth_config(configuration),
+                required_scopes=required_scopes,
+                audience="learning",
+            )
+        except InsufficientServiceScope as exc:
+            raise AppError(403) from exc
+        except ServiceJwtConfigurationError as exc:
+            raise AppError(503) from exc
+        except (InvalidServiceJwt, ServiceJwtError) as exc:
+            raise AppError(401) from exc
+        if principal.service_id not in allowed_callers:
+            raise AppError(403)
+        return principal
+
+    return verify
 
 
 class AccessClaims(BaseModel):

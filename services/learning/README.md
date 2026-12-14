@@ -19,6 +19,11 @@ và `LEARNING_SERVICE_JWT_*` để gọi Core. User JWT được Core xác minh 
 `GET /api/v1/users/me`; Learning không cần bản sao `CORE_JWT_SECRET`. Local tests
 có thể cấp `CORE_JWT_SECRET` và `CORE_SERVICE_KEY` để kiểm tra adapter giả lập.
 
+AI gọi `POST /internal/v1/assessment-policy/check` bằng Service JWT với
+`aud=learning`, scope `learning:assessment-policy:check`, caller `ai`. D6 chỉ chặn
+Tutor khi tồn tại attempt official `IN_PROGRESS` chưa hết hạn đúng trong lớp yêu
+cầu; quyết định dùng đồng hồ server và không thay thế Core class authorization.
+
 Chạy worker nền (auto-submit sweeper + outbox deadline/notification dispatcher):
 
 ```powershell

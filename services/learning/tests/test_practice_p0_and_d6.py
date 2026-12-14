@@ -1,17 +1,121 @@
 import json
+import time
+from datetime import timedelta
 from uuid import UUID, uuid4
 
+import jwt
 from conftest import (
     INTERNAL,
     assessment_settings,
     publish_assessment,
     start_attempt,
 )
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import select
 
 from app.common.outbox import OutboxEvent
+from app.modules.assessment import service as assessment_service
+from app.modules.assessment.models import AssessmentAttempt
 from app.modules.bank.models import ActivityVersion
 from app.modules.practice.models import PracticeAnswer
+
+
+def _ai_assessment_policy_token(world):
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = private_key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode()
+    key_id = "ai-assessment-policy-test"
+    issuer = "urn:lumi:service:ai"
+    scope = "learning:assessment-policy:check"
+    world.client.app.state.settings.service_jwt_identity = "learning"
+    world.client.app.state.settings.service_jwt_expected_audience = "learning"
+    world.client.app.state.settings.service_jwt_trusted_keys_json = json.dumps(
+        {
+            key_id: {
+                "issuer": issuer,
+                "subject": "ai",
+                "public_key_pem": public_key,
+                "audiences": ["learning"],
+                "scopes": [scope],
+            }
+        }
+    )
+    now = int(time.time())
+    return jwt.encode(
+        {
+            "iss": issuer,
+            "sub": "ai",
+            "aud": "learning",
+            "scope": [scope],
+            "token_type": "service",
+            "iat": now,
+            "exp": now + 120,
+        },
+        private_key,
+        algorithm="RS256",
+        headers={"kid": key_id, "typ": "JWT"},
+    )
+
+
+def test_ai_assessment_policy_endpoint_uses_service_jwt_and_exact_class_d6(world):
+    path, _ = publish_assessment(world)
+    _, started = start_attempt(world, path)
+    token = _ai_assessment_policy_token(world)
+    endpoint = "/internal/v1/assessment-policy/check"
+    headers = {"Authorization": f"Bearer {token}"}
+
+    blocked = world.client.post(
+        endpoint,
+        headers=headers,
+        json={
+            "user_id": str(world.student.id),
+            "classroom_id": str(world.core.class_id),
+            "action": "AI_TUTOR",
+        },
+    )
+    assert blocked.status_code == 200, blocked.text
+    assert blocked.json() == {
+        "policy": "BLOCK",
+        "reason": "OFFICIAL_ASSESSMENT_IN_PROGRESS",
+    }
+
+    other_class = world.client.post(
+        endpoint,
+        headers=headers,
+        json={
+            "user_id": str(world.student.id),
+            "classroom_id": str(world.core.other_class),
+            "action": "AI_TUTOR",
+        },
+    )
+    assert other_class.status_code == 200, other_class.text
+    assert other_class.json() == {
+        "policy": "ALLOW",
+        "reason": "NO_OFFICIAL_ASSESSMENT_IN_PROGRESS",
+    }
+
+    with world.database.SessionLocal() as session:
+        attempt = session.get(AssessmentAttempt, UUID(started["attempt_id"]))
+        assert attempt.status == "IN_PROGRESS"
+        assert not assessment_service.ai_tutor_blocked_by_assessment(
+            session,
+            world.student.id,
+            world.core.class_id,
+            now=attempt.ends_at + timedelta(microseconds=1),
+        )
+
+
+def test_ai_assessment_policy_endpoint_fails_closed_without_service_jwt(world):
+    endpoint = "/internal/v1/assessment-policy/check"
+    payload = {
+        "user_id": str(world.student.id),
+        "classroom_id": str(world.core.class_id),
+        "action": "AI_TUTOR",
+    }
+    assert world.client.post(endpoint, json=payload).status_code == 401
 
 
 def test_short_essay_practice_self_check_and_rubric_isolation(world):

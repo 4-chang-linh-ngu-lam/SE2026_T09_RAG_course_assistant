@@ -690,6 +690,29 @@ def active_lock_info(session: Session, student_id: UUID, school_id: UUID) -> dic
         }
 
 
+def ai_tutor_blocked_by_assessment(
+    session: Session,
+    student_id: UUID,
+    class_id: UUID,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """D6 gate: only a live official assessment attempt in this class blocks Tutor."""
+    server_now = ensure_utc(now or utcnow())
+    attempt_id = session.scalar(
+        select(AssessmentAttempt.id)
+        .where(
+            AssessmentAttempt.student_id == student_id,
+            AssessmentAttempt.class_id == class_id,
+            AssessmentAttempt.status == IN_PROGRESS,
+            AssessmentAttempt.started_at <= server_now,
+            AssessmentAttempt.ends_at > server_now,
+        )
+        .limit(1)
+    )
+    return attempt_id is not None
+
+
 def active_lock(session: Session, student_id: UUID, school_id: UUID) -> bool:
     return active_lock_info(session, student_id, school_id) is not None
 

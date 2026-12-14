@@ -12,6 +12,23 @@ class AssessmentLock(BaseModel):
     active_assessment_title: str | None = None
 
 
+class AssessmentPolicyCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: UUID
+    classroom_id: UUID
+    action: str = Field(min_length=1, max_length=80)
+
+
+class AssessmentPolicyDecision(BaseModel):
+    policy: Literal["ALLOW", "BLOCK"]
+    reason: Literal[
+        "UNSUPPORTED_POLICY_ACTION",
+        "OFFICIAL_ASSESSMENT_IN_PROGRESS",
+        "NO_OFFICIAL_ASSESSMENT_IN_PROGRESS",
+    ]
+
+
 class QuizImportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
