@@ -4,6 +4,6 @@ export const runtime = 'nodejs';
 const proxy = createCoreProxy({
   core: () => process.env.CORE_API_URL,
   document: () => process.env.DOCUMENT_API_URL,
-}, fetch, () => process.env.WEB_ORIGIN);
+}, fetch, () => process.env.WEB_ORIGIN, undefined, process.env.DOCUMENT_API_CONTRACT === 'legacy' ? 'legacy' : 'current');
 async function handler(request: Request, context: { params: Promise<{ path: string[] }> }) { return proxy(request, (await context.params).path); }
 export { handler as GET, handler as POST, handler as PATCH, handler as PUT, handler as DELETE };

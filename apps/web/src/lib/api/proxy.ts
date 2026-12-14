@@ -5,13 +5,14 @@ import { cloudRunIamTokenProvider, type CloudRunIamTokenProvider } from './cloud
 
 type OriginResolver = () => string | undefined;
 type UpstreamResolvers = { core: OriginResolver; document?: OriginResolver };
+export type DocumentApiContract = 'current' | 'legacy';
 
 function failure(code: string, message: string, status: number) {
   return Response.json({ error: { code, message } }, {
     status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
   });
 }
-export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fetcher: typeof fetch = fetch, getWebOrigin?: OriginResolver, iamTokens: CloudRunIamTokenProvider = cloudRunIamTokenProvider) {
+export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fetcher: typeof fetch = fetch, getWebOrigin?: OriginResolver, iamTokens: CloudRunIamTokenProvider = cloudRunIamTokenProvider, documentApiContract: DocumentApiContract = 'current') {
   const origins = typeof resolver === 'function' ? { core: resolver } : resolver;
   return async function proxy(request: Request, parts: string[]) {
     const path = '/' + parts.join('/');
@@ -33,6 +34,9 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
       return failure('FORBIDDEN', 'Yêu cầu không hợp lệ.', 403);
     }
     const service = operationUpstream(operation);
+    const servicePath = documentApiContract === 'legacy' && service === 'document' && operation === 'classDocuments'
+      ? path.replace(/^\/classes\/([^/]+)\/documents$/, '/classrooms/$1/documents')
+      : path;
     let origin: URL;
     try {
       const configured = origins[service]?.(); if (!configured) throw new Error();
@@ -41,7 +45,7 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
     } catch {
       return failure('CONFIGURATION_ERROR', service === 'document' ? 'Dịch vụ tài liệu chưa sẵn sàng.' : 'Dịch vụ chưa sẵn sàng.', 503);
     }
-    const target = new URL('/api/v1' + path, origin);
+    const target = new URL('/api/v1' + servicePath, origin);
     const incoming = new URL(request.url);
     // Forward only query parameters explicitly documented for the matched operation.
     for (const key of operationQueryParameters[operation] ?? []) {

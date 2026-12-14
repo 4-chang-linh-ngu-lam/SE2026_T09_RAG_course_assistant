@@ -188,6 +188,27 @@ test('proxy routes Document resources by operation and isolates invalid or missi
   }
 });
 
+test('legacy Document mode rewrites only the classroom document listing route', async () => {
+  const targets: string[] = [];
+  const proxy = createCoreProxy(origins, async target => {
+    targets.push(String(target));
+    return Response.json({ items: [], next_cursor: null });
+  }, undefined, undefined, 'legacy');
+  const send = (method: string, path: string) => proxy(
+    new Request(`http://web/api/v1/${path}`, {
+      method, ...(method === 'GET' ? {} : { headers: { Origin: 'http://web' } }),
+    }), path.split('/'),
+  );
+
+  assert.equal((await send('GET', `classes/${documentClassId}/documents`)).status, 200);
+  assert.equal(targets.at(-1), `http://document:8001/api/v1/classrooms/${documentClassId}/documents`);
+
+  assert.equal((await send('GET', `documents/${documentId}`)).status, 200);
+  assert.equal(targets.at(-1), `http://document:8001/api/v1/documents/${documentId}`);
+  assert.equal((await send('POST', `classes/${documentClassId}/documents/grants`)).status, 200);
+  assert.equal(targets.at(-1), `http://document:8001/api/v1/classes/${documentClassId}/documents/grants`);
+});
+
 test('Document path templates validate every UUID and downloads preserve file headers and bytes', async () => {
   assert.throws(() => operationPath('acceptDocumentVersion', { documentId, versionId: 'bad' }), /UUID/);
   assert.equal(findOperation('GET', `/classes/${documentClassId}/documents/bad/reader`), undefined);
