@@ -40,6 +40,7 @@ class WorkerJob:
     region: str
     environment_file: Path
     kind: str = "worker"
+    notifications_only: bool = False
 
     def command(self) -> list[str]:
         if self.service not in SERVICES or not _REGION.fullmatch(self.region):
@@ -49,12 +50,14 @@ class WorkerJob:
         environment = validate_service_environment(self.service, self.environment_file)
         if self.kind not in {"worker", "reconcile"}:
             raise ValueError("Invalid Cloud Run job kind")
+        if self.notifications_only and (self.service != "core" or self.kind != "worker"):
+            raise ValueError("Notifications-only mode is available only for the Core worker")
         module, mode = WORKERS[self.service]
         if self.kind == "reconcile":
             module, arguments = RECONCILIERS[self.service]
             job_name = f"lumi-mvp-{self.service}-reconcile"
         else:
-            arguments = (mode,)
+            arguments = (mode, "--notifications-only") if self.notifications_only else (mode,)
             job_name = f"lumi-mvp-{self.service}-worker"
         command_args = ("-m", module, *arguments)
         database_variable = "DATABASE_URL" if self.service == "core" else f"{self.service.upper()}_DATABASE_URL"
@@ -63,7 +66,7 @@ class WorkerJob:
             f"{database_variable}={database_secret}:latest",
             f"/var/run/lumi/service-jwt.pem=lumi-mvp-{self.service}-service-jwt-key:latest",
         ]
-        if self.service == "core":
+        if self.service == "core" and not self.notifications_only:
             secrets.extend(
                 [
                     "SECRET_KEY=lumi-mvp-core-user-jwt-secret:latest",
@@ -99,6 +102,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--service", choices=SERVICES, required=True)
     parser.add_argument("--kind", choices=("worker", "reconcile"), default="worker")
+    parser.add_argument("--notifications-only", action="store_true")
     parser.add_argument("--image", required=True)
     parser.add_argument("--region", required=True)
     parser.add_argument("--environment-file", type=Path, required=True)
@@ -106,7 +110,14 @@ def main() -> int:
     parser.add_argument("--billing-quota-and-isolation-verified", action="store_true")
     parser.add_argument("--secret-versions-and-iam-verified", action="store_true")
     args = parser.parse_args()
-    command = WorkerJob(args.service, args.image, args.region, args.environment_file, args.kind).command()
+    command = WorkerJob(
+        args.service,
+        args.image,
+        args.region,
+        args.environment_file,
+        args.kind,
+        args.notifications_only,
+    ).command()
     if args.apply and not (
         args.billing_quota_and_isolation_verified and args.secret_versions_and_iam_verified
     ):

@@ -86,6 +86,19 @@ def test_worker_rejects_mutable_image(tmp_path):
         WorkerJob("ai", "ai:latest", "asia-southeast1", env).command()
 
 
+def test_core_notification_only_job_omits_credential_delivery(tmp_path):
+    env = tmp_path / "core.yaml"
+    env.write_text(yaml.safe_dump(_env("core")), encoding="utf-8")
+    command = WorkerJob(
+        "core", IMAGE, "asia-southeast1", env, notifications_only=True
+    ).command()
+
+    assert "--args=-m,app.background_worker,--once,--notifications-only" in command
+    secret_flags = command[command.index("--set-secrets") + 1]
+    assert "SECRET_KEY=" not in secret_flags
+    assert "SMTP_PASSWORD=" not in secret_flags
+
+
 @pytest.mark.parametrize("service", SERVICES)
 def test_reconciliation_job_is_bounded_and_uses_durable_cli(tmp_path, service):
     env = tmp_path / "worker.yaml"
