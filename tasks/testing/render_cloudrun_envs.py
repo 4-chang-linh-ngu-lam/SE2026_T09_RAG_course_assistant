@@ -161,6 +161,17 @@ def render_environment_files(
         "DOCUMENT_API_URL": origins["document"], "LEARNING_MODE": "http",
         "LEARNING_API_URL": origins["learning"], "LLAMA_MODE": "disabled",
         "AI_OCR_BACKEND": "disabled",
+        "AI_OCR_EXTERNAL_ENDPOINT": "https://openrouter.ai/api/v1/chat/completions",
+        "AI_OCR_EXTERNAL_API_KEY_FILE": "/run/secrets/ai-openrouter.key",
+        "AI_OCR_EXTERNAL_MODEL": "mistralai/mistral-small-3.2-24b-instruct",
+        "AI_OCR_EXTERNAL_PROVIDER": "openrouter",
+        "AI_OCR_EXTERNAL_OPENROUTER_PROVIDER": "DeepInfra",
+        "AI_OCR_EXTERNAL_LANGUAGES": json.dumps(["vie", "eng"], separators=(",", ":")),
+        "AI_OCR_EXTERNAL_MAX_IMAGE_BYTES": "20000000",
+        "AI_OCR_EXTERNAL_MAX_PROMPT_TOKENS": "4000",
+        "AI_OCR_EXTERNAL_MAX_COMPLETION_TOKENS": "2000",
+        "AI_OCR_EXTERNAL_PROMPT_PRICE_PER_MILLION": "0.075",
+        "AI_OCR_EXTERNAL_COMPLETION_PRICE_PER_MILLION": "0.20",
     })
     gateway_env = {
         "CORE_API_URL": origins["core"], "DOCUMENT_API_URL": origins["document"],

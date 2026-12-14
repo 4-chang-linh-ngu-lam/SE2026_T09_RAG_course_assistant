@@ -87,7 +87,7 @@ class WorkerJob:
                         raise ValueError(f"{variable} must use its declared Secret Manager mount path")
                     secrets.append(f"{mount_path}={secret_name}:latest")
         secrets = list(dict.fromkeys(secrets))
-        return [
+        command = [
             "gcloud", "run", "jobs", "deploy", job_name,
             "--project", PROJECT, "--region", self.region, "--image", self.image,
             "--service-account", f"lumi-mvp-{self.service}@{PROJECT}.iam.gserviceaccount.com",
@@ -96,6 +96,24 @@ class WorkerJob:
             "--tasks", "1", "--parallelism", "1", "--max-retries", "0",
             "--task-timeout", "600s", "--quiet",
         ]
+        if self.service == "ai" and self.kind == "worker":
+            command.extend(
+                [
+                    "--add-volume",
+                    ",".join(
+                        (
+                            "type=cloud-storage",
+                            "name=ai-index",
+                            f"bucket={environment['AI_INDEX_GCS_BUCKET_NAME']}",
+                            "readonly=false",
+                            f"mount-options=only-dir={environment['AI_INDEX_GCS_PREFIX'].strip('/')}",
+                        )
+                    ),
+                    "--add-volume-mount",
+                    f"volume=ai-index,mount-path={environment['AI_INDEX_ROOT']}",
+                ]
+            )
+        return command
 
 
 def main() -> int:

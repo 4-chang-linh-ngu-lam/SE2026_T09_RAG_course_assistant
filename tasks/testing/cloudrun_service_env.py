@@ -59,6 +59,10 @@ def validate_service_environment(service: str, path: Path) -> dict:
     if service == "ai" and (
         values.get("AI_INDEX_STORAGE_BACKEND") != "gcs"
         or not values.get("AI_INDEX_GCS_BUCKET_NAME")
+        or not isinstance(values.get("AI_INDEX_ROOT"), str)
+        or not values["AI_INDEX_ROOT"].startswith("/")
+        or not isinstance(values.get("AI_INDEX_GCS_PREFIX"), str)
+        or not values["AI_INDEX_GCS_PREFIX"].strip("/")
         or values.get("AI_BUDGET_LEDGER_BACKEND") != "postgres"
         or values.get("AI_OCR_BACKEND") not in {"external", "disabled"}
     ):

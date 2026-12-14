@@ -40,6 +40,7 @@ def _env(service):
                        "DOCUMENT_MALWARE_SIGNATURES_BUCKET":"lumi-mvp-clamav-signatures"})
     if service == "ai":
         values.update({"AI_INDEX_STORAGE_BACKEND":"gcs", "AI_INDEX_GCS_BUCKET_NAME":"lumi-mvp-ai-artifacts",
+                       "AI_INDEX_ROOT":"/var/lib/lumi-ai-index", "AI_INDEX_GCS_PREFIX":"rag/indexes",
                        "AI_BUDGET_LEDGER_BACKEND":"postgres", "AI_OCR_BACKEND":"disabled"})
     return values
 
@@ -69,6 +70,12 @@ def test_backend_profile_is_private_bounded_and_uses_scoped_identity(tmp_path, s
         dockerfile = (Path(__file__).resolve().parents[2] / "services/document/Dockerfile").read_text()
         assert "EXPOSE 8001" in dockerfile
         assert '"--port", "8001"' in dockerfile
+    if service == "ai":
+        volume = command[command.index("--add-volume") + 1]
+        assert "bucket=lumi-mvp-ai-artifacts" in volume
+        assert "mount-options=only-dir=rag/indexes" in volume
+        mount = command[command.index("--add-volume-mount") + 1]
+        assert mount == "volume=ai-index,mount-path=/var/lib/lumi-ai-index"
 
 
 def test_profile_rejects_mutable_images_and_missing_configuration(tmp_path):

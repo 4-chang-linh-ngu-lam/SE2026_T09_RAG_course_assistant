@@ -61,6 +61,9 @@ def test_generated_cloudrun_environments_have_inline_public_trust_and_no_secret_
     assert json.loads(ai["AI_CORS_ORIGINS"]) == ["https://lumi.example.edu"]
     assert ai["AI_BUDGET_LEDGER_BACKEND"] == "postgres"
     assert ai["AI_OCR_BACKEND"] == "disabled"
+    assert ai["AI_OCR_EXTERNAL_API_KEY_FILE"] == "/run/secrets/ai-openrouter.key"
+    assert ai["AI_OCR_EXTERNAL_MODEL"] == "mistralai/mistral-small-3.2-24b-instruct"
+    assert ai["AI_OCR_EXTERNAL_OPENROUTER_PROVIDER"] == "DeepInfra"
     assert ai["LLAMA_MODE"] == "disabled"
 
 

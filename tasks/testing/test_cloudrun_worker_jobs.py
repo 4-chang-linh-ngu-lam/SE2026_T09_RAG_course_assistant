@@ -42,6 +42,8 @@ def _env(service):
         values.update({
             "AI_INDEX_STORAGE_BACKEND": "gcs",
             "AI_INDEX_GCS_BUCKET_NAME": "lumi-mvp-ai-artifacts",
+            "AI_INDEX_ROOT": "/var/lib/lumi-ai-index",
+            "AI_INDEX_GCS_PREFIX": "rag/indexes",
             "AI_BUDGET_LEDGER_BACKEND": "postgres",
             "AI_OCR_BACKEND": "disabled",
             "LLM_API_KEY_FILE": "/run/secrets/ai-openrouter.key",
@@ -72,6 +74,11 @@ def test_worker_jobs_are_one_shot_and_use_immutable_state(tmp_path, service):
         secret_flags = command[command.index("--set-secrets") + 1]
         assert secret_flags.count("/run/secrets/ai-openrouter.key=") == 1
         assert "/run/secrets/ai-openrouter.key=lumi-mvp-ai-openrouter-key:latest" in secret_flags
+        volume = command[command.index("--add-volume") + 1]
+        assert "bucket=lumi-mvp-ai-artifacts" in volume
+        assert "mount-options=only-dir=rag/indexes" in volume
+        mount = command[command.index("--add-volume-mount") + 1]
+        assert mount == "volume=ai-index,mount-path=/var/lib/lumi-ai-index"
     if service == "core":
         secrets = " ".join(command)
         assert "lumi-mvp-core-user-jwt-secret:latest" in secrets
@@ -112,3 +119,5 @@ def test_reconciliation_job_is_bounded_and_uses_durable_cli(tmp_path, service):
         assert "reconcile_tasks" in args
         assert "--limit,100" in args
     assert command[command.index("--max-retries") + 1] == "0"
+    if service == "ai":
+        assert "--add-volume" not in command

@@ -79,6 +79,23 @@ class ServiceProfile:
         ]
         if self.service == "document":
             command.extend(["--use-http2", "--concurrency", "1"])
+        if self.service == "ai":
+            command.extend(
+                [
+                    "--add-volume",
+                    ",".join(
+                        (
+                            "type=cloud-storage",
+                            "name=ai-index",
+                            f"bucket={environment['AI_INDEX_GCS_BUCKET_NAME']}",
+                            "readonly=false",
+                            f"mount-options=only-dir={environment['AI_INDEX_GCS_PREFIX'].strip('/')}",
+                        )
+                    ),
+                    "--add-volume-mount",
+                    f"volume=ai-index,mount-path={environment['AI_INDEX_ROOT']}",
+                ]
+            )
         return command
 
 
