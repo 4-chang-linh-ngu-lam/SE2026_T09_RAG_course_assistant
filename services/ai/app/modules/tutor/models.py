@@ -74,6 +74,7 @@ class Conversation(Base, UUIDPrimaryKey, CreatedAt, UpdatedAt):
         Enum(TutorMode, native_enum=False, create_constraint=True, name="conversation_mode")
     )
     step_session_json: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    memory_state_json: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class Message(Base, UUIDPrimaryKey, CreatedAt):

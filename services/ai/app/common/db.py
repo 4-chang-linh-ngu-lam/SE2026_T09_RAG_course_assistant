@@ -12,7 +12,7 @@ from app.common.errors import AppError
 from app.config import Settings
 
 SCHEMA = "ai"
-AI_SCHEMA_REVISION = "0008_data_plane_generations_and_runs"
+AI_SCHEMA_REVISION = "0009_conversation_memory"
 MIGRATION_LOCK = 41_900_281_055
 
 

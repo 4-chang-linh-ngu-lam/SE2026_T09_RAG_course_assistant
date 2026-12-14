@@ -26,6 +26,10 @@ from app.integrations.core_client import CoreClient, CurrentUser
 from app.integrations.document_client import DocumentPort, GrantSnapshot
 from app.integrations.learning_client import LearningPort
 from app.modules.tutor.canonical_fallback import ensure_canonical_cache
+from app.modules.tutor.compaction import (
+    maybe_schedule_compaction_on_finish,
+    read_valid_memory_or_mark_dirty,
+)
 from app.modules.tutor.models import Conversation, Message, MessageRole, MessageStatus, TutorMode
 from app.modules.tutor.service import (
     authorize_new_turn,
@@ -144,7 +148,7 @@ async def stream_turn(
         if hasattr(runtime_metrics, "record_quota"):
             runtime_metrics.record_quota("allowed")
 
-    def begin() -> tuple[UUID, StepSession | None, str, list[dict[str, str]], dict[str, str] | None]:
+    def begin() -> tuple[UUID, StepSession | None, str, list[dict[str, str]], dict[str, str] | None, dict | None]:
         with database.SessionLocal.begin() as session:
             row = session.get(Conversation, conversation.id, with_for_update=True)
             if row is None:
@@ -193,6 +197,15 @@ async def stream_turn(
                 if use_history
                 else None
             )
+            conversation_memory = (
+                read_valid_memory_or_mark_dirty(row, initial.source_ids)
+                if (
+                    use_history
+                    and retry_of_message_id is None
+                    and bool(getattr(runtime.settings, "ai_compaction_enabled", True))
+                )
+                else None
+            )
             step = (
                 None
                 if retry_of_message_id is not None
@@ -230,9 +243,11 @@ async def stream_turn(
             )
             session.add(assistant)
             session.flush()
-            return assistant.id, step, effective_question, history, pinned_problem
+            return assistant.id, step, effective_question, history, pinned_problem, conversation_memory
 
-    message_id, step, effective_question, history, pinned_problem = await run_in_threadpool(begin)
+    message_id, step, effective_question, history, pinned_problem, conversation_memory = (
+        await run_in_threadpool(begin)
+    )
 
     def finish(status: MessageStatus, result: TurnResult | None = None) -> Message:
         with database.SessionLocal.begin() as session:
@@ -250,11 +265,21 @@ async def stream_turn(
                 total_steps=total_steps,
             )
             if changed and result is not None:
+                conv_row = session.get(Conversation, conversation_id)
                 if (
                     retry_of_message_id is None and mode == TutorMode.STEP_BY_STEP
                 ) or result.step_session is not None:
-                    save_step_session(
-                        session.get(Conversation, conversation_id), result.step_session
+                    save_step_session(conv_row, result.step_session)
+                if status == MessageStatus.COMPLETED and bool(
+                    getattr(runtime.settings, "ai_compaction_enabled", True)
+                ):
+                    maybe_schedule_compaction_on_finish(
+                        session,
+                        conv_row,
+                        min_messages=int(getattr(runtime.settings, "ai_compaction_min_messages", 12)),
+                        every_messages=int(
+                            getattr(runtime.settings, "ai_compaction_every_messages", 6)
+                        ),
                     )
                 save_provenance(session, result.provenance)
             return session.get(Message, message_id)
@@ -378,6 +403,8 @@ async def stream_turn(
                     gen_kwargs["deadline"] = turn_deadline
                 if pinned_problem is not None and _accepts(generate, "pinned_problem"):
                     gen_kwargs["pinned_problem"] = pinned_problem
+                if conversation_memory is not None and _accepts(generate, "conversation_memory"):
+                    gen_kwargs["conversation_memory"] = conversation_memory
                 if _accepts(generate, "reauthorize"):
                     gen_kwargs["reauthorize"] = make_reauthorizer(
                         asyncio.get_running_loop(),

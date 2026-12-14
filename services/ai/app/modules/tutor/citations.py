@@ -31,6 +31,20 @@ def _canonical_records_for(
     return runtime.canonical_records(version_id)
 
 
+def _iter_rendered_citations(rendered: dict):
+    for claim in rendered.get("claims") or ():
+        for cite in claim.get("citations") or ():
+            if isinstance(cite, dict) and not cite.get("masked"):
+                yield cite
+    for conflict in rendered.get("conflicts") or ():
+        if not isinstance(conflict, dict):
+            continue
+        for side in ("a", "b"):
+            cite = conflict.get(side)
+            if isinstance(cite, dict) and not cite.get("masked"):
+                yield cite
+
+
 async def locate_citations(
     services: Services,
     result,
@@ -41,18 +55,17 @@ async def locate_citations(
     grants = {grant.source_id: grant for grant in snapshot.grants}
     unique_requests: dict[tuple, tuple[ActiveGrant, tuple]] = {}
     cite_keys: list[tuple[dict, tuple]] = []
-    for claim in result.rendered["claims"]:
-        for cite in claim["citations"]:
-            source_id = cite["source_id"]
-            grant = grants.get(source_id)
-            if grant is None:
-                raise AppError(403)
-            spans = tuple((span["start"], span["end"]) for span in cite["source_spans"])
-            pages = tuple(span.get("page") for span in cite["source_spans"])
-            key = (source_id, spans, pages)
-            cite_keys.append((cite, key))
-            if key not in unique_requests:
-                unique_requests[key] = (grant, spans)
+    for cite in _iter_rendered_citations(result.rendered):
+        source_id = cite["source_id"]
+        grant = grants.get(source_id)
+        if grant is None:
+            raise AppError(403)
+        spans = tuple((span["start"], span["end"]) for span in cite["source_spans"])
+        pages = tuple(span.get("page") for span in cite["source_spans"])
+        key = (source_id, spans, pages)
+        cite_keys.append((cite, key))
+        if key not in unique_requests:
+            unique_requests[key] = (grant, spans)
 
     locate_fn = services.document.locate
     accepts_snapshot = "verified_snapshot" in inspect.signature(locate_fn).parameters

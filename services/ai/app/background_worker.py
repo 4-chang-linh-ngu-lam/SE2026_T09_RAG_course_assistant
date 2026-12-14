@@ -34,7 +34,8 @@ from app.modules.indexing.service import (
 )
 from app.modules.quiz.models import JobStatus, QuizJob
 from app.modules.quiz.service import retry_pending_exports, run_queued_job
-from app.modules.tutor.models import Message, MessageRole, MessageStatus
+from app.modules.tutor.compaction import compact_conversation_with_scope
+from app.modules.tutor.models import Conversation, Message, MessageRole, MessageStatus
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -212,6 +213,92 @@ async def run_index_step(
             logger.info("index_generations_collected")
 
 
+async def run_compaction_step(
+    database: Database,
+    runtime: RagRuntime,
+    document: DocumentPort,
+    correlation_id: str,
+    *,
+    limit: int = 3,
+) -> int:
+    """Compact dirty conversation memories asynchronously under current Document grants."""
+    if runtime is None or document is None or not hasattr(database, "SessionLocal"):
+        return 0
+    if not bool(getattr(runtime.settings, "ai_compaction_enabled", True)):
+        return 0
+
+    def _find_dirty() -> list[tuple[UUID, UUID, UUID]]:
+        with database.SessionLocal() as session:
+            is_postgres = (
+                session.bind is not None and session.bind.dialect.name == "postgresql"
+            )
+            if is_postgres:
+                rows = session.scalars(
+                    select(Conversation)
+                    .where(Conversation.memory_state_json["dirty"].astext == "true")
+                    .order_by(Conversation.updated_at.desc())
+                    .limit(limit)
+                ).all()
+                return [(row.id, row.class_id, row.school_id) for row in rows]
+            rows = session.scalars(
+                select(Conversation)
+                .where(Conversation.memory_state_json.isnot(None))
+                .order_by(Conversation.updated_at.desc())
+                .limit(200)
+            ).all()
+            dirty: list[tuple[UUID, UUID, UUID]] = []
+            for row in rows:
+                mem = row.memory_state_json
+                if isinstance(mem, dict) and mem.get("dirty") is True:
+                    dirty.append((row.id, row.class_id, row.school_id))
+                if len(dirty) >= limit:
+                    break
+            return dirty
+
+    targets = await run_in_threadpool(_find_dirty)
+    loop = asyncio.get_running_loop()
+    compacted = 0
+    for conv_id, class_id, school_id in targets:
+        try:
+            snapshot = await document.active_grants(class_id, school_id, correlation_id)
+        except (AppError, httpx.HTTPError) as exc:
+            logger.warning("conversation_compaction_grants_skipped", extra=error_fields(exc))
+            continue
+
+        def _recheck_grants(
+            _class_id: UUID = class_id,
+            _school_id: UUID = school_id,
+        ) -> frozenset[str] | None:
+            try:
+                latest = asyncio.run_coroutine_threadsafe(
+                    document.active_grants(_class_id, _school_id, correlation_id),
+                    loop,
+                ).result(timeout=10.0)
+                return latest.source_ids
+            except Exception as exc:  # noqa: BLE001 - fail closed if grant recheck fails
+                logger.warning(
+                    "conversation_compaction_grant_recheck_failed",
+                    extra=error_fields(exc),
+                )
+                return None
+
+        try:
+            updated = await run_in_threadpool(
+                compact_conversation_with_scope,
+                database,
+                runtime,
+                conv_id,
+                snapshot.source_ids,
+                recheck_allowed_source_ids=_recheck_grants,
+            )
+        except Exception as exc:  # noqa: BLE001 - isolate per-conversation worker errors.
+            logger.error("conversation_compaction_failed", extra=error_fields(exc))
+            continue
+        if updated:
+            compacted += 1
+    return compacted
+
+
 async def run_worker_cycle(
     database: Database,
     runtime: RagRuntime,
@@ -237,6 +324,8 @@ async def run_worker_cycle(
         database, core, document, learning, correlation_id, export_limit=export_limit
     )
     await run_index_step(database, runtime, document, correlation_id)
+    if await run_compaction_step(database, runtime, document, correlation_id):
+        logger.info("conversations_compacted")
     return {
         **recovered,
         "jobs_completed": jobs_completed,
@@ -480,6 +569,9 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
                         )
                         await run_export_step(
                             database, core, document, learning, uuid4().hex
+                        )
+                        await run_compaction_step(
+                            database, runtime, document, uuid4().hex
                         )
                     except Exception as exc:  # noqa: BLE001 - worker supervisor boundary.
                         logger.error("worker_cycle_failed", extra=error_fields(exc))
