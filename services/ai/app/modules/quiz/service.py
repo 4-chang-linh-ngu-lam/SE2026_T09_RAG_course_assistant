@@ -8,6 +8,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+from rag.citations.evidence_sanitizer import quarantine_suspicious_evidence
 from rag.citations.source_quotes import SourceBoundSchemaError, source_quote_enums
 from rag.generation.contracts.errors import ContractError, GenerationUnavailable
 from rag.generation.contracts.evidence import slice_record
@@ -50,6 +51,7 @@ import app.modules.indexing.corpora as corpora_mod
 from app.common.class_access import require_active_teacher
 from app.common.db import Database
 from app.common.errors import AppError
+from app.common.logging import logger
 from app.integrations.core_client import CoreClient, CurrentUser
 from app.integrations.document_client import ActiveGrant, DocumentPort, GrantSnapshot
 from app.integrations.learning_client import (
@@ -376,12 +378,23 @@ def _ensure_quotable_units(
 
 
 def _build_source_units(
-    grant: ActiveGrant, records: list[dict], count_tokens
+    grant: ActiveGrant, records: list[dict], count_tokens, *, runtime: RagRuntime | None = None
 ) -> list[KnowledgeUnit]:
     if not records:
         return []
+    safe_records, quarantined = quarantine_suspicious_evidence(records)
+    if quarantined:
+        runtime_metrics = getattr(runtime, "metrics", None)
+        if callable(getattr(runtime_metrics, "record_quarantine", None)):
+            for item in quarantined:
+                warnings = item.get("source_warnings") or ("indirect_prompt_injection_suspected",)
+                for warning in warnings:
+                    runtime_metrics.record_quarantine("quiz", str(warning))
+        logger.warning("quiz_evidence_quarantined count=%s", len(quarantined))
+    if not safe_records:
+        return []
     raw_units = build_knowledge_units(
-        records,
+        safe_records,
         count_tokens=count_tokens,
         max_tokens=_CANONICAL_UNIT_MAX_TOKENS,
         document_version_of=lambda _record, version=str(grant.document_version_id): version,
@@ -390,10 +403,10 @@ def _build_source_units(
     if (
         raw_units
         and all(u.exercise for u in raw_units)
-        and any(r.get("unit_kind") not in {"exercise", "activity"} for r in records)
+        and any(r.get("unit_kind") not in {"exercise", "activity"} for r in safe_records)
     ):
         raw_units = build_knowledge_units(
-            records,
+            safe_records,
             count_tokens=count_tokens,
             max_tokens=_CANONICAL_UNIT_MAX_TOKENS,
             document_version_of=lambda _record, version=str(grant.document_version_id): version,
@@ -403,7 +416,7 @@ def _build_source_units(
 
 
 def _canonical_quiz_units(
-    grant: ActiveGrant, records: list[dict], count_tokens
+    grant: ActiveGrant, records: list[dict], count_tokens, *, runtime: RagRuntime | None = None
 ) -> list[KnowledgeUnit]:
     quotable = [
         {
@@ -414,7 +427,7 @@ def _canonical_quiz_units(
         for record in records
         if (fitted := _quotable_record(record)) is not None
     ]
-    return _build_source_units(grant, quotable, count_tokens)
+    return _build_source_units(grant, quotable, count_tokens, runtime=runtime)
 
 
 def _select_proposal_units(
@@ -491,7 +504,7 @@ def load_quiz_units(
             }
             for child in eligible_children
         ]
-        units.extend(_build_source_units(grant, records, count_tokens))
+        units.extend(_build_source_units(grant, records, count_tokens, runtime=runtime))
     for grant in scoped.grants:
         if grant.source_id in indexed_sources:
             continue
@@ -501,7 +514,7 @@ def load_quiz_units(
             else runtime.canonical_records(grant.document_version_id)
         )
         if cached:
-            units.extend(_canonical_quiz_units(grant, cached, count_tokens))
+            units.extend(_canonical_quiz_units(grant, cached, count_tokens, runtime=runtime))
     keep_exercises = spec.uses_exercises
     usable = [
         unit

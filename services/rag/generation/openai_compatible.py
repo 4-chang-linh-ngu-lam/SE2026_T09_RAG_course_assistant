@@ -391,6 +391,29 @@ class _ApproxTokenCounter:
         return max(1, (len(text) + 1) // 2)
 
 
+def _validate_openrouter_provider(
+    provider: str | None, *, is_openrouter: bool, label: str
+) -> str | None:
+    if provider is None:
+        return None
+    if not isinstance(provider, str) or not provider.strip():
+        raise ValueError(f"{label} must be a nonempty string")
+    if not is_openrouter:
+        raise ValueError("Provider routing requires an OpenRouter URL")
+    return provider.strip()
+
+
+def _is_fallback_eligible(exc: BaseException) -> bool:
+    if isinstance(exc, (TransientGenerationError, CircuitOpenError, TimeoutError)):
+        return True
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in _TRANSIENT_HTTP_STATUSES
+    if isinstance(exc, OSError):
+        msg = str(exc)
+        return msg.startswith(("HTTP 429", "HTTP 502", "HTTP 503", "HTTP 504"))
+    return False
+
+
 class OpenAICompatibleGenerator:
     """Adapter matching LlamaGenerator's contract against an OpenAI-compatible HTTP API."""
 
@@ -406,21 +429,29 @@ class OpenAICompatibleGenerator:
         timeout: float = 60.0,
         disable_reasoning: bool | None = None,
         openrouter_provider: str | None = None,
+        fallback_model: str | None = None,
+        fallback_openrouter_provider: str | None = None,
         circuit_breaker: ServingCircuitBreaker | None = None,
+        fallback_circuit_breaker: ServingCircuitBreaker | None = None,
     ) -> None:
         clean_base = str(base_url).strip().rstrip("/")
         if not clean_base.startswith(("https://", "http://")):
             raise ValueError("base_url must be http or https")
         clean_base = clean_base.removesuffix("/chat/completions")
         is_openrouter = urlsplit(clean_base).hostname == "openrouter.ai"
-        if openrouter_provider is not None:
-            if not isinstance(openrouter_provider, str) or not openrouter_provider.strip():
-                raise ValueError("openrouter_provider must be a nonempty string")
-            if not is_openrouter:
-                raise ValueError("Provider routing requires an OpenRouter URL")
-            clean_provider: str | None = openrouter_provider.strip()
-        else:
-            clean_provider = None
+        clean_provider = _validate_openrouter_provider(
+            openrouter_provider, is_openrouter=is_openrouter, label="openrouter_provider"
+        )
+        clean_fallback_provider = _validate_openrouter_provider(
+            fallback_openrouter_provider,
+            is_openrouter=is_openrouter,
+            label="fallback_openrouter_provider",
+        )
+        if fallback_model is not None and (
+            not isinstance(fallback_model, str) or not fallback_model.strip()
+        ):
+            raise ValueError("fallback_model must be a nonempty string")
+        clean_fallback_model = fallback_model.strip() if fallback_model is not None else None
         if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("api_key is required")
         if not isinstance(model, str) or not model.strip():
@@ -451,6 +482,8 @@ class OpenAICompatibleGenerator:
         self._api_key = api_key.strip()
         self.model = model.strip()
         self.openrouter_provider = clean_provider
+        self.fallback_model = clean_fallback_model
+        self.fallback_openrouter_provider = clean_fallback_provider
         self.context_tokens = context_tokens
         self.max_new_tokens = max_new_tokens
         self.output_ceiling = output_ceiling
@@ -459,6 +492,7 @@ class OpenAICompatibleGenerator:
             is_openrouter if disable_reasoning is None else bool(disable_reasoning)
         )
         self.circuit_breaker = circuit_breaker
+        self.fallback_circuit_breaker = fallback_circuit_breaker
         self.counter = _ApproxTokenCounter()
         self._default_opener = urllib.request.build_opener(_NoRedirect())
         self.opener = self._default_opener
@@ -599,7 +633,6 @@ class OpenAICompatibleGenerator:
         if seed is not None:
             payload["seed"] = seed
 
-        data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self._api_key}",
@@ -616,121 +649,56 @@ class OpenAICompatibleGenerator:
         using_default_opener = self.opener is self._default_opener
         if closed and using_default_opener:
             raise OSError("generator client is closed")
-        if using_default_opener and client is not None and httpx is not None:
-            raw: bytes | None = None
-            last_status: int | None = None
-            max_tries = (len(_RETRY_BACKOFF_SECONDS) + 1) if retry_transient else 1
-            for attempt in range(max_tries):
-                if self.circuit_breaker is not None:
-                    self.circuit_breaker.before_call()
-                delay: float | None = None
-                request_timeout = self.timeout
-                if call_deadline is not None:
-                    request_timeout = min(self.timeout, call_deadline - time.monotonic())
-                    if request_timeout <= 0:
-                        raise TimeoutError("generation deadline exhausted")
-                attempt_deadline = call_deadline if call_deadline is not None else (time.monotonic() + request_timeout)
-                try:
-                    with client.stream(
-                        "POST",
-                        f"{self.base_url}/chat/completions",
-                        content=data,
-                        headers=headers,
-                        timeout=request_timeout,
-                    ) as resp:
-                        if 300 <= resp.status_code < 400:
-                            raise OSError(f"redirect blocked ({resp.status_code})")
-                        if resp.status_code in _TRANSIENT_HTTP_STATUSES:
-                            if not retry_transient:
-                                if self.circuit_breaker is not None:
-                                    self.circuit_breaker.record_failure()
-                                raise TransientGenerationError(
-                                    f"HTTP {resp.status_code}",
-                                    retry_after=_retry_delay_seconds(resp, transient_attempt),
-                                    status_code=resp.status_code,
-                                )
-                            if attempt < len(_RETRY_BACKOFF_SECONDS):
-                                last_status = resp.status_code
-                                delay = _retry_delay_seconds(resp, attempt)
-                            else:
-                                if self.circuit_breaker is not None:
-                                    self.circuit_breaker.record_failure()
-                                raise OSError(f"HTTP {resp.status_code}")
-                        elif resp.status_code >= 400:
-                            if self.circuit_breaker is not None:
-                                if is_breaker_failure_status(resp.status_code):
-                                    self.circuit_breaker.record_failure()
-                                else:
-                                    self.circuit_breaker.record_success()
-                            raise OSError(f"HTTP {resp.status_code}")
-                        else:
-                            chunks = bytearray()
-                            for chunk in resp.iter_bytes():
-                                if time.monotonic() >= attempt_deadline:
-                                    raise TimeoutError("generation deadline exhausted")
-                                chunks.extend(chunk)
-                                if len(chunks) > 2_000_000:
-                                    raise ValueError("generation response byte limit")
-                            raw = bytes(chunks)
-                            if self.circuit_breaker is not None:
-                                self.circuit_breaker.record_success()
-                            break
-                except CircuitOpenError:
-                    raise
-                except TransientGenerationError:
-                    raise
-                except httpx.TimeoutException as exc:
-                    if self.circuit_breaker is not None:
-                        self.circuit_breaker.record_failure()
-                    raise TimeoutError(str(exc)) from exc
-                except (httpx.HTTPError, RuntimeError) as exc:
-                    if self.circuit_breaker is not None:
-                        self.circuit_breaker.record_failure()
-                    raise OSError(str(exc)) from exc
-                if delay is not None:
-                    if call_deadline is not None and time.monotonic() + delay >= call_deadline:
-                        raise TimeoutError("generation deadline exhausted")
-                    time.sleep(delay)
-            if raw is None:
-                if self.circuit_breaker is not None:
-                    self.circuit_breaker.record_failure()
-                raise OSError(f"HTTP {last_status or 429}")
-        else:
-            if self.circuit_breaker is not None:
-                self.circuit_breaker.before_call()
-            request = urllib.request.Request(
-                f"{self.base_url}/chat/completions",
-                data=data,
-                headers=headers,
-                method="POST",
+        has_fallback = bool(
+            (self.fallback_model is not None and self.fallback_model != self.model)
+            or (
+                self.fallback_openrouter_provider is not None
+                and self.fallback_openrouter_provider != self.openrouter_provider
             )
-            request_timeout = self.timeout
-            if call_deadline is not None:
-                request_timeout = min(self.timeout, call_deadline - time.monotonic())
-                if request_timeout <= 0:
-                    raise TimeoutError("generation deadline exhausted")
-            try:
-                with self.opener.open(request, timeout=request_timeout) as response:
-                    raw = response.read(2_000_001)
-                if self.circuit_breaker is not None:
-                    self.circuit_breaker.record_success()
-            except urllib.error.HTTPError as exc:
-                if self.circuit_breaker is not None:
-                    if is_breaker_failure_status(exc.code):
-                        self.circuit_breaker.record_failure()
-                    else:
-                        self.circuit_breaker.record_success()
+        )
+        try:
+            raw = self._execute_http(
+                payload,
+                headers,
+                client=client,
+                using_default_opener=using_default_opener,
+                breaker=self.circuit_breaker,
+                call_deadline=call_deadline,
+                retry_transient=retry_transient,
+                transient_attempt=transient_attempt,
+            )
+        except (
+            TransientGenerationError,
+            CircuitOpenError,
+            TimeoutError,
+            OSError,
+            urllib.error.HTTPError,
+        ) as exc:
+            if (
+                not has_fallback
+                or not _is_fallback_eligible(exc)
+                or (call_deadline is not None and call_deadline - time.monotonic() <= 0.25)
+            ):
                 raise
-            except urllib.error.URLError as exc:
-                if self.circuit_breaker is not None:
-                    self.circuit_breaker.record_failure()
-                if isinstance(exc.reason, TimeoutError):
-                    raise TimeoutError(str(exc.reason)) from exc
-                raise
-            except (TimeoutError, OSError):
-                if self.circuit_breaker is not None:
-                    self.circuit_breaker.record_failure()
-                raise
+            fb_payload = dict(payload)
+            fb_payload["model"] = self.fallback_model or self.model
+            if self.fallback_openrouter_provider is not None:
+                fb_payload["provider"] = {
+                    "only": [self.fallback_openrouter_provider],
+                    "allow_fallbacks": False,
+                }
+            else:
+                fb_payload.pop("provider", None)
+            raw = self._execute_http(
+                fb_payload,
+                headers,
+                client=client,
+                using_default_opener=using_default_opener,
+                breaker=self.fallback_circuit_breaker,
+                call_deadline=call_deadline,
+                retry_transient=False,
+                transient_attempt=transient_attempt,
+            )
         seconds = time.perf_counter() - started
         if len(raw) > 2_000_000:
             raise ValueError("generation response byte limit")
@@ -754,3 +722,136 @@ class OpenAICompatibleGenerator:
             "seconds": seconds,
             "max_new_tokens": effective_budget,
         }
+
+    def _execute_http(
+        self,
+        payload: dict[str, Any],
+        headers: dict[str, str],
+        *,
+        client: Any,
+        using_default_opener: bool,
+        breaker: ServingCircuitBreaker | None,
+        call_deadline: float | None,
+        retry_transient: bool,
+        transient_attempt: int,
+    ) -> bytes:
+        data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        if using_default_opener and client is not None and httpx is not None:
+            raw: bytes | None = None
+            last_status: int | None = None
+            max_tries = (len(_RETRY_BACKOFF_SECONDS) + 1) if retry_transient else 1
+            for attempt in range(max_tries):
+                if breaker is not None:
+                    breaker.before_call()
+                delay: float | None = None
+                request_timeout = self.timeout
+                if call_deadline is not None:
+                    request_timeout = min(self.timeout, call_deadline - time.monotonic())
+                    if request_timeout <= 0:
+                        raise TimeoutError("generation deadline exhausted")
+                attempt_deadline = (
+                    call_deadline if call_deadline is not None else (time.monotonic() + request_timeout)
+                )
+                try:
+                    with client.stream(
+                        "POST",
+                        f"{self.base_url}/chat/completions",
+                        content=data,
+                        headers=headers,
+                        timeout=request_timeout,
+                    ) as resp:
+                        if 300 <= resp.status_code < 400:
+                            raise OSError(f"redirect blocked ({resp.status_code})")
+                        if resp.status_code in _TRANSIENT_HTTP_STATUSES:
+                            if not retry_transient:
+                                if breaker is not None:
+                                    breaker.record_failure()
+                                raise TransientGenerationError(
+                                    f"HTTP {resp.status_code}",
+                                    retry_after=_retry_delay_seconds(resp, transient_attempt),
+                                    status_code=resp.status_code,
+                                )
+                            if attempt < len(_RETRY_BACKOFF_SECONDS):
+                                last_status = resp.status_code
+                                delay = _retry_delay_seconds(resp, attempt)
+                            else:
+                                if breaker is not None:
+                                    breaker.record_failure()
+                                raise OSError(f"HTTP {resp.status_code}")
+                        elif resp.status_code >= 400:
+                            if breaker is not None:
+                                if is_breaker_failure_status(resp.status_code):
+                                    breaker.record_failure()
+                                else:
+                                    breaker.record_success()
+                            raise OSError(f"HTTP {resp.status_code}")
+                        else:
+                            chunks = bytearray()
+                            for chunk in resp.iter_bytes():
+                                if time.monotonic() >= attempt_deadline:
+                                    raise TimeoutError("generation deadline exhausted")
+                                chunks.extend(chunk)
+                                if len(chunks) > 2_000_000:
+                                    raise ValueError("generation response byte limit")
+                            raw = bytes(chunks)
+                            if breaker is not None:
+                                breaker.record_success()
+                            break
+                except CircuitOpenError:
+                    raise
+                except TransientGenerationError:
+                    raise
+                except httpx.TimeoutException as exc:
+                    if breaker is not None:
+                        breaker.record_failure()
+                    raise TimeoutError(str(exc)) from exc
+                except (httpx.HTTPError, RuntimeError) as exc:
+                    if breaker is not None:
+                        breaker.record_failure()
+                    raise OSError(str(exc)) from exc
+                if delay is not None:
+                    if call_deadline is not None and time.monotonic() + delay >= call_deadline:
+                        raise TimeoutError("generation deadline exhausted")
+                    time.sleep(delay)
+            if raw is None:
+                if breaker is not None:
+                    breaker.record_failure()
+                raise OSError(f"HTTP {last_status or 429}")
+            return raw
+
+        if breaker is not None:
+            breaker.before_call()
+        request = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=data,
+            headers=headers,
+            method="POST",
+        )
+        request_timeout = self.timeout
+        if call_deadline is not None:
+            request_timeout = min(self.timeout, call_deadline - time.monotonic())
+            if request_timeout <= 0:
+                raise TimeoutError("generation deadline exhausted")
+        try:
+            with self.opener.open(request, timeout=request_timeout) as response:
+                raw = response.read(2_000_001)
+            if breaker is not None:
+                breaker.record_success()
+            return raw
+        except urllib.error.HTTPError as exc:
+            if breaker is not None:
+                if is_breaker_failure_status(exc.code):
+                    breaker.record_failure()
+                else:
+                    breaker.record_success()
+            raise
+        except urllib.error.URLError as exc:
+            if breaker is not None:
+                breaker.record_failure()
+            if isinstance(exc.reason, TimeoutError):
+                raise TimeoutError(str(exc.reason)) from exc
+            raise
+        except (TimeoutError, OSError):
+            if breaker is not None:
+                breaker.record_failure()
+            raise

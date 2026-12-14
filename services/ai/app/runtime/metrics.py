@@ -57,6 +57,10 @@ _ALLOWED_GAUGES = frozenset(
 _ALLOWED_CACHE_OUTCOMES = frozenset({"hit", "miss"})
 _ALLOWED_QUOTA_OUTCOMES = frozenset({"allowed", "rejected"})
 _ALLOWED_PREFETCH_OUTCOMES = frozenset({"ok", "skipped", "error"})
+_ALLOWED_QUARANTINE_SURFACES = frozenset({"tutor", "quiz"})
+_ALLOWED_QUARANTINE_REASONS = frozenset(
+    {"indirect_prompt_injection_suspected", "invisible_unicode_detected"}
+)
 _ALLOWED_BREAKER_COMPONENTS = ("embedding", "llm", "reranker")
 _ALERT_DEFINITIONS = (
     ("QUEUE_AGE", "warning"),
@@ -129,6 +133,7 @@ class AiRuntimeMetrics:
             self._cache_requests: dict[str, int] = {"hit": 0, "miss": 0}
             self._quota_decisions: dict[str, int] = {"allowed": 0, "rejected": 0}
             self._qdrant_prefetch: dict[str, int] = {"ok": 0, "skipped": 0, "error": 0}
+            self._evidence_quarantined: dict[tuple[str, str], int] = {}
 
     def record_event(
         self,
@@ -165,6 +170,17 @@ class AiRuntimeMetrics:
         key = _bucket(outcome, _ALLOWED_PREFETCH_OUTCOMES, default="skipped")
         with self._lock:
             self._qdrant_prefetch[key] = self._qdrant_prefetch.get(key, 0) + 1
+
+    def record_quarantine(self, surface: str, reason: str, count: int = 1) -> None:
+        surface_key = _bucket(surface, _ALLOWED_QUARANTINE_SURFACES, default="tutor")
+        reason_key = _bucket(
+            reason, _ALLOWED_QUARANTINE_REASONS, default="indirect_prompt_injection_suspected"
+        )
+        inc = max(0, int(count))
+        with self._lock:
+            self._evidence_quarantined[(surface_key, reason_key)] = (
+                self._evidence_quarantined.get((surface_key, reason_key), 0) + inc
+            )
 
     def set_gauge(self, name: str, value: float) -> None:
         cleaned = str(name).strip().lower()
@@ -284,6 +300,10 @@ class AiRuntimeMetrics:
             cache_requests = dict(self._cache_requests)
             quota_decisions = dict(self._quota_decisions)
             qdrant_prefetch = dict(self._qdrant_prefetch)
+            evidence_quarantined = {
+                f"{surface}:{reason}": count
+                for (surface, reason), count in sorted(self._evidence_quarantined.items())
+            }
 
         db_coverage = db_counts.get("db_coverage")
         coverage = (
@@ -366,6 +386,7 @@ class AiRuntimeMetrics:
             "cache_requests": cache_requests,
             "quota_decisions": quota_decisions,
             "qdrant_prefetch": qdrant_prefetch,
+            "evidence_quarantined": evidence_quarantined,
             "alerts": alerts,
             "scaling_advisory": scaling_advisory,
         }
@@ -478,6 +499,17 @@ class AiRuntimeMetrics:
             lines.append(
                 f"rag_qdrant_prefetch_total{labels} {int(snap['qdrant_prefetch'].get(outcome, 0))}"
             )
+
+        lines.extend(
+            [
+                "# HELP ai_evidence_quarantined_total Untrusted document evidence quarantined due to injection checks.",
+                "# TYPE ai_evidence_quarantined_total counter",
+            ]
+        )
+        for combined, count in snap["evidence_quarantined"].items():
+            surface, _, reason = combined.partition(":")
+            labels = _prom_labels({"surface": surface, "reason": reason})
+            lines.append(f"ai_evidence_quarantined_total{labels} {int(count)}")
 
         return "\n".join(lines) + "\n"
 

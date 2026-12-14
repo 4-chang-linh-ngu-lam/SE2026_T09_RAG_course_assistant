@@ -85,6 +85,12 @@ class Settings(BaseSettings):
     ai_llm_cb_cooldown_seconds: float = Field(default=30.0, gt=0, le=600)
     ai_shorthand_probe_enabled: bool = True
     ai_multihop_enabled: bool = True
+    ai_multidoc_synthesis_enabled: bool = True
+    ai_multidoc_synthesis_min_docs: int = Field(default=6, ge=2, le=32)
+    ai_multidoc_synthesis_max_docs: int = Field(default=12, ge=4, le=24)
+    ai_compaction_enabled: bool = True
+    ai_compaction_min_messages: int = Field(default=12, ge=4, le=100)
+    ai_compaction_every_messages: int = Field(default=6, ge=2, le=50)
     ai_quiz_external_verify: Literal["basic", "solver", "batched", "full"] = "batched"
 
     document_mode: Literal["disabled", "http", "local_dev"] = "disabled"
@@ -105,6 +111,10 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr | None = None
     llm_model: str = Field(default="deepseek-chat", min_length=1, max_length=128)
     llm_openrouter_provider: str | None = Field(
+        default=None, max_length=128, pattern=r"^[a-z0-9-]+(?:/[a-z0-9-]+)*$"
+    )
+    llm_fallback_model: str | None = Field(default=None, min_length=1, max_length=128)
+    llm_fallback_openrouter_provider: str | None = Field(
         default=None, max_length=128, pattern=r"^[a-z0-9-]+(?:/[a-z0-9-]+)*$"
     )
     llm_context_tokens: int | None = Field(default=None, ge=833, le=131072)

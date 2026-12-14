@@ -1,18 +1,24 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from rag.generation.contracts.errors import TransientGenerationError
 from rag.generation.openai_compatible import OpenAICompatibleGenerator
 from rag.generation.pipeline import GroundedTaskPipeline
+from rag.serving.circuit_breaker import CircuitOpenError, ServingCircuitBreaker
 
 from app.common.errors import AppError
 from app.config import Settings
-from app.integrations.document_client import ActiveGrant
+from app.integrations.document_client import ActiveGrant, GrantSnapshot
 from app.modules.tutor.canonical_fallback import parse_canonical_records, rank_canonical_records
+from app.modules.tutor.models import Conversation, Message, MessageRole, TutorMode
+from app.modules.tutor.streaming import stream_turn
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -467,3 +473,172 @@ def test_rag_runtime_lru_bounds_and_targeted_quiz_fact_eviction():
     runtime.evict_canonical_records(v_a)
     assert "fact:a" not in runtime.snapshot_quiz_facts()
     assert runtime.snapshot_quiz_facts({"fact:b"}) == {"fact:b": [{"statement": "B"}]}
+
+
+def test_openai_compatible_fallback_model_and_independent_circuit_breaker():
+    requests_seen: list[dict] = []
+    mode = {"primary": 429, "fallback": 200}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        requests_seen.append(body)
+        if body["model"] == "primary/model":
+            status = mode["primary"]
+            if status >= 400:
+                return httpx.Response(status, json={"error": {"message": f"status {status}"}})
+            return httpx.Response(
+                200,
+                json={"choices": [{"finish_reason": "stop", "message": {"content": '{"answer":"p"}'}}]},
+            )
+        status = mode["fallback"]
+        if status >= 400:
+            return httpx.Response(status, json={"error": {"message": f"fallback {status}"}})
+        return httpx.Response(
+            200,
+            json={"choices": [{"finish_reason": "stop", "message": {"content": '{"answer":"fb"}'}}]},
+        )
+
+    primary_cb = ServingCircuitBreaker(failure_threshold=2, recovery_timeout_seconds=60.0)
+    fallback_cb = ServingCircuitBreaker(failure_threshold=2, recovery_timeout_seconds=60.0)
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["answer"],
+        "properties": {"answer": {"type": "string"}},
+    }
+    msgs = [{"role": "system", "content": "Be concise."}, {"role": "user", "content": "Hi"}]
+
+    with OpenAICompatibleGenerator(
+        "https://openrouter.ai/api/v1",
+        "sk-or-test-key",
+        model="primary/model",
+        openrouter_provider="deepinfra/fp8",
+        fallback_model="fallback/model",
+        fallback_openrouter_provider=None,
+        context_tokens=4096,
+        max_new_tokens=256,
+        output_ceiling=512,
+        circuit_breaker=primary_cb,
+        fallback_circuit_breaker=fallback_cb,
+    ) as gen:
+        gen._http_client = httpx.Client(transport=httpx.MockTransport(handler))
+
+        # 2 transient 429s open primary_cb while fallback_cb stays closed and succeeds without primary provider.
+        res1 = gen.generate(msgs, schema, retry_transient=False)
+        res2 = gen.generate(msgs, schema, retry_transient=False)
+        assert json.loads(res1["text"]) == {"answer": "fb"}
+        assert json.loads(res2["text"]) == {"answer": "fb"}
+        assert len(requests_seen) == 4
+        assert requests_seen[0]["provider"] == {"only": ["deepinfra/fp8"], "allow_fallbacks": False}
+        assert "provider" not in requests_seen[1]
+        assert primary_cb.state == "open"
+        assert fallback_cb.state == "closed"
+
+        # Call 3: primary_cb is open, so primary HTTP call is skipped and fallback runs directly.
+        before_call3 = len(requests_seen)
+        res3 = gen.generate(msgs, schema, retry_transient=False)
+        assert json.loads(res3["text"]) == {"answer": "fb"}
+        assert len(requests_seen) - before_call3 == 1
+        assert requests_seen[-1]["model"] == "fallback/model"
+
+        # Now make fallback fail twice with 503 -> fallback_cb opens independently.
+        mode["fallback"] = 503
+        with pytest.raises(TransientGenerationError):
+            gen.generate(msgs, schema, retry_transient=False)
+        with pytest.raises(TransientGenerationError):
+            gen.generate(msgs, schema, retry_transient=False)
+        assert fallback_cb.state == "open"
+        with pytest.raises(CircuitOpenError):
+            gen.generate(msgs, schema, retry_transient=False)
+
+    # Non-transient 400 must NOT invoke fallback.
+    non_transient_calls: list[str] = []
+
+    def handler_400(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        non_transient_calls.append(body["model"])
+        return httpx.Response(400, json={"error": {"message": "bad request"}})
+
+    with OpenAICompatibleGenerator(
+        "https://openrouter.ai/api/v1",
+        "sk-or-test-key",
+        model="primary/model",
+        openrouter_provider="deepinfra/fp8",
+        fallback_model="fallback/model",
+        fallback_openrouter_provider="together/fp8",
+        context_tokens=4096,
+        max_new_tokens=256,
+        output_ceiling=512,
+    ) as gen_400:
+        gen_400._http_client = httpx.Client(transport=httpx.MockTransport(handler_400))
+        with pytest.raises(OSError, match="HTTP 400"):
+            gen_400.generate(msgs, schema, retry_transient=False)
+    assert non_transient_calls == ["primary/model"]
+
+
+def test_stream_turn_redacts_upstream_secret_on_unexpected_error(sqlite_db):
+    school_id, class_id, user_id, conv_id = uuid4(), uuid4(), uuid4(), uuid4()
+    with sqlite_db.SessionLocal.begin() as session:
+        session.add(
+            Conversation(
+                id=conv_id,
+                school_id=school_id,
+                class_id=class_id,
+                user_id=user_id,
+                title="Kiểm tra SSE an toàn",
+                default_mode=TutorMode.QUICK_QA,
+            )
+        )
+
+    user = SimpleNamespace(id=user_id, school_id=school_id, roles=("STUDENT",))
+
+    async def allow_access(*_a, **_kw):
+        return SimpleNamespace(allowed=True, class_status="ACTIVE")
+
+    async def allow_learning(*_a, **_kw):
+        return None
+
+    async def active_grants(*_a, **_kw):
+        return GrantSnapshot(school_id=school_id, class_id=class_id, grants=())
+
+    core = SimpleNamespace(check_access=allow_access)
+    learning = SimpleNamespace(require_tutor_available=allow_learning)
+    document = SimpleNamespace(active_grants=active_grants)
+    runtime = RagRuntime(_base_settings(document_mode="disabled"))
+
+    def crashing_generate(*_a, **_kw):
+        raise RuntimeError("upstream 503 Bearer sk-or-v1-TOPSECRET999")
+
+    async def collect_sse() -> list[bytes]:
+        events = stream_turn(
+            sqlite_db,
+            runtime,
+            core,  # type: ignore[arg-type]
+            document,  # type: ignore[arg-type]
+            learning,  # type: ignore[arg-type]
+            user,  # type: ignore[arg-type]
+            conv_id,
+            "Giải thích phương trình vi phân",
+            TutorMode.QUICK_QA,
+            "corr-sse-secret",
+            crashing_generate,
+            use_history=True,
+        )
+        return [chunk async for chunk in events]
+
+    chunks = asyncio.run(collect_sse())
+    joined = b"".join(chunks).decode("utf-8")
+    assert "FAILED" in joined
+    for leaked in ("TOPSECRET999", "sk-or-v1", "Bearer"):
+        assert leaked not in joined
+
+    with sqlite_db.SessionLocal() as session:
+        rows = session.query(Message).filter(Message.conversation_id == conv_id).all()
+        assert any(r.role == MessageRole.ASSISTANT and r.status.value == "FAILED" for r in rows)
+        serialized_db = json.dumps(
+            [{"content": r.content, "rendered": r.rendered_payload_json} for r in rows],
+            ensure_ascii=False,
+        )
+        for leaked in ("TOPSECRET999", "sk-or-v1", "Bearer"):
+            assert leaked not in serialized_db
+

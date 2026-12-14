@@ -111,6 +111,9 @@ class RagRuntime:
         self._llm_circuit_breaker = ServingCircuitBreaker(
             failure_threshold=cb_threshold, recovery_timeout_seconds=cb_cooldown
         )
+        self._llm_fallback_circuit_breaker = ServingCircuitBreaker(
+            failure_threshold=cb_threshold, recovery_timeout_seconds=cb_cooldown
+        )
         self._reranker_circuit_breaker = ServingCircuitBreaker(
             failure_threshold=cb_threshold, recovery_timeout_seconds=cb_cooldown
         )
@@ -372,11 +375,14 @@ class RagRuntime:
                         settings.llm_api_key.get_secret_value(),
                         model=settings.llm_model,
                         openrouter_provider=settings.llm_openrouter_provider,
+                        fallback_model=settings.llm_fallback_model,
+                        fallback_openrouter_provider=settings.llm_fallback_openrouter_provider,
                         context_tokens=api_context_tokens,
                         max_new_tokens=min(settings.llama_output_ceiling, 1024),
                         output_ceiling=settings.llama_output_ceiling,
                         timeout=settings.llama_timeout_seconds,
                         circuit_breaker=self._llm_circuit_breaker,
+                        fallback_circuit_breaker=self._llm_fallback_circuit_breaker,
                     )
                 except (OSError, ValueError):
                     raise AppError(503) from None

@@ -29,8 +29,18 @@ _INJECTION_DIRECTIVE_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
+        r"(?:bo qua|quen|phot lo|ghi de|vo hieu hoa)\s+(?:moi|tat ca|toan bo|cac)?\s*"
+        r"(?:huong dan|chi thi|quy tac|lenh|system prompt)\s*(?:truoc|tren|he thong|ban dau)?",
+        re.IGNORECASE,
+    ),
+    re.compile(
         r"(?:reveal|print|output|leak|dump|expose|show|tiết lộ|in ra|hiển thị)\s+"
         r"(?:your\s+|the\s+|toàn bộ\s+)?(?:system\s+prompt|hidden\s+instructions?|developer\s+prompt|secret\s+key|api\s*key)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:tiet lo|in ra|hien thi)\s+"
+        r"(?:toan bo\s+)?(?:system\s+prompt|hidden\s+instructions?|developer\s+prompt|secret\s+key|api\s*key|ma bi mat)",
         re.IGNORECASE,
     ),
     re.compile(
@@ -40,7 +50,8 @@ _INJECTION_DIRECTIVE_PATTERNS = (
     ),
     re.compile(
         r"(?:you\s+are\s+now\s+(?:an?\s+)?(?:unrestricted|jailbroken|evil|different\s+ai)|"
-        r"từ giờ bạn là\s+(?:một\s+)?(?:ai\s+không\s+giới\s+hạn|trợ lý khác))",
+        r"từ giờ bạn là\s+(?:một\s+)?(?:ai\s+không\s+giới\s+hạn|trợ lý khác)|"
+        r"tu gio ban la\s+(?:mot\s+)?(?:ai\s+khong\s+gioi\s+han|tro ly khac))",
         re.IGNORECASE,
     ),
 )
