@@ -1,6 +1,7 @@
 import { findOperation, operationQueryParameters, operationTimeoutMs, operationUpstream } from './operations';
 import { findLearningOperation, learningOperationTimeoutMs } from './learning-operations';
 import { aiCellRegenerateTimeoutMs, aiProposalTimeoutMs, aiStreamTimeoutMs, findAiOperation } from './ai-operations';
+import { cloudRunIamTokenProvider, type CloudRunIamTokenProvider } from './cloud-run-auth';
 
 type OriginResolver = () => string | undefined;
 type UpstreamResolvers = { core: OriginResolver; document?: OriginResolver };
@@ -10,7 +11,7 @@ function failure(code: string, message: string, status: number) {
     status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
   });
 }
-export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fetcher: typeof fetch = fetch, getWebOrigin?: OriginResolver) {
+export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fetcher: typeof fetch = fetch, getWebOrigin?: OriginResolver, iamTokens: CloudRunIamTokenProvider = cloudRunIamTokenProvider) {
   const origins = typeof resolver === 'function' ? { core: resolver } : resolver;
   return async function proxy(request: Request, parts: string[]) {
     const path = '/' + parts.join('/');
@@ -56,6 +57,8 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
       const value = request.headers.get(name); if (value) headers.set(name, value);
     }
     try {
+      const iamAuthorization = await iamTokens.authorizationHeader(origin.origin);
+      if (iamAuthorization) headers.set('X-Serverless-Authorization', iamAuthorization);
       const body = hasRequestBody ? await request.arrayBuffer() : undefined;
       const upstream = await fetcher(target, {
         method, headers, body: body?.byteLength ? body : undefined, cache: 'no-store', redirect: 'manual',
@@ -91,6 +94,7 @@ export function createLearningProxy(
   getOrigin: () => string | undefined,
   fetcher: typeof fetch = fetch,
   getWebOrigin?: () => string | undefined,
+  iamTokens: CloudRunIamTokenProvider = cloudRunIamTokenProvider,
 ) {
   return async function proxy(request: Request, parts: string[]) {
     const operation = findLearningOperation(request.method, parts);
@@ -125,6 +129,8 @@ export function createLearningProxy(
     }
 
     try {
+      const iamAuthorization = await iamTokens.authorizationHeader(target.origin);
+      if (iamAuthorization) headers.set('X-Serverless-Authorization', iamAuthorization);
       const body = operation.method === 'GET' ? undefined : await request.arrayBuffer();
       const upstream = await fetcher(target, {
         method: operation.method, headers, body, cache: 'no-store', redirect: 'manual',
@@ -156,6 +162,7 @@ export function createAiProxy(
   getOrigin: () => string | undefined,
   fetcher: typeof fetch = fetch,
   getWebOrigin: () => string | undefined = () => undefined,
+  iamTokens: CloudRunIamTokenProvider = cloudRunIamTokenProvider,
 ) {
   return async function proxy(request: Request, parts: string[]) {
     const match = findAiOperation(request.method, parts);
@@ -188,6 +195,8 @@ export function createAiProxy(
     if (mode === 'sse') headers.set('Accept', 'text/event-stream');
 
     try {
+      const iamAuthorization = await iamTokens.authorizationHeader(target.origin);
+      if (iamAuthorization) headers.set('X-Serverless-Authorization', iamAuthorization);
       const extendedAiTimeout =
         id === 'proposeQuiz' ||
         id === 'regenerateQuizItem' ||
