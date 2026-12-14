@@ -12,7 +12,7 @@ RUN groupadd --gid 10001 core && useradd --uid 10001 --gid core --no-create-home
 COPY --from=builder /wheels /tmp/wheels
 RUN pip install --no-cache-dir --no-index /tmp/wheels/* && rm -rf /tmp/wheels
 WORKDIR /srv
-COPY --from=builder /build/services/core/migrations ./migrations
+COPY services/core/migrations ./migrations
 COPY services/core/alembic.ini ./
 USER core
 EXPOSE 8000
