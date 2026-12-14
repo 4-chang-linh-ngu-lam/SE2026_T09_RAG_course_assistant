@@ -7,7 +7,11 @@ DOCUMENT_AUTHORIZATION_ACTIONS = frozenset(
         AuthorizationAction.DOCUMENT_MANAGE,
     }
 )
+AI_AUTHORIZATION_ACTIONS = frozenset({AuthorizationAction.AI_QUERY})
 
 
 def service_may_authorize(service_id: str, action: AuthorizationAction) -> bool:
-    return service_id == "document" and action in DOCUMENT_AUTHORIZATION_ACTIONS
+    return action in {
+        "document": DOCUMENT_AUTHORIZATION_ACTIONS,
+        "ai": AI_AUTHORIZATION_ACTIONS,
+    }.get(service_id, frozenset())

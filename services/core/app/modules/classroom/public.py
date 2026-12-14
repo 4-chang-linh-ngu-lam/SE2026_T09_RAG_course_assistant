@@ -203,11 +203,12 @@ def check_class_authorization_action(
         action = AuthorizationAction(action)
     except ValueError as exc:
         raise AppError(400, "Unknown authorization action") from exc
-    class_action = (
-        ClassAccessAction.READ_DOCUMENT_SOURCE
-        if action == AuthorizationAction.DOCUMENT_READ
-        else ClassAccessAction.MANAGE_CLASS_DOCUMENTS
-    )
+    class_action = {
+        AuthorizationAction.DOCUMENT_READ: ClassAccessAction.READ_DOCUMENT_SOURCE,
+        AuthorizationAction.AI_QUERY: ClassAccessAction.USE_AI_TUTOR,
+        AuthorizationAction.DOCUMENT_SHARE: ClassAccessAction.MANAGE_CLASS_DOCUMENTS,
+        AuthorizationAction.DOCUMENT_MANAGE: ClassAccessAction.MANAGE_CLASS_DOCUMENTS,
+    }[action]
     return check_class_action(
         class_id,
         user_id,

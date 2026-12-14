@@ -52,7 +52,9 @@ def test_document_authorization_actions_are_service_scoped():
     assert service_may_authorize("document", AuthorizationAction.DOCUMENT_READ)
     assert service_may_authorize("document", AuthorizationAction.DOCUMENT_SHARE)
     assert service_may_authorize("document", AuthorizationAction.DOCUMENT_MANAGE)
+    assert service_may_authorize("ai", AuthorizationAction.AI_QUERY)
     assert not service_may_authorize("ai", AuthorizationAction.DOCUMENT_READ)
+    assert not service_may_authorize("document", AuthorizationAction.AI_QUERY)
     assert not service_may_authorize("learning", AuthorizationAction.DOCUMENT_MANAGE)
 
 
@@ -60,6 +62,7 @@ def test_document_authorization_actions_are_service_scoped():
     ("action", "expected_class_action"),
     [
         (AuthorizationAction.DOCUMENT_READ, ClassAccessAction.READ_DOCUMENT_SOURCE),
+        (AuthorizationAction.AI_QUERY, ClassAccessAction.USE_AI_TUTOR),
         (AuthorizationAction.DOCUMENT_SHARE, ClassAccessAction.MANAGE_CLASS_DOCUMENTS),
         (AuthorizationAction.DOCUMENT_MANAGE, ClassAccessAction.MANAGE_CLASS_DOCUMENTS),
     ],

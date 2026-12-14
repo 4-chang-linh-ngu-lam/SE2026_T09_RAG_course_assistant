@@ -37,6 +37,7 @@ class AuthorizationAction(StrEnum):
     DOCUMENT_READ = "DOCUMENT_READ"
     DOCUMENT_SHARE = "DOCUMENT_SHARE"
     DOCUMENT_MANAGE = "DOCUMENT_MANAGE"
+    AI_QUERY = "AI_QUERY"
 
 
 class AuthorizationCheckRequest(RequestModel):
