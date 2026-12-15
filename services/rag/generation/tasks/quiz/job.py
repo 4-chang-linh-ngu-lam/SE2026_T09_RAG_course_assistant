@@ -28,6 +28,8 @@ from .blueprint import (
 from .checks import text_external_reference_issue
 from .exam_critic import evaluate_exam
 from .facts import cache_key, extract_facts
+from .figures import evidence_figures
+from .tables import evidence_tables
 from .verify import ensure_type
 
 JOB_VERSION = "quiz-job-1"
@@ -199,12 +201,20 @@ def run_job(pipeline: GroundedTaskPipeline, spec: QuizSpec, units, *, job_id: st
     for key, group in units_by_key.items():
         if fact_cache is not None and key in fact_cache:
             raw_cached = list(fact_cache[key])
+            group_ev = [u.evidence() for u in group]
+            has_table = bool(evidence_tables(group_ev))
+            has_figure = bool(evidence_figures(group_ev))
             clean_cached = [
                 f
                 for f in raw_cached
                 if not (
                     isinstance(f, dict)
-                    and text_external_reference_issue(str(f.get("statement") or "")) is not None
+                    and text_external_reference_issue(
+                        str(f.get("statement") or ""),
+                        has_table=has_table,
+                        has_figure=has_figure,
+                    )
+                    is not None
                 )
             ]
             if not raw_cached or clean_cached:

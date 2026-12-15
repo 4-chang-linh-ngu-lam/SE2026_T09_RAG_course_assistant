@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 
+from ....visual import VISUAL_KINDS, rebuild_visual_block
 from ...contracts.errors import ContractError, clean_text, norm_key
 from ...grounding.safe_math import MathError, close, evaluate, parse_number
 from . import items as item_contracts
@@ -63,6 +64,24 @@ def review(draft: dict, decision: str, *, reviewer_id: str, reason: str | None =
     raise ValueError("invalid_decision")
 
 
+def _engine_drawn(block: object) -> object:
+    """A visual block as the engine draws it from its own spec (``computed`` is never taken
+    from the client: it is what students and print see, and the answer checks read ``spec``).
+    Tables and figure references pass through; a visual without a buildable spec is refused."""
+    if not isinstance(block, dict) or block.get("kind") not in VISUAL_KINDS:
+        return block
+    try:
+        return rebuild_visual_block(block)
+    except (ImportError, ValueError):
+        raise ContractError("edit_invalid_blocks") from None
+
+
+def _bound_blocks(item: dict) -> list[dict]:
+    """Figures bound to an option: ``option_id`` is ``answer:<i>`` (the i-th correct answer;
+    ``correct_answer`` is ``answer:0``) or ``distractor:<i>``; Learning maps them to its ids."""
+    return [b for b in item.get("blocks") or [] if isinstance(b, dict) and b.get("option_id") is not None]
+
+
 def validate_edit(original: dict, edited: dict | None) -> dict:
     """Re-run the structural rules on a teacher edit; evidence stays as generated.
 
@@ -77,10 +96,12 @@ def validate_edit(original: dict, edited: dict | None) -> dict:
     if blocks:
         if not valid_blocks(blocks, original.get("blocks") or []):
             raise ContractError("edit_invalid_blocks")
-        edited = {**edited, "blocks": blocks}
+        edited = {**edited, "blocks": [_engine_drawn(b) for b in blocks]}
     else:
         edited = {k: v for k, v in edited.items() if k != "blocks"}
     item_type = original["type"]
+    if item_type not in ("single_choice", "multiple_choice") and _bound_blocks(edited):
+        raise ContractError("edit_invalid_blocks")  # only choice items have options
     texts = []
     if item_type in ("single_choice", "multiple_choice"):
         correct = [edited.get("correct_answer")] if item_type == "single_choice" else edited.get("correct_answers")
@@ -96,6 +117,11 @@ def validate_edit(original: dict, edited: dict | None) -> dict:
             raise ContractError("edit_invalid_distractors")
         texts = correct + [d["text"] for d in distractors]
         item_contracts.distinct(texts)
+        refs = {f"answer:{i}" for i in range(len(correct))} | {
+            f"distractor:{i}" for i in range(len(distractors))
+        }
+        if any(b.get("option_id") not in refs for b in _bound_blocks(edited)):
+            raise ContractError("edit_invalid_blocks")
     elif item_type == "true_false_4":
         statements = edited.get("statements")
         if (not isinstance(statements, list) or len(statements) != 4

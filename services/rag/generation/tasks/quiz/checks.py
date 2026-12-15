@@ -15,6 +15,7 @@ from pathlib import Path
 from ...contracts.citations import quotes_text
 from ...contracts.errors import norm_key
 from ...grounding.lexical import quote_contradiction, unsupported_numbers
+from ...grounding.safe_math import MathError, close, evaluate, normalize_latex_numeric
 
 _BANNED = ("tất cả các đáp án", "tất cả đáp án", "cả a và b", "cả a, b", "không có đáp án nào",
            "các đáp án trên", "all of the above", "none of the above", "both a and b")
@@ -50,8 +51,21 @@ _DOC_REF_PREFIX_RE = re.compile(
     re.IGNORECASE | re.UNICODE,
 )
 _RAW_CITATION_TAG_RE = re.compile(r"\[S\d+(?:\.\d+)?\]")
-# "trong hình 4 cạnh", "hình 3 lần": a count of a shape, not a figure number.
-_NOT_SHAPE_COUNT = r"(?!\d)(?!\.\d)(?!\s*(?:cạnh|góc|đỉnh|mặt|điểm|đoạn|đường|tam\s*giác|tứ\s*giác|ô|lần|phần)\b)"
+# "trong hình 4 cạnh", "hình 3 lần", "hình 3 chiều": a shape count/dimension, not a figure number.
+_NOT_SHAPE_COUNT = (
+    r"(?!\d)(?!\.\d)"
+    r"(?!\s*(?:cạnh|góc|đỉnh|mặt|chiều|điểm|đoạn|đường|tam\s*giác|tứ\s*giác|ô|lần|phần)\b)"
+)
+_NUMBERED_VISUAL_REF_RE = re.compile(
+    r"\b(?:hình(?:\s*(?:vẽ|ảnh|minh\s*họa))?|sơ\s*đồ|đồ\s*thị|biểu\s*đồ|figure|fig\.?)"
+    r"\s+\d+(?:\.\d+)*" + _NOT_SHAPE_COUNT,
+    re.IGNORECASE | re.UNICODE,
+)
+_NUMBERED_TABLE_REF_RE = re.compile(
+    r"\b(?:bảng(?:\s+(?:số\s+liệu|biến\s+thiên|từ\s+vựng))?|table)"
+    r"\s+\d+(?:\.\d+)*(?!\d)(?!\.\d)(?!\s*(?:cột|hàng|dòng|ô|chiều|lần|phần)\b)",
+    re.IGNORECASE | re.UNICODE,
+)
 _VISUAL_REF_RE = re.compile(
     r"(?:dựa\s+(?:vào|trên)|quan\s+sát|nhìn\s+vào|xem|theo|trong|ở|từ)\s+"
     r"(?:hình\s*(?:vẽ|bên|trên|dưới|sau|minh\s*họa|\d+(?:\.\d+)*" + _NOT_SHAPE_COUNT + r"|"
@@ -60,6 +74,11 @@ _VISUAL_REF_RE = re.compile(
     r"đồ\s*thị\s*(?:bên|trên|dưới|sau|\d+(?:\.\d+)*)|"
     r"biểu\s*đồ\s*(?:bên|trên|dưới|sau|\d+(?:\.\d+)*)|"
     r"ảnh\s*(?:bên|trên|dưới|sau))|"
+    r"\bnhư\s+(?:hình(?:\s+(?:vẽ|minh\s*họa|bên|trên|dưới|sau))?(?=\s|[.,;:!?)]|$)"
+    r"(?!\s+(?:vuông|chữ\s+nhật|bình\s+hành|thoi|thang|tròn|tam\s*giác|tứ\s*giác|"
+    r"đa\s*giác|nón|trụ|cầu|chóp|lăng\s+trụ|hộp|lập\s+phương|cạnh|chiều))|"
+    r"sơ\s*đồ(?:\s+(?:vẽ|bên|trên|dưới|sau))?|đồ\s*thị(?:\s+(?:bên|trên|dưới|sau))?|"
+    r"biểu\s*đồ(?:\s+(?:bên|trên|dưới|sau))?)|"
     r"\b(?:hình\s+(?:vẽ\s+)?(?:bên|trên|dưới|sau|\d+(?:\.\d+)+)|"
     r"sơ\s*đồ\s+(?:bên|trên|dưới|sau|\d+(?:\.\d+)+)|"
     r"đồ\s*thị\s+(?:bên|trên|dưới|sau|\d+(?:\.\d+)+)|"
@@ -150,8 +169,14 @@ def text_external_reference_issue(text: str, *, has_table: bool = False, has_fig
     norm = unicodedata.normalize("NFC", text)
     if _RAW_CITATION_TAG_RE.search(norm):
         return "raw_citation_tag"
+    # Textbook figure/table numbers (e.g. "Hình 5.3", "Bảng 2") are meaningless on an
+    # exam sheet even when a figure or table block is attached; require "hình sau"/"bảng sau".
+    if _NUMBERED_VISUAL_REF_RE.search(norm):
+        return "missing_visual_reference"
     if not has_figure and _VISUAL_REF_RE.search(norm):
         return "missing_visual_reference"
+    if _NUMBERED_TABLE_REF_RE.search(norm):
+        return "missing_document_context"
     if _UNRESOLVED_EQ_NUM_RE.search(norm):
         return "unresolved_equation_number"
     has_inline_table = norm.count("|") >= 4 and "\n" in norm
@@ -160,6 +185,108 @@ def text_external_reference_issue(text: str, *, has_table: bool = False, has_fig
     if _DOC_CONTEXT_NON_TABLE_RE.search(norm):
         return "missing_document_context"
     return None
+
+
+_OUTER_DOLLAR_UNIT_RE = re.compile(r"^\$\$\s*([\s\S]+?)\s*\$\$$|^\$\s*([^$]+?)\s*\$(?:\s*(.+))?$", re.DOTALL)
+_OUTER_PAREN_UNIT_RE = re.compile(r"^\\\(\s*([\s\S]+?)\s*\\\)(?:\s*(.+))?$|^\\\[\s*([\s\S]+?)\s*\\\]$", re.DOTALL)
+_LATEX_UNIT_CMD_RE = re.compile(
+    r"(?:\s*(?:\\[,;:!]|~))*\s*\\(?:text|mathrm|mathbf|mathsf|operatorname)\s*\{([^{}]*)\}\s*$"
+)
+_KNOWN_UNIT_NAMES = (
+    r"km/h|m/s\^2|m/s\^\{2\}|m/s|g/mol|kg/m\^3|kg/m\^\{3\}|g/cm\^3|g/cm\^\{3\}|"
+    r"cm\^3|cm\^\{3\}|cm\^2|cm\^\{2\}|dm\^3|dm\^\{3\}|dm\^2|dm\^\{2\}|"
+    r"mm\^3|mm\^\{3\}|mm\^2|mm\^\{2\}|m\^3|m\^\{3\}|m\^2|m\^\{2\}|"
+    r"\\circ\s*[CFK]?|°\s*[CFK]?|°|\\Omega|Ω|"
+    r"cm|dm|mm|km|kg|mg|mmol|mol|lít|lit|mL|ml|"
+    r"giờ|gio|phút|phut|giây|min|rad|độ|do|đvC|amu|"
+    r"Hz|Pa|atm|bar|N|J|W|V|A|K|L|h|s|g|m|l"
+)
+_TRAILING_KNOWN_UNIT_RE = re.compile(rf"(?:\s+|(?<=[\d}}\)]))\s*({_KNOWN_UNIT_NAMES})\s*$")
+_ALLOWED_UNIT_FULL_RE = re.compile(rf"^(?:{_KNOWN_UNIT_NAMES})$")
+_NEGATION_PHRASE_RE = re.compile(
+    r"\b(?:không\s+phải|không\s+hề|không\s+có|không\s+thể|không|chẳng|chưa)\b",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
+def _norm_unit(raw: str) -> str:
+    return "".join(unicodedata.normalize("NFC", raw).split()).replace("{", "").replace("}", "").casefold()
+
+
+def _parse_pure_numeric_option(text: str) -> tuple[float, str] | None:
+    """Parse an option representing a single numeric scalar (+ optional known physical unit)."""
+    if not isinstance(text, str):
+        return None
+    s = unicodedata.normalize("NFC", text).strip()
+    if not s or ";" in s or "=" in s:
+        return None
+    core = s
+    unit_raw = ""
+    if m := _OUTER_DOLLAR_UNIT_RE.match(s):
+        if m.group(1) is not None:
+            core = m.group(1).strip()
+        else:
+            core = (m.group(2) or "").strip()
+            unit_raw = (m.group(3) or "").strip()
+    elif m := _OUTER_PAREN_UNIT_RE.match(s):
+        if m.group(1) is not None:
+            core = m.group(1).strip()
+            unit_raw = (m.group(2) or "").strip()
+        else:
+            core = (m.group(3) or "").strip()
+    if "$" in core or "$" in unit_raw:
+        return None
+    if unit_raw:
+        if not _ALLOWED_UNIT_FULL_RE.fullmatch(unit_raw):
+            return None
+    elif u_cmd := _LATEX_UNIT_CMD_RE.search(core):
+        candidate = u_cmd.group(1).strip()
+        if candidate and not _ALLOWED_UNIT_FULL_RE.fullmatch(candidate):
+            return None
+        unit_raw = candidate
+        core = core[: u_cmd.start()].strip()
+    elif u_tail := _TRAILING_KNOWN_UNIT_RE.search(core):
+        unit_raw = u_tail.group(1).strip()
+        core = core[: u_tail.start()].strip()
+    if not core or (not any(ch.isdigit() for ch in core) and r"\pi" not in core and "π" not in core):
+        return None
+    try:
+        val = evaluate(normalize_latex_numeric(core))
+    except MathError:
+        return None
+    return val, _norm_unit(unit_raw)
+
+
+def has_equivalent_numeric_options(options: list[str]) -> bool:
+    """True when two options express the same numeric scalar with identical units."""
+    parsed = [res for opt in options if (res := _parse_pure_numeric_option(opt)) is not None]
+    for idx, (val_a, unit_a) in enumerate(parsed):
+        for val_b, unit_b in parsed[idx + 1 :]:
+            if unit_a != unit_b:
+                continue
+            tol = max(abs(val_a) * 1e-9, abs(val_b) * 1e-9, 1e-9)
+            if close(val_a, val_b, tol):
+                return True
+    return False
+
+
+def has_trivial_negation_pair(statements: list[dict]) -> bool:
+    """True when a true/false cluster has opposite-truth statements differing only by a negation cue."""
+    parsed: list[tuple[bool, bool, str]] = []
+    for stmt in statements:
+        if not isinstance(stmt, dict) or not isinstance(stmt.get("text"), str) or not isinstance(stmt.get("truth"), bool):
+            continue
+        text = unicodedata.normalize("NFC", stmt["text"])
+        has_neg = bool(_NEGATION_PHRASE_RE.search(text))
+        base = " ".join(norm_key(_NEGATION_PHRASE_RE.sub(" ", text)).split())
+        parsed.append((stmt["truth"], has_neg, base))
+    for i, (truth_a, neg_a, base_a) in enumerate(parsed):
+        if len(base_a) < 8:
+            continue
+        for truth_b, neg_b, base_b in parsed[i + 1 :]:
+            if truth_a != truth_b and neg_a != neg_b and base_a == base_b:
+                return True
+    return False
 
 
 def _student_visible_text_fields(item: dict) -> list[str]:
@@ -186,9 +313,11 @@ def find_external_reference_issues(item: dict) -> list[str]:
     """Scan student-visible fields for references to unseen external material."""
     issues: list[str] = []
     kinds = {b.get("kind") for b in item.get("blocks") or [] if isinstance(b, dict)}
+    has_table = "table" in kinds or "variation_table" in kinds
+    has_figure = bool(kinds & {"image", "function_plot", "chem_structure"})
     for field_text in _student_visible_text_fields(item):
         issue = text_external_reference_issue(
-            field_text, has_table="table" in kinds, has_figure="image" in kinds
+            field_text, has_table=has_table, has_figure=has_figure
         )
         if issue:
             issues.append(issue)
@@ -422,6 +551,8 @@ def deterministic_flags(
         echo_distractor = any(_ngrams(d) & stem_grams for d in distractors)
         if echo_correct and not echo_distractor:
             flags.append("correct_echoes_stem")
+        if has_equivalent_numeric_options(options):
+            flags.append("equivalent_numeric_options")
     # Numbers in the key must exist in the unit unless a verified computation produced them.
     if item["type"] in ("single_choice", "multiple_choice"):
         if not item.get("computation_verified") and any(unsupported_numbers(c, unit_text) for c in correct):
@@ -443,6 +574,13 @@ def deterministic_flags(
                 if stmt_quotes and quote_contradiction(statement["text"], stmt_quotes) is not None:
                     flags.append("true_statement_contradicts_evidence")
                     break
+        if has_trivial_negation_pair(item["statements"]):
+            flags.append("true_false_trivial_negation_pair")
+    elif item["type"] == "short_essay":
+        rubric_key = " ".join(norm_key(item.get("rubric", "")).split())
+        model_key = " ".join(norm_key(item.get("model_answer", "")).split())
+        if rubric_key and len(rubric_key) >= 12 and rubric_key == model_key:
+            flags.append("essay_rubric_copies_model_answer")
     if answer_format == "thpt_4char_numeric" and item.get("type") == "short_answer":
         ans = item.get("answer") or {}
         if ans.get("kind") != "number" or not is_valid_thpt_4char_numeric(str(ans.get("value") or "")):

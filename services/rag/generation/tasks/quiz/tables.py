@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 
+from ....visual.contract import VISUAL_KINDS, validate_visual_block
 from .checks import find_latex_syntax_issues
 from .figures import is_image_block, same_image
 
@@ -121,18 +122,34 @@ def prompt_tables(tables: Sequence[Mapping]) -> list[dict]:
             for t in tables]
 
 
+# Figures bound to an answer option (``option_id``) come on top of the three ordinary blocks:
+# at most one per option, and a choice item has at most five options.
+MAX_OPTION_BLOCKS = 5
+
+
 def valid_blocks(blocks: object, original: object = ()) -> bool:
     """Check a teacher-edited ``blocks`` list.
 
     Tables must be printable; an image block must be one the item was generated with
     (a teacher may keep or drop a figure, never point it at another document).
     """
-    if not isinstance(blocks, list) or len(blocks) > 3:
+    if not isinstance(blocks, list):
+        return False
+    bound = [b for b in blocks if isinstance(b, dict) and b.get("option_id") is not None]
+    if len(blocks) - len(bound) > 3 or len(bound) > MAX_OPTION_BLOCKS:
+        return False
+    if len({b.get("option_id") for b in bound}) != len(bound):  # one figure per option
         return False
     originals = [b for b in original if is_image_block(b)] if isinstance(original, list) else []
     for block in blocks:
         if is_image_block(block):
             if not any(same_image(block, o) for o in originals):
+                return False
+            continue
+        if isinstance(block, dict) and block.get("kind") in VISUAL_KINDS:
+            try:
+                validate_visual_block(block, require_spec=False)
+            except ValueError:
                 return False
             continue
         if not isinstance(block, dict) or block.get("kind") != "table":

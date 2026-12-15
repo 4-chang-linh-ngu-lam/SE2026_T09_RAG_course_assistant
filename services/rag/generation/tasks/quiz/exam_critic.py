@@ -151,10 +151,16 @@ def evaluate_exam(
     counts_by_section: dict[str, int] = {}
     points_by_section: dict[str, float] = {}
     counts_by_level = {"biet": 0, "hieu": 0, "van_dung": 0}
+    requested_by_level = {"biet": 0, "hieu": 0, "van_dung": 0}
+    for row in spec.matrix:
+        if row.level in requested_by_level:
+            requested_by_level[row.level] += int(row.count) * int(spec.options.parallel_forms)
     total_points = 0.0
     latex_issue_slots: list[str] = []
     thpt_numeric_issue_slots: list[str] = []
     duplicate_slots: list[str] = []
+    equivalent_option_slots: list[str] = []
+    trivial_tf_slots: list[str] = []
     flagged_count = 0
     rejected_count = 0
 
@@ -167,6 +173,10 @@ def evaluate_exam(
             thpt_numeric_issue_slots.append(slot_id)
         if "near_duplicate" in combined_flags:
             duplicate_slots.append(slot_id)
+        if "equivalent_numeric_options" in combined_flags:
+            equivalent_option_slots.append(slot_id)
+        if "true_false_trivial_negation_pair" in combined_flags:
+            trivial_tf_slots.append(slot_id)
 
         if draft.get("status") == REJECTED_AUTO or draft.get("item") is None:
             rejected_count += 1
@@ -202,6 +212,8 @@ def evaluate_exam(
         warnings.append("latex_math_syntax_issues")
     if thpt_numeric_issue_slots:
         warnings.append("thpt_4char_numeric_issues")
+    if trivial_tf_slots:
+        warnings.append("trivial_true_false_pairs")
 
     return {
         "total_items": len(drafts),
@@ -212,11 +224,14 @@ def evaluate_exam(
         "points_by_section": points_by_section,
         "counts_by_section": counts_by_section,
         "counts_by_level": counts_by_level,
+        "requested_by_level": requested_by_level,
         "key_positions": key_positions,
         "key_distribution_skewed": key_distribution_skewed,
         "latex_issue_slots": latex_issue_slots,
         "thpt_numeric_issue_slots": thpt_numeric_issue_slots,
         "duplicate_slots": duplicate_slots,
+        "equivalent_option_slots": equivalent_option_slots,
+        "trivial_tf_slots": trivial_tf_slots,
         "shortage_count": len(shortages or []),
         "warnings": warnings,
         "flags_by_slot": {slot: sorted(fs) for slot, fs in flags_by_slot.items()},
