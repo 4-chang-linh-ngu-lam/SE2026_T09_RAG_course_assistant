@@ -12,6 +12,7 @@ export type TutorPreviewTarget = {
   documentId: string;
   documentTitle: string;
   version?: number;
+  versionId?: string;
   pageNumber?: number;
   quote?: string;
   quotes?: string[];
@@ -144,6 +145,7 @@ export function TutorDocumentPreviewPane({
   const currentData = snapshot?.key === docIdentity ? snapshot.data : previewCache.get(docIdentity);
   const currentError = snapshot?.key === docIdentity ? snapshot.error : undefined;
   const resolvedVersion = target.version ?? currentData?.version;
+  const resolvedVersionId = target.versionId ?? currentData?.versionId;
   const resolvedFormat = currentData?.format ?? target.format;
   const isPdf = resolvedFormat === 'PDF' || (resolvedFormat === undefined && adapter.source === 'live');
   const totalPages = currentData?.totalPages ?? Math.max(currentPage, 1);
@@ -158,6 +160,7 @@ export function TutorDocumentPreviewPane({
   // Load original PDF blob when viewing PDF mode
   useEffect(() => {
     if (viewMode !== 'pdf' || !isPdf) return;
+    if (!resolvedVersionId && !currentData && !currentError) return;
     const versionKey = `${target.classId}:${target.documentId}:${resolvedVersion ?? 'serving'}`;
     const existingUrl = pdfUrlCache.get(docIdentity) ?? pdfUrlCache.get(versionKey);
     if (existingUrl) {
@@ -169,7 +172,7 @@ export function TutorDocumentPreviewPane({
     setPdfState({ key: docIdentity, loading: true });
 
     void adapter.document
-      .downloadClassDocument(target.classId, target.documentId, resolvedVersion, currentData?.versionId)
+      .downloadClassDocument(target.classId, target.documentId, resolvedVersion, resolvedVersionId)
       .then(({ blob }) => {
         const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
         if (!active) {
@@ -195,7 +198,7 @@ export function TutorDocumentPreviewPane({
     return () => {
       active = false;
     };
-  }, [viewMode, isPdf, docIdentity, target.classId, target.documentId, resolvedVersion, pdfUrlCache, currentData]);
+  }, [viewMode, isPdf, docIdentity, target.classId, target.documentId, resolvedVersion, resolvedVersionId, pdfUrlCache, currentData, currentError]);
 
   // Scroll highlighted quote into view in extracted mode
   useEffect(() => {
@@ -223,7 +226,7 @@ export function TutorDocumentPreviewPane({
         target.classId,
         target.documentId,
         resolvedVersion,
-        currentData?.versionId,
+        resolvedVersionId,
       );
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');

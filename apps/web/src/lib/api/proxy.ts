@@ -38,6 +38,7 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
     const service = operationUpstream(operation);
     const incoming = new URL(request.url);
     let legacyPreview = false;
+    let legacyDownloadFallbackPath: string | undefined;
     let servicePath = path;
     if (documentApiContract === 'legacy' && service === 'document') {
       if (operation === 'classDocuments') {
@@ -49,6 +50,7 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
           return failure('VALIDATION_ERROR', 'Phiên bản tài liệu chưa sẵn sàng để tải.', 422);
         }
         servicePath = `/classrooms/${match[1]}/documents/${match[2]}/versions/${versionId}/preview`;
+        legacyDownloadFallbackPath = `/documents/${match[2]}/versions/${versionId}/download`;
         legacyPreview = true;
       }
     }
@@ -82,10 +84,18 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
       const iamAuthorization = await iamTokens.authorizationHeader(origin.origin);
       if (iamAuthorization) headers.set('X-Serverless-Authorization', iamAuthorization);
       const body = hasRequestBody ? await request.arrayBuffer() : undefined;
-      const upstream = await fetcher(target, {
+      let upstream = await fetcher(target, {
         method, headers, body: body?.byteLength ? body : undefined, cache: 'no-store', redirect: 'manual',
         signal: AbortSignal.timeout(operationTimeoutMs(operation)),
       });
+      if (legacyDownloadFallbackPath && upstream.status === 415) {
+        // Class-scoped authorization succeeded on /preview, which only renders PDF and returns 415 for non-PDFs.
+        await upstream.body?.cancel().catch(() => {});
+        upstream = await fetcher(new URL('/api/v1' + legacyDownloadFallbackPath, origin), {
+          method, headers, cache: 'no-store', redirect: 'manual',
+          signal: AbortSignal.timeout(operationTimeoutMs(operation)),
+        });
+      }
       if (upstream.status >= 300 && upstream.status < 400) return failure('UPSTREAM_ERROR', 'Dịch vụ chưa sẵn sàng.', 502);
       const responseHeaders = new Headers({ 'Cache-Control': 'no-store' });
       const allowedHeaders = ['content-type', 'x-correlation-id', 'retry-after', 'x-token-delivery-status'];

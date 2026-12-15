@@ -230,6 +230,53 @@ test('legacy Document mode rewrites class listing and exact-version PDF preview 
   assert.equal(targets.at(-1), `http://document:8001/api/v1/${readerPath}`);
 });
 
+test('legacy Document download falls back to version download only after class-scoped preview returns 415', async () => {
+  const versionId = '44444444-4444-4444-8444-444444444444';
+  const calls: string[] = [];
+  const docxBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+  const proxy = createCoreProxy(origins, async target => {
+    const url = String(target);
+    calls.push(url);
+    if (url.endsWith('/preview')) {
+      return Response.json({ error: { code: 'HTTP_ERROR' } }, { status: 415 });
+    }
+    if (url.endsWith('/download')) {
+      return new Response(docxBytes, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'Content-Disposition': 'attachment; filename="de-toan-6.docx"',
+        },
+      });
+    }
+    return new Response(null, { status: 404 });
+  }, undefined, undefined, 'legacy');
+
+  const downloadPath = `classes/${documentClassId}/documents/${documentId}/download`;
+  const response = await proxy(
+    new Request(`http://web/api/v1/${downloadPath}?version=2&version_id=${versionId}`),
+    downloadPath.split('/'),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), docxBytes);
+  assert.deepEqual(calls, [
+    `http://document:8001/api/v1/classrooms/${documentClassId}/documents/${documentId}/versions/${versionId}/preview`,
+    `http://document:8001/api/v1/documents/${documentId}/versions/${versionId}/download`,
+  ]);
+
+  const forbiddenCalls: string[] = [];
+  const forbiddenProxy = createCoreProxy(origins, async target => {
+    forbiddenCalls.push(String(target));
+    return Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 });
+  }, undefined, undefined, 'legacy');
+  const denied = await forbiddenProxy(
+    new Request(`http://web/api/v1/${downloadPath}?version=2&version_id=${versionId}`),
+    downloadPath.split('/'),
+  );
+  assert.equal(denied.status, 403);
+  assert.equal(forbiddenCalls.length, 1);
+});
+
 test('Document path templates validate every UUID and downloads preserve file headers and bytes', async () => {
   assert.throws(() => operationPath('acceptDocumentVersion', { documentId, versionId: 'bad' }), /UUID/);
   assert.equal(findOperation('GET', `/classes/${documentClassId}/documents/bad/reader`), undefined);
