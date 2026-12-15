@@ -34,6 +34,7 @@ Lumi phục vụ các lớp môn học chính khóa THCS/THPT (khối 6–12); k
 - **C4** Có hai chế độ: hỏi đáp nhanh (`QUICK_QA`) và hướng dẫn từng bước (`STEP_BY_STEP`); lời giải, ví dụ, từ vựng phải phù hợp khối 6–12, ưu tiên gợi mở thay vì làm hộ (`GD-06`). Ở chế độ `QUICK_QA`, khi nhận diện câu hỏi là bài tập cụ thể thì **luôn chỉ hướng dẫn** phương pháp, công thức và bước gợi mở đầu tiên (tách khỏi cờ xem lời giải); ở chế độ `STEP_BY_STEP`, nút "Xem lời giải" chỉ được mở sau tối thiểu **N lần thử hợp lệ** (`hint_reveal_after`, không tính câu trả lời rác/vô nghĩa) khi cấu hình lớp cho phép.
 - **C5** Hội thoại gắn với một lớp; đổi lớp đồng nghĩa đổi phạm vi truy hồi.
 - **C6** Giáo viên cấu hình hướng dẫn AI bằng tham số có biên kiểm soát trong giới hạn chính sách hệ thống (không dùng free-text prompt để tránh phá chính sách); tách biệt cấu hình xem lời giải ở chế độ từng bước khỏi quy tắc chỉ hướng dẫn bài tập ở `QUICK_QA`.
+- **C7** AI Tutor được dùng nội dung **đọc tự động từ hình** (đồ thị, sơ đồ, biểu đồ, bảng dạng ảnh) trong tài liệu đang được cấp quyền cho lớp (`CLASS_GRANT`, theo B7) làm căn cứ, với các điều kiện: (a) mỗi ý dựa trên hình phải trích dẫn chính hình đó (tài liệu + trang/slide + hình) thay cho câu trích nguyên văn, và hình được hiển thị kèm câu trả lời; (b) gắn nhãn rõ `"Đọc từ hình (tự động, có thể sai)"`, tách biệt với trích dẫn nguyên văn và với kiến thức chung (C1); (c) không đọc được hoặc hình không chứa thông tin cần thì nói rõ thiếu căn cứ (C3), không suy đoán; (d) kết quả đọc không ghi vào tài liệu gốc và không thay chữ in trong tài liệu; khi tài liệu bị thu hồi quyền thì không được dùng nữa; (e) câu hỏi Luyện tập/Kiểm tra sinh từ nội dung đọc từ hình vẫn phải qua giáo viên duyệt như mọi câu hỏi AI.
 
 ## D. Quiz, Assessment, Assignment
 - **D0** Sản phẩm có cả Practice Quiz, Assessment chính thức và Assignment.
@@ -148,7 +149,7 @@ Lumi phục vụ các lớp môn học chính khóa THCS/THPT (khối 6–12); k
 
 
 
-## Ma trận 27 quyết định (DECIDED)
+## Ma trận 28 quyết định (DECIDED)
 
 | # | Quyết định | Quy tắc |
 |---|---|---|
@@ -179,5 +180,6 @@ Lumi phục vụ các lớp môn học chính khóa THCS/THPT (khối 6–12); k
 | 25 | Chốt GD-02/C1: mặc định tắt kiến thức chung; khi GV bật thì cho trả lời độc lập có gắn nhãn phân biệt rõ ngoài tài liệu lớp | DECIDED (2026-12-13) |
 | 26 | Chốt D5/F1: grade-hint MVP chỉ đọc đề bài + submission_note (nêu rõ giới hạn UI/tài liệu); đọc PDF/ảnh bài nộp chuyển hậu MVP | DECIDED (2026-12-13) |
 | 27 | Chốt B7: Luật hình ảnh trong câu hỏi (`item.blocks`) theo grant hiện hành, ẩn hoàn toàn nguồn TEACHER_LIBRARY với học sinh và bản in STUDENT_SAFE | DECIDED (2026-12-08) |
+| 28 | Chốt C7 theo phê duyệt của người dùng: AI Tutor được dùng nội dung đọc tự động từ hình làm căn cứ, trích dẫn chính hình, gắn nhãn "Đọc từ hình (tự động, có thể sai)", không ghi vào tài liệu gốc | DECIDED (2026-12-16) |
 
 **PENDING DESIGN:** hiệu lực chuyển lớp, chi tiết kích hoạt/khôi phục, retention và đại diện hợp lệ, import retry và chi tiết `Learner Intelligence` hậu MVP. Các quyết định `#21`–`#26` và các lỗi `P0-1`–`P0-7` đã được đồng bộ vào code & hợp đồng ngày 2026-12-13 (`services/rag`, `services/learning`, `services/ai`, `apps/web`).
