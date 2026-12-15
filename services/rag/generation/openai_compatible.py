@@ -723,6 +723,104 @@ class OpenAICompatibleGenerator:
             "max_new_tokens": effective_budget,
         }
 
+    def generate_with_image(
+        self,
+        system: str,
+        text: str,
+        image: bytes,
+        *,
+        mime_type: str = "image/png",
+        model: str | None = None,
+        max_new_tokens: int = 700,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """One JSON completion over a single image (figure reading).
+
+        Uses its own model name when given, never the fallback model (which may not
+        read images), and no circuit breaker: a vision failure must not open the
+        breaker that guards text answers. Transient HTTP statuses are retried with the
+        same backoff as text generation, all within ``timeout``.
+        """
+        if not isinstance(image, (bytes, bytearray)) or not image:
+            raise ValueError("image bytes required")
+        if mime_type not in {"image/png", "image/jpeg", "image/webp"}:
+            raise ValueError("unsupported image type")
+        if type(max_new_tokens) is not int or not 1 <= max_new_tokens <= self.output_ceiling:
+            raise ValueError("invalid max_new_tokens")
+        call_deadline = None
+        if timeout is not None:
+            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0:
+                raise ValueError("invalid timeout")
+            call_deadline = time.monotonic() + float(timeout)
+        scope_left = remaining(current_deadline())
+        if scope_left is not None:
+            if scope_left <= 0:
+                raise TimeoutError("generation deadline exhausted")
+            scope_deadline = time.monotonic() + scope_left
+            call_deadline = scope_deadline if call_deadline is None else min(call_deadline, scope_deadline)
+        import base64
+
+        data_url = f"data:{mime_type};base64,{base64.b64encode(bytes(image)).decode('ascii')}"
+        payload: dict[str, Any] = {
+            "model": model or self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": text},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                },
+            ],
+            "max_tokens": max_new_tokens,
+            "temperature": 0.0,
+            "response_format": {"type": "json_object"},
+            "stream": False,
+        }
+        if self.openrouter_provider is not None and model in (None, self.model):
+            payload["provider"] = {"only": [self.openrouter_provider], "allow_fallbacks": False}
+        if self.disable_reasoning:
+            payload["reasoning"] = {"enabled": False}
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._api_key}"}
+        lock = getattr(self, "_client_lock", None)
+        if lock is not None:
+            with lock:
+                closed = getattr(self, "_closed", False)
+                client = getattr(self, "_http_client", None)
+        else:
+            closed = getattr(self, "_closed", False)
+            client = getattr(self, "_http_client", None)
+        using_default_opener = self.opener is self._default_opener
+        if closed and using_default_opener:
+            raise OSError("generator client is closed")
+        started = time.perf_counter()
+        raw = self._execute_http(
+            payload,
+            headers,
+            client=client,
+            using_default_opener=using_default_opener,
+            breaker=None,
+            call_deadline=call_deadline,
+            retry_transient=True,
+            transient_attempt=0,
+        )
+        body = json.loads(raw)
+        choices = body.get("choices") if isinstance(body, dict) else None
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ValueError("missing choices in completion response")
+        message = choices[0].get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str):
+            raise ValueError("missing message content in completion response")
+        return {
+            "text": _strip_code_fence(content),
+            "finish_reason": choices[0].get("finish_reason"),
+            "usage": body.get("usage"),
+            "seconds": time.perf_counter() - started,
+            "model": payload["model"],
+        }
+
     def _execute_http(
         self,
         payload: dict[str, Any],

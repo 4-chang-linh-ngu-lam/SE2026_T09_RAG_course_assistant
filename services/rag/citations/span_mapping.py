@@ -33,6 +33,10 @@ def quote_spans(evidence, quote):
                      "end": source_start + b - a}
             if type(span.get("page")) is int and span["page"] >= 1:
                 entry["page"] = span["page"]
+            if isinstance(span.get("figure"), dict):
+                # Machine-read figure text (BUSINESS_RULES C7): the span stands for the
+                # figure, not for printed document text; it must never be located as text.
+                entry["figure"] = dict(span["figure"])
             mapped.append(entry)
             cursor = b
         else:

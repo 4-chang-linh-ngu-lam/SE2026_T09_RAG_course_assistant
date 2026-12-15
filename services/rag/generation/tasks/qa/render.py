@@ -90,6 +90,7 @@ def normalize_tutor_latex(text: str) -> str:
 
 GENERAL_LABEL = "Kiến thức phổ thông chung (ngoài tài liệu lớp)"
 COMPUTED_LABEL = "Tính toán xác minh tự động"
+FIGURE_READING_LABEL = "Đọc từ hình (tự động, có thể sai)"
 RECAP_LABEL = "Tổng hợp mạch hội thoại phiên học"
 CHECK_QUESTION_LABEL = "Câu hỏi kiểm tra nhanh"
 STATUS_NOTICE = {
@@ -128,7 +129,28 @@ def _apply_connector(text: str, connector: str | None) -> str:
     return f"{conn}, {body}"
 
 
+def figure_of(cite: dict) -> dict | None:
+    """The figure a citation reads from (BUSINESS_RULES C7), or ``None`` for printed text."""
+    for span in cite.get("source_spans") or ():
+        if isinstance(span, dict) and isinstance(span.get("figure"), dict):
+            return span["figure"]
+    return None
+
+
 def _render_cite(cite: dict, locate) -> dict:
+    figure = figure_of(cite)
+    if figure is not None:
+        # The quote is the machine reading, not document text: the citation points at
+        # the figure itself and is labelled, never shown as a verbatim excerpt.
+        return {
+            "source_id": cite["source_id"],
+            "quote": cite["quote"],
+            "source_spans": cite["source_spans"],
+            "kind": "figure_reading",
+            "label": FIGURE_READING_LABEL,
+            "figure": {k: figure[k] for k in ("document_version_id", "block_id", "page") if k in figure},
+            "location": None,
+        }
     return {
         "source_id": cite["source_id"],
         "quote": cite["quote"],
@@ -159,6 +181,8 @@ def render_answer(answer: dict, locate) -> dict:
             continue
         for cite in claim.get("evidence") or ():
             rendered["citations"].append(_render_cite(cite, locate))
+        if claim["basis"] == "source" and any(c.get("kind") == "figure_reading" for c in rendered["citations"]):
+            rendered["label"] = FIGURE_READING_LABEL
         claims.append(rendered)
     status = answer["status"]
     refusal_reason = answer.get("refusal_reason")
