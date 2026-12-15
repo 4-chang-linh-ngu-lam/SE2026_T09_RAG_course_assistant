@@ -105,7 +105,7 @@ Lỗi upload `422`: `details.reason` ∈ `EMPTY_FILE`, `UNSUPPORTED_FILE_TYPE`, 
 | `GET ""` | `read_document_source` | `?format=&search=&limit&cursor` | `200 Page[ClassDocumentSummaryDTO]` |
 | `GET /{document_id}/reader` | `read_document_source` + grant active (hoặc lịch sử cá nhân, xem dưới) | `?version=<int ≥1>` | `200 DocumentReaderDTO` |
 | `GET /{document_id}/download` | Như reader khi còn quyền | `?version=` | `200` stream bytes gốc |
-| `GET /{document_id}/versions/{version_id}/figures/{block_id}` | Như download: `read_document_source` + grant active của lớp, hoặc giáo viên owner (thư viện riêng) | — | `200 image/png`: hình (khối `Picture`/`PictureGroup`/`Diagram`/`Chart`, bbox ≥ 40 pt, không `excluded`) cắt từ PDF gốc ở zoom 2 (cạnh dài ≤ 1600 px). `404` nếu không có quyền, grant đã thu hồi, phiên bản không `SUCCESS`, tài liệu không phải PDF, hoặc khối không phải hình. |
+| `GET /{document_id}/versions/{version_id}/figures/{block_id}` | Như download: `read_document_source` + grant active của lớp, hoặc giáo viên owner (thư viện riêng) | — | `200 image/png`: hình (khối `Picture`/`PictureGroup`/`Diagram`/`Chart`, không `excluded`, không `figure_kind=decorative`). **PDF:** cắt từ bản gốc theo bbox (≥ 40 pt) ở zoom 2. **DOCX/PPTX/Markdown/HTML:** không có trang để cắt, trả ảnh đã được IDP trích ra `assets/` của phiên bản, lưu tại `canonical/{document_id}/{version_id}/assets/` (không đổi khi Canonical được lưu lại sau duyệt; khối có `asset_paths`; đường dẫn chỉ được hiểu theo phần sau thành phần `assets`, không nhận `..`), mã hóa lại thành PNG, cạnh dài ≤ 1600 px, tệp gốc ≤ 20 MiB và ≤ 40 triệu điểm ảnh. Ảnh không giải mã được (EMF, SVG…) coi như không có hình. `404` nếu không có quyền, grant đã thu hồi, phiên bản không `SUCCESS`, khối không phải hình, hoặc hình không có ảnh để phục vụ. Quyền xem đúng luật `B7`, không thay đổi theo định dạng. |
 
 ```jsonc
 // ClassDocumentGrantDTO
@@ -196,7 +196,7 @@ Cần **cả hai** scope.
 { "class_id", "school_id", "document_version_id",
   "source_id": "1..256 ký tự",
   "source_spans": [[start, end], ...],          // 1..32 cặp, 0 ≤ start < end
-  "projection_version": "idp-canonical-projection-2" }  // tùy chọn, 1..64 ký tự
+  "projection_version": "idp-canonical-projection-3" }  // tùy chọn, 1..64 ký tự
 // Response
 { "class_id", "school_id", "document_version_id", "source_id",
   "location": { "document_name": "≤500", "page": 3 | null, "slide": null, "section": "…" | null } }

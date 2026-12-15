@@ -125,3 +125,156 @@ def test_internal_figure_requires_the_service_key(client, upload, db_session, st
     assert client.get(path).status_code == 401
     response = client.get(path, headers=INTERNAL_KEY)
     assert response.status_code == 200 and response.content.startswith(PNG_MAGIC)
+
+
+# --- DOCX / PPTX / Markdown: the stored extracted picture is served, re-encoded as PNG -------
+
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _picture_bytes(size=(120, 80), fmt="PNG", mode="RGBA"):
+    import io
+
+    from PIL import Image
+
+    image = Image.new(mode, size, (30, 90, 200, 255) if mode == "RGBA" else (30, 90, 200))
+    out = io.BytesIO()
+    image.save(out, format=fmt)
+    return out.getvalue()
+
+
+def _office_document(upload, db_session, storage, *, blocks, assets, reviewed=False):
+    """A SUCCESS version whose original is not a PDF, stored like the worker stores it.
+
+    ``processing._save_canonical`` writes ``canonical/{doc}/{version}.json`` and the assets
+    under ``canonical/{doc}/{version}/assets/``; a reviewed Canonical is re-saved as
+    ``canonical/{doc}/{version}/{uuid}.json`` (``service._save_updated_canonical``).
+    """
+    document = _pdf_document(upload, db_session, storage)
+    version_id = document["latest_version"]["id"]
+    prefix = f"canonical/{document['id']}/{version_id}"
+    canonical = {
+        "schema_version": "idp-canonical-1",
+        "pages": [{"page_number": 1, "blocks": blocks}],
+    }
+    with db_session() as session:
+        version = session.get(DocumentVersion, UUID(version_id))
+        version.mime_type = DOCX_MIME
+        version.canonical_storage_key = f"{prefix}/{'0' * 32}.json" if reviewed else f"{prefix}.json"
+        version.canonical_sha256 = storage.save_bytes(
+            version.canonical_storage_key, json.dumps(canonical).encode()
+        )
+        session.commit()
+    for relative, data in assets.items():
+        storage.save_bytes(f"{prefix}/assets/{relative}", data)
+    return document
+
+
+def _picture(block_id="b-pic", asset="/tmp/idp-run/assets/media/image1.png", **extra):
+    return {"block_id": block_id, "type": "Picture", "asset_paths": [asset], **extra}
+
+
+def test_office_picture_follows_grant_and_revocation(client, core, upload, db_session, storage):
+    document = _office_document(
+        upload,
+        db_session,
+        storage,
+        blocks=[_picture()],
+        assets={"media/image1.png": _picture_bytes()},
+    )
+    path = _figure_path(core.class_id, document, "b-pic")
+    assert client.get(path, headers=bearer("primary")).status_code == 200
+    assert client.get(path, headers=bearer("student")).status_code == 404
+
+    grants = f"{class_documents(core.class_id)}/grants"
+    assert (
+        client.post(
+            grants, json={"document_id": document["id"]}, headers=bearer("primary")
+        ).status_code
+        == 201
+    )
+    shown = client.get(path, headers=bearer("student"))
+    assert shown.status_code == 200
+    assert shown.headers["content-type"] == "image/png"
+    assert "no-store" in shown.headers["cache-control"]
+    assert shown.content.startswith(PNG_MAGIC)
+    assert client.delete(f"{grants}/{document['id']}", headers=bearer("primary")).status_code == 204
+    assert client.get(path, headers=bearer("student")).status_code == 404
+
+
+def test_office_picture_is_still_served_after_the_canonical_is_reviewed(
+    client, core, upload, db_session, storage
+):
+    document = _office_document(
+        upload,
+        db_session,
+        storage,
+        blocks=[_picture()],
+        assets={"media/image1.png": _picture_bytes()},
+        reviewed=True,
+    )
+    shown = client.get(_figure_path(core.class_id, document, "b-pic"), headers=bearer("primary"))
+    assert shown.status_code == 200 and shown.content.startswith(PNG_MAGIC)
+
+
+def test_office_picture_is_reencoded_and_bounded(client, core, upload, db_session, storage):
+    import io
+
+    from PIL import Image
+
+    document = _office_document(
+        upload,
+        db_session,
+        storage,
+        blocks=[
+            _picture("b-jpg", "C:\\work\\assets\\media\\photo.jpg"),
+            _picture("b-big", "/w/assets/media/big.png"),
+        ],
+        assets={
+            "media/photo.jpg": _picture_bytes((300, 200), "JPEG", "RGB"),
+            "media/big.png": _picture_bytes((4000, 2000)),
+        },
+    )
+    jpeg = client.get(_figure_path(core.class_id, document, "b-jpg"), headers=bearer("primary"))
+    assert jpeg.status_code == 200 and jpeg.content.startswith(PNG_MAGIC)
+    assert Image.open(io.BytesIO(jpeg.content)).size == (300, 200)
+    big = client.get(_figure_path(core.class_id, document, "b-big"), headers=bearer("primary"))
+    assert big.status_code == 200
+    assert max(Image.open(io.BytesIO(big.content)).size) == 1600
+
+
+def test_office_figure_rejects_everything_that_is_not_a_stored_picture(
+    client, core, upload, db_session, storage
+):
+    document = _office_document(
+        upload,
+        db_session,
+        storage,
+        blocks=[
+            _picture("b-up", "/w/assets/../../etc/passwd"),
+            _picture("b-noassets", "/w/media/image1.png"),
+            _picture("b-missing", "/w/assets/media/gone.png"),
+            _picture("b-junk", "/w/assets/media/junk.png"),
+            _picture("b-deco", figure_kind="decorative"),
+            _picture("b-excluded", excluded_from_content=True),
+            {"block_id": "b-text", "type": "Text", "text": "x", "asset_paths": ["/w/assets/media/image1.png"]},
+        ],
+        assets={"media/image1.png": _picture_bytes(), "media/junk.png": b"not an image"},
+    )
+    for block_id in ("b-up", "b-noassets", "b-missing", "b-junk", "b-deco", "b-excluded", "b-text"):
+        assert (
+            client.get(
+                _figure_path(core.class_id, document, block_id), headers=bearer("primary")
+            ).status_code
+            == 404
+        ), block_id
+
+
+def test_asset_relative_path_normalisation():
+    from app.modules.versions.figures import asset_relative_path
+
+    assert asset_relative_path("/tmp/x/assets/media/image1.png") == "media/image1.png"
+    assert asset_relative_path("C:\\w\\assets\\pptx_001_002.png") == "pptx_001_002.png"
+    assert asset_relative_path("/a/assets/b/assets/c.png") == "c.png"
+    for bad in ("", None, 7, "/w/media/x.png", "/w/assets/", "/w/assets/../x.png", "/w/assets//x.png", "/w/assets/~/x"):
+        assert asset_relative_path(bad) is None, bad

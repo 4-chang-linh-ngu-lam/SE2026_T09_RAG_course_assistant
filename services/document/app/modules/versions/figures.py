@@ -1,13 +1,18 @@
-"""Figure images cropped from a version's original PDF (question figures, §P3).
+"""Figure images of a version (question figures, §P3; Tutor citations).
 
-A figure is a canonical block of a visual type with a page bbox. Its image is
-rendered on demand from the stored original, so it follows the document's
-access rules exactly: callers check the class grant / owner library first, and
-a revoked or deleted document simply stops serving its figures.
+A figure is a canonical block of a visual type. For a PDF its image is cropped
+on demand from the stored original by the block's page bbox. A DOCX, PPTX,
+Markdown or HTML original has no page to crop: the IDP already extracted each
+embedded picture to the version's ``assets/`` directory, so the image is that
+stored file re-encoded as a bounded PNG. Either way nothing is copied anywhere
+else, so a figure follows the document's access rules exactly: callers check the
+class grant / owner library first, and a revoked or deleted document simply
+stops serving its figures.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import threading
 from collections import OrderedDict
@@ -15,7 +20,7 @@ from typing import Any
 from uuid import UUID
 
 from app.common.errors import AppError
-from app.common.storage import StorageBackend
+from app.common.storage import StorageBackend, StorageIntegrityError
 
 FIGURE_BLOCK_TYPES = frozenset({"Picture", "PictureGroup", "Diagram", "Chart"})
 # A figure smaller than this (in page points) is an icon, bullet or logo, not content.
@@ -23,6 +28,8 @@ MIN_FIGURE_SIDE = 40.0
 RENDER_ZOOM = 2.0
 MAX_RENDER_SIDE = 1600
 _CACHE_SIZE = 64
+MAX_ASSET_BYTES = 20 * 1024 * 1024
+MAX_ASSET_PIXELS = 40_000_000
 
 _cache: OrderedDict[tuple[UUID, str], bytes] = OrderedDict()
 _cache_lock = threading.Lock()
@@ -107,29 +114,115 @@ def render_figure_png(
         return pixmap.tobytes("png")
 
 
+def asset_relative_path(value: Any) -> str | None:
+    """Path of an IDP asset relative to the version's ``assets/`` directory.
+
+    The Canonical keeps the worker's path (``/tmp/…/assets/media/image1.png``); the worker
+    directory is gone but the same relative path was uploaded under the version prefix.
+    """
+    if not isinstance(value, str) or not value or "\x00" in value:
+        return None
+    parts = value.replace("\\", "/").split("/")
+    indexes = [i for i, part in enumerate(parts) if part == "assets"]
+    if not indexes:
+        return None
+    rest = parts[indexes[-1] + 1 :]
+    if not rest or any(part in ("", ".", "..") or part.startswith("~") for part in rest):
+        return None
+    return "/".join(rest)
+
+
+def asset_prefix(version: Any) -> str:
+    return f"canonical/{version.document_id}/{version.id}/assets"
+
+
+def find_asset_figure(artifact: dict[str, Any], block_id: str) -> str | None:
+    """Relative asset path of the figure ``block_id``, or ``None`` when it has no stored image."""
+    for page in artifact.get("pages") or []:
+        if not isinstance(page, dict):
+            continue
+        for block in page.get("blocks") or []:
+            if not (isinstance(block, dict) and block.get("block_id") == block_id):
+                continue
+            if (
+                block.get("type") not in FIGURE_BLOCK_TYPES
+                or block.get("excluded")
+                or block.get("excluded_from_content")
+                or block.get("figure_kind") == "decorative"
+            ):
+                return None
+            for raw in block.get("asset_paths") or []:
+                relative = asset_relative_path(raw)
+                if relative is not None:
+                    return relative
+            return None
+    return None
+
+
+def render_asset_png(storage: StorageBackend, version: Any, relative: str) -> bytes:
+    """The stored picture as a PNG whose longer side is at most ``MAX_RENDER_SIDE``."""
+    from PIL import Image
+
+    # Assets live under the prefix of the first Canonical save (processing._save_canonical).
+    # A reviewed Canonical is re-saved under a new key (service._save_updated_canonical) but
+    # keeps pointing at the same assets, so the key must not be derived from it.
+    key = f"{asset_prefix(version)}/{relative}"
+    try:
+        with storage.open_stream(key) as stream:
+            raw = stream.read(MAX_ASSET_BYTES + 1)
+    except (FileNotFoundError, StorageIntegrityError, OSError, ValueError) as exc:
+        raise AppError(404) from exc
+    if not raw or len(raw) > MAX_ASSET_BYTES:
+        raise AppError(404)
+    try:
+        with Image.open(io.BytesIO(raw)) as image:
+            if image.width * image.height > MAX_ASSET_PIXELS:
+                raise AppError(404)
+            image.load()
+            flat = image.convert("RGBA")
+    except AppError:
+        raise
+    except Exception as exc:  # unsupported (EMF, SVG) or corrupt picture
+        raise AppError(404) from exc
+    background = Image.new("RGB", flat.size, (255, 255, 255))
+    background.paste(flat, mask=flat.getchannel("A"))
+    background.thumbnail((MAX_RENDER_SIDE, MAX_RENDER_SIDE))
+    out = io.BytesIO()
+    background.save(out, format="PNG", optimize=True)
+    return out.getvalue()
+
+
 def figure_png(
     storage: StorageBackend, version: Any, block_id: str, *, read_original, load_canonical
 ) -> bytes:
-    """PNG for ``block_id`` of a SUCCESS version (PDF originals only), cached per version."""
+    """PNG for ``block_id`` of a SUCCESS version, cached per version.
+
+    PDF originals are cropped by bbox; other formats serve the stored extracted picture.
+    """
     if version.processing_status != "SUCCESS":
         raise AppError(404)
-    if not str(version.mime_type or "").endswith("pdf"):
-        raise AppError(404)
+    is_pdf = str(version.mime_type or "").endswith("pdf")
     key = (version.id, block_id)
     with _cache_lock:
         if key in _cache:
             _cache.move_to_end(key)
             return _cache[key]
     artifact = json.loads(load_canonical(storage, version))
-    found = find_figure(artifact, block_id)
-    if found is None:
-        raise AppError(404)
-    page_number, page_size, block = found
-    bbox = _bbox(block.get("bbox"))
-    assert bbox is not None
-    with read_original(storage, version) as stream:
-        pdf_bytes = stream.read()
-    png = render_figure_png(pdf_bytes, page_number, bbox, page_size)
+    if is_pdf:
+        found = find_figure(artifact, block_id)
+        if found is None:
+            raise AppError(404)
+        page_number, page_size, block = found
+        bbox = _bbox(block.get("bbox"))
+        assert bbox is not None
+        with read_original(storage, version) as stream:
+            pdf_bytes = stream.read()
+        png = render_figure_png(pdf_bytes, page_number, bbox, page_size)
+    else:
+        relative = find_asset_figure(artifact, block_id)
+        if relative is None:
+            raise AppError(404)
+        png = render_asset_png(storage, version, relative)
     with _cache_lock:
         _cache[key] = png
         while len(_cache) > _CACHE_SIZE:
