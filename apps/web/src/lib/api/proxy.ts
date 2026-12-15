@@ -99,6 +99,7 @@ export function createLearningProxy(
   fetcher: typeof fetch = fetch,
   getWebOrigin?: () => string | undefined,
   iamTokens: CloudRunIamTokenProvider = cloudRunIamTokenProvider,
+  gatewayBff = false,
 ) {
   return async function proxy(request: Request, parts: string[]) {
     const operation = findLearningOperation(request.method, parts);
@@ -115,7 +116,8 @@ export function createLearningProxy(
 
     let target: URL;
     try {
-      target = new URL('/api/v1/' + parts.map(encodeURIComponent).join('/'), serviceOrigin(getOrigin()));
+      const apiPrefix = gatewayBff ? '/api/learning/v1/' : '/api/v1/';
+      target = new URL(apiPrefix + parts.map(encodeURIComponent).join('/'), serviceOrigin(getOrigin()));
     } catch {
       return failure('CONFIGURATION_ERROR', 'Dịch vụ học tập chưa sẵn sàng.', 503);
     }
@@ -127,7 +129,9 @@ export function createLearningProxy(
     }
 
     const headers = new Headers({ Accept: operation.mode === 'binary' ? 'application/octet-stream' : 'application/json' });
-    for (const name of ['authorization', 'content-type', 'x-correlation-id', 'idempotency-key', 'x-admin-reason', 'accept']) {
+    const forwardedHeaders = ['authorization', 'content-type', 'x-correlation-id', 'idempotency-key', 'x-admin-reason', 'accept'];
+    if (gatewayBff) forwardedHeaders.push('origin');
+    for (const name of forwardedHeaders) {
       const value = request.headers.get(name);
       if (value) headers.set(name, value);
     }
@@ -167,6 +171,7 @@ export function createAiProxy(
   fetcher: typeof fetch = fetch,
   getWebOrigin: () => string | undefined = () => undefined,
   iamTokens: CloudRunIamTokenProvider = cloudRunIamTokenProvider,
+  gatewayBff = false,
 ) {
   return async function proxy(request: Request, parts: string[]) {
     const match = findAiOperation(request.method, parts);
@@ -178,7 +183,8 @@ export function createAiProxy(
     try {
       const configured = getOrigin();
       if (!configured || !/^https?:\/\/[^/?#\\\s@]+\/?$/i.test(configured)) throw new Error('Invalid AI origin');
-      target = new URL('/api/v1/' + parts.map(encodeURIComponent).join('/'), serviceOrigin(configured));
+      const apiPrefix = gatewayBff ? '/api/ai/v1/' : '/api/v1/';
+      target = new URL(apiPrefix + parts.map(encodeURIComponent).join('/'), serviceOrigin(configured));
       if (method !== 'GET' && request.headers.get('Origin') !== serviceOrigin(getWebOrigin()).origin) {
         return failure('FORBIDDEN', 'Yêu cầu không hợp lệ.', 403);
       }
@@ -192,7 +198,9 @@ export function createAiProxy(
       if (value !== null) target.searchParams.set(key, value);
     }
     const headers = new Headers({ Accept: 'application/json' });
-    for (const name of ['authorization', 'content-type', 'x-correlation-id', 'accept']) {
+    const forwardedHeaders = ['authorization', 'content-type', 'x-correlation-id', 'accept'];
+    if (gatewayBff) forwardedHeaders.push('origin');
+    for (const name of forwardedHeaders) {
       const value = request.headers.get(name);
       if (value) headers.set(name, value);
     }

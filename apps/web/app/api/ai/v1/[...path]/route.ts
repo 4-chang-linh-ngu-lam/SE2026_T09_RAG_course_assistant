@@ -3,7 +3,14 @@ import { createAiProxy } from '@/lib/api/proxy';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const proxy = createAiProxy(() => process.env.AI_API_URL, fetch, () => process.env.WEB_ORIGIN);
+const gatewayUrl = process.env.CLOUD_RUN_GATEWAY_URL;
+const proxy = createAiProxy(
+  () => gatewayUrl || process.env.AI_API_URL,
+  fetch,
+  () => process.env.WEB_ORIGIN,
+  undefined,
+  Boolean(gatewayUrl),
+);
 
 async function handler(request: Request, context: { params: Promise<{ path: string[] }> }) {
   return proxy(request, (await context.params).path);

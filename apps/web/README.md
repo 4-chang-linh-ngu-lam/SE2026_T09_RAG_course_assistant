@@ -12,6 +12,8 @@ npm run dev
 
 Live is the default. Set server-only `CORE_API_URL` and `WEB_ORIGIN` in `.env.local`; browser requests use same-origin `/api/v1`. `WEB_ORIGIN` is the exact public web scheme/host/port, even behind Docker or a reverse proxy. Set Core `CORS_ORIGINS` to that same public origin and configure cookie security appropriately. No internal service credential belongs in the web app.
 
+For a Vercel Preview that reaches private Cloud Run services through the public Lumi Gateway, set server-only `CLOUD_RUN_GATEWAY_URL` to the Gateway origin. The Learning and AI proxies then use the Gateway's `/api/learning/v1` and `/api/ai/v1` routes and forward the already-validated browser `Origin` header. Without this setting, those proxies target `LEARNING_API_URL` and `AI_API_URL` directly at `/api/v1` for local or direct-service deployments.
+
 For an isolated UI preview: `npm run dev:mock`. Preview accounts and data exist only in `dev/mocks/fixtures.ts`; Student username `minh.anh10a1`, staff `ha.nguyen@lumi.example` / `nam.pham@lumi.example`. Enter any nonempty password in this development-only adapter. The preview banner is always shown; no email/file/grade/backend persistence occurs. Refreshing a tab loses the in-memory preview session.
 
 ```powershell

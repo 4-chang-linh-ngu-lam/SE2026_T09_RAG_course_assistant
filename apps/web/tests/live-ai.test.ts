@@ -77,6 +77,30 @@ test('AI proxy forwards only the contracted operations, query keys and headers',
   assert.equal(calls.length, 24);
 });
 
+test('AI proxy routes through Gateway BFF and preserves the validated browser origin', async () => {
+  const gateway = 'https://gateway.example';
+  const calls: { url: URL; headers: Headers }[] = [];
+  const proxy = createAiProxy(() => gateway, async (input, init) => {
+    calls.push({ url: new URL(String(input)), headers: new Headers(init?.headers) });
+    return Response.json({ ok: true });
+  }, () => web, undefined, true);
+  const request = new Request(`${web}/api/ai/v1${messagesPath}`, {
+    method: 'POST',
+    headers: { Origin: web, Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+
+  assert.equal((await proxy(request, parts(messagesPath))).status, 200);
+  assert.equal(calls[0].url.href, `${gateway}/api/ai/v1${messagesPath}`);
+  assert.equal(calls[0].headers.get('Origin'), web);
+
+  const foreign = new Request(`${web}/api/ai/v1${messagesPath}`, {
+    method: 'POST', headers: { Origin: 'https://cross.example' }, body: '{}',
+  });
+  assert.equal((await proxy(foreign, parts(messagesPath))).status, 403);
+  assert.equal(calls.length, 1);
+});
+
 test('AI proxy rejects unlisted routes, traversal, invalid UUIDs, CSRF and broken upstreams', async () => {
   let sent = 0;
   const fetcher: typeof fetch = async () => {

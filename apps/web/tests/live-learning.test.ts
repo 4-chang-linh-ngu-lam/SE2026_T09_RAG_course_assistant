@@ -120,6 +120,31 @@ test('Learning proxy checks CSRF and filters methods, segments, queries and head
   }
 });
 
+test('Learning proxy routes through Gateway BFF and preserves the validated browser origin', async () => {
+  const gateway = 'https://gateway.example';
+  const calls: { url: URL; headers: Headers }[] = [];
+  const proxy = createLearningProxy(() => gateway, async (input, init) => {
+    calls.push({ url: new URL(String(input)), headers: new Headers(init?.headers) });
+    return Response.json({ items: [] });
+  }, () => web, undefined, true);
+  const path = `${practice}/attempts`;
+  const request = requestTo(path, {
+    method: 'POST',
+    headers: { Origin: web, Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+
+  assert.equal((await proxy(request, proxyParts(path))).status, 200);
+  assert.equal(calls[0].url.href, `${gateway}/api/learning/v1${path}`);
+  assert.equal(calls[0].headers.get('Origin'), web);
+
+  const foreign = new Request(`${web}/api/learning/v1${path}`, {
+    method: 'POST', headers: { Origin: 'https://cross.example' }, body: '{}',
+  });
+  assert.equal((await proxy(foreign, proxyParts(path))).status, 403);
+  assert.equal(calls.length, 1);
+});
+
 test('Learning proxy preserves multipart bytes and download headers and isolates upstream failures', async () => {
   const bytes = Uint8Array.of(0, 255, 13, 10);
   const uploadPath = `${assignment}/uploads`;
