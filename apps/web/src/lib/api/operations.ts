@@ -36,6 +36,7 @@ const documentOperations = {
   documentDetail: ['GET', '/documents/:documentId'],
   documentVersions: ['GET', '/documents/:documentId/versions'],
   documentVersion: ['GET', '/documents/:documentId/versions/:versionId'],
+  documentVersionDownload: ['GET', '/documents/:documentId/versions/:versionId/download'],
   documentGrants: ['GET', '/documents/:documentId/grants'],
   updateDocument: ['PATCH', '/documents/:documentId'],
   deleteDocument: ['DELETE', '/documents/:documentId'],
@@ -67,7 +68,7 @@ export function operationUpstream(id: OperationId): UpstreamService {
 }
 
 export function operationTimeoutMs(id: OperationId): number {
-  return id === 'createDocument' || id === 'uploadDocumentVersion' || id === 'classDocumentDownload' ? 60_000 : 15_000;
+  return id === 'createDocument' || id === 'uploadDocumentVersion' || id === 'classDocumentDownload' || id === 'documentVersionDownload' ? 60_000 : 15_000;
 }
 
 export const successStatus: Record<OperationId, number> = {
@@ -88,7 +89,7 @@ export const successStatus: Record<OperationId, number> = {
   adminSyncEnrollment: 200, adminAddClassMember: 201, adminEndClassMember: 204, adminTransferClassMember: 200,
   adminSetManualRoster: 200,
   adminArchiveClass: 200, adminRestoreClass: 200,
-  documentPolicy: 200, documents: 200, createDocument: 201, documentDetail: 200, documentVersions: 200, documentVersion: 200, documentGrants: 200, updateDocument: 200,
+  documentPolicy: 200, documents: 200, createDocument: 201, documentDetail: 200, documentVersions: 200, documentVersion: 200, documentVersionDownload: 200, documentGrants: 200, updateDocument: 200,
   deleteDocument: 204, uploadDocumentVersion: 201, acceptDocumentVersion: 200, retryDocumentVersion: 200,
   grantClassDocument: 201, revokeClassDocument: 204, grantDocument: 201, deleteDocumentGrant: 204, classDocuments: 200, classDocumentReader: 200, classDocumentDownload: 200, classDocumentFigure: 200,
   myNotes: 200, createClassNote: 201, updateNote: 200, deleteNote: 204, myBookmarks: 200, toggleClassBookmark: 200,

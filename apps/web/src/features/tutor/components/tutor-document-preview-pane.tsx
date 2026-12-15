@@ -5,6 +5,7 @@ import type { ClassSourcePreview } from '@/lib/document-preview';
 import type { DocumentFormat } from '@/lib/domain';
 import { Icon, StatePanel } from '@/components/ui';
 import { MathFormula, ReaderDiagram, RichReaderText } from '@/features/document/reader-content';
+import { extractDocxParagraphs } from '@/lib/docx-preview';
 import { buildCitationReaderHref, type GroupedCitation } from '../tutor-state';
 
 export type TutorPreviewTarget = {
@@ -70,6 +71,7 @@ export function TutorDocumentPreviewPane({
     const cachedUrl = pdfUrlCache.get(docIdentity);
     return cachedUrl ? { key: docIdentity, url: cachedUrl } : { key: '' };
   });
+  const [docxState, setDocxState] = useState<{ key: string; paragraphs?: string[]; loading?: boolean; error?: string }>({ key: '' });
   const [isDownloading, setIsDownloading] = useState(false);
 
   const manualViewModeRef = useRef<string | null>(null);
@@ -199,6 +201,35 @@ export function TutorDocumentPreviewPane({
       active = false;
     };
   }, [viewMode, isPdf, docIdentity, target.classId, target.documentId, resolvedVersion, resolvedVersionId, pdfUrlCache, currentData, currentError]);
+
+  // Load client-side DOCX paragraphs when viewing a DOCX without server extracted pages
+  useEffect(() => {
+    if (resolvedFormat !== 'DOCX' || currentData?.pages?.length) return;
+    if (!resolvedVersionId && !currentData && !currentError) return;
+    if (docxState.key === docIdentity && (docxState.paragraphs || docxState.loading)) return;
+
+    let active = true;
+    setDocxState({ key: docIdentity, loading: true });
+
+    void adapter.document
+      .downloadClassDocument(target.classId, target.documentId, resolvedVersion, resolvedVersionId)
+      .then(({ blob }) => extractDocxParagraphs(blob))
+      .then(paragraphs => {
+        if (active) setDocxState({ key: docIdentity, paragraphs });
+      })
+      .catch(err => {
+        if (active) {
+          setDocxState({
+            key: docIdentity,
+            error: err instanceof Error ? err.message : 'Chưa thể hiển thị nội dung DOCX.',
+          });
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [resolvedFormat, currentData, currentError, resolvedVersionId, docIdentity, target.classId, target.documentId, resolvedVersion]);
 
   // Scroll highlighted quote into view in extracted mode
   useEffect(() => {
@@ -556,20 +587,46 @@ export function TutorDocumentPreviewPane({
             )}
           </article>
         ) : !isPdf && !currentData?.pages?.length ? (
-          <StatePanel
-            title={`Chưa có bản xem trước trực tiếp cho tệp ${resolvedFormat ?? 'này'}`}
-            message="Bạn có thể xem trích dẫn ở thanh phía trên hoặc tải tệp gốc để đọc đầy đủ nội dung."
-          >
-            <button
-              type="button"
-              className="button small primary"
-              disabled={isDownloading}
-              onClick={() => void handleDownloadOriginal()}
+          resolvedFormat === 'DOCX' && docxState.key === docIdentity && docxState.loading ? (
+            <StatePanel busy title={`Đang tải nội dung ${target.documentTitle}…`} />
+          ) : resolvedFormat === 'DOCX' && docxState.key === docIdentity && docxState.paragraphs?.length ? (
+            <article
+              className="tutor-preview-extracted card"
+              style={{ '--reader-zoom': zoom / 100 } as CSSProperties}
             >
-              <Icon name="download" />
-              <span>{isDownloading ? 'Đang tải tệp…' : `Tải tệp gốc (${resolvedFormat ?? 'Tệp'})`}</span>
-            </button>
-          </StatePanel>
+              <header className="tutor-preview-page-header">
+                <div>
+                  <p className="tutor-preview-format-meta">
+                    DOCX{resolvedVersion ? ` · Phiên bản ${resolvedVersion}` : ''}
+                  </p>
+                  <h4>{currentData?.title ?? target.documentTitle}</h4>
+                </div>
+                <span className="tutor-preview-page-pill">Tệp gốc</span>
+              </header>
+              <div className="tutor-preview-paragraphs">
+                {docxState.paragraphs.map((text, idx) => (
+                  <p key={idx} className="tutor-preview-paragraph">
+                    <RichReaderText text={text} highlight={activeQuote} />
+                  </p>
+                ))}
+              </div>
+            </article>
+          ) : (
+            <StatePanel
+              title={`Chưa có bản xem trước trực tiếp cho tệp ${resolvedFormat ?? 'này'}`}
+              message={docxState.key === docIdentity && docxState.error ? docxState.error : 'Bạn có thể xem trích dẫn ở thanh phía trên hoặc tải tệp gốc để đọc đầy đủ nội dung.'}
+            >
+              <button
+                type="button"
+                className="button small primary"
+                disabled={isDownloading}
+                onClick={() => void handleDownloadOriginal()}
+              >
+                <Icon name="download" />
+                <span>{isDownloading ? 'Đang tải tệp…' : `Tải tệp gốc (${resolvedFormat ?? 'Tệp'})`}</span>
+              </button>
+            </StatePanel>
+          )
         ) : (
           <StatePanel
             title={`Chưa có nội dung trang ${currentPage}`}

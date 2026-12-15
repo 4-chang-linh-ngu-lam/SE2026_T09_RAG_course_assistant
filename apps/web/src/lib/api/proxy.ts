@@ -69,7 +69,7 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
       if (incoming.searchParams.has(key)) target.searchParams.set(key, incoming.searchParams.get(key)!);
     }
     // Binary pass-through: original files and question figures (PNG) from Document.
-    const download = operation === 'classDocumentDownload' || operation === 'classDocumentFigure';
+    const download = operation === 'classDocumentDownload' || operation === 'documentVersionDownload' || operation === 'classDocumentFigure';
     const headers = new Headers({ Accept: download ? '*/*' : 'application/json' });
     if (download) headers.set('Accept-Encoding', 'identity');
     const requestHeaders = ['authorization', 'content-type', 'origin', 'referer', 'x-correlation-id'];
@@ -101,7 +101,7 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
       const responseHeaders = new Headers({ 'Cache-Control': 'no-store' });
       const allowedHeaders = ['content-type', 'x-correlation-id', 'retry-after', 'x-token-delivery-status'];
       if (download) {
-        if (operation === 'classDocumentDownload') allowedHeaders.push('content-disposition');
+        if (operation === 'classDocumentDownload' || operation === 'documentVersionDownload') allowedHeaders.push('content-disposition');
         const encoding = upstream.headers.get('content-encoding');
         if (!encoding || encoding === 'identity') allowedHeaders.push('content-length');
       }
