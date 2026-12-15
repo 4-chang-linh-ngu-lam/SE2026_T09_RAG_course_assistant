@@ -134,6 +134,7 @@ class Settings(BaseSettings):
     ai_sync_quiz_deadline_seconds: float = Field(default=90.0, gt=5, le=300)
     ai_qa_judge_enabled: bool = True
     ai_sentence_id_citations: bool = True
+    ai_tutor_max_media: int = Field(default=4, ge=0, le=20)
     ai_step_v2_enabled: bool = True
     ai_soft_landing_enabled: bool = True
     ai_global_bm25_enabled: bool = True

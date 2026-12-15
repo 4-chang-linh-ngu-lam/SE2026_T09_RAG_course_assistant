@@ -403,18 +403,86 @@ def _section_at_offset(sections: list[tuple[int, str]], offset: int) -> str | No
 
 
 # Same filter as Document's figure endpoint (services/document/.../versions/figures.py):
-# only these blocks can be rendered, so only these may be offered to a quiz item.
+# only these blocks can be rendered (a PDF crop by bbox, or a stored extracted picture),
+# so only these may be offered to a quiz item.
 _FIGURE_BLOCK_TYPES = frozenset({"Picture", "PictureGroup", "Diagram", "Chart"})
 _MIN_FIGURE_SIDE = 40.0
-_MAX_FIGURES_PER_PAGE = 6
+# Figures offered with one evidence record (quiz items show at most a few of them).
+_MAX_FIGURES_PER_RECORD = 6
+# Safety bound on the index only; a DOCX is a single "page" and may hold many pictures.
+_MAX_INDEXED_FIGURES_PER_PAGE = 500
 
 
 def _figure_text(value: object, limit: int) -> str:
     return " ".join(str(value).split())[:limit] if isinstance(value, str) else ""
 
 
-def _page_figures(grant: ActiveGrant, artifact: dict) -> dict[int, list[dict]]:
+def _has_stored_picture(block: dict) -> bool:
+    """A DOCX/Markdown/HTML picture has no page bbox but a file stored under the version's ``assets/``."""
+    for raw in block.get("asset_paths") or ():
+        if not isinstance(raw, str):
+            continue
+        parts = raw.replace("\\", "/").split("/")
+        if "assets" in parts and parts[-1] and all(p not in ("", ".", "..") for p in parts[parts.index("assets") + 1 :]):
+            return True
+    return False
+
+
+def _figure_anchors(page_ranges: list[dict] | None) -> dict[str, list[list[int]]]:
+    """Projected-text spans that belong to each figure.
+
+    The projection puts a figure's printed caption under the figure's own ``block_id`` and
+    marks body text that refers to a figure ("như hình bên", "xem Hình 2.3") with
+    ``figure_refs``. Evidence overlapping one of these spans is about that figure.
+    """
+    anchors: dict[str, list[list[int]]] = {}
+    for entry in page_ranges or ():
+        for block in entry.get("blocks") or () if isinstance(entry, dict) else ():
+            start, end = block.get("start"), block.get("end")
+            if not (isinstance(start, int) and isinstance(end, int) and end > start):
+                continue
+            owners = list(block.get("figure_refs") or ())
+            if block.get("figure_caption") and isinstance(block.get("block_id"), str):
+                owners.append(block["block_id"])
+            for owner in owners:
+                if isinstance(owner, str) and owner:
+                    anchors.setdefault(owner, []).append([start, end])
+    return anchors
+
+
+def figures_for_spans(figures: list[dict] | tuple, spans: list[tuple[int, int]]) -> list[dict]:
+    """Figures that belong with evidence covering ``spans`` on the figures' page.
+
+    A figure anchored in the text (caption or reference) goes with evidence overlapping
+    an anchor. A figure with a page position (``paged``: PDF/PPTX bbox) also goes with any
+    evidence of its page, as before. A figure without a page position (DOCX/HTML, where
+    the whole file is one "page") goes only where it is anchored: by page it would attach
+    every picture of the file to every passage.
+    """
+    anchored: list[dict] = []
+    by_page: list[dict] = []
+    for fig in figures or ():
+        if not isinstance(fig, dict):
+            continue
+        hit = any(
+            max(a_start, s_start) < min(a_end, s_end)
+            for a_start, a_end in (fig.get("anchors") or ())
+            for s_start, s_end in spans
+        )
+        if hit:
+            anchored.append(fig)
+        elif fig.get("paged", True):
+            by_page.append(fig)
+    return (anchored + by_page)[:_MAX_FIGURES_PER_RECORD]
+
+
+def _page_figures(
+    grant: ActiveGrant, artifact: dict, page_ranges: list[dict] | None = None
+) -> dict[int, list[dict]]:
     """Renderable figure blocks per page, as references (never image bytes)."""
+    if page_ranges is None:
+        _, page_ranges = canonical_to_markdown(artifact)
+    anchors = _figure_anchors(page_ranges)
     by_page: dict[int, list[dict]] = {}
     for index, page in enumerate(artifact.get("pages") or [], start=1):
         if not isinstance(page, dict):
@@ -425,17 +493,23 @@ def _page_figures(grant: ActiveGrant, artifact: dict) -> dict[int, list[dict]]:
                 continue
             if block.get("excluded") or block.get("excluded_from_content"):
                 continue
+            if block.get("figure_kind") == "decorative":
+                continue
             block_id, box = block.get("block_id"), block.get("bbox")
-            if not isinstance(block_id, str) or not block_id or not isinstance(box, (list, tuple)) or len(box) != 4:
+            if not isinstance(block_id, str) or not block_id:
                 continue
-            try:
-                x1, y1, x2, y2 = (float(v) for v in box)
-            except (TypeError, ValueError):
-                continue
-            if x2 - x1 < _MIN_FIGURE_SIDE or y2 - y1 < _MIN_FIGURE_SIDE:
+            paged = isinstance(box, (list, tuple)) and len(box) == 4
+            if paged:
+                try:
+                    x1, y1, x2, y2 = (float(v) for v in box)
+                except (TypeError, ValueError):
+                    continue
+                if x2 - x1 < _MIN_FIGURE_SIDE or y2 - y1 < _MIN_FIGURE_SIDE:
+                    continue
+            elif not _has_stored_picture(block):
                 continue
             figures = by_page.setdefault(number, [])
-            if len(figures) < _MAX_FIGURES_PER_PAGE:
+            if len(figures) < _MAX_INDEXED_FIGURES_PER_PAGE:
                 figures.append(
                     {
                         "document_id": str(grant.document_id),
@@ -444,6 +518,8 @@ def _page_figures(grant: ActiveGrant, artifact: dict) -> dict[int, list[dict]]:
                         "page": number,
                         "caption": _figure_text(block.get("caption"), 300),
                         "description": _figure_text(block.get("description"), 400),
+                        "paged": paged,
+                        "anchors": [list(span) for span in anchors.get(block_id, ())],
                     }
                 )
     return by_page
@@ -494,7 +570,7 @@ def figure_index_from_records(records: list[dict]) -> dict[str, Any]:
                 continue
             seen_figs.add(key)
             bucket = by_page.setdefault(page_num, [])
-            if len(bucket) < _MAX_FIGURES_PER_PAGE:
+            if len(bucket) < _MAX_INDEXED_FIGURES_PER_PAGE:
                 bucket.append(dict(fig))
     if not by_page:
         return {}
@@ -509,10 +585,10 @@ def figure_index_from_artifact(grant: ActiveGrant, artifact: dict) -> dict[str, 
     """Build compact ``{by_page, page_ranges}`` metadata from one Canonical JSON artifact."""
     if not isinstance(artifact, dict):
         return {}
-    by_page = _page_figures(grant, artifact)
+    _, raw_ranges = canonical_to_markdown(artifact)
+    by_page = _page_figures(grant, artifact, raw_ranges)
     if not by_page:
         return {}
-    _, raw_ranges = canonical_to_markdown(artifact)
     page_ranges = [
         {"page": entry["page"], "start": entry["start"], "end": entry["end"]}
         for entry in (raw_ranges or ())
@@ -534,7 +610,7 @@ def parse_canonical_records(
     if not page_ranges:
         return []
     titles = _page_titles(artifact)
-    figures_by_page = _page_figures(grant, artifact)
+    figures_by_page = _page_figures(grant, artifact, page_ranges)
     sections = sorted(
         (sec["start"], sec["title"])
         for entry in page_ranges
@@ -570,8 +646,8 @@ def parse_canonical_records(
                         }
                     ],
                     **(
-                        {"figures": [dict(f) for f in figures_by_page[page_num]]}
-                        if figures_by_page.get(page_num)
+                        {"figures": [dict(f) for f in attached]}
+                        if (attached := figures_for_spans(figures_by_page.get(page_num) or (), [(doc_start, doc_end)]))
                         else {}
                     ),
                 }

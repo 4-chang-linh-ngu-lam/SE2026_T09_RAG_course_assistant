@@ -76,6 +76,7 @@ def test_figure_index_from_artifact_skips_figureless_and_keeps_ref_only():
     assert fig_ref["document_id"] == str(doc_id)
     assert fig_ref["document_version_id"] == str(version_id)
     # Rule B7: strictly reference metadata only, never raw bytes/base64/urls.
+    # ``paged``/``anchors`` say where the figure sits in the projected text (offsets only).
     assert set(fig_ref) == {
         "document_id",
         "document_version_id",
@@ -83,7 +84,11 @@ def test_figure_index_from_artifact_skips_figureless_and_keeps_ref_only():
         "page",
         "caption",
         "description",
+        "paged",
+        "anchors",
     }
+    assert fig_ref["paged"] is True
+    assert fig_ref["anchors"]  # its printed caption is projected under its block id
 
 
 def test_load_quiz_units_resolves_figures_from_offset_only_indexed_chunks(sqlite_db, monkeypatch):
@@ -214,3 +219,77 @@ def test_page_figures_lru_digest_eviction_and_fail_open():
     bad_grant = ActiveGrant(document_id=uuid4(), document_version_id=uuid4(), source_id="bad-src")
     res = asyncio.run(ensure_page_figures(runtime, FailingDocPort(), [bad_grant], "corr-err"))
     assert res == {}
+
+
+def test_office_pictures_without_bbox_are_offered_only_when_a_stored_image_exists():
+    doc_id, version_id = uuid4(), uuid4()
+    grant = ActiveGrant(document_id=doc_id, document_version_id=version_id, source_id=str(version_id))
+
+    def _artifact(*blocks):
+        return {"pages": [{"page": 1, "blocks": list(blocks)}]}
+
+    stored = {"block_id": "pic", "type": "Picture", "asset_paths": ["/tmp/run/assets/media/image1.png"]}
+    cases = {
+        "stored": (stored, True),
+        "no-assets-dir": ({**stored, "block_id": "a", "asset_paths": ["/tmp/run/media/image1.png"]}, False),
+        "traversal": ({**stored, "block_id": "b", "asset_paths": ["/tmp/assets/../x.png"]}, False),
+        "no-paths": ({"block_id": "c", "type": "Picture"}, False),
+        "decorative": ({**stored, "block_id": "d", "figure_kind": "decorative"}, False),
+        "small-bbox": ({**stored, "block_id": "e", "bbox": [0, 0, 10, 10]}, False),
+    }
+    for name, (block, offered) in cases.items():
+        index = figure_index_from_artifact(grant, _artifact(block))
+        assert bool(index) is offered, name
+        if offered:
+            assert index["by_page"][1][0]["block_id"] == "pic"
+
+
+def _docx_artifact():
+    """A DOCX is one "page" without positions; pictures are tied to text only by the projection."""
+    def pic(block_id):
+        return {"block_id": block_id, "type": "Picture", "asset_paths": [f"/run/assets/media/{block_id}.png"]}
+
+    def text(block_id, value):
+        return {"block_id": block_id, "type": "Text", "text": value, "markdown": value}
+
+    blocks = [
+        text("q1", "Câu 1: Cho hàm số y = f(x) có đồ thị như hình vẽ. Số nghiệm của phương trình f(x) = 1 là"),
+        pic("g1"),
+    ]
+    blocks += [text(f"f{i}", f"Câu {i + 2}: Tính đạo hàm của hàm số y = x^{i + 2} + {i}x. " * 4) for i in range(12)]
+    blocks += [
+        text("q9", "Câu 20: Quan sát hình vẽ bên dưới và cho biết diện tích phần tô đậm."),
+        pic("g9"),
+        pic("logo"),  # never referred to
+    ]
+    return {"pages": [{"page": 1, "blocks": blocks}]}
+
+
+def test_docx_pictures_go_only_with_the_text_that_refers_to_them():
+    from app.modules.tutor.canonical_fallback import parse_canonical_records
+
+    doc_id, version_id = uuid4(), uuid4()
+    grant = ActiveGrant(document_id=doc_id, document_version_id=version_id, source_id=str(version_id))
+    records = parse_canonical_records(grant, _docx_artifact())
+    assert len(records) > 1
+    by_figures = {}
+    for record in records:
+        for fig in record.get("figures") or ():
+            by_figures.setdefault(fig["block_id"], []).append(record["text"])
+    assert "logo" not in by_figures
+    assert all("Câu 1:" in text for text in by_figures["g1"])
+    assert all("Câu 20:" in text for text in by_figures["g9"])
+    plain = [r for r in records if "Câu 1:" not in r["text"] and "Câu 20:" not in r["text"]]
+    assert plain and all(not r.get("figures") for r in plain)
+
+
+def test_figures_for_spans_keeps_page_fallback_for_paged_figures_only():
+    from app.modules.tutor.canonical_fallback import figures_for_spans
+
+    paged = {"block_id": "p", "paged": True, "anchors": []}
+    anchored = {"block_id": "a", "paged": False, "anchors": [[100, 140]]}
+    loose = {"block_id": "l", "paged": False, "anchors": []}
+    assert [f["block_id"] for f in figures_for_spans([paged, anchored, loose], [(120, 200)])] == ["a", "p"]
+    assert [f["block_id"] for f in figures_for_spans([paged, anchored, loose], [(0, 50)])] == ["p"]
+    # Old cached refs without the new keys behave as before (page association).
+    assert [f["block_id"] for f in figures_for_spans([{"block_id": "old"}], [])] == ["old"]

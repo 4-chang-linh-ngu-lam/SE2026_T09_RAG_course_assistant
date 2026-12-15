@@ -18,6 +18,7 @@ from app.common.errors import AppError
 from app.integrations.core_client import ClassAction, CoreClient, CurrentUser
 from app.integrations.document_client import DocumentPort, GrantSnapshot
 from app.integrations.learning_client import LearningPort
+from app.modules.tutor.media import drop_unreadable_media
 from app.modules.tutor.models import (
     Conversation,
     Message,
@@ -253,6 +254,9 @@ def project_history_message(message: Message, source_ids: frozenset[str]) -> His
                     masked = True
             if masked:
                 rendered["missing_parts"] = []
+                rendered.pop("media", None)
+            else:
+                drop_unreadable_media(rendered, source_ids)
     return HistoryMessage(
         id=message.id,
         role=message.role,

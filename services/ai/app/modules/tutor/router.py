@@ -13,7 +13,10 @@ from starlette.types import Receive, Scope, Send
 from app.common.api import ERROR_RESPONSES, Actor, ApiServices, Credentials
 from app.common.class_access import require_active_teacher
 from app.common.errors import AppError
+from app.common.logging import logger
+from app.modules.tutor.canonical_fallback import ensure_page_figures
 from app.modules.tutor.generation import Operation, generate_turn, locate_citations
+from app.modules.tutor.media import select_media
 from app.modules.tutor.models import TutorMode
 from app.modules.tutor.service import (
     ConversationSummary,
@@ -186,6 +189,25 @@ async def send_message(
     async def enrich(result, snapshot, canonical_records=None):
         await api.core.verify_session(token, user.id, api.correlation_id)
         await locate_citations(api, result, snapshot, canonical_records=canonical_records)
+        limit = api.runtime.settings.ai_tutor_max_media
+        if payload.operation != "ASK" or limit <= 0 or not result.rendered.get("claims"):
+            return
+        try:
+            indexes = await ensure_page_figures(
+                api.runtime,
+                api.document,
+                snapshot,
+                api.correlation_id,
+                canonical_records=canonical_records,
+            )
+            media = select_media(
+                result.rendered, snapshot, indexes, payload.text, limit=limit
+            )
+        except (AppError, ValueError, KeyError, TypeError, RuntimeError):  # optional; never fail the answer
+            logger.warning("tutor_media_failed", exc_info=True)
+            return
+        if media:
+            result.rendered["media"] = media
 
     events = stream_turn(
         db,

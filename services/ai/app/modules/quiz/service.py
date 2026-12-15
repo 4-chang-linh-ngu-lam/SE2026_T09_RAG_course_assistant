@@ -70,7 +70,11 @@ from app.modules.quiz.models import (
     QuizJob,
     QuizUnitFactCache,
 )
-from app.modules.tutor.canonical_fallback import ensure_canonical_cache, ensure_page_figures
+from app.modules.tutor.canonical_fallback import (
+    ensure_canonical_cache,
+    ensure_page_figures,
+    figures_for_spans,
+)
 from app.runtime.executor import cancel_when_released, operation_heartbeat
 from app.runtime.provenance import save_provenance
 from app.runtime.rag_runtime import RagRuntime, trim_process_memory
@@ -523,10 +527,18 @@ def _attach_page_figures(
         out["page"] = pages[0]
     if out.get("figures") or not isinstance(by_page, dict) or not by_page or not pages:
         return out
+    spans = [
+        (span["source_start"], span["source_end"])
+        for span in out.get("source_spans") or ()
+        if isinstance(span, dict)
+        and isinstance(span.get("source_start"), int)
+        and isinstance(span.get("source_end"), int)
+    ]
     attached: list[dict[str, Any]] = []
     seen_figs: set[tuple[str, str]] = set()
     for page_num in pages:
-        for fig in by_page.get(page_num) or ():
+        # Anchored figures first; unpaged (DOCX) figures only when the text anchors them.
+        for fig in figures_for_spans(by_page.get(page_num) or (), spans):
             if not isinstance(fig, dict):
                 continue
             block_id = fig.get("block_id")

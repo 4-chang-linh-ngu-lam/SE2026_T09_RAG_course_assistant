@@ -947,6 +947,7 @@ def test_records_carry_renderable_figures_of_their_page_as_references():
     )
     records = parse_canonical_records(grant, artifact)
     first = next(r for r in records if "Hình 2" in r["text"])
+    anchors = first["figures"][0].pop("anchors")
     assert first["figures"] == [
         {
             "document_id": str(grant.document_id),
@@ -955,6 +956,10 @@ def test_records_carry_renderable_figures_of_their_page_as_references():
             "page": 1,
             "caption": "Hình 2",
             "description": "",
+            "paged": True,
         }
     ]
+    # The printed caption is projected under the figure's block: that span anchors it.
+    source = first["source_spans"][0]
+    assert anchors and all(source["source_start"] <= a < b <= source["source_end"] for a, b in anchors)
     assert all("figures" not in r for r in records if "Trang sau" in r["text"])
