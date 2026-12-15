@@ -30,7 +30,9 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
       publicOrigin = origin.origin;
     } catch { return failure('CONFIGURATION_ERROR', 'Dịch vụ chưa sẵn sàng.', 503); }
     const hasRequestBody = method !== 'GET' && method !== 'HEAD';
-    if (hasRequestBody && request.headers.get('Origin') !== publicOrigin) {
+    const originMatches = request.headers.get('Origin') === publicOrigin;
+    const browserSameOrigin = request.headers.get('Sec-Fetch-Site') === 'same-origin';
+    if (hasRequestBody && !originMatches && !browserSameOrigin) {
       return failure('FORBIDDEN', 'Yêu cầu không hợp lệ.', 403);
     }
     const service = operationUpstream(operation);
@@ -121,7 +123,9 @@ export function createLearningProxy(
       let webOrigin: string;
       try { webOrigin = serviceOrigin(getWebOrigin ? getWebOrigin(request) : new URL(request.url).origin).origin; }
       catch { return failure('CONFIGURATION_ERROR', 'Dịch vụ học tập chưa sẵn sàng.', 503); }
-      if (request.headers.get('Origin') !== webOrigin) {
+      const originMatches = request.headers.get('Origin') === webOrigin;
+      const browserSameOrigin = request.headers.get('Sec-Fetch-Site') === 'same-origin';
+      if (!originMatches && !browserSameOrigin) {
         return failure('FORBIDDEN', 'Yêu cầu không hợp lệ.', 403);
       }
     }
@@ -197,8 +201,13 @@ export function createAiProxy(
       if (!configured || !/^https?:\/\/[^/?#\\\s@]+\/?$/i.test(configured)) throw new Error('Invalid AI origin');
       const apiPrefix = gatewayBff ? '/api/ai/v1/' : '/api/v1/';
       target = new URL(apiPrefix + parts.map(encodeURIComponent).join('/'), serviceOrigin(configured));
-      if (method !== 'GET' && request.headers.get('Origin') !== serviceOrigin(getWebOrigin(request)).origin) {
-        return failure('FORBIDDEN', 'Yêu cầu không hợp lệ.', 403);
+      if (method !== 'GET') {
+        const webOrigin = serviceOrigin(getWebOrigin(request)).origin;
+        const originMatches = request.headers.get('Origin') === webOrigin;
+        const browserSameOrigin = request.headers.get('Sec-Fetch-Site') === 'same-origin';
+        if (!originMatches && !browserSameOrigin) {
+          return failure('FORBIDDEN', 'Yêu cầu không hợp lệ.', 403);
+        }
       }
     } catch {
       return failure('CONFIGURATION_ERROR', 'Dịch vụ AI chưa sẵn sàng.', 503);

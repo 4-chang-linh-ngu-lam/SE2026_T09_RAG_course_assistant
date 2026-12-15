@@ -67,3 +67,33 @@ test('cross-site Vercel origins cannot override the configured public origin', (
   });
   assert.equal(resolveWebOrigin(request, { WEB_ORIGIN: 'https://old-preview.vercel.app' }), 'https://old-preview.vercel.app');
 });
+
+test('same-origin Fetch Metadata keeps Preview writes working behind an internal Next host', async () => {
+  let forwarded = 0;
+  const proxy = createCoreProxy(
+    () => 'https://core.example',
+    (async () => { forwarded++; return Response.json({ ok: true }); }) as typeof fetch,
+    () => 'https://production.example',
+    new CloudRunIamTokenProvider(false),
+  );
+  const preview = await proxy(new Request('http://internal-next:3000/api/v1/auth/login', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://deployment.vercel.app',
+      'Sec-Fetch-Site': 'same-origin',
+    },
+    body: '{}',
+  }), ['auth', 'login']);
+  assert.equal(preview.status, 200);
+
+  const crossSite = await proxy(new Request('http://internal-next:3000/api/v1/auth/login', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://attacker.vercel.app',
+      'Sec-Fetch-Site': 'cross-site',
+    },
+    body: '{}',
+  }), ['auth', 'login']);
+  assert.equal(crossSite.status, 403);
+  assert.equal(forwarded, 1);
+});
