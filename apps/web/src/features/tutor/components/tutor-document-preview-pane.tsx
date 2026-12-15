@@ -552,6 +552,21 @@ export function TutorDocumentPreviewPane({
               </div>
             )}
           </article>
+        ) : !isPdf && !currentData?.pages?.length ? (
+          <StatePanel
+            title={`Chưa có bản xem trước trực tiếp cho tệp ${resolvedFormat ?? 'này'}`}
+            message="Bạn có thể xem trích dẫn ở thanh phía trên hoặc tải tệp gốc để đọc đầy đủ nội dung."
+          >
+            <button
+              type="button"
+              className="button small primary"
+              disabled={isDownloading}
+              onClick={() => void handleDownloadOriginal()}
+            >
+              <Icon name="download" />
+              <span>{isDownloading ? 'Đang tải tệp…' : `Tải tệp gốc (${resolvedFormat ?? 'Tệp'})`}</span>
+            </button>
+          </StatePanel>
         ) : (
           <StatePanel
             title={`Chưa có nội dung trang ${currentPage}`}

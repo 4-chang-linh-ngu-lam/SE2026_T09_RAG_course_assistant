@@ -305,7 +305,7 @@ async function legacyPdfReader(
   const document = rows.find(item => item.id === documentId.toLowerCase());
   if (
     !document?.activeVersionId
-    || document.format !== 'PDF'
+    || document.format === 'UNKNOWN'
     || (version !== undefined && version !== document.currentVersion)
   ) {
     throw new ApiError('NOT_FOUND', 'Không tìm thấy phiên bản tài liệu đang được chia sẻ.', 404);
@@ -641,7 +641,7 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
           if (!(error instanceof ApiError && error.status === 404)) throw error;
           const documents = await listClassDocuments(classId);
           const document = documents.find(item => item.id === documentId.toLowerCase());
-          if (!document?.activeVersionId || document.format !== 'PDF' ||
+          if (!document?.activeVersionId || document.format === 'UNKNOWN' ||
               (version !== undefined && version !== document.currentVersion)) {
             throw error;
           }
@@ -756,9 +756,17 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
         });
       case 's.notes':
         return session.authenticated(async request => {
+          const readOptional = async (id: 'myNotes' | 'myBookmarks') => {
+            try {
+              return await readPages(request, id, record, signal);
+            } catch (error) {
+              if (error instanceof ApiError && error.status === 404) return [];
+              throw error;
+            }
+          };
           const [notes, bookmarks, classList] = await Promise.all([
-            readPages(request, 'myNotes', record, signal),
-            readPages(request, 'myBookmarks', record, signal),
+            readOptional('myNotes'),
+            readOptional('myBookmarks'),
             classes.list(signal),
           ]);
           const byId = new Map(classList.map(klass => [klass.id.toLowerCase(), klass]));

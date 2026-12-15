@@ -373,6 +373,48 @@ test('legacy PDF-only reader uses only the active class-granted version', async 
   );
 });
 
+test('legacy DOCX reader/preview and missing notes endpoints degrade gracefully', async () => {
+  const docxVersion = {
+    ...runtimeVersion,
+    original_filename: 'de-toan-6.docx',
+    mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  };
+  const live = liveFor(async input => {
+    const url = new URL(String(input), 'http://web');
+    if (url.pathname === `/api/v1/classes/${classId}/documents/${id}/reader`) {
+      return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+    }
+    if (url.pathname === `/api/v1/classes/${classId}/documents`) {
+      return Response.json(page([runtimeDocument]));
+    }
+    if (url.pathname === `/api/v1/documents/${id}/versions/${versionId}`) {
+      return Response.json(docxVersion);
+    }
+    if (url.pathname === '/api/v1/users/me/notes' || url.pathname === '/api/v1/users/me/bookmarks') {
+      return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+    }
+    if (url.pathname === '/api/v1/classes') {
+      return Response.json(page([]));
+    }
+    throw new Error(`Unexpected request ${url.pathname}`);
+  });
+
+  const reader = await live.loadWorkspace('s.reader', { classId, documentId: id });
+  assert.equal(reader?.kind === 'ready' && reader.readerModel?.document.format, 'DOCX');
+  assert.equal(reader?.kind === 'ready' && reader.readerModel?.document.activeVersionId, versionId);
+  assert.equal(reader?.kind === 'ready' && reader.readerModel?.pageContents?.length, 0);
+
+  const preview = await live.document.previewClassSource({ classId, documentId: id, version: 2 });
+  assert.equal(preview.format, 'DOCX');
+  assert.equal(preview.versionId, versionId);
+  assert.deepEqual(preview.pages, []);
+
+  const notes = await live.loadWorkspace('s.notes', {});
+  assert.equal(notes?.kind, 'ready');
+  assert.deepEqual(notes.studentNotes, []);
+  assert.deepEqual(notes.studentBookmarks, []);
+});
+
 test('live Document mutations use the contracted paths, confirm flags and narrow note edits', async () => {
   const calls: string[] = [];
   const adapter = liveFor(async (input, init) => {
