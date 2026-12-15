@@ -511,8 +511,12 @@ async def process_next_ingestion_job(
             _finish_failed, database, claim, "INGESTION_REJECTED"
         ):
             counts["ingestion_failed"] = 1
-    except (OSError, ValueError, TypeError, RuntimeError):
-        logger.warning("ingestion_runtime_rejected")
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+        logger.warning(
+            "ingestion_runtime_rejected error_type=%s error=%s",
+            type(exc).__name__,
+            str(exc)[:300],
+        )
         if await run_in_threadpool(
             _finish_failed, database, claim, "INGESTION_REJECTED"
         ):

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
+import math
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -13,6 +15,8 @@ from PIL import Image
 
 from idp.backends.external_ocr import _render, _validate_response
 from idp.backends.text_ocr import OCRProviderUnavailable
+
+_LOGGER = logging.getLogger(__name__)
 
 _ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 _OPENROUTER_PROVIDER = "DeepInfra"
@@ -132,30 +136,18 @@ class OpenRouterMistralOCRBackend:
             "schema": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["billable_pages", "lines"],
+                "required": ["lines"],
                 "properties": {
-                    "billable_pages": {"type": "integer", "enum": [1]},
                     "lines": {
                         "type": "array",
                         "items": {
                             "type": "object",
                             "additionalProperties": False,
-                            "required": ["bbox", "words"],
+                            "required": ["text", "bbox", "confidence"],
                             "properties": {
-                                "bbox": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4},
-                                "words": {
-                                    "type": "array",
-                                    "items": {
-                                        "type": "object",
-                                        "additionalProperties": False,
-                                        "required": ["text", "bbox", "confidence"],
-                                        "properties": {
-                                            "text": {"type": "string"},
-                                            "bbox": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4},
-                                            "confidence": {"type": "number", "minimum": 0, "maximum": 100},
-                                        },
-                                    },
-                                },
+                                "text": {"type": "string"},
+                                "bbox": {"type": "array", "items": {"type": "integer"}},
+                                "confidence": {"type": "number"},
                             },
                         },
                     },
@@ -177,9 +169,9 @@ class OpenRouterMistralOCRBackend:
             "usage": {"include": True},
             "response_format": {"type": "json_schema", "json_schema": schema},
             "messages": [
-                {"role": "system", "content": "Transcribe all visible text and mathematical expressions in the image accurately, preserving Vietnamese diacritics, math symbols, fractions, exponents, sets, inequalities, and reading order. For any geometric figure, diagram, or labeled illustration (e.g., Hình 1, Hình 2), include a concise bracketed Vietnamese description of the shape and its visible vertex labels on its line (e.g., '[Hình 1: hình chữ nhật MNPQ]'). Return word bounding boxes in source-image pixel coordinates, [left, top, right, bottom]. Do not solve exercises or invent unseen text."},
+                {"role": "system", "content": "Transcribe all visible text and mathematical expressions line-by-line in reading order. Preserve Vietnamese diacritics, math symbols, fractions, exponents, sets, and inequalities accurately. For any geometric figure, diagram, or labeled illustration (e.g., Hình 1, Hình 2), include a concise bracketed Vietnamese description of the shape and visible vertex labels on its own line (e.g., '[Hình 1: hình chữ nhật MNPQ]'). Return each line's bounding box [left, top, right, bottom] in pixel coordinates within the image dimensions and confidence (0-100). Do not solve exercises or invent unseen text."},
                 {"role": "user", "content": [
-                    {"type": "text", "text": f"OCR this single page. Languages: {language}. Page segmentation hint: {psm}. Image dimensions: {width}x{height}."},
+                    {"type": "text", "text": f"OCR this single page line-by-line. Languages: {language}. Image dimensions: {width}x{height}."},
                     {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"}},
                 ]},
             ],
@@ -197,9 +189,15 @@ class OpenRouterMistralOCRBackend:
                 generation_id = response.headers.get("x-generation-id")
                 self.last_generation_id = generation_id
                 if response.status_code != 200:
+                    err_snippet = ""
+                    try:
+                        err_snippet = response.read().decode("utf-8", errors="replace")[:300]
+                    except Exception:
+                        pass
+                    _LOGGER.warning("openrouter_ocr_http_error status=%s body=%s", response.status_code, err_snippet)
                     suffix = f"_{generation_id}" if generation_id else ""
                     self.budget.mark_unknown(reservation, reason=f"ocr_http_{response.status_code}{suffix}")
-                    raise OCRProviderUnavailable("OpenRouter OCR failed; usage requires reconciliation")
+                    raise OCRProviderUnavailable(f"OpenRouter OCR HTTP {response.status_code}; usage requires reconciliation")
                 raw = bytearray()
                 for chunk in response.iter_bytes():
                     raw.extend(chunk)
@@ -246,8 +244,77 @@ class OpenRouterMistralOCRBackend:
             payload = json.loads(content_value)
             if not isinstance(payload, dict):
                 raise TypeError("OpenRouter OCR content must be an object")
-            payload.update({"model": self.model, "usage": {"pages": 1}})
+            raw_lines = payload.get("lines")
+            if not isinstance(raw_lines, list):
+                raise ValueError("OpenRouter OCR lines missing")
+            lines = _normalize_ocr_lines(raw_lines, width=width, height=height)
+            payload.update({"model": self.model, "usage": {"pages": 1}, "lines": lines})
             lines = _validate_response(payload, model=self.model, width=width, height=height)
         except (ValueError, TypeError, KeyError, IndexError, UnicodeDecodeError) as exc:
-            raise OCRProviderUnavailable("OpenRouter OCR returned invalid structured output; usage settled") from exc
+            _LOGGER.warning("openrouter_ocr_parse_error error=%s", str(exc)[:300])
+            raise OCRProviderUnavailable(f"OpenRouter OCR invalid structured output: {exc}") from exc
         return _render(lines, width, height, output_format, provider=self.provider, model=self.model)
+
+
+def _clamp_bbox(raw, width: int, height: int, *, fallback_top: int, fallback_bottom: int) -> list[int]:
+    if isinstance(raw, list) and len(raw) == 4 and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in raw):
+        x0 = max(0, min(width - 1, int(round(raw[0]))))
+        y0 = max(0, min(height - 1, int(round(raw[1]))))
+        x1 = max(x0 + 1, min(width, int(round(raw[2]))))
+        y1 = max(y0 + 1, min(height, int(round(raw[3]))))
+        return [x0, y0, x1, y1]
+    y0 = max(0, min(height - 1, fallback_top))
+    y1 = max(y0 + 1, min(height, fallback_bottom))
+    return [0, y0, max(1, width), y1]
+
+
+def _normalize_ocr_lines(raw_lines: list, *, width: int, height: int) -> list[dict]:
+    normalized: list[dict] = []
+    total = max(1, len(raw_lines))
+    band_h = max(1, height // total)
+    for idx, line in enumerate(raw_lines):
+        if not isinstance(line, dict):
+            continue
+        fallback_top = min(height - 1, idx * band_h)
+        fallback_bottom = min(height, max(fallback_top + 1, (idx + 1) * band_h))
+        line_bbox = _clamp_bbox(line.get("bbox"), width, height, fallback_top=fallback_top, fallback_bottom=fallback_bottom)
+        if isinstance(line.get("words"), list) and line["words"]:
+            words = []
+            for word in line["words"]:
+                if not isinstance(word, dict):
+                    continue
+                wtext = str(word.get("text") or "").strip()
+                if not wtext:
+                    continue
+                conf = word.get("confidence", 95)
+                if isinstance(conf, bool) or not isinstance(conf, (int, float)) or not math.isfinite(conf):
+                    conf = 95.0
+                conf = max(0.0, min(100.0, float(conf)))
+                wbbox = _clamp_bbox(word.get("bbox"), width, height, fallback_top=line_bbox[1], fallback_bottom=line_bbox[3])
+                words.append({"text": wtext, "bbox": wbbox, "confidence": conf})
+            if words:
+                normalized.append({"bbox": line_bbox, "words": words})
+            continue
+        text = str(line.get("text") or "").strip()
+        if not text:
+            continue
+        conf = line.get("confidence", 95)
+        if isinstance(conf, bool) or not isinstance(conf, (int, float)) or not math.isfinite(conf):
+            conf = 95.0
+        conf = max(0.0, min(100.0, float(conf)))
+        tokens = [tok for tok in text.split() if tok]
+        if not tokens:
+            continue
+        x0, y0, x1, y1 = line_bbox
+        span_w = max(1, x1 - x0)
+        total_chars = max(1, sum(len(t) for t in tokens))
+        cursor = float(x0)
+        words = []
+        for tok in tokens:
+            share = max(1.0, span_w * (len(tok) / total_chars))
+            wx0 = max(0, min(width - 1, int(round(cursor))))
+            wx1 = max(wx0 + 1, min(width, int(round(cursor + share))))
+            words.append({"text": tok, "bbox": [wx0, y0, wx1, y1], "confidence": conf})
+            cursor += share
+        normalized.append({"bbox": line_bbox, "words": words})
+    return normalized
