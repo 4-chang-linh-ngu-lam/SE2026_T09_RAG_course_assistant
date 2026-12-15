@@ -3,9 +3,10 @@ import React, { memo, type ReactNode } from 'react';
 import { MathFormula } from '@/features/document/reader-content';
 
 const VIETNAMESE_DIACRITICS_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+const CURRENCY_PROSE_RE = /^\d+(?:[.,]\d+)?(?:\s+[A-Za-z]{2,})*$/;
 
 const INLINE_TOKEN_PATTERN =
-  '(\\*\\*[^*\\n]+?\\*\\*|`[^`\\n]+?`|\\$(?!\\d+(?:[.,]\\d+)?\\$)([^\\s$][^$\\n]*?[^\\s$]|[^\\s$])\\$|\\\\\\(([^\\n]+?)\\\\\\)|\\\\frac\\{[^{}]+\\}\\{[^{}]+\\}|\\\\sqrt\\{[^{}]+\\}|\\\\mathbb\\{[^{}]+\\}|\\\\text\\{[^{}]+\\}|\\\\[A-Za-z]+|\\([A-Za-z0-9+\\-*/\\s]+\\)\\^\\{[^{}]+\\}|[A-Za-z0-9)\\]}]+(?:\\^\\{[^{}]+\\}|_\\{[^{}]+\\})+)';
+  '(\\*\\*[^*\\n]+?\\*\\*|`[^`\\n]+?`|\\$\\$[^$\\n]+?\\$\\$|\\$(?!\\d+(?:[.,]\\d+)?\\$)[^$\\n]+?\\$|\\\\\\([^\\n]+?\\\\\\)|\\\\(?:frac|tfrac|dfrac)\\{(?:[^{}]|\\{[^{}]*\\})+\\}\\{(?:[^{}]|\\{[^{}]*\\})+\\}|\\\\sqrt\\{(?:[^{}]|\\{[^{}]*\\})+\\}|\\\\mathbb\\{[^{}]+\\}|\\\\(?:text|mathrm)\\{[^{}]+\\}|\\\\[A-Za-z]+|\\([A-Za-z0-9+\\-*/\\s]+\\)\\^\\{(?:[^{}]|\\{[^{}]*\\})+\\}|[A-Za-z0-9)\\]}]+(?:\\^\\{(?:[^{}]|\\{[^{}]*\\})+\\}|_\\{(?:[^{}]|\\{[^{}]*\\})+\\})+)';
 
 const MAX_INLINE_DEPTH = 4;
 
@@ -39,15 +40,22 @@ function renderInlineSegment(segment: string, keyPrefix: string, depth = 0): Rea
           {raw.slice(1, -1)}
         </code>,
       );
+    } else if (raw.startsWith('$$') && raw.endsWith('$$') && raw.length > 4) {
+      const inner = raw.slice(2, -2).trim();
+      if (!inner || VIETNAMESE_DIACRITICS_RE.test(inner) || CURRENCY_PROSE_RE.test(inner)) {
+        nodes.push(raw);
+      } else {
+        nodes.push(<MathFormula key={key} value={inner} />);
+      }
     } else if (raw.startsWith('$') && raw.endsWith('$')) {
-      const inner = match[2] ?? raw.slice(1, -1);
-      if (VIETNAMESE_DIACRITICS_RE.test(inner)) {
+      const inner = raw.slice(1, -1).trim();
+      if (!inner || VIETNAMESE_DIACRITICS_RE.test(inner) || CURRENCY_PROSE_RE.test(inner)) {
         nodes.push(raw);
       } else {
         nodes.push(<MathFormula key={key} value={inner} />);
       }
     } else if (raw.startsWith('\\(') && raw.endsWith('\\)')) {
-      const inner = match[3] ?? raw.slice(2, -2);
+      const inner = raw.slice(2, -2).trim();
       nodes.push(<MathFormula key={key} value={inner} />);
     } else {
       nodes.push(<MathFormula key={key} value={raw} />);

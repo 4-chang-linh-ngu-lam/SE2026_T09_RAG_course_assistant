@@ -18,3 +18,25 @@ test('TutorMessageContent renders bold text and inline math without infinite reg
   assert.ok(html.includes('<code class="tutor-inline-code">v = s / t</code>'));
   assert.ok(html.includes('<math '));
 });
+
+test('TutorMessageContent renders inline $$, spaced $, tfrac, thin spaces, and nested mathrm cleanly', () => {
+  const sample = [
+    "Từ đó tốc độ biến thiên thỏa mãn $$ N'(t) = -kN(t), t \\ge 0 (1.1.1) $$.",
+    '',
+    'Nghiệm: $ N_0 \\, e^{-kt} $ và thay vào có $$N_0 e^{-k(t+T)} = \\tfrac{1}{2} N_0 e^{-kt}$$.',
+    '',
+    'Với nhiệt độ môi trường T_{const} và T_{\\mathrm{const}}, giá $5 hay $giá 5 đồng$ giữ nguyên.',
+  ].join('\n');
+
+  const html = renderToStaticMarkup(React.createElement(TutorMessageContent, { content: sample }));
+  assert.ok(html.includes('<math '));
+  assert.ok(html.includes('<mfrac'));
+  assert.ok(html.includes('<mspace'));
+  assert.ok(html.includes('<msub'));
+  assert.ok(html.includes('<mtext>const</mtext>'));
+  assert.ok(!html.includes('tfrac'));
+  assert.ok(!html.includes('T_{const}'));
+  assert.ok(!html.includes('<mo>,</mo><mi>e</mi>'));
+  assert.ok(html.includes('giá $5 hay $giá 5 đồng$ giữ nguyên.'));
+  assert.ok(!html.includes("$$ N'(t)"));
+});
