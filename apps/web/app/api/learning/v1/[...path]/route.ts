@@ -11,6 +11,7 @@ const proxy = createLearningProxy(
   request => request ? resolveWebOrigin(request) : undefined,
   undefined,
   Boolean(gatewayUrl),
+  () => process.env.WEB_ORIGIN,
 );
 
 async function handler(request: Request, context: { params: Promise<{ path: string[] }> }) {

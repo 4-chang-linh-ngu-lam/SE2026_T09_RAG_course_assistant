@@ -12,7 +12,7 @@ function failure(code: string, message: string, status: number) {
     status, headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
   });
 }
-export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fetcher: typeof fetch = fetch, getWebOrigin?: OriginResolver, iamTokens: CloudRunIamTokenProvider = cloudRunIamTokenProvider, documentApiContract: DocumentApiContract = 'current') {
+export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fetcher: typeof fetch = fetch, getWebOrigin?: OriginResolver, iamTokens: CloudRunIamTokenProvider = cloudRunIamTokenProvider, documentApiContract: DocumentApiContract = 'current', getUpstreamOrigin?: () => string | undefined) {
   const origins = typeof resolver === 'function' ? { core: resolver } : resolver;
   return async function proxy(request: Request, parts: string[]) {
     const path = '/' + parts.join('/');
@@ -74,6 +74,10 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
     for (const name of requestHeaders) {
       const value = request.headers.get(name); if (value) headers.set(name, value);
     }
+    if (getUpstreamOrigin && hasRequestBody) {
+      try { headers.set('Origin', serviceOrigin(getUpstreamOrigin()).origin); }
+      catch { return failure('CONFIGURATION_ERROR', 'Dịch vụ chưa sẵn sàng.', 503); }
+    }
     try {
       const iamAuthorization = await iamTokens.authorizationHeader(origin.origin);
       if (iamAuthorization) headers.set('X-Serverless-Authorization', iamAuthorization);
@@ -114,6 +118,7 @@ export function createLearningProxy(
   getWebOrigin?: OriginResolver,
   iamTokens: CloudRunIamTokenProvider = cloudRunIamTokenProvider,
   gatewayBff = false,
+  getUpstreamOrigin?: () => string | undefined,
 ) {
   return async function proxy(request: Request, parts: string[]) {
     const operation = findLearningOperation(request.method, parts);
@@ -150,6 +155,10 @@ export function createLearningProxy(
     for (const name of forwardedHeaders) {
       const value = request.headers.get(name);
       if (value) headers.set(name, value);
+    }
+    if (gatewayBff && getUpstreamOrigin && operation.method !== 'GET') {
+      try { headers.set('Origin', serviceOrigin(getUpstreamOrigin()).origin); }
+      catch { return failure('CONFIGURATION_ERROR', 'Dịch vụ học tập chưa sẵn sàng.', 503); }
     }
 
     try {
@@ -188,6 +197,7 @@ export function createAiProxy(
   getWebOrigin: OriginResolver = () => undefined,
   iamTokens: CloudRunIamTokenProvider = cloudRunIamTokenProvider,
   gatewayBff = false,
+  getUpstreamOrigin?: () => string | undefined,
 ) {
   return async function proxy(request: Request, parts: string[]) {
     const match = findAiOperation(request.method, parts);
@@ -224,6 +234,10 @@ export function createAiProxy(
     for (const name of forwardedHeaders) {
       const value = request.headers.get(name);
       if (value) headers.set(name, value);
+    }
+    if (gatewayBff && getUpstreamOrigin && method !== 'GET') {
+      try { headers.set('Origin', serviceOrigin(getUpstreamOrigin()).origin); }
+      catch { return failure('CONFIGURATION_ERROR', 'Dịch vụ AI chưa sẵn sàng.', 503); }
     }
     if (mode === 'sse') headers.set('Accept', 'text/event-stream');
 

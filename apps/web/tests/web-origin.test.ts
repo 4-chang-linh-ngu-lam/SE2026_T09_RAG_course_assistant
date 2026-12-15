@@ -10,17 +10,25 @@ test('Preview BFF binds writes to the active deployment origin, not a stale stat
   };
   const originResolver = (request?: Request) => request ? resolveWebOrigin(request, environment) : undefined;
   let forwarded = 0;
+  let forwardedOrigin: string | null = null;
   const proxy = createCoreProxy(
     () => 'https://core.example',
-    (async () => { forwarded++; return Response.json({ ok: true }); }) as typeof fetch,
+    (async (_url, init) => {
+      forwarded++;
+      forwardedOrigin = new Headers(init?.headers).get('Origin');
+      return Response.json({ ok: true });
+    }) as typeof fetch,
     originResolver,
     new CloudRunIamTokenProvider(false),
+    'current',
+    () => environment.WEB_ORIGIN,
   );
   const previewOrigin = 'https://unique-preview.vercel.app';
   const allowed = await proxy(new Request(`${previewOrigin}/api/v1/auth/login`, {
     method: 'POST', headers: { Origin: previewOrigin, 'Sec-Fetch-Site': 'same-origin' }, body: '{}',
   }), ['auth', 'login']);
   assert.equal(allowed.status, 200);
+  assert.equal(forwardedOrigin, environment.WEB_ORIGIN);
 
   const denied = await proxy(new Request(`${previewOrigin}/api/v1/auth/login`, {
     method: 'POST', headers: { Origin: 'https://attacker.vercel.app', 'Sec-Fetch-Site': 'cross-site' }, body: '{}',
