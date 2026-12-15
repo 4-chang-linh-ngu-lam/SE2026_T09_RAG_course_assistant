@@ -178,6 +178,7 @@ class RagRuntime:
         # version -> (canonical_sha256 the records were parsed from, records). A version's
         # canonical can change in place (held blocks approved), so a known digest wins.
         self._canonical_records: OrderedDict[UUID, tuple[str | None, list[dict]]] = OrderedDict()
+        self._page_figures: OrderedDict[UUID, tuple[str | None, dict[str, Any]]] = OrderedDict()
         self._canonical_lock = Lock()
         self._cache_last_used: float | None = None
         self._cache_activity_lock = Lock()
@@ -316,9 +317,61 @@ class RagRuntime:
                 self._canonical_records.popitem(last=False)
         self._touch_cache_usage()
 
+    def page_figures(
+        self, document_version_id: UUID, canonical_sha256: str | None = None
+    ) -> dict[str, Any] | None:
+        """Cached page-figure index for a version; ``None`` on miss or digest mismatch."""
+        with self._canonical_lock:
+            entry = self._page_figures.get(document_version_id)
+            if entry is None:
+                return None
+            stored_sha256, payload = entry
+            if canonical_sha256 is not None and stored_sha256 != canonical_sha256:
+                del self._page_figures[document_version_id]
+                return None
+            self._page_figures.move_to_end(document_version_id)
+            by_page = payload.get("by_page") or {}
+            if not by_page:
+                result: dict[str, Any] = {}
+            else:
+                result = {
+                    "by_page": {
+                        int(page): [dict(fig) for fig in figs]
+                        for page, figs in by_page.items()
+                    },
+                    "page_ranges": [dict(entry) for entry in payload.get("page_ranges") or ()],
+                }
+        self._touch_cache_usage()
+        return result
+
+    def store_page_figures(
+        self,
+        document_version_id: UUID,
+        payload: dict[str, Any],
+        canonical_sha256: str | None = None,
+    ) -> None:
+        by_page = payload.get("by_page") if isinstance(payload, dict) else None
+        if by_page:
+            compact: dict[str, Any] = {
+                "by_page": {
+                    int(page): [dict(fig) for fig in figs]
+                    for page, figs in by_page.items()
+                },
+                "page_ranges": [dict(entry) for entry in payload.get("page_ranges") or ()],
+            }
+        else:
+            compact = {}
+        with self._canonical_lock:
+            self._page_figures[document_version_id] = (canonical_sha256, compact)
+            self._page_figures.move_to_end(document_version_id)
+            while len(self._page_figures) > self.MAX_CACHED_CANONICAL:
+                self._page_figures.popitem(last=False)
+        self._touch_cache_usage()
+
     def evict_canonical_records(self, document_version_id: UUID) -> None:
         with self._canonical_lock:
             self._canonical_records.pop(document_version_id, None)
+            self._page_figures.pop(document_version_id, None)
         with self._quiz_facts_lock:
             to_drop = [
                 key
@@ -765,6 +818,7 @@ class RagRuntime:
                 self._source_texts.clear()
             with self._canonical_lock:
                 self._canonical_records.clear()
+                self._page_figures.clear()
             with self._query_vector_lock:
                 self._query_vectors.clear()
             with self._quiz_facts_lock:
@@ -1014,6 +1068,7 @@ class RagRuntime:
                 self._source_texts.clear()
             with self._canonical_lock:
                 self._canonical_records.clear()
+                self._page_figures.clear()
             with self._query_vector_lock:
                 self._query_vectors.clear()
             trim_process_memory()

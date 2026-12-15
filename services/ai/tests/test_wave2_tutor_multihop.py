@@ -124,7 +124,7 @@ def test_exercise_lock_prevents_splitting_and_followup(sqlite_db, tmp_path, monk
         raise AssertionError("concrete math exercise must never be split into _retrieve_multi")
 
     def fake_run(spec, task, evidence, **_kwargs):
-        calls.append(spec.name)
+        calls.append((spec.name, task))
         assert spec.name != "qa.evidence_followup"
         if spec.name == "qa.step_plan":
             quote = evidence[0]["text"]
@@ -183,7 +183,27 @@ def test_exercise_lock_prevents_splitting_and_followup(sqlite_db, tmp_path, monk
         class_name="Toán 9",
     )
     assert retrieve_queries == ["Tìm x và y biết x+y=10, x-y=2"]
-    assert calls == ["qa.step_plan"]
+    assert [name for name, _ in calls] == ["qa.quick"]
+    assert calls[0][1]["guidance_only"] is True
+
+    calls.clear()
+    retrieve_queries.clear()
+    generation.generate_turn(
+        "Tìm x và y biết x+y=10, x-y=2",
+        TutorMode.STEP_BY_STEP,
+        None,
+        scope,
+        Event(),
+        [],
+        runtime=runtime,
+        database=sqlite_db,
+        config=TutorConfig(allow_general_knowledge=True),
+        grade=9,
+        operation="ASK",
+        class_name="Toán 9",
+    )
+    assert retrieve_queries == ["Tìm x và y biết x+y=10, x-y=2"]
+    assert [name for name, _ in calls] == ["qa.step_plan"]
 
 
 def test_comparison_interleaves_across_documents_with_zero_extra_llm_calls(

@@ -383,14 +383,30 @@ def test_multiturn_condense_masks_revoked_quotes_and_persists_metadata(
         )
         assert "Lumi" in meta_events[-1][1]["rendered"]["claims"][0]["text"]
 
-        # EXERCISE_HELP in QUICK_QA switches to STEP_BY_STEP and saves step_session + metadata
+        # C4: EXERCISE_HELP in QUICK_QA stays QUICK_QA with guidance_only=True (no forced step_session)
         intent_state["next"] = "EXERCISE_HELP"
+        h.pipeline_calls.clear()
+        quick_ex_events = _sse_events(
+            h.client.post(
+                msg_url,
+                headers=h.headers,
+                json={"text": "Giúp mình làm bài đó với", "mode": "QUICK_QA"},
+            )
+        )
+        assert [name for name, _ in h.pipeline_calls] == ["qa.condense", "qa.quick"]
+        assert h.pipeline_calls[1][1]["guidance_only"] is True
+        assert "step" not in quick_ex_events[-1][1]["rendered"]
+        with h.db.SessionLocal() as session:
+            conv = session.get(Conversation, conv_uuid)
+            assert conv.step_session_json is None
+
+        # EXERCISE_HELP in STEP_BY_STEP starts step_plan and saves step_session + metadata
         h.pipeline_calls.clear()
         step_events = _sse_events(
             h.client.post(
                 msg_url,
                 headers=h.headers,
-                json={"text": "Giúp mình làm bài đó với", "mode": "QUICK_QA"},
+                json={"text": "Giúp mình làm bài đó với", "mode": "STEP_BY_STEP"},
             )
         )
         assert [name for name, _ in h.pipeline_calls] == ["qa.condense", "qa.step_plan"]
@@ -1003,7 +1019,23 @@ def test_exercise_and_conceptual_routing_and_recent_history_context(
         ).json()["id"]
         msg_url = f"/api/v1/tutor/conversations/{conv_id}/messages"
 
-        # 1) "Giải giúp mình phương trình ..." matches _EXERCISE_RE -> routes to STEP_BY_STEP
+        # 1a) C4: "Giải giúp mình phương trình ..." in QUICK_QA stays QUICK_QA + guidance_only=True
+        h.pipeline_calls.clear()
+        r1_quick = _sse_events(
+            h.client.post(
+                msg_url,
+                headers=h.headers,
+                json={
+                    "text": "Giải giúp mình phương trình y'' - 5y' + 6y = 0.",
+                    "mode": "QUICK_QA",
+                },
+            )
+        )
+        assert [name for name, _ in h.pipeline_calls] == ["qa.quick"]
+        assert h.pipeline_calls[0][1]["guidance_only"] is True
+        assert "step" not in r1_quick[-1][1]["rendered"]
+
+        # 1b) Same exercise in STEP_BY_STEP starts qa.step_plan
         h.pipeline_calls.clear()
         r1 = _sse_events(
             h.client.post(
@@ -1011,7 +1043,7 @@ def test_exercise_and_conceptual_routing_and_recent_history_context(
                 headers=h.headers,
                 json={
                     "text": "Giải giúp mình phương trình y'' - 5y' + 6y = 0.",
-                    "mode": "QUICK_QA",
+                    "mode": "STEP_BY_STEP",
                 },
             )
         )
@@ -1173,13 +1205,26 @@ def test_p2_exercise_without_keyword_fallbacks_and_five_gate_soft_landing(
         ).json()["id"]
         msg_url = f"/api/v1/tutor/conversations/{conv_id}/messages"
 
-        # 1) "Giải giúp mình y'' - 5y' + 6y = 0" (without word "phương trình") -> STEP_BY_STEP
+        # 1a) C4: "Giải giúp mình y'' - 5y' + 6y = 0" in QUICK_QA -> qa.quick with guidance_only=True
+        h.pipeline_calls.clear()
+        r1_quick = _sse_events(
+            h.client.post(
+                msg_url,
+                headers=h.headers,
+                json={"text": "Giải giúp mình y'' - 5y' + 6y = 0.", "mode": "QUICK_QA"},
+            )
+        )
+        assert [name for name, _ in h.pipeline_calls] == ["qa.quick"]
+        assert h.pipeline_calls[0][1]["guidance_only"] is True
+        assert "step" not in r1_quick[-1][1]["rendered"]
+
+        # 1b) Same exercise in STEP_BY_STEP -> qa.step_plan
         h.pipeline_calls.clear()
         r1 = _sse_events(
             h.client.post(
                 msg_url,
                 headers=h.headers,
-                json={"text": "Giải giúp mình y'' - 5y' + 6y = 0.", "mode": "QUICK_QA"},
+                json={"text": "Giải giúp mình y'' - 5y' + 6y = 0.", "mode": "STEP_BY_STEP"},
             )
         )
         assert [name for name, _ in h.pipeline_calls] == ["qa.step_plan"]

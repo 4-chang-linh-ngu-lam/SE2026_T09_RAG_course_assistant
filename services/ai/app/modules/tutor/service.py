@@ -452,7 +452,43 @@ _TRANSIENT_REFUSAL_REASONS = frozenset(
 )
 
 
-def build_condense_history(
+def _extract_history_sources(
+    raw_rendered: object,
+    projected_rendered: dict,
+    source_ids: frozenset[str],
+) -> set[str]:
+    sources: set[str] = set()
+    if isinstance(raw_rendered, dict):
+        for sid in raw_rendered.get("_required_sources") or ():
+            if isinstance(sid, str) and sid in source_ids:
+                sources.add(sid)
+    for claim in projected_rendered.get("claims") or ():
+        if not isinstance(claim, dict):
+            continue
+        for cite in claim.get("citations") or ():
+            if (
+                isinstance(cite, dict)
+                and not cite.get("masked")
+                and isinstance(cite.get("source_id"), str)
+                and cite["source_id"] in source_ids
+            ):
+                sources.add(cite["source_id"])
+    for conflict in projected_rendered.get("conflicts") or ():
+        if not isinstance(conflict, dict):
+            continue
+        for side in ("a", "b"):
+            cite = conflict.get(side)
+            if (
+                isinstance(cite, dict)
+                and not cite.get("masked")
+                and isinstance(cite.get("source_id"), str)
+                and cite["source_id"] in source_ids
+            ):
+                sources.add(cite["source_id"])
+    return sources
+
+
+def build_condense_history_with_sources(
     session: Session,
     conversation_id: UUID,
     source_ids: frozenset[str],
@@ -460,7 +496,7 @@ def build_condense_history(
     limit: int = 6,
     exclude_message_id: UUID | None = None,
     before_created_at: datetime | None = None,
-) -> list[dict[str, str]]:
+) -> tuple[list[dict[str, str]], frozenset[str]]:
     filters = [
         Message.conversation_id == conversation_id,
         Message.status == MessageStatus.COMPLETED,
@@ -479,20 +515,20 @@ def build_condense_history(
             ).all()
         )
     )
-    turns: list[dict[str, str]] = []
+    entries: list[tuple[dict[str, str], set[str]]] = []
     for row in rows:
         if row.role == MessageRole.USER:
             text = (row.content or "").strip()
             if text:
-                turns.append({"role": "user", "content": text})
+                entries.append(({"role": "user", "content": text}, set()))
             continue
         projected = project_history_message(row, source_ids)
         rendered = projected.rendered
         if not isinstance(rendered, dict) or rendered.get("status") == "source_access_revoked":
             continue
         if rendered.get("refusal_reason") in _TRANSIENT_REFUSAL_REASONS:
-            if turns and turns[-1]["role"] == "user":
-                turns.pop()
+            if entries and entries[-1][0]["role"] == "user":
+                entries.pop()
             continue
         raw_texts = [
             claim["text"].strip()
@@ -506,11 +542,39 @@ def build_condense_history(
             continue
         texts = [text for text in raw_texts if text not in _BARE_STEP_FEEDBACK]
         if texts:
-            turns.append({"role": "assistant", "content": "\n".join(texts)})
-        elif turns and turns[-1]["role"] == "user":
+            msg_sources = _extract_history_sources(
+                row.rendered_payload_json, rendered, source_ids
+            )
+            entries.append(({"role": "assistant", "content": "\n".join(texts)}, msg_sources))
+        elif entries and entries[-1][0]["role"] == "user":
             # Drop the paired bare CHECK input when the assistant only echoed static boilerplate.
-            turns.pop()
-    return turns[-limit:]
+            entries.pop()
+    kept = entries[-limit:]
+    turns = [item[0] for item in kept]
+    used_sources: set[str] = set()
+    for _, srcs in kept:
+        used_sources |= srcs
+    return turns, frozenset(used_sources)
+
+
+def build_condense_history(
+    session: Session,
+    conversation_id: UUID,
+    source_ids: frozenset[str],
+    *,
+    limit: int = 6,
+    exclude_message_id: UUID | None = None,
+    before_created_at: datetime | None = None,
+) -> list[dict[str, str]]:
+    turns, _ = build_condense_history_with_sources(
+        session,
+        conversation_id,
+        source_ids,
+        limit=limit,
+        exclude_message_id=exclude_message_id,
+        before_created_at=before_created_at,
+    )
+    return turns
 
 
 _PINNED_MULTI_PART_RE = re.compile(r"(?:^|\s)[a-d]\)\s+", re.IGNORECASE)

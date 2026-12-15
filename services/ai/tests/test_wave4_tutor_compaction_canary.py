@@ -860,3 +860,274 @@ def test_compaction_cas_does_not_overwrite_concurrent_mark_memory_dirty(
         assert mem["revision"] == 3
         assert mem.get("summary") is None
 
+
+def test_conversation_recap_classifier_distinguishes_session_recap_from_doc_summary():
+    from app.modules.tutor.routing import _is_conversation_recap_question
+
+    # Positive session-recap queries (accented & unaccented)
+    assert _is_conversation_recap_question(
+        "Từ đầu buổi đến giờ mình đã trao đổi những nội dung nào ở cả hai tài liệu?"
+    )
+    assert _is_conversation_recap_question("tu dau buoi den gio minh da trao doi nhung noi dung nao?")
+    assert _is_conversation_recap_question("Nãy giờ mình đã học những gì rồi?")
+    assert _is_conversation_recap_question("Tóm tắt lại buổi học hôm nay giúp mình nhé")
+    assert _is_conversation_recap_question("Nhắc lại các chủ đề chúng ta đã thảo luận trong phiên học này")
+
+    # Negative queries: document summaries, concrete exercises, or specific concept lookups
+    assert not _is_conversation_recap_question("Tóm tắt cả hai tài liệu")
+    assert not _is_conversation_recap_question("Tóm tắt chương 1 sách giáo khoa toán lớp 10")
+    assert not _is_conversation_recap_question("Giải phương trình y' = -ky với y(0) = 10")
+    assert not _is_conversation_recap_question("Định nghĩa hàm số và biến số là gì?")
+
+
+def test_generate_turn_conversation_recap_uses_memory_and_enforces_revocation_fail_closed(
+    sqlite_db, tmp_path, monkeypatch
+):
+    from threading import Event
+
+    from rag.generation.policy.config import TutorConfig
+    from rag.generation.tasks.qa.render import RECAP_LABEL
+
+    from app.modules.tutor.generation import generate_turn
+    from app.modules.tutor.service import project_history_message
+
+    doc_a_id, ver_a_id = uuid4(), uuid4()
+    doc_b_id, ver_b_id = uuid4(), uuid4()
+    sid_a, sid_b = str(ver_a_id), str(ver_b_id)
+    grant_a = ActiveGrant(document_id=doc_a_id, document_version_id=ver_a_id, source_id=sid_a)
+    grant_b = ActiveGrant(document_id=doc_b_id, document_version_id=ver_b_id, source_id=sid_b)
+    scope = GrantSnapshot(school_id=SCHOOL_ID, class_id=CLASS_ID, grants=(grant_a, grant_b))
+
+    runtime = RagRuntime(Settings(ai_environment="local_dev", ai_index_root=tmp_path))
+    called_specs: list[str] = []
+    reauth_calls = 0
+
+    def fake_reauth() -> GrantSnapshot:
+        nonlocal reauth_calls
+        reauth_calls += 1
+        return scope
+
+    def fake_run(spec, task_in, evidence, **_kw):
+        called_specs.append(spec.name)
+        assert spec.name == "qa.recap"
+        assert evidence == []
+        assert "hàm số" in task_in["memory_summary"].casefold()
+        assert any("Euler" in t["content"] for t in task_in["recent_turns"])
+        return TaskResult(
+            spec.name,
+            spec.version,
+            ok=True,
+            value={
+                "claims": [
+                    {"text": "**Sách giáo khoa Toán 10**: Định nghĩa hàm số, biến số và Ví dụ 1."},
+                    {"text": "**Phương trình vi phân**: Phóng xạ, làm nguội Newton, Logistic, Lotka-Volterra và Euler."},
+                ]
+            },
+            provenance=[_prov_stub("qa.recap", "qa-recap-1")],
+        )
+
+    monkeypatch.setattr(runtime, "pipeline", lambda: SimpleNamespace(run=fake_run))
+
+    res = generate_turn(
+        "Từ đầu buổi đến giờ mình đã trao đổi những nội dung nào ở cả hai tài liệu?",
+        TutorMode.QUICK_QA,
+        None,
+        scope,
+        Event(),
+        history=[
+            {"role": "user", "content": "So sánh nhanh ưu nhược điểm của Euler hiển và Euler ẩn?"},
+            {"role": "assistant", "content": "Euler hiển nhanh nhưng kém ổn định; Euler ẩn ổn định hơn."},
+        ],
+        runtime=runtime,
+        database=sqlite_db,
+        config=TutorConfig(allow_general_knowledge=False),
+        grade=10,
+        operation="ASK",
+        conversation_memory={
+            "dirty": False,
+            "summary": "Buổi học đã trao đổi định nghĩa hàm số (Toán 10), phóng xạ, làm nguội Newton, Logistic và Lotka-Volterra.",
+            "key_concepts": ["Hàm số", "Phóng xạ", "Newton", "Logistic", "Lotka-Volterra"],
+            "open_topic": "Euler hiển và Euler ẩn",
+            "basis_version_ids": [sid_a],
+        },
+        history_source_ids=frozenset({sid_b}),
+        reauthorize=fake_reauth,
+        canonical_records={
+            ver_a_id: [{"document_name": "sách giáo khoa toán lớp 10"}],
+            ver_b_id: [{"document_name": "phương trình vi phân"}],
+        },
+    )
+
+    assert called_specs == ["qa.recap"]
+    assert reauth_calls == 1
+    assert res.rendered["status"] == "answered"
+    assert res.rendered["missing_parts"] == []
+    assert set(res.rendered["_required_sources"]) == {sid_a, sid_b}
+    assert all(c["label"] == RECAP_LABEL for c in res.rendered["claims"])
+
+    # Storing and projecting under full grants shows the recap; revoking sid_a hides it fail-closed.
+    msg = Message(
+        id=uuid4(),
+        conversation_id=uuid4(),
+        role=MessageRole.ASSISTANT,
+        mode=TutorMode.QUICK_QA,
+        status=MessageStatus.COMPLETED,
+        rendered_payload_json=dict(res.rendered),
+        created_at=datetime(2026, 12, 14, 6, 0, tzinfo=UTC),
+    )
+    projected_ok = project_history_message(msg, frozenset({sid_a, sid_b}))
+    assert projected_ok.rendered["status"] == "answered"
+    assert len(projected_ok.rendered["claims"]) == 2
+
+    projected_revoked = project_history_message(msg, frozenset({sid_b}))
+    assert projected_revoked.rendered["status"] == "source_access_revoked"
+    assert projected_revoked.rendered["claims"] == []
+
+
+def test_compaction_skips_insufficient_evidence_and_recap_turns(sqlite_db):
+    from rag.generation.tasks.qa.render import RECAP_LABEL
+
+    from app.modules.tutor.compaction import collect_compaction_snapshot
+
+    sid_a = str(uuid4())
+    conv_id = uuid4()
+    t0 = datetime(2026, 12, 14, 6, 10, tzinfo=UTC)
+
+    with sqlite_db.SessionLocal.begin() as session:
+        session.add(
+            Conversation(
+                id=conv_id,
+                school_id=SCHOOL_ID,
+                class_id=CLASS_ID,
+                user_id=USER_ID,
+                title="Kiểm tra lọc ký ức",
+                default_mode=TutorMode.QUICK_QA,
+            )
+        )
+        session.flush()
+        session.add_all(
+            [
+                Message(
+                    conversation_id=conv_id,
+                    role=MessageRole.USER,
+                    mode=TutorMode.QUICK_QA,
+                    status=MessageStatus.COMPLETED,
+                    content="Hàm số là gì?",
+                    created_at=t0,
+                ),
+                Message(
+                    conversation_id=conv_id,
+                    role=MessageRole.ASSISTANT,
+                    mode=TutorMode.QUICK_QA,
+                    status=MessageStatus.COMPLETED,
+                    rendered_payload_json=_rendered_source_reply("Hàm số là quy tắc tương ứng duy nhất.", sid_a),
+                    created_at=t0 + timedelta(seconds=1),
+                ),
+                Message(
+                    conversation_id=conv_id,
+                    role=MessageRole.USER,
+                    mode=TutorMode.QUICK_QA,
+                    status=MessageStatus.COMPLETED,
+                    content="Câu hỏi không có căn cứ",
+                    created_at=t0 + timedelta(seconds=2),
+                ),
+                Message(
+                    conversation_id=conv_id,
+                    role=MessageRole.ASSISTANT,
+                    mode=TutorMode.QUICK_QA,
+                    status=MessageStatus.COMPLETED,
+                    rendered_payload_json={
+                        "status": "insufficient_evidence",
+                        "claims": [{"text": "Mình không thể tổng hợp.", "basis": "general", "citations": []}],
+                        "missing_parts": ["Thiếu căn cứ"],
+                    },
+                    created_at=t0 + timedelta(seconds=3),
+                ),
+                Message(
+                    conversation_id=conv_id,
+                    role=MessageRole.USER,
+                    mode=TutorMode.QUICK_QA,
+                    status=MessageStatus.COMPLETED,
+                    content="Từ đầu buổi đến giờ đã trao đổi gì?",
+                    created_at=t0 + timedelta(seconds=4),
+                ),
+                Message(
+                    conversation_id=conv_id,
+                    role=MessageRole.ASSISTANT,
+                    mode=TutorMode.QUICK_QA,
+                    status=MessageStatus.COMPLETED,
+                    rendered_payload_json={
+                        "status": "answered",
+                        "claims": [{"text": "Đã trao đổi về hàm số.", "basis": "general", "label": RECAP_LABEL, "citations": []}],
+                        "missing_parts": [],
+                    },
+                    created_at=t0 + timedelta(seconds=5),
+                ),
+            ]
+        )
+
+    with sqlite_db.SessionLocal() as session:
+        turns, basis, _total, _last_id, _rolling = collect_compaction_snapshot(
+            session, conv_id, frozenset({sid_a})
+        )
+
+    assert turns == [
+        {"role": "user", "content": "Hàm số là gì?"},
+        {"role": "assistant", "content": "Hàm số là quy tắc tương ứng duy nhất."},
+    ]
+    assert basis == [sid_a]
+
+
+def test_build_condense_history_with_sources_tracks_sources_across_long_window(sqlite_db):
+    from app.modules.tutor.service import build_condense_history_with_sources
+
+    sid_a = str(uuid4())
+    sid_b = str(uuid4())
+    conv_id = uuid4()
+    t0 = datetime(2026, 12, 14, 6, 20, tzinfo=UTC)
+
+    with sqlite_db.SessionLocal.begin() as session:
+        session.add(
+            Conversation(
+                id=conv_id,
+                school_id=SCHOOL_ID,
+                class_id=CLASS_ID,
+                user_id=USER_ID,
+                title="Cửa sổ lịch sử dài",
+                default_mode=TutorMode.QUICK_QA,
+            )
+        )
+        session.flush()
+        for idx in range(6):
+            sid = sid_a if idx < 2 else sid_b
+            session.add(
+                Message(
+                    conversation_id=conv_id,
+                    role=MessageRole.USER,
+                    mode=TutorMode.QUICK_QA,
+                    status=MessageStatus.COMPLETED,
+                    content=f"Câu hỏi lượt {idx + 1}",
+                    created_at=t0 + timedelta(seconds=idx * 2),
+                )
+            )
+            session.add(
+                Message(
+                    conversation_id=conv_id,
+                    role=MessageRole.ASSISTANT,
+                    mode=TutorMode.QUICK_QA,
+                    status=MessageStatus.COMPLETED,
+                    rendered_payload_json=_rendered_source_reply(f"Trả lời lượt {idx + 1}", sid),
+                    created_at=t0 + timedelta(seconds=idx * 2 + 1),
+                )
+            )
+
+    with sqlite_db.SessionLocal() as session:
+        turns, used_sources = build_condense_history_with_sources(
+            session, conv_id, frozenset({sid_a, sid_b}), limit=16
+        )
+
+    assert len(turns) == 12
+    assert turns[0]["content"] == "Câu hỏi lượt 1"
+    assert used_sources == frozenset({sid_a, sid_b})
+
+

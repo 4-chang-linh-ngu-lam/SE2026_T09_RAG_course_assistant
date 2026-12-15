@@ -7,6 +7,7 @@ import re
 from rag.citations.source_quotes import SourceBoundSchemaError, non_overlapping_sentence_units
 from rag.generation.contracts.citations import quote_enums, resolve
 from rag.generation.contracts.errors import ContractError, norm_key
+from rag.generation.policy.config import grade_band
 from rag.generation.tasks.qa.step import _META_STEP_RE
 
 _TOC_DOTS_RE = re.compile(r"(?:\.\s*){4,}|\bmục\s+lục\b", re.IGNORECASE)
@@ -26,6 +27,14 @@ _DISTINCTIVE_TOKEN_RE = re.compile(
 _SOFT_LANDING_TEXT = (
     "Tài liệu lớp chưa đủ căn cứ để trả lời trực tiếp; phần liên quan có thể xem ở trích dẫn dưới đây."
 )
+_SOFT_LANDING_TEXT_THCS = (
+    "Tài liệu lớp chưa đủ căn cứ để Lumi trả lời trực tiếp câu hỏi này của em. "
+    "Em xem thử các trích dẫn liên quan bên dưới nhé, hoặc hỏi cụ thể hơn một chút để Lumi tìm lại giúp em."
+)
+_SOFT_LANDING_TEXT_THPT = (
+    "Tài liệu lớp chưa đủ căn cứ để mình trả lời trực tiếp câu hỏi này của bạn. "
+    "Bạn xem thử các trích dẫn liên quan bên dưới, hoặc hỏi cụ thể hơn để mình tìm lại nhé."
+)
 
 
 def _content_terms(text: str) -> set[str]:
@@ -41,7 +50,7 @@ def _distinctive_tokens(text: str) -> set[str]:
 
 
 def _build_soft_landing_pointer(
-    question: str, evidence: list[dict], *, intent: str
+    question: str, evidence: list[dict], *, intent: str, grade: int | None = None
 ) -> dict | None:
     """Zero-LLM 5-gate (G1-G5; G4 completed in locate_citations) soft landing pointer."""
     if intent in ("OUT_OF_SCOPE", "META") or not evidence:
@@ -117,10 +126,13 @@ def _build_soft_landing_pointer(
 
     if not selected_cites:
         return None
+    landing_text = (
+        _SOFT_LANDING_TEXT_THCS if grade_band(grade) == "THCS" else _SOFT_LANDING_TEXT_THPT
+    )
     return {
         "version": "soft-landing-1",
         "status": "insufficient_evidence",
-        "claims": [{"text": _SOFT_LANDING_TEXT, "basis": "source", "evidence": selected_cites}],
+        "claims": [{"text": landing_text, "basis": "source", "evidence": selected_cites}],
         "missing_parts": [],
         "_soft_landing": True,
     }

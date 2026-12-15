@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from rag.generation.tasks.qa.compact import compact_memory
+from rag.generation.tasks.qa.render import RECAP_LABEL
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -152,6 +153,17 @@ def _project_rows(
                 turns.pop()
             continue
         if rendered.get("refusal_reason") in _TRANSIENT_REFUSAL_REASONS:
+            if turns and turns[-1]["role"] == "user":
+                turns.pop()
+            continue
+        if rendered.get("status") == "insufficient_evidence":
+            if turns and turns[-1]["role"] == "user":
+                turns.pop()
+            continue
+        claims = rendered.get("claims") or ()
+        if claims and all(
+            isinstance(claim, dict) and claim.get("label") == RECAP_LABEL for claim in claims
+        ):
             if turns and turns[-1]["role"] == "user":
                 turns.pop()
             continue

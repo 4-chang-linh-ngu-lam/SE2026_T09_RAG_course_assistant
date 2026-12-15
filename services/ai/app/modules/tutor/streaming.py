@@ -33,7 +33,8 @@ from app.modules.tutor.compaction import (
 from app.modules.tutor.models import Conversation, Message, MessageRole, MessageStatus, TutorMode
 from app.modules.tutor.service import (
     authorize_new_turn,
-    build_condense_history,
+    build_condense_history,  # noqa: F401
+    build_condense_history_with_sources,
     extract_message_metadata,
     find_pinned_problem,
     owned_conversation,
@@ -176,17 +177,20 @@ async def stream_turn(
                 if not 1 <= len(effective_question) <= 8192:
                     raise AppError(422)
                 history_before = target.created_at
-            history = (
-                build_condense_history(
+            history_limit = max(
+                16, int(getattr(runtime.settings, "ai_compaction_min_messages", 8)) * 2
+            )
+            if use_history:
+                history, history_source_ids = build_condense_history_with_sources(
                     session,
                     row.id,
                     initial.source_ids,
+                    limit=history_limit,
                     exclude_message_id=retry_of_message_id,
                     before_created_at=history_before,
                 )
-                if use_history
-                else []
-            )
+            else:
+                history, history_source_ids = [], frozenset()
             pinned_problem = (
                 find_pinned_problem(
                     session,
@@ -243,11 +247,25 @@ async def stream_turn(
             )
             session.add(assistant)
             session.flush()
-            return assistant.id, step, effective_question, history, pinned_problem, conversation_memory
+            return (
+                assistant.id,
+                step,
+                effective_question,
+                history,
+                history_source_ids,
+                pinned_problem,
+                conversation_memory,
+            )
 
-    message_id, step, effective_question, history, pinned_problem, conversation_memory = (
-        await run_in_threadpool(begin)
-    )
+    (
+        message_id,
+        step,
+        effective_question,
+        history,
+        history_source_ids,
+        pinned_problem,
+        conversation_memory,
+    ) = await run_in_threadpool(begin)
 
     def finish(status: MessageStatus, result: TurnResult | None = None) -> Message:
         with database.SessionLocal.begin() as session:
@@ -276,9 +294,9 @@ async def stream_turn(
                     maybe_schedule_compaction_on_finish(
                         session,
                         conv_row,
-                        min_messages=int(getattr(runtime.settings, "ai_compaction_min_messages", 12)),
+                        min_messages=int(getattr(runtime.settings, "ai_compaction_min_messages", 8)),
                         every_messages=int(
-                            getattr(runtime.settings, "ai_compaction_every_messages", 6)
+                            getattr(runtime.settings, "ai_compaction_every_messages", 4)
                         ),
                     )
                 save_provenance(session, result.provenance)
@@ -405,6 +423,8 @@ async def stream_turn(
                     gen_kwargs["pinned_problem"] = pinned_problem
                 if conversation_memory is not None and _accepts(generate, "conversation_memory"):
                     gen_kwargs["conversation_memory"] = conversation_memory
+                if history_source_ids and _accepts(generate, "history_source_ids"):
+                    gen_kwargs["history_source_ids"] = history_source_ids
                 if _accepts(generate, "reauthorize"):
                     gen_kwargs["reauthorize"] = make_reauthorizer(
                         asyncio.get_running_loop(),

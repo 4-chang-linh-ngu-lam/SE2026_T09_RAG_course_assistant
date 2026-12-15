@@ -13,12 +13,13 @@ from uuid import UUID
 from rag.chunking.chunk_views import eligible_with_context, materialize
 from rag.citations.evidence_sanitizer import quarantine_suspicious_evidence
 from rag.generation.pipeline import GenerationCancelled, GenerationUnavailable
-from rag.generation.policy.config import TutorConfig, sanitize_class_context
+from rag.generation.policy.config import TutorConfig, sanitize_class_context, tutor_pronouns
 from rag.generation.runtime.deadline import DeadlineExceeded, deadline_scope
 from rag.generation.runtime.scheduler import SchedulerBusy
-from rag.generation.tasks.qa.condense import condense, route, should_condense
+from rag.generation.tasks.qa.condense import DIRECTIVES, condense, route, should_condense
 from rag.generation.tasks.qa.expand import evidence_followup, expand_query
 from rag.generation.tasks.qa.quick import answer_quick, refusal
+from rag.generation.tasks.qa.recap import answer_recap
 from rag.generation.tasks.qa.render import REFUSAL_NOTICE, render_answer
 from rag.generation.tasks.qa.step import (
     StepSession,
@@ -84,11 +85,16 @@ from app.modules.tutor.routing import (
     _SAFETY_BLOCKED_RE,  # noqa: F401
     _SOLVE_VERB_RE,  # noqa: F401
     _classify_direct_intent,
+    _detect_pedagogical_directive,
     _is_clarify_question,
     _is_concrete_exercise,
+    _is_conversation_recap_question,
     _is_hint_request_in_step,
     _is_method_question,
     _is_safety_blocked,
+    _is_social_ack,
+    _needs_soft_session_router,
+    _needs_turn1_router,
     _prefers_explanation_over_steps,
 )
 from app.modules.tutor.service import step_session_sources_allowed
@@ -155,6 +161,32 @@ def _is_index_integrity_error(exc: ValueError) -> bool:
     if "reranker" in msg or "configuration" in msg:
         return False
     return any(token in msg for token in _INDEX_INTEGRITY_ERROR_TOKENS)
+
+
+def _meta_reply_text(grade: int | None) -> str:
+    assistant_p, _ = tutor_pronouns(grade)
+    if assistant_p == "Lumi":
+        return (
+            "Lumi là Trợ lý học tập của lớp. Em có thể đặt câu hỏi về tài liệu của lớp "
+            "hoặc chọn chế độ hướng dẫn từng bước để luyện giải bài tập nhé."
+        )
+    return (
+        "Mình là Trợ lý học tập Lumi. Bạn có thể đặt câu hỏi về tài liệu của lớp "
+        "hoặc chọn chế độ hướng dẫn từng bước để luyện giải bài tập."
+    )
+
+
+def _social_reply_text(grade: int | None) -> str:
+    assistant_p, _ = tutor_pronouns(grade)
+    if assistant_p == "Lumi":
+        return (
+            "Không có gì đâu em! Em cứ hỏi tiếp bất kỳ phần nào chưa rõ trong tài liệu của lớp "
+            "hoặc chọn chế độ hướng dẫn từng bước để luyện thêm nhé."
+        )
+    return (
+        "Không có gì đâu bạn! Bạn cứ hỏi tiếp phần nào chưa rõ trong tài liệu của lớp "
+        "hoặc chuyển sang chế độ hướng dẫn từng bước để luyện thêm nhé."
+    )
 
 
 def _wait_timeout(deadline: float, cap: float = 10.0) -> float:
@@ -297,7 +329,7 @@ def _truncate_problem(text: str, limit: int = 600) -> str:
 
 
 def _recent_history_context(
-    history: list[dict[str, str]] | None, *, max_turns: int = 4, max_chars: int = 240
+    history: list[dict[str, str]] | None, *, max_turns: int = 8, max_chars: int = 240
 ) -> str:
     if not history:
         return ""
@@ -1596,6 +1628,7 @@ def _generate_turn(
     class_name: str | None = None,
     pinned_problem: dict[str, str] | None = None,
     conversation_memory: dict | None = None,
+    history_source_ids: frozenset[str] | None = None,
     on_status: Callable[[str], None] | None = None,
     canonical_records: dict[UUID, list[dict]] | None = None,
     corpora_list: list | None = None,
@@ -1826,11 +1859,103 @@ def _generate_turn(
     )
     memory_has_source_basis = bool(active_memory and active_memory.get("basis_version_ids"))
     memory_injected_in_condense = False
-    memory_summary = str(active_memory["summary"]).strip()[:900] if active_memory else ""
+    memory_summary = str(active_memory["summary"]).strip()[:1400] if active_memory else ""
+    memory_concepts = (
+        [
+            str(c).strip()[:120]
+            for c in (active_memory.get("key_concepts") or ())
+            if isinstance(c, str) and c.strip()
+        ][:8]
+        if active_memory
+        else []
+    )
     memory_open = (
         str(active_memory.get("open_topic") or "").strip()[:200] if active_memory else ""
     )
-    condense_history = list(history or [])
+
+    def _run_conversation_recap(prov_prefix: list[dict] | None = None) -> TurnResult:
+        recap_required_sources: set[str] = set()
+        if active_memory:
+            for sid in active_memory.get("basis_version_ids") or ():
+                if isinstance(sid, str) and sid in scope.source_ids:
+                    recap_required_sources.add(sid)
+        if history_source_ids:
+            for sid in history_source_ids:
+                if isinstance(sid, str) and sid in scope.source_ids:
+                    recap_required_sources.add(sid)
+        gate_before_model(bool(recap_required_sources))
+        emit_status("generating")
+        recap_doc_names = tuple(
+            (
+                sanitize_class_context(class_name, _doc_hints(runtime, scope, canonical_records))
+                or {}
+            ).get("documents", ())
+        )
+        try:
+            recap_out = answer_recap(
+                pipeline,
+                question,
+                memory_summary=memory_summary,
+                memory_key_concepts=memory_concepts,
+                memory_open_topic=memory_open,
+                recent_turns=history or (),
+                document_names=recap_doc_names,
+                config=config,
+                wait_timeout=_wait_timeout(deadline),
+                cancelled=cancelled,
+                **_optional_kwargs(answer_recap, grade=grade),
+            )
+        except GenerationCancelled:
+            raise AppError(409) from None
+        if cancelled.is_set():
+            raise AppError(409)
+        rendered_recap = dict(recap_out["rendered"])
+        if recap_required_sources:
+            rendered_recap["_required_sources"] = sorted(recap_required_sources)
+        if _metrics is not None:
+            _metrics["mode"] = "recap"
+            _metrics["path"] = "conversation_recap"
+        merged_prov = [*(prov_prefix or ()), *(recap_out.get("provenance") or ())]
+        return TurnResult(
+            _attach_preserved_step(rendered_recap, active_session),
+            merged_prov,
+            step_session=active_session,
+        )
+
+    def _run_social_ack(prov_prefix: list[dict] | None = None) -> TurnResult:
+        if _metrics is not None:
+            _metrics["mode"] = "social"
+            _metrics["path"] = "social_ack"
+        rendered_social = {
+            "status": "answered",
+            "notice": None,
+            "claims": [
+                {
+                    "text": _social_reply_text(grade),
+                    "basis": "general",
+                    "citations": [],
+                }
+            ],
+            "missing_parts": [],
+        }
+        return TurnResult(
+            _attach_preserved_step(rendered_social, active_session),
+            list(prov_prefix or ()),
+            step_session=active_session,
+        )
+
+    if operation == "ASK" and not clarify_from_check and _is_conversation_recap_question(question):
+        return _run_conversation_recap()
+    if (
+        operation == "ASK"
+        and not clarify_from_check
+        and not attach_pinned
+        and _is_social_ack(question)
+    ):
+        return _run_social_ack()
+
+    det_directive = "default" if clarify_from_check else _detect_pedagogical_directive(question)
+    condense_history = list((history or [])[-6:])
     if attach_pinned and not any(
         pinned_text[:80] in str(turn.get("content") or "") for turn in condense_history
     ):
@@ -1849,22 +1974,45 @@ def _generate_turn(
             condense_history = [mem_turn, *condense_history[-5:]]
         memory_injected_in_condense = True
     wants_condense = bool(condense_history) and (
-        attach_pinned or should_condense(question, condense_history)
+        attach_pinned
+        or det_directive != "default"
+        or should_condense(question, condense_history)
     )
     det_exercise = _is_concrete_exercise(question) or is_exercise_query(question)
     det_sub_queries = (
         () if (not multihop_enabled or det_exercise) else deterministic_sub_queries(question)
     )
+    wants_turn1_router = (
+        not condense_history
+        and not clarify_from_check
+        and not off_task_from_check
+        and direct is None
+        and not det_exercise
+        and _needs_turn1_router(question)
+    )
+    wants_soft_router = (
+        bool(condense_history)
+        and not clarify_from_check
+        and not off_task_from_check
+        and direct is None
+        and not det_exercise
+        and _needs_soft_session_router(question)
+    )
     wants_llm_plan = (
-        multihop_enabled
-        and (not det_exercise)
-        and (not det_sub_queries)
-        and (not is_global_summary_query(question))
-        and (needs_llm_decompose(question) or needs_query_normalization(question))
+        (
+            multihop_enabled
+            and (not det_exercise)
+            and (not det_sub_queries)
+            and (not is_global_summary_query(question))
+            and (needs_llm_decompose(question) or needs_query_normalization(question))
+        )
+        or wants_turn1_router
+        or wants_soft_router
     )
     llm_sub_queries: list[str] = []
     llm_needs_bridge = False
     llm_normalized_query = ""
+    router_directive = "default"
     condense_cap = 4.0 if (wants_llm_plan and not wants_condense) else 10.0
     if direct is not None and direct[0] in ("META", "OUT_OF_SCOPE") and not attach_pinned:
         intent, needs_retrieval = direct
@@ -1882,7 +2030,7 @@ def _generate_turn(
                 condense_history,
                 wait_timeout=tmo,
                 cancelled=cancelled,
-                force=attach_pinned or wants_llm_plan,
+                force=attach_pinned or det_directive != "default" or wants_llm_plan,
                 include_plan=wants_llm_plan,
             )
         except GenerationCancelled:
@@ -1902,6 +2050,9 @@ def _generate_turn(
             ]
             llm_needs_bridge = bool(condensed.get("needs_bridge", False))
             llm_normalized_query = str(condensed.get("normalized_query") or "").strip()
+            raw_dir = condensed.get("directive")
+            if isinstance(raw_dir, str) and raw_dir in DIRECTIVES:
+                router_directive = raw_dir
             extra_provenance = list(condensed.get("provenance", []))
             if condensed.get("condensed"):
                 condensed_hint = standalone
@@ -1930,7 +2081,7 @@ def _generate_turn(
             "notice": None,
             "claims": [
                 {
-                    "text": "Mình là Trợ lý học tập Lumi. Bạn có thể đặt câu hỏi về tài liệu của lớp hoặc chọn chế độ hướng dẫn từng bước để luyện giải bài tập.",
+                    "text": _meta_reply_text(grade),
                     "basis": "general",
                     "citations": [],
                 }
@@ -1942,24 +2093,40 @@ def _generate_turn(
             extra_provenance,
             step_session=active_session,
         )
+    if routed == "SOCIAL":
+        return _run_social_ack(extra_provenance)
+    if routed == "RECAP":
+        return _run_conversation_recap(extra_provenance)
 
     if off_task_from_check and _metrics is not None:
         _metrics["off_task_rerouted"] = True
     effective_mode = TutorMode.STEP_BY_STEP if routed == "STEP_BY_STEP" else TutorMode.QUICK_QA
     if _metrics is not None:
         _metrics["mode"] = effective_mode.value.lower()
+    conceptual_override = _prefers_explanation_over_steps(question) and (
+        _is_method_question(question) or not _is_concrete_exercise(standalone)
+    )
     if effective_mode == TutorMode.STEP_BY_STEP and (
         (off_task_from_check and intent != "EXERCISE_HELP" and not _is_concrete_exercise(standalone))
         or (intent != "EXERCISE_HELP" and _prefers_explanation_over_steps(standalone))
-        or (
-            _prefers_explanation_over_steps(question)
-            and (_is_method_question(question) or not _is_concrete_exercise(standalone))
-        )
+        or conceptual_override
     ):
         effective_mode = TutorMode.QUICK_QA
         if _metrics is not None:
             _metrics["mode"] = effective_mode.value.lower()
-    force_guidance_only = _is_concrete_exercise(standalone)
+    force_guidance_only = (
+        _is_concrete_exercise(standalone)
+        or (intent == "EXERCISE_HELP" and not conceptual_override)
+        or (router_directive == "guidance_only" and not conceptual_override)
+    )
+    if force_guidance_only:
+        directive = "guidance_only"
+    elif det_directive != "default":
+        directive = det_directive
+    elif router_directive in DIRECTIVES and router_directive != "guidance_only":
+        directive = router_directive
+    else:
+        directive = "default"
     exercise_locked = (
         effective_mode == TutorMode.STEP_BY_STEP
         or force_guidance_only
@@ -2040,7 +2207,12 @@ def _generate_turn(
         if (off_task_from_check and mode == TutorMode.QUICK_QA)
         else (preserved_session or active_session)
     )
-    should_search = needs_retrieval or not config.allow_general_knowledge
+    should_search = (
+        needs_retrieval
+        or not config.allow_general_knowledge
+        or directive != "default"
+        or intent in ("DOC_QUESTION", "EXERCISE_HELP")
+    )
     answer_cache = (
         runtime.answer_cache()
         if callable(getattr(runtime, "answer_cache", None))
@@ -2059,6 +2231,7 @@ def _generate_turn(
         and active_memory is None
         and should_search
         and not force_guidance_only
+        and directive == "default"
     ):
         version_pointer_by_id: dict[UUID, str] = {}
         version_ids = [g.document_version_id for g in scope.grants]
@@ -2403,7 +2576,12 @@ def _generate_turn(
             and not final_res.get("claims")
             and final_res.get("refusal_reason") in (None, "no_evidence", "generation_not_complete", "schema_violation")
         ):
-            pointer = _build_soft_landing_pointer(standalone, quick_ev, intent=intent)
+            pointer = _build_soft_landing_pointer(
+                standalone,
+                quick_ev,
+                intent=intent,
+                **_optional_kwargs(_build_soft_landing_pointer, grade=grade),
+            )
             if pointer is not None:
                 final_res = pointer
                 used_soft_landing = True
@@ -2423,6 +2601,7 @@ def _generate_turn(
         gate_before_model(bool(quick_ev) or memory_has_source_basis)
         emit_status("generating")
         ctx_kwargs = _class_ctx_kwargs(answer_quick)
+        dir_kwargs = _optional_kwargs(answer_quick, directive=directive)
         try:
             q_res = answer_quick(
                 pipeline,
@@ -2436,6 +2615,7 @@ def _generate_turn(
                 guidance_only=guidance_only,
                 wait_timeout=_wait_timeout(deadline),
                 cancelled=cancelled,
+                **dir_kwargs,
                 **ctx_kwargs,
             )
         except GenerationCancelled:
@@ -2471,6 +2651,7 @@ def _generate_turn(
                         max_claims=retry_claims,
                         wait_timeout=tmo,
                         cancelled=cancelled,
+                        **dir_kwargs,
                         **ctx_kwargs,
                     )
                 except GenerationCancelled:

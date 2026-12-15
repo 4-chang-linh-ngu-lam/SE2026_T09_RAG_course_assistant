@@ -89,8 +89,8 @@ class Settings(BaseSettings):
     ai_multidoc_synthesis_min_docs: int = Field(default=6, ge=2, le=32)
     ai_multidoc_synthesis_max_docs: int = Field(default=12, ge=4, le=24)
     ai_compaction_enabled: bool = True
-    ai_compaction_min_messages: int = Field(default=12, ge=4, le=100)
-    ai_compaction_every_messages: int = Field(default=6, ge=2, le=50)
+    ai_compaction_min_messages: int = Field(default=8, ge=4, le=100)
+    ai_compaction_every_messages: int = Field(default=4, ge=2, le=50)
     ai_quiz_external_verify: Literal["basic", "solver", "batched", "full"] = "batched"
 
     document_mode: Literal["disabled", "http", "local_dev"] = "disabled"
