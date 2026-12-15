@@ -41,6 +41,20 @@ test('Production BFF continues to require its explicitly configured public origi
   assert.equal(resolveWebOrigin(production, {}), undefined);
 });
 
+test('Vercel Preview uses its deployment URL while Production ignores that system URL', () => {
+  const request = new Request('http://internal-next:3000/api/v1/auth/login', { method: 'POST', body: '{}' });
+  assert.equal(resolveWebOrigin(request, {
+    VERCEL_ENV: 'preview',
+    VERCEL_URL: 'unique-preview.vercel.app',
+    WEB_ORIGIN: 'https://old-preview.vercel.app',
+  }), 'https://unique-preview.vercel.app');
+  assert.equal(resolveWebOrigin(request, {
+    VERCEL_ENV: 'production',
+    VERCEL_URL: 'unique-preview.vercel.app',
+    WEB_ORIGIN: 'https://lumiforbrightfuture.io.vn',
+  }), 'https://lumiforbrightfuture.io.vn');
+});
+
 test('cross-site Vercel origins cannot override the configured public origin', () => {
   const previewOrigin = 'https://se-2026-t09-rag-course-assistant-unique.vercel.app';
   const request = new Request('http://internal-next:3000/api/v1/auth/login', {
