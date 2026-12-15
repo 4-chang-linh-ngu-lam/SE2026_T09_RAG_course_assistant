@@ -194,3 +194,9 @@ GCP Console cho thấy chi phí project MVP **₫2.171,55/₫53.870** đến 08/
 ### Phase 6 release continuation — 2026-12-10
 
 Cloud Run cap riêng MVP hiện **$1.50/tháng** theo phê duyệt TL; actual spend sau build/deploy cuối chưa được đọc lại. Source/runtime fixes và evidence mới nhất (Document grant UUID 422, D6 assignment link, OpenRouter local limiter reconciliation, D6 demo submit, Tutor failure, current OFF state) được ghi tại [Consolidated report §35](13_TEAM_CONSOLIDATION_REPORT.md#35-phase-6-runtime-closeout-delta-2026-12-10). MVP hiện OFF; Production cutover chưa được chấp thuận. Verdict **NOT READY FOR PRODUCTION / NOT READY FOR MAIN MERGE**.
+
+### Preview runtime continuation — 2026-12-15
+
+Trên project MVP cô lập, authenticated demo flows đã chạy thật: Practice create/review/publish/autosave/finish; Assignment PDF upload/submission/grading; Assessment submit và D6 Tutor block; Teacher/Student/Admin analytics privacy; cross-class denial; Document native-PDF v3 ingestion/indexing/Tutor citation; grant revoke làm Student download 404 và Tutor trả `insufficient_evidence` không citation/nội dung; sau đó grant synthetic được phục hồi để demo. Core inbox nhận `PRACTICE_PUBLISHED` và `ASSIGNMENT_GRADED`. Core/Learning/Notification queues và reconciliation schedules đã resume sau khi phát hiện bị PAUSED. Runtime evidence chi tiết tại [Consolidated report §38](13_TEAM_CONSOLIDATION_REPORT.md#38-preview-runtime-acceptance-continuation-2026-12-15).
+
+Không đánh dấu Production gates PASS: API min instances vẫn 0 và có một transient Tutor `ReadTimeout` trước retry thành công; citation page/section mapping còn PARTIAL; OCR quality, full backup/restore, full-stack PostgreSQL runtime, worker fault campaign, 2–3 CCU/SLO, Vercel visual smoke, billing refresh và Production monitoring/rollback checklist còn **NOT RUN/PARTIAL**. Production cutover **NOT READY**.

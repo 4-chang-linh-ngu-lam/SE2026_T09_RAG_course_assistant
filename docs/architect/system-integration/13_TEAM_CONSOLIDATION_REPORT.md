@@ -1304,3 +1304,25 @@ Cập nhật này bổ sung hai root-cause fixes cục bộ đã kiểm thử kh
 - Các blocker còn mở không đổi: (1) live Tutor/RAG/citation retest sau revision 48 (cần xác nhận action-time mới trước khi cấp lại grant fixture 1 KB cho lớp demo và bật MVP tạm thời); (2) triển khai và kiểm chứng runtime bản sửa Grant UI và Notification replay; (3) authenticated analytics/privacy matrix, cross-class với Student thứ hai, D6 acceptance đầy đủ, PostgreSQL 16 integration đầy đủ, worker fencing/restart runtime, backup/restore toàn hệ thống, 2–3 CCU/SLO, GCP billing refresh và Production release/rollback gates.
 
 **Verdict: NOT READY FOR PRODUCTION / NOT READY FOR MAIN MERGE.**
+
+## 38. Preview runtime acceptance continuation (2026-12-15)
+
+Không sửa source code hoặc thay đổi Production trong lượt này. Runtime chỉ thao tác trong project MVP cô lập `lumi-mvp-se2026-20261205`; các dữ liệu tạo thêm là synthetic trong lớp `Toán 6A-P6-DEMO`.
+
+### Evidence đã chạy trên Preview
+
+- Student/Teacher/Admin đăng nhập qua Gateway API. Student chỉ thấy `Toán 6A-P6-DEMO`; lớp synthetic `Toán 6B-P6-CROSS-DEMO` không xuất hiện, Core class/member routes trả 404 và Learning assessments/assignments/practices cùng AI Tutor conversation trả 403.
+- Learning thật: Teacher tạo/review/publish Practice; Student autosave, trả lời, hoàn tất và đọc kết quả (100%). Teacher tạo Assignment, Student tải PDF synthetic lên GCS và nộp bài, Teacher chấm 9/10; Student đọc được submission/grade. Official Assessment được publish, Student lưu đáp án và submit.
+- D6 thật: trong Assessment `IN_PROGRESS`, Tutor trả `403 ASSESSMENT_LOCK_ACTIVE`; sau submit Tutor conversation trả 201. Teacher Analytics trả aggregate lớp; Student đọc được self analytics nhưng class aggregate trả 403; Admin school aggregate không chứa student IDs/names.
+- Document/RAG: ingestion/indexing của native PDF v3 đã hoàn tất trước đó; Tutor trả grounded answer với 2 citations khi grant còn active. Sau đó thu hồi grant bằng API chính thức `DELETE /documents/{document_id}/grants/{grant_id}` trả 204; Student không còn thấy document và exact-version download trả 404. Tutor query sau revoke hoàn tất ở trạng thái `insufficient_evidence`, 0 claim/citation, không chứa fixture phrase hoặc document ID. Đã cấp lại grant synthetic sau test để Preview Tutor vẫn dùng được; Student list và tạo conversation trả 200/201.
+- Notification: queue/schedules Core, Learning và Notification trước đó ở PAUSED nên outbox không tự chạy. Đã resume các queue/schedules trong MVP project; Learning worker ghi `outbox_dispatch_completed`, Core reconcile dispatch 4/0 unconfirmed, Core workers hoàn tất. Student inbox nhận `ASSIGNMENT_GRADED` và `PRACTICE_PUBLISHED`; Teacher nhận practice publication. Đây là runtime inbox evidence cho các event test, chưa phải kiểm thử stress/dedup diện rộng.
+- OpenRouter key readback trước truy vấn post-revocation: hard limit **$2.50**, usage **$0.069911**, remaining **$2.430089**. Không gọi OCR benchmark hoặc inference ngoài truy vấn đã duyệt. GCP billing actual chưa refresh trong lượt này.
+
+### Trạng thái và giới hạn
+
+- **PASS (scope demo):** login/class access, Practice, Assessment submit, Assignment upload/submit/grade, Analytics role/privacy checks, D6 block, cross-class denial, synthetic Document grant/revocation, Tutor grounded citations trước revoke và không disclosure sau revoke, Learning→Core inbox dispatch.
+- **PARTIAL:** có một Tutor conversation request ngay sau revoke nhận 503 `ReadTimeout`; retry sau đó tạo conversation 201. Cloud Run APIs đang scale-to-zero (min instances 0), nên cold-start latency chưa ổn định. Citation hiện chưa có page/section mapping đầy đủ.
+- **NOT RUN / BLOCKED:** OCR Mistral quality acceptance trên tài liệu đại diện; backup/restore thực tế; PostgreSQL 16 runtime acceptance của toàn stack; worker fault injection/fencing diện rộng; 2–3 CCU/SLO; Vercel visual/UI smoke; refresh billing hiện thời.
+- Queues và reconcile schedules của project MVP hiện RUNNING/ENABLED để luồng outbox tiếp tục xử lý; không thay đổi IAM/secret/Production. Giữ các giới hạn còn lại ở **PARTIAL/NOT RUN**, không nâng thành PASS.
+
+**Verdict: PREVIEW CORE DEMO FLOWS VERIFIED; NOT READY FOR PRODUCTION.** Cần đóng cold-start latency, backup/restore, runtime database/reliability, UI smoke và production security/rollback checklist trước cutover.
