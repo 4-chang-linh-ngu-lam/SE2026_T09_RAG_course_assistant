@@ -6,6 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import UTC, datetime
+from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from rag.citations.evidence_sanitizer import quarantine_suspicious_evidence
@@ -42,6 +43,7 @@ from rag.generation.tasks.quiz.knowledge_units import (
 )
 from rag.generation.tasks.quiz.preflight import analyze_coverage
 from rag.generation.tasks.quiz.presets import THPT_PRESETS, default_section_key
+from rag.indexing.canonical_text import locate_spans_in_page_ranges
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -68,7 +70,7 @@ from app.modules.quiz.models import (
     QuizJob,
     QuizUnitFactCache,
 )
-from app.modules.tutor.canonical_fallback import ensure_canonical_cache
+from app.modules.tutor.canonical_fallback import ensure_canonical_cache, ensure_page_figures
 from app.runtime.executor import cancel_when_released, operation_heartbeat
 from app.runtime.provenance import save_provenance
 from app.runtime.rag_runtime import RagRuntime, trim_process_memory
@@ -461,17 +463,102 @@ def _exercise_share(content: str, total: int, has_exercises: bool) -> int:
     return total // 2 if total > 1 else 0
 
 
+def _record_pages(
+    record: dict[str, Any], page_ranges: list[dict[str, Any]] | None = None
+) -> list[int]:
+    """Resolve 1-based page numbers covered by a record or indexed child's spans."""
+    pages: list[int] = []
+    seen: set[int] = set()
+
+    def _add(page_num: object) -> None:
+        if isinstance(page_num, int) and page_num > 0 and page_num not in seen:
+            seen.add(page_num)
+            pages.append(page_num)
+
+    _add(record.get("page"))
+    for span in record.get("source_spans") or ():
+        if not isinstance(span, dict):
+            continue
+        if isinstance(span.get("page"), int):
+            _add(span["page"])
+            continue
+        if not page_ranges:
+            continue
+        start = span.get("source_start")
+        end = span.get("source_end")
+        if not (isinstance(start, int) and isinstance(end, int) and start >= 0 and end > start):
+            continue
+        matched = [
+            entry["page"]
+            for entry in page_ranges
+            if isinstance(entry.get("page"), int)
+            and isinstance(entry.get("start"), int)
+            and isinstance(entry.get("end"), int)
+            and max(entry["start"], start) < min(entry["end"], end)
+        ]
+        if matched:
+            for page_num in matched:
+                _add(page_num)
+            continue
+        loc = locate_spans_in_page_ranges(
+            [{"sections": (), **entry} if "sections" not in entry else entry for entry in page_ranges],
+            [(start, end)],
+        )
+        if isinstance(loc, dict):
+            _add(loc.get("page"))
+    return pages
+
+
+def _attach_page_figures(
+    grant: ActiveGrant,
+    record: dict[str, Any],
+    figure_index: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Attach reference-only figure metadata matching the record's resolved pages."""
+    out = dict(record)
+    page_ranges = figure_index.get("page_ranges") if isinstance(figure_index, dict) else None
+    by_page = figure_index.get("by_page") if isinstance(figure_index, dict) else None
+    pages = _record_pages(out, page_ranges if isinstance(page_ranges, list) else None)
+    if pages and not isinstance(out.get("page"), int):
+        out["page"] = pages[0]
+    if out.get("figures") or not isinstance(by_page, dict) or not by_page or not pages:
+        return out
+    attached: list[dict[str, Any]] = []
+    seen_figs: set[tuple[str, str]] = set()
+    for page_num in pages:
+        for fig in by_page.get(page_num) or ():
+            if not isinstance(fig, dict):
+                continue
+            block_id = fig.get("block_id")
+            if not isinstance(block_id, str) or not block_id:
+                continue
+            version_id = str(fig.get("document_version_id") or grant.document_version_id)
+            key = (version_id, block_id)
+            if key in seen_figs:
+                continue
+            seen_figs.add(key)
+            ref = dict(fig)
+            ref.setdefault("document_id", str(grant.document_id))
+            ref.setdefault("document_version_id", str(grant.document_version_id))
+            attached.append(ref)
+    if attached:
+        out["figures"] = attached
+    return out
+
+
 def load_quiz_units(
     database: Database,
     runtime: RagRuntime,
     scope: GrantSnapshot,
     spec: QuizSpec,
     canonical_records: dict[UUID, list[dict]] | None = None,
+    page_figures: dict[UUID, dict[str, Any]] | None = None,
 ) -> list[KnowledgeUnit]:
     scoped = _scoped_grants(scope, spec)
     count_tokens = _token_counter(runtime)
     units: list[KnowledgeUnit] = []
     indexed_sources: set[str] = set()
+    resolved_figures = page_figures if page_figures is not None else {}
     if (
         active_corpora is not _DEFAULT_ACTIVE_CORPORA
         or corpora_mod.active_corpora is not _DEFAULT_ACTIVE_CORPORA
@@ -496,12 +583,22 @@ def load_quiz_units(
         source_children = active_indexed_children(database, runtime, scoped)
     for grant, eligible_children in source_children:
         indexed_sources.add(grant.source_id)
+        fig_index = resolved_figures.get(grant.document_version_id)
+        if fig_index is None and hasattr(runtime, "page_figures"):
+            fig_index = runtime.page_figures(
+                grant.document_version_id,
+                scope.canonical_sha256(grant.document_version_id),
+            )
         records = [
-            {
-                **child,
-                "section_path": child["section_path"] or ["Nội dung tài liệu"],
-                "source_quality_warnings": child.get("quality_warnings", []),
-            }
+            _attach_page_figures(
+                grant,
+                {
+                    **child,
+                    "section_path": child["section_path"] or ["Nội dung tài liệu"],
+                    "source_quality_warnings": child.get("quality_warnings", []),
+                },
+                fig_index,
+            )
             for child in eligible_children
         ]
         units.extend(_build_source_units(grant, records, count_tokens, runtime=runtime))
@@ -526,6 +623,27 @@ def load_quiz_units(
     return usable
 
 
+_GENERIC_SECTION_PLACEHOLDERS = frozenset(
+    {
+        "",
+        "noi dung tai lieu",
+        "noi dung trong tam tai lieu",
+        "toan bo tai lieu",
+        "tat ca",
+    }
+)
+
+
+def _is_generic_section(section: object) -> bool:
+    from rag.search.retrieval_lexical import accent_fold
+
+    if isinstance(section, (tuple, list)):
+        text = " ".join(str(part).strip() for part in section if str(part).strip())
+    else:
+        text = str(section or "").strip()
+    return accent_fold(text) in _GENERIC_SECTION_PLACEHOLDERS
+
+
 def _match_matrix_rows(
     spec: QuizSpec, scoped: list[KnowledgeUnit]
 ) -> tuple[dict[int, list[KnowledgeUnit]], list[KnowledgeUnit]]:
@@ -534,7 +652,18 @@ def _match_matrix_rows(
     seen_unit_ids: set[str] = set()
     matrix_units: list[KnowledgeUnit] = []
     for row_index, row in enumerate(spec.matrix):
-        if row.source == "exercise":
+        if _is_generic_section(row.section):
+            if row.source == "exercise":
+                resolved = [unit for unit in scoped if unit.exercise]
+            else:
+                non_ex = [unit for unit in scoped if not unit.exercise]
+                named = [
+                    unit
+                    for unit in non_ex
+                    if tuple(unit.section_path) != ("Nội dung tài liệu",)
+                ]
+                resolved = named if named else non_ex
+        elif row.source == "exercise":
             resolved = resolve_exercise_units(scoped, row.section)
         else:
             exact = [
@@ -1252,7 +1381,11 @@ async def run_queued_job(
 
     def generate(scope: GrantSnapshot, spec: QuizSpec, cancelled) -> tuple[list[KnowledgeUnit], dict]:
         try:
-            scoped = load_quiz_units(database, runtime, scope, spec, canonical_records)
+            scoped = (
+                load_quiz_units(database, runtime, scope, spec, canonical_records, page_figures)
+                if page_figures
+                else load_quiz_units(database, runtime, scope, spec, canonical_records)
+            )
         except AppError as exc:
             if exc.status_code == 409:
                 raise _QuizJobFailure("NO_USABLE_UNITS") from None
@@ -1423,6 +1556,13 @@ async def run_queued_job(
                     scoped_grants,
                     correlation_id,
                     require_encoder=False,
+                )
+                page_figures = await ensure_page_figures(
+                    runtime,
+                    document,
+                    scoped_grants,
+                    correlation_id,
+                    canonical_records=canonical_records,
                 )
                 coverage = await _optional_bank_coverage(
                     learning, class_id, scope.school_id, correlation_id
@@ -1692,6 +1832,28 @@ def _verify_item_sources(item: dict | None, scope: GrantSnapshot) -> None:
         raise AppError(403)
 
 
+_EDIT_CONTRACT_MESSAGES: dict[str, str] = {
+    "edit_type_mismatch": "Loại câu hỏi không khớp với câu gốc.",
+    "edit_invalid_blocks": (
+        "Khối bảng hoặc hình minh họa không hợp lệ (tối đa 3 khối, chữ chú thích chuẩn)."
+    ),
+    "edit_invalid_key": "Đáp án đúng không hợp lệ hoặc còn trống.",
+    "edit_invalid_distractors": (
+        "Số lượng phương án nhiễu không hợp lệ (cần 2–4 nhiễu cho trắc nghiệm 1 đáp án)."
+    ),
+    "duplicate_options": "Các phương án lựa chọn không được trùng nhau.",
+    "duplicate_distractors": "Các phương án lựa chọn không được trùng nhau.",
+    "edit_invalid_statements": "Câu Đúng/Sai phải có đủ 4 mệnh đề.",
+    "true_false_balance": "Câu Đúng/Sai cần có ít nhất 1 mệnh đề Đúng và 1 mệnh đề Sai.",
+    "duplicate_statements": "Các mệnh đề Đúng/Sai không được trùng nhau.",
+    "edit_invalid_answer": "Đáp án trả lời ngắn hoặc sai số không hợp lệ.",
+    "essay_answer_key_forbidden": "Câu tự luận ngắn không dùng trường đáp án trắc nghiệm.",
+    "edit_invalid_text": (
+        "Nội dung văn bản trống hoặc chứa ký tự / công thức LaTeX chưa hợp lệ."
+    ),
+}
+
+
 def _preserve_original_sources(original: dict, edited: dict) -> dict:
     # The editor owns the updated wording. Citation linkage remains server-controlled.
     result = {key: value for key, value in edited.items() if key != "evidence"}
@@ -1747,8 +1909,12 @@ async def review_draft(
                     reason=reason,
                     edited_item=edited_item,
                 )
-            except ContractError:
-                raise AppError(422) from None
+            except ContractError as exc:
+                msg = _EDIT_CONTRACT_MESSAGES.get(
+                    exc.code,
+                    "Nội dung chỉnh sửa chưa đáp ứng quy tắc kiểm định câu hỏi.",
+                )
+                raise AppError(422, code="VALIDATION_ERROR", message=msg) from None
             except (ValueError, KeyError, TypeError):
                 raise AppError(409) from None
             draft.status = DraftStatus(result["status"])
@@ -2108,6 +2274,8 @@ def _regenerate_in_thread(
     draft_id: UUID,
     clean_instruction: str | None,
     scoped: list[KnowledgeUnit] | None = None,
+    *,
+    page_figures: dict[UUID, dict[str, Any]] | None = None,
 ) -> dict:
     """Model work for one REGENERATE draft; runs on the RAG executor.
 
@@ -2115,7 +2283,11 @@ def _regenerate_in_thread(
     all its drafts instead of once per draft.
     """
     if scoped is None:
-        scoped = load_quiz_units(database, runtime, scope, spec, canonical_records)
+        scoped = (
+            load_quiz_units(database, runtime, scope, spec, canonical_records, page_figures)
+            if page_figures
+            else load_quiz_units(database, runtime, scope, spec, canonical_records)
+        )
     meta = target["slot_meta_json"]
     item_type = (
         meta.get("type")
@@ -2267,18 +2439,27 @@ async def regenerate_draft(
     scope = await _teacher_grants(core, document, user, class_id, correlation_id)
     target = await run_in_threadpool(_load_regenerate_target, database, scope, draft_id, user=user)
     spec = _parse_job_spec(target["spec_json"])
+    scoped_grants = _scoped_grants(scope, spec)
     canonical_records = await ensure_canonical_cache(
         database,
         runtime,
         document,
-        _scoped_grants(scope, spec),
+        scoped_grants,
         correlation_id,
         require_encoder=False,
     )
+    sync_deadline = time.monotonic() + float(
+        getattr(runtime.settings, "ai_sync_quiz_deadline_seconds", 90.0)
+    )
+    page_figures = await ensure_page_figures(
+        runtime,
+        document,
+        scoped_grants,
+        correlation_id,
+        canonical_records=canonical_records,
+        deadline=sync_deadline,
+    )
     try:
-        sync_deadline = time.monotonic() + float(
-            getattr(runtime.settings, "ai_sync_quiz_deadline_seconds", 90.0)
-        )
 
         def run_regen() -> dict:
             with deadline_scope(sync_deadline):
@@ -2291,6 +2472,7 @@ async def regenerate_draft(
                     target,
                     draft_id,
                     clean_instruction,
+                    page_figures=page_figures,
                 )
 
         outcome = await runtime.executor.run(run_regen)
@@ -2630,17 +2812,29 @@ async def regenerate_cell(
 
     settled: set[UUID] = set()
     try:
+        scoped_grants = _scoped_grants(scope, spec)
         canonical_records = await ensure_canonical_cache(
             database,
             runtime,
             document,
-            _scoped_grants(scope, spec),
+            scoped_grants,
             correlation_id,
             require_encoder=False,
         )
+        page_figures = await ensure_page_figures(
+            runtime,
+            document,
+            scoped_grants,
+            correlation_id,
+            canonical_records=canonical_records,
+        )
         try:
             scoped = await runtime.executor.run(
-                load_quiz_units, database, runtime, scope, spec, canonical_records
+                *(
+                    (load_quiz_units, database, runtime, scope, spec, canonical_records, page_figures)
+                    if page_figures
+                    else (load_quiz_units, database, runtime, scope, spec, canonical_records)
+                )
             )
         except (GenerationUnavailable, SchedulerBusy):
             raise AppError(503) from None

@@ -1102,3 +1102,70 @@ def test_cell_regenerate_keeps_going_when_one_draft_fails_and_paper_keeps_bank_l
                 assert row.status == DraftStatus.EXPORTED
                 assert str(row.learning_item_id) in receipt_ids
         client.portal.call(ctx.http.aclose)
+
+
+def test_generic_section_placeholder_matches_real_content_units():
+    from rag.generation.tasks.quiz.blueprint import parse_quiz_spec
+    from rag.generation.tasks.quiz.knowledge_units import KnowledgeUnit
+
+    from app.modules.quiz.service import _match_matrix_rows
+
+    def _unit(uid: str, path: tuple[str, ...], *, exercise: bool = False) -> KnowledgeUnit:
+        return KnowledgeUnit(
+            id=uid,
+            source_id="src-1",
+            document_version_id="ver-1",
+            section_path=path,
+            text=f"Nội dung {uid}",
+            record={"source_id": "src-1", "section_path": list(path), "text": f"Nội dung {uid}"},
+            token_count=40,
+            exercise=exercise,
+        )
+
+    cover = _unit("ku-cover", ("Nội dung tài liệu",))
+    ch1 = _unit("ku-ch1", ("Chương 1", "Đa thức"))
+    ch2 = _unit("ku-ch2", ("Chương 2", "Hàm số"))
+    ex1 = _unit("ku-ex1", ("Chương 1", "Bài tập"), exercise=True)
+
+    spec_generic = parse_quiz_spec(
+        {
+            "class_id": "cls-1",
+            "purpose": "ASSESSMENT_DRAFT",
+            "grade": 10,
+            "subject": "Toán",
+            "language": "vi",
+            "scope": [{"document_version_id": "ver-1", "section_paths": []}],
+            "matrix": [
+                {"section": "Nội dung tài liệu", "type": "single_choice", "level": "biet", "count": 2},
+                {
+                    "section": "Nội dung trọng tâm tài liệu",
+                    "type": "single_choice",
+                    "level": "hieu",
+                    "count": 2,
+                },
+            ],
+        }
+    )
+    by_row, union = _match_matrix_rows(spec_generic, [cover, ch1, ch2, ex1])
+    assert [u.id for u in by_row[0]] == ["ku-ch1", "ku-ch2"]
+    assert [u.id for u in by_row[1]] == ["ku-ch1", "ku-ch2"]
+    assert [u.id for u in union] == ["ku-ch1", "ku-ch2"]
+
+    # Plain document without headings falls back to all theory units cleanly.
+    by_row_plain, _ = _match_matrix_rows(spec_generic, [cover])
+    assert [u.id for u in by_row_plain[0]] == ["ku-cover"]
+
+    # Explicit chapter name remains strictly scoped.
+    spec_specific = parse_quiz_spec(
+        {
+            "class_id": "cls-1",
+            "purpose": "ASSESSMENT_DRAFT",
+            "grade": 10,
+            "subject": "Toán",
+            "language": "vi",
+            "scope": [{"document_version_id": "ver-1", "section_paths": []}],
+            "matrix": [{"section": "Hàm số", "type": "single_choice", "level": "biet", "count": 1}],
+        }
+    )
+    by_row_spec, _ = _match_matrix_rows(spec_specific, [cover, ch1, ch2, ex1])
+    assert [u.id for u in by_row_spec[0]] == ["ku-ch2"]
