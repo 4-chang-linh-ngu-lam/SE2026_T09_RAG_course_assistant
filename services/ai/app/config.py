@@ -181,6 +181,7 @@ class Settings(BaseSettings):
     ai_ingestion_backoff_max_seconds: int = Field(default=300, gt=0, le=3600)
     ai_ingestion_allow_review_assisted_partial_publish: bool = False
     ai_ingestion_relax_quality_gate: bool = False
+    ai_ocr_visual_pages: bool = False
     ai_index_gc_grace_seconds: int = Field(default=86400, ge=600, le=2_592_000)
     ai_index_gc_interval_seconds: int = Field(default=600, ge=60, le=86400)
     ai_max_cached_retrievers: int = Field(default=32, ge=1, le=256)
@@ -330,10 +331,19 @@ class Settings(BaseSettings):
                 "https://openrouter.ai/api/v1/chat/completions"
             ):
                 raise ValueError("External OCR must use the pinned OpenRouter endpoint")
-            if self.ai_ocr_external_model != "mistralai/mistral-small-3.2-24b-instruct":
-                raise ValueError("External OCR model must match the approved Mistral model")
-            if self.ai_ocr_external_openrouter_provider != "DeepInfra":
-                raise ValueError("External OCR route must remain pinned to DeepInfra")
+            if self.ai_ocr_external_model not in {
+                "mistralai/mistral-small-3.2-24b-instruct",
+                "mistralai/mistral-large-2512",
+                "mistralai/mistral-large-4-0",
+                "mistralai/mistral-medium-3-5",
+            }:
+                raise ValueError("External OCR model must match an approved Mistral model")
+            if self.ai_ocr_external_openrouter_provider not in {
+                "DeepInfra",
+                "Mistral",
+                "Amazon Bedrock",
+            }:
+                raise ValueError("External OCR route must use an approved OpenRouter provider")
             if not self.ai_ocr_external_languages or (
                 set(self.ai_ocr_external_languages) - {"vie", "eng"}
                 or len(set(self.ai_ocr_external_languages)) != len(self.ai_ocr_external_languages)

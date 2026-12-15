@@ -100,6 +100,11 @@ class PageRouter:
         if vector_text_risk and profile.char_count < 150:
             unusable_reasons.append("vector_outlined_text_risk")
             risk_score = max(risk_score, 0.65)
+        if self.config.ocr_visual_pages and (
+            profile.image_count > 0 or profile.drawing_count >= 25
+        ):
+            unusable_reasons.append("visual_elements_ocr_preferred")
+            risk_score = max(risk_score, 0.50)
 
         if unusable_reasons:
             vlm_cand = has_vlm and self.config.vlm_mode != "off"

@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import httpx
+from idp.config import ParseConfig, RouterConfig
 from idp.ingest import ingest_file
 from idp.input.validation import InputError
 from sqlalchemy import select, update
@@ -356,9 +357,26 @@ async def _download_and_parse(
             raise _RetryableSourceError from None
 
         output_dir = Path(temporary_dir) / "canonical"
+        parse_config = (
+            ParseConfig(
+                router=RouterConfig(
+                    vlm_mode="off",
+                    enable_region_recovery=True,
+                    ocr_visual_pages=True,
+                )
+            )
+            if settings.ai_ocr_backend == "external" and settings.ai_ocr_visual_pages
+            else None
+        )
         try:
             report = await run_in_threadpool(
-                partial(ingest_file, source_path, output_dir, vlm_mode="off")
+                partial(
+                    ingest_file,
+                    source_path,
+                    output_dir,
+                    vlm_mode="off",
+                    config=parse_config,
+                )
             )
         except InputError as exc:
             raise _RejectedSourceError("ingestion_canonical_input_rejected") from exc

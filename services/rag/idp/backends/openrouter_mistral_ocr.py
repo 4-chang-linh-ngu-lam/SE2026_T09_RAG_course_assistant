@@ -177,7 +177,7 @@ class OpenRouterMistralOCRBackend:
             "usage": {"include": True},
             "response_format": {"type": "json_schema", "json_schema": schema},
             "messages": [
-                {"role": "system", "content": "Transcribe only visible text in the image. Preserve reading order and exact language. Return word bounding boxes in source-image pixel coordinates, [left, top, right, bottom]. Do not infer missing text."},
+                {"role": "system", "content": "Transcribe all visible text and mathematical expressions in the image accurately, preserving Vietnamese diacritics, math symbols, fractions, exponents, sets, inequalities, and reading order. For any geometric figure, diagram, or labeled illustration (e.g., Hình 1, Hình 2), include a concise bracketed Vietnamese description of the shape and its visible vertex labels on its line (e.g., '[Hình 1: hình chữ nhật MNPQ]'). Return word bounding boxes in source-image pixel coordinates, [left, top, right, bottom]. Do not solve exercises or invent unseen text."},
                 {"role": "user", "content": [
                     {"type": "text", "text": f"OCR this single page. Languages: {language}. Page segmentation hint: {psm}. Image dimensions: {width}x{height}."},
                     {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"}},

@@ -152,6 +152,7 @@ class RouterConfig:
     enable_region_recovery: bool = True
     enable_ruled_tables: bool = True
     enable_selective_verification: bool = True
+    ocr_visual_pages: bool = False
     max_recovery_regions: int = 12
     max_vlm_regions_per_page: int = 48
     max_structured_regions_per_page: int = 32
