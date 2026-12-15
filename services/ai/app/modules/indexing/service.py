@@ -21,6 +21,7 @@ from app.modules.indexing.models import (
     IndexStatus,
     RetrievalGeneration,
 )
+from app.modules.tutor.figure_reading import purge_figure_readings
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -657,6 +658,8 @@ def mark_version_deleted(
     """Idempotently mark runs DELETED and clean Qdrant, S3, and cached retrievers."""
     invalidate_grants(session, runtime, document_version_id)
     runtime.clear_index_needs_rebuild(document_version_id)
+    # Figure readings are derived from the document (BUSINESS_RULES C7): they go with it.
+    purge_figure_readings(session, document_version_id)
 
     index = session.get(IndexedDocumentVersion, document_version_id)
     runs = session.scalars(

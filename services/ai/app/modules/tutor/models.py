@@ -118,3 +118,30 @@ class Message(Base, UUIDPrimaryKey, CreatedAt):
     total_steps: Mapped[int | None]
     pedagogical_hint: Mapped[str | None] = mapped_column(Text)
     retry_of_message_id: Mapped[UUID | None]
+
+
+class FigureReading(Base, UUIDPrimaryKey, CreatedAt, UpdatedAt):
+    """A machine reading of one document figure (BUSINESS_RULES C7), cached for reuse.
+
+    Derived data only: never written back to the document. ``cache_key`` hashes the
+    document version, the canonical artifact it was read from, the figure block, the
+    model and the prompt version, so a reading is never replayed onto other pixels or
+    a different reader. Rows are dropped with their document version.
+    """
+
+    __tablename__ = "figure_readings"
+    __table_args__ = (
+        UniqueConstraint("cache_key", name="uq_figure_readings_cache_key"),
+        Index("ix_figure_readings_doc_ver", "document_version_id"),
+    )
+
+    cache_key: Mapped[str] = mapped_column(String(64))
+    document_version_id: Mapped[UUID]
+    block_id: Mapped[str] = mapped_column(String(128))
+    image_sha256: Mapped[str] = mapped_column(String(64))
+    model: Mapped[str] = mapped_column(String(128))
+    prompt_version: Mapped[str] = mapped_column(String(32))
+    figure_kind: Mapped[str] = mapped_column(String(32))
+    informative: Mapped[bool]
+    reading: Mapped[str] = mapped_column(Text, default="", server_default="")
+

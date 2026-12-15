@@ -65,6 +65,7 @@ from app.modules.tutor.canonical_fallback import (
 )
 from app.modules.tutor.citations import _canonical_records_for, locate_citations  # noqa: F401
 from app.modules.tutor.compaction import memory_is_valid
+from app.modules.tutor.figure_reading import PROMPT_VERSION as FIGURE_READING_PROMPT_VERSION
 from app.modules.tutor.models import TutorMode
 from app.modules.tutor.reranking import (
     _rerank_candidates,  # noqa: F401
@@ -449,6 +450,46 @@ def _fit_evidence(
             len(quarantined),
         )
     return safe_items
+
+
+def _with_figure_readings(
+    evidence: list[dict],
+    figure_reader: Callable[[list[dict], str], list[dict]],
+    question: str,
+    *,
+    sentence_ids: bool,
+    runtime_metrics=None,
+) -> list[dict]:
+    """Evidence plus machine readings of the figures it refers to (BUSINESS_RULES C7).
+
+    Each reading follows the first passage, is re-fitted with the rest under the same
+    quote budgets and goes through the same injection quarantine as document text. Any
+    failure keeps the text evidence unchanged.
+    """
+    try:
+        readings = figure_reader(evidence, question)
+    except Exception as exc:  # noqa: BLE001 - figure reading is optional for a turn.
+        logger.warning("tutor_figure_reading_failed", extra=error_fields(exc))
+        return evidence
+    if not readings:
+        return evidence
+    records = [item["record"] for item in evidence if isinstance(item.get("record"), dict)]
+    if len(records) != len(evidence):
+        return evidence
+    merged = [*records[:1], *readings, *records[1:]]
+    try:
+        fitted = _fit_evidence(
+            merged,
+            question=question,
+            sentence_ids=sentence_ids,
+            runtime_metrics=runtime_metrics,
+        )
+    except (ValueError, KeyError, TypeError) as exc:
+        logger.warning("tutor_figure_reading_fit_failed", extra=error_fields(exc))
+        return evidence
+    if not any(item.get("record", {}).get("figure_reading") for item in fitted):
+        return evidence
+    return fitted
 
 
 def _call_retrieve(
@@ -1633,6 +1674,7 @@ def _generate_turn(
     canonical_records: dict[UUID, list[dict]] | None = None,
     corpora_list: list | None = None,
     reauthorize: Callable[[], GrantSnapshot] | None = None,
+    figure_reader: Callable[[list[dict], str], list[dict]] | None = None,
     deadline: float,
     _metrics: dict | None = None,
 ) -> TurnResult:
@@ -2255,8 +2297,12 @@ def _generate_turn(
             )
             for grant in scope.grants
         )
+        cfg_payload = config.to_dict()
+        if figure_reader is not None:
+            # Answers built with figure readings (C7) must not be served to a turn without them.
+            cfg_payload = {**cfg_payload, "_figure_reading": FIGURE_READING_PROMPT_VERSION}
         cfg_digest = sha256(
-            json.dumps(config.to_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+            json.dumps(cfg_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
         cache_key = build_answer_cache_key(
             school_id=str(scope.school_id),
@@ -2556,6 +2602,16 @@ def _generate_turn(
         )
     if cancelled.is_set():
         raise AppError(409)
+    if figure_reader is not None and operation == "ASK" and evidence:
+        evidence = _with_figure_readings(
+            evidence,
+            figure_reader,
+            standalone,
+            sentence_ids=use_sentence_ids,
+            runtime_metrics=getattr(runtime, "metrics", None),
+        )
+        if cancelled.is_set():
+            raise AppError(409)
 
     def _finish_quick(
         quick_res: dict,

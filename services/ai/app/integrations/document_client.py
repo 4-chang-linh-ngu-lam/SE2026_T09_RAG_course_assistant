@@ -1,6 +1,7 @@
 from collections import OrderedDict
 from collections.abc import Mapping
 from typing import Annotated, Literal, Protocol
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
@@ -293,6 +294,25 @@ class HttpDocumentClient:
             if response.status_code < 500:
                 raise AppError(503)
         raise AppError(503)
+
+
+    async def figure_png(self, grant: ActiveGrant, block_id: str, correlation_id: str) -> bytes | None:
+        """Figure crop for a grant the caller has already checked (tutor figure reading, C7)."""
+        if self.settings.document_mode != "http" or self.settings.document_api_url is None:
+            return None
+        url = (
+            f"{str(self.settings.document_api_url).rstrip('/')}"
+            f"/internal/v1/documents/{grant.document_id}/versions/{grant.document_version_id}"
+            f"/figures/{quote(block_id, safe='')}"
+        )
+        headers = service_headers(self.settings.document_service_key, correlation_id)
+        try:
+            response = await self.client.get(url, headers=headers, timeout=15.0)
+        except httpx.HTTPError:
+            return None
+        if response.status_code != 200 or response.headers.get("content-type", "").split(";")[0] != "image/png":
+            return None
+        return response.content
 
 
 class LocalDevDocumentClient:

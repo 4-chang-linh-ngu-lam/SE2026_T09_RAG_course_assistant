@@ -45,11 +45,67 @@ def test_caption_in_cited_quote_attaches_without_figure_question():
     assert out[0]["document_version_id"] == str(VER)
 
 
-def test_figure_question_adds_other_figures_on_cited_page_after_strong_ones():
+def test_figure_question_does_not_add_other_figures_when_one_is_tied():
     snap = _snapshot(SRC)
     figs = _index(_figure("b2", "Hình 2.4. Khác"), _figure("b1", "Hình 2.3. Chu trình Krebs"))
     out = select_media(_rendered("Hình 2.3. Chu trình Krebs"), snap, figs, "Hình vẽ này mô tả gì?")
-    assert [m["block_id"] for m in out] == ["b1", "b2"]
+    assert [m["block_id"] for m in out] == ["b1"]
+    assert out[0]["via"] == "caption" and out[0]["claim_indexes"] == [0]
+
+
+def test_page_fallback_only_for_a_figure_question_on_a_page_with_few_figures():
+    snap = _snapshot(SRC)
+    two = _index(_figure("b1", ""), _figure("b2", ""))
+    out = select_media(_rendered("văn bản"), snap, two, "Đồ thị này có mấy cực trị?")
+    assert [m["block_id"] for m in out] == ["b1", "b2"] and {m["via"] for m in out} == {"page"}
+    three = _index(_figure("b1", ""), _figure("b2", ""), _figure("b3", ""))
+    assert select_media(_rendered("văn bản"), snap, three, "Đồ thị này có mấy cực trị?") == []
+    assert select_media(_rendered("văn bản"), snap, two, "Hàm số đồng biến khi nào?") == []
+
+
+def test_cited_text_that_refers_to_a_figure_attaches_it():
+    snap = _snapshot(SRC)
+    graph = {**_figure("b7", ""), "anchors": [[100, 160]]}
+    other = {**_figure("b8", ""), "anchors": [[400, 420]]}
+    rendered = _rendered("Cho hàm số có đồ thị như hình vẽ")
+    rendered["claims"][0]["citations"][0]["source_spans"] = [{"source_id": SRC, "start": 120, "end": 150}]
+    out = select_media(rendered, snap, _index(other, graph), "giải câu 4")
+    assert [(m["block_id"], m["via"]) for m in out] == [("b7", "anchor")]
+
+
+def test_figure_reading_citation_attaches_its_figure_first():
+    snap = _snapshot(SRC)
+    graph = {**_figure("b7", "Hình 3"), "anchors": [[100, 160]]}
+    caption_fig = _figure("b1", "Hình 2.3. Chu trình Krebs")
+    rendered = _rendered("Hình 2.3. Chu trình Krebs")
+    rendered["claims"].append({
+        "text": "Đồ thị có hai điểm cực trị.",
+        "basis": "source",
+        "label": "Đọc từ hình (tự động, có thể sai)",
+        "citations": [{
+            "source_id": SRC,
+            "quote": "Đồ thị đi lên, đạt cực đại tại x=-1.",
+            "kind": "figure_reading",
+            "figure": {"document_version_id": str(VER), "block_id": "b7", "page": 3},
+            "source_spans": [{"source_id": SRC, "start": 0, "end": 30, "page": 3,
+                              "figure": {"document_version_id": str(VER), "block_id": "b7"}}],
+            "location": {"document_name": "SGK", "page": 3},
+        }],
+    })
+    out = select_media(rendered, snap, _index(caption_fig, graph), "hỏi")
+    assert [(m["block_id"], m["via"], m["claim_indexes"]) for m in out] == [
+        ("b7", "reading", [1]),
+        ("b1", "caption", [0]),
+    ]
+
+
+def test_figure_reading_of_another_version_is_ignored():
+    snap = _snapshot(SRC)
+    rendered = _rendered("x")
+    rendered["claims"][0]["citations"][0].update(
+        kind="figure_reading", figure={"document_version_id": str(uuid4()), "block_id": "b7"}
+    )
+    assert select_media(rendered, snap, _index(_figure("b7", "")), "hình") == []
 
 
 def test_plain_question_and_uncited_caption_attach_nothing():
@@ -71,8 +127,9 @@ def test_masked_and_refused_and_limit():
     rendered["claims"][0]["citations"][0]["masked"] = True
     assert select_media(rendered, snap, figs, "hình") == []
     assert select_media(_rendered("x", status="refused"), snap, figs, "hình") == []
-    assert len(select_media(_rendered("x"), snap, figs, "hình", limit=2)) == 2
-    assert select_media(_rendered("x"), snap, figs, "hình", limit=0) == []
+    quote = " ".join(f"Hình 1.{i}. Cap {i}" for i in range(6))
+    assert len(select_media(_rendered(quote), snap, figs, "hình", limit=2)) == 2
+    assert select_media(_rendered(quote), snap, figs, "hình", limit=0) == []
 
 
 def test_unknown_source_attaches_nothing():

@@ -185,7 +185,7 @@ Scope `document:read_canonical`. Trả **nguyên bytes** `canonical.json` (`appl
 
 ### 5.2b `GET /internal/v1/documents/{document_id}/versions/{version_id}/figures/{block_id}`
 
-Scope `document:read_canonical`. Cùng PNG như route lớp ở §3 nhưng **không** kiểm grant: chỉ dành cho service đã tự áp quyền (Learning in đề: lọc theo grant lúc tạo job). `404` như §3, trừ phần quyền.
+Scope `document:read_canonical`. Cùng PNG như route lớp ở §3 nhưng **không** kiểm grant: chỉ dành cho service đã tự áp quyền (Learning in đề: lọc theo grant lúc tạo job; AI Tutor đọc hình theo BUSINESS_RULES C7: chỉ hình của grant active trong lượt hỏi). `404` như §3, trừ phần quyền.
 
 ### 5.3 `POST /internal/v1/documents/locate`
 

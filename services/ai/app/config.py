@@ -135,6 +135,10 @@ class Settings(BaseSettings):
     ai_qa_judge_enabled: bool = True
     ai_sentence_id_citations: bool = True
     ai_tutor_max_media: int = Field(default=4, ge=0, le=20)
+    # BUSINESS_RULES C7: figures read by an image-capable model become labelled evidence.
+    ai_tutor_figure_reading_max: int = Field(default=2, ge=0, le=4)
+    ai_figure_reading_model: str | None = Field(default=None, min_length=1, max_length=128)
+    ai_figure_reading_timeout_seconds: float = Field(default=12.0, gt=1, le=60)
     ai_step_v2_enabled: bool = True
     ai_soft_landing_enabled: bool = True
     ai_global_bm25_enabled: bool = True

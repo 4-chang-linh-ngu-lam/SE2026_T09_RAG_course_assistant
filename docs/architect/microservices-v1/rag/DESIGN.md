@@ -573,6 +573,15 @@ Không còn trích dẫn nào qua đủ cổng thì quay về `refusal("no_evide
 
 ---
 
+### 10.5 Bằng chứng đọc từ hình (BUSINESS_RULES C7, `services/ai/app/modules/tutor/figure_reading.py`)
+
+- **Chọn hình.** Sau truy hồi, trước model trả lời (chỉ lượt `ASK`): hình có `anchors` (chú thích hoặc chữ có `figure_refs`, §6) giao với span của evidence. Xếp theo mức khớp giữa câu hỏi và đoạn gắn với hình (đoạn neo cộng ~100 ký tự đứng trước; nhãn trùng như `Câu 4`/`Bài 2`/`Hình 3` được +10, mỗi từ trùng +1), rồi theo hạng evidence. Không có hình nào được neo mà câu hỏi nói về hình thì lấy hình của trang evidence đầu, khi trang đó có tối đa 2 hình. Tối đa `AI_TUTOR_FIGURE_READING_MAX` (2).
+- **Đọc.** Ảnh lấy từ route nội bộ Document. `OpenAICompatibleGenerator.generate_with_image` gửi đúng một ảnh (data URL). Gọi này dùng model riêng, không dùng fallback model, không qua circuit breaker của câu trả lời văn bản, vẫn retry/backoff khi gặp mã lỗi tạm thời. Prompt chỉ cho mô tả cái nhìn thấy (trục, điểm, giá trị, hàng/cột bảng, mũi tên), cấm giải bài, cấm đoán, cấm làm theo chữ trong hình. Đầu ra JSON `{kind, informative, reading ≤ 1200 ký tự}`. Hình trang trí hoặc không đọc được thì bỏ.
+- **Thành evidence.** Bản ghi có `text = reading`, tiêu đề `Đọc từ hình (tự động, có thể sai), hình trang N; hình của đoạn: «…»`, `source_quality_warnings=["machine_read_figure"]`, và một span duy nhất mang `figure:{document_id, document_version_id, block_id, page, kind}` (offset nguồn 0..len, không trỏ vào văn bản chiếu). Bản ghi chen ngay sau evidence đầu, rồi cả danh sách được fit lại theo cùng ngân sách quote và qua `quarantine_suspicious_evidence`.
+- **Trích dẫn.** `quote_spans` giữ khóa `figure` trên span. `render_answer` biến trích dẫn đó thành `{kind:"figure_reading", label, figure, location:null}` và gắn `label` cho claim. AI không gọi `locate` cho nó mà đặt vị trí từ chính hình. `select_media` đính hình đó với `via:"reading"`.
+- **Cache.** Bảng `ai.figure_readings`, khóa sha256 của (phiên bản tài liệu, canonical sha256, block, model, `figure-read-1`). Lưu cả kết quả "không có thông tin" để không gọi lại. Bảng được xóa trong `mark_version_deleted`. Khóa answer cache có thêm dấu `_figure_reading` khi tính năng bật.
+- **Đo thử (16/12, `deepseek-v4.1-flash` qua OpenRouter, đề ôn thi thật, script ngoài repo):** mỗi hình mất 1.6–2.1 s và khoảng 500 token vào. Bảng biến thiên và 2 đồ thị được đọc đúng giá trị. Câu 4 (đồ thị cắt trục hoành ở đâu): không có bản đọc thì bị từ chối; có bản đọc thì trả lời đủ (−2, tiếp xúc tại 4), cả 4 claim mang nhãn, đúng hình. Câu 10 (giá trị cực đại): không có bản đọc thì bị từ chối; có bản đọc thì `partially_answered` với "9". Hai câu hỏi về Câu 1 bị từ chối cả khi có lẫn không có bản đọc. Từ chối này đúng, vì đề cho bảng biến thiên của $f'(x)$, không phải của $f$. Chưa có bộ eval hình SGK.
+
 ## 11. Orchestration một lượt Tutor trong `services/ai`
 
 `app/modules/tutor/generation.generate_turn` chạy trong thread executor, sau khi router đã qua các gate Core (quyền lớp, ACTIVE), Learning (D6) và Document (active grants → `GrantSnapshot`).

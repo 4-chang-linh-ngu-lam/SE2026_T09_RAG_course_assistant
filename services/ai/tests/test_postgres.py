@@ -109,12 +109,15 @@ def test_online_migration_and_readiness(postgres):
             [
                 "alembic_version",
                 "conversations",
+                "document_indexing_runs",
+                "figure_readings",
                 "generation_provenance",
                 "indexed_document_versions",
                 "messages",
                 "quiz_item_drafts",
                 "quiz_jobs",
                 "quiz_unit_fact_cache",
+                "retrieval_generations",
                 "tutor_configs",
             ]
         )

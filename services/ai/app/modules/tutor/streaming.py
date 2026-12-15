@@ -30,6 +30,7 @@ from app.modules.tutor.compaction import (
     maybe_schedule_compaction_on_finish,
     read_valid_memory_or_mark_dirty,
 )
+from app.modules.tutor.figure_reading import make_figure_reader
 from app.modules.tutor.models import Conversation, Message, MessageRole, MessageStatus, TutorMode
 from app.modules.tutor.service import (
     authorize_new_turn,
@@ -437,6 +438,18 @@ async def stream_turn(
                             3 * float(getattr(runtime.settings, "ai_dependency_timeout_seconds", 3)),
                         ),
                     )
+                if _accepts(generate, "figure_reader"):
+                    reader = make_figure_reader(
+                        asyncio.get_running_loop(),
+                        runtime=runtime,
+                        document=document,
+                        database=database,
+                        snapshot=initial,
+                        correlation_id=correlation_id,
+                        canonical_records=turn_canonical,
+                    )
+                    if reader is not None:
+                        gen_kwargs["figure_reader"] = reader
                 if _accepts(generate, "on_status"):
                     gen_kwargs["on_status"] = set_stage
                 gen_fn = partial(generate, **gen_kwargs) if gen_kwargs else generate

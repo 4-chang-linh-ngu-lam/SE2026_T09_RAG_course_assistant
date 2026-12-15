@@ -5,12 +5,13 @@ from app.modules.indexing.models import (
     RetrievalGeneration,
 )
 from app.modules.quiz.models import QuizItemDraft, QuizJob, QuizUnitFactCache
-from app.modules.tutor.models import Conversation, Message, TutorConfigRow
+from app.modules.tutor.models import Conversation, FigureReading, Message, TutorConfigRow
 from app.runtime.models import GenerationProvenance
 
 __all__ = [
     "Conversation",
     "DocumentIndexingRun",
+    "FigureReading",
     "GenerationProvenance",
     "IndexedDocumentVersion",
     "Message",
