@@ -300,21 +300,27 @@ async function legacyPdfReader(
   loadNotes: (classId: string, signal?: AbortSignal) => Promise<PersonalNoteItem[]>,
   signal?: AbortSignal,
 ): Promise<DocumentReaderModel> {
-  const documents = await readPages(request, 'classDocuments', record, signal, { classId });
-  const rows = await Promise.all(documents.map(row => loadDocumentItem(request, row, signal, classId)));
-  const document = rows.find(item => item.id === documentId.toLowerCase());
+  const targetId = documentId.toLowerCase();
+  const safeNotes = async (): Promise<PersonalNoteItem[]> => {
+    try {
+      return await loadNotes(classId, signal);
+    } catch (error) {
+      if (error instanceof ApiError && [404, 503].includes(error.status)) return [];
+      throw error;
+    }
+  };
+  const [documents, notes] = await Promise.all([
+    readPages(request, 'classDocuments', record, signal, { classId }),
+    safeNotes(),
+  ]);
+  const rawMatch = documents.find(row => identifier(row.id) === targetId);
+  const document = rawMatch ? await loadDocumentItem(request, rawMatch, signal, classId) : undefined;
   if (
     !document?.activeVersionId
     || document.format === 'UNKNOWN'
     || (version !== undefined && version !== document.currentVersion)
   ) {
     throw new ApiError('NOT_FOUND', 'Không tìm thấy phiên bản tài liệu đang được chia sẻ.', 404);
-  }
-  let notes: PersonalNoteItem[] = [];
-  try {
-    notes = await loadNotes(classId, signal);
-  } catch (error) {
-    if (!(error instanceof ApiError && [404, 503].includes(error.status))) throw error;
   }
   return {
     document,
@@ -325,7 +331,7 @@ async function legacyPdfReader(
     currentPage: Math.max(requestedPage ?? 1, 1),
     totalPages: Math.max(document.pageCount ?? 1, 1),
     pageContents: [],
-    notes: notes.filter(note => note.documentId === documentId.toLowerCase()),
+    notes: notes.filter(note => note.documentId === targetId),
   };
 }
 
@@ -639,8 +645,9 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
           }), classId, documentId, version);
         } catch (error) {
           if (!(error instanceof ApiError && error.status === 404)) throw error;
-          const documents = await listClassDocuments(classId);
-          const document = documents.find(item => item.id === documentId.toLowerCase());
+          const rows = await readPages(request, 'classDocuments', record, undefined, { classId });
+          const rawMatch = rows.find(row => identifier(row.id) === documentId.toLowerCase());
+          const document = rawMatch ? await loadDocumentItem(request, rawMatch, undefined, classId) : undefined;
           if (!document?.activeVersionId || document.format === 'UNKNOWN' ||
               (version !== undefined && version !== document.currentVersion)) {
             throw error;

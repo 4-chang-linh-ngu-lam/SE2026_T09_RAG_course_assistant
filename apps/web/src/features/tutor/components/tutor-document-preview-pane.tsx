@@ -35,6 +35,8 @@ type Props = {
   onClose(): void;
 };
 
+const docxParagraphCache = new Map<string, string[]>();
+
 export function TutorDocumentPreviewPane({
   target,
   previewCache,
@@ -71,7 +73,10 @@ export function TutorDocumentPreviewPane({
     const cachedUrl = pdfUrlCache.get(docIdentity);
     return cachedUrl ? { key: docIdentity, url: cachedUrl } : { key: '' };
   });
-  const [docxState, setDocxState] = useState<{ key: string; paragraphs?: string[]; loading?: boolean; error?: string }>({ key: '' });
+  const [docxState, setDocxState] = useState<{ key: string; paragraphs?: string[]; loading?: boolean; error?: string }>(() => {
+    const cached = docxParagraphCache.get(docIdentity);
+    return cached ? { key: docIdentity, paragraphs: cached } : { key: '' };
+  });
   const [isDownloading, setIsDownloading] = useState(false);
 
   const manualViewModeRef = useRef<string | null>(null);
@@ -202,10 +207,15 @@ export function TutorDocumentPreviewPane({
     };
   }, [viewMode, isPdf, docIdentity, target.classId, target.documentId, resolvedVersion, resolvedVersionId, pdfUrlCache, currentData, currentError]);
 
-  // Load client-side DOCX paragraphs when viewing a DOCX without server extracted pages
+  // Load client-side DOCX paragraphs in parallel as soon as versionId is known
   useEffect(() => {
     if (resolvedFormat !== 'DOCX' || currentData?.pages?.length) return;
     if (!resolvedVersionId && !currentData && !currentError) return;
+    const cached = docxParagraphCache.get(docIdentity);
+    if (cached) {
+      setDocxState({ key: docIdentity, paragraphs: cached });
+      return;
+    }
     if (docxState.key === docIdentity && (docxState.paragraphs || docxState.loading)) return;
 
     let active = true;
@@ -215,6 +225,7 @@ export function TutorDocumentPreviewPane({
       .downloadClassDocument(target.classId, target.documentId, resolvedVersion, resolvedVersionId)
       .then(({ blob }) => extractDocxParagraphs(blob))
       .then(paragraphs => {
+        docxParagraphCache.set(docIdentity, paragraphs);
         if (active) setDocxState({ key: docIdentity, paragraphs });
       })
       .catch(err => {
@@ -532,6 +543,28 @@ export function TutorDocumentPreviewPane({
           ) : (
             <StatePanel busy title="Đang chuẩn bị trình xem PDF…" />
           )
+        ) : resolvedFormat === 'DOCX' && docxState.key === docIdentity && docxState.paragraphs?.length && !currentData?.pages?.length ? (
+          <article
+            className="tutor-preview-extracted card"
+            style={{ '--reader-zoom': zoom / 100 } as CSSProperties}
+          >
+            <header className="tutor-preview-page-header">
+              <div>
+                <p className="tutor-preview-format-meta">
+                  DOCX{resolvedVersion ? ` · Phiên bản ${resolvedVersion}` : ''}
+                </p>
+                <h4>{currentData?.title ?? target.documentTitle}</h4>
+              </div>
+              <span className="tutor-preview-page-pill">Tệp gốc</span>
+            </header>
+            <div className="tutor-preview-paragraphs">
+              {docxState.paragraphs.map((text, idx) => (
+                <p key={idx} className="tutor-preview-paragraph">
+                  <RichReaderText text={text} highlight={activeQuote} />
+                </p>
+              ))}
+            </div>
+          </article>
         ) : !currentData && !currentError ? (
           <StatePanel busy title="Đang mở nội dung tài liệu…" />
         ) : currentError ? (
