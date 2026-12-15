@@ -88,7 +88,7 @@ export interface DataAdapter {
     uploadVersion(documentId: string, file: { name: string; size: number; type: string; file?: File | Blob }): Promise<DocumentVersion>;
     acceptVersion(documentId: string, versionId: string): Promise<DocumentVersion>;
     retryProcessing(documentId: string, versionNumber?: number, versionId?: string): Promise<DocumentItem>;
-    downloadClassDocument(classId: string, documentId: string, version?: number, versionId?: string): Promise<{ blob: Blob; filename?: string }>;
+    downloadClassDocument(classId: string, documentId: string, version?: number, versionId?: string, original?: boolean): Promise<{ blob: Blob; filename?: string }>;
     /** PNG of a document figure printed with a question; same access as reading that document in the class. */
     loadClassFigure(classId: string, figure: { documentId: string; documentVersionId: string; blockId: string }): Promise<Blob>;
     shareDocument(documentId: string, classIds: string[]): Promise<void>;

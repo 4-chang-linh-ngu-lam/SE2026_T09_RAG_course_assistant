@@ -664,11 +664,11 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
         pathParams: { classId, documentId: figure.documentId, versionId: figure.documentVersionId, blockId: figure.blockId },
       }));
     },
-    async downloadClassDocument(classId, documentId, version, versionId) {
+    async downloadClassDocument(classId, documentId, version, versionId, original) {
       return session.authenticated(async request => {
         let filename: string | undefined;
         const blob = await request('classDocumentDownload', {
-          pathParams: { classId, documentId }, query: { version, version_id: versionId },
+          pathParams: { classId, documentId }, query: { version, version_id: versionId, ...(original ? { original: '1' } : {}) },
           onResponse: response => { filename = downloadFilename(response.headers.get('content-disposition')); },
         });
         return { blob, filename };

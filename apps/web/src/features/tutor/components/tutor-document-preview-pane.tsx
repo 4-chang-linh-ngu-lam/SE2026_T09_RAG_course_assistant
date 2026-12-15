@@ -66,7 +66,7 @@ export function TutorDocumentPreviewPane({
   const [activeQuoteIdx, setActiveQuoteIdx] = useState(0);
   const [zoom, setZoom] = useState(100);
   const [viewMode, setViewMode] = useState<'pdf' | 'extracted'>(() =>
-    adapter.source === 'live' && (target.format === undefined || target.format === 'PDF') ? 'pdf' : 'extracted',
+    adapter.source === 'live' ? 'pdf' : 'extracted',
   );
   const [pdfFallbackNotice, setPdfFallbackNotice] = useState<string | null>(null);
   const [pdfState, setPdfState] = useState<{ key: string; url?: string; loading?: boolean; error?: string }>(() => {
@@ -99,10 +99,7 @@ export function TutorDocumentPreviewPane({
   // Reset view mode default when switching to a different document/version
   useEffect(() => {
     if (manualViewModeRef.current !== docIdentity) {
-      const initialFormat = previewCache.get(docIdentity)?.format ?? target.format;
-      const shouldDefaultPdf =
-        adapter.source === 'live' && (initialFormat === undefined || initialFormat === 'PDF');
-      setViewMode(shouldDefaultPdf ? 'pdf' : 'extracted');
+      setViewMode(adapter.source === 'live' ? 'pdf' : 'extracted');
     }
   }, [docIdentity, target.format, previewCache]);
 
@@ -129,10 +126,10 @@ export function TutorDocumentPreviewPane({
         previewCache.set(`${target.classId}:${target.documentId}:${data.version}`, data);
         setSnapshot({ key: docIdentity, data });
         if (manualViewModeRef.current !== docIdentity) {
-          if (data.format && data.format !== 'PDF') {
-            setViewMode('extracted');
-          } else if (data.format === 'PDF' && adapter.source === 'live') {
+          if (adapter.source === 'live') {
             setViewMode('pdf');
+          } else if (data.format && data.format !== 'PDF') {
+            setViewMode('extracted');
           }
         }
       })
@@ -154,7 +151,7 @@ export function TutorDocumentPreviewPane({
   const resolvedVersion = target.version ?? currentData?.version;
   const resolvedVersionId = target.versionId ?? currentData?.versionId;
   const resolvedFormat = currentData?.format ?? target.format;
-  const isPdf = resolvedFormat === 'PDF' || (resolvedFormat === undefined && adapter.source === 'live');
+  const isPdf = resolvedFormat === 'PDF' || adapter.source === 'live';
   const totalPages = currentData?.totalPages ?? Math.max(currentPage, 1);
 
   // Clamp currentPage when totalPages loads
@@ -269,6 +266,7 @@ export function TutorDocumentPreviewPane({
         target.documentId,
         resolvedVersion,
         resolvedVersionId,
+        true,
       );
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');

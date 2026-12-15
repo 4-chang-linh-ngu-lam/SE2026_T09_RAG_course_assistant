@@ -43,10 +43,13 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
     if (service === 'document' && operation === 'classDocumentDownload') {
       const match = path.match(/^\/classes\/([0-9a-f-]{36})\/documents\/([0-9a-f-]{36})\/download$/i);
       const versionId = incoming.searchParams.get('version_id');
+      const wantsOriginal = incoming.searchParams.get('original') === '1';
       if (match && versionId && /^[0-9a-f-]{36}$/i.test(versionId)) {
         legacyDownloadFallbackPath = `/documents/${match[2]}/versions/${versionId}/download`;
         if (documentApiContract === 'legacy') {
-          servicePath = `/classrooms/${match[1]}/documents/${match[2]}/versions/${versionId}/preview`;
+          servicePath = wantsOriginal
+            ? legacyDownloadFallbackPath
+            : `/classrooms/${match[1]}/documents/${match[2]}/versions/${versionId}/preview`;
           legacyPreview = true;
         }
       } else if (documentApiContract === 'legacy') {
