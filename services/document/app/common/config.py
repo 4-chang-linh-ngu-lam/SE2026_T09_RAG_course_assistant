@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     document_s3_region: str = "us-east-1"
     document_s3_sse: Literal["AES256", "aws:kms"] | None = None
     document_s3_sse_kms_key_id: str | None = None
-    document_max_size_bytes: int = Field(default=20_971_520, gt=0)
+    document_max_size_bytes: int = Field(default=104_857_600, gt=0)
     document_max_pages: int = Field(default=300, gt=0)
     idp_package_path: Path | None = None
     # Optional PaddleOCR-VL llama-server (loopback origin, e.g. a sidecar

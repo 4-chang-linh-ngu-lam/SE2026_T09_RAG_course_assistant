@@ -53,7 +53,7 @@ def test_policy_public_to_active_accounts(client):
     response = client.get(f"{DOCUMENTS}/policy", headers=bearer("student"))
     assert response.status_code == 200
     assert response.json() == {
-        "max_size_bytes": 20_971_520,
+        "max_size_bytes": 104_857_600,
         "max_pages": 300,
         "allowed_formats": ["PDF", "PPTX", "DOCX", "TXT", "MARKDOWN"],
         "allowed_extensions": [".pdf", ".pptx", ".docx", ".txt", ".md", ".markdown"],
@@ -216,7 +216,7 @@ def test_five_formats_enter_pending(upload, filename, content, mime, file_type, 
 @pytest.mark.parametrize(
     ("filename", "content", "mime", "status", "reason"),
     [
-        ("a.txt", lambda: b"x" * (20_971_520 + 1), "text/plain", 413, "FILE_TOO_LARGE"),
+        ("a.txt", lambda: b"x" * (104_857_600 + 1), "text/plain", 413, "FILE_TOO_LARGE"),
         ("a.txt", bytes, "text/plain", 422, "EMPTY_FILE"),
         ("a.txt", lambda: b"\x00binary", "text/plain", 422, "FILE_TYPE_MISMATCH"),
         ("a.pdf", lambda: b"This is not a PDF", "application/pdf", 422, "FILE_TYPE_MISMATCH"),

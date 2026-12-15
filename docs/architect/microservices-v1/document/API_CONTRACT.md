@@ -50,7 +50,7 @@ Mọi thay đổi endpoint, schema hay quyền phải cập nhật file này và
 
 ```jsonc
 // DocumentPolicyResponse
-{ "max_size_bytes": 20971520, "max_pages": 300,
+{ "max_size_bytes": 104857600, "max_pages": 300,
   "allowed_formats": ["PDF","PPTX","DOCX","TXT","MARKDOWN"],
   "allowed_extensions": [".pdf",".pptx",".docx",".txt",".md",".markdown"],
   "allowed_mime_types": ["application/pdf", "…"] }
