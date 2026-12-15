@@ -14,7 +14,7 @@ from typing import Any
 
 # Bump when the projected text can change: AI corpora built from an older
 # projection are stale (their spans no longer match the Document locator).
-PROJECTION_VERSION = "idp-canonical-projection-2"
+PROJECTION_VERSION = "idp-canonical-projection-3"
 
 _SKIPPED_BLOCK_TYPES = frozenset({
     "PageHeader",
@@ -26,6 +26,33 @@ _SKIPPED_BLOCK_TYPES = frozenset({
     "Chart",
 })
 _HEADING_BLOCK_TYPES = frozenset({"Heading", "SectionHeader", "Title"})
+
+# A figure carries no text of its own, so it is invisible to retrieval. Its printed
+# caption ("Hình 2.3. Đồ thị …") is real source text: it is projected at the figure's
+# position under the figure's own block id, which lets a citation point at the figure
+# (the Document service serves its image). Nothing is invented and an uncaptioned figure
+# adds no text.
+_FIGURE_BLOCK_TYPES = frozenset({"Picture", "PictureGroup", "Diagram", "Chart"})
+MIN_FIGURE_SIDE = 40.0  # page points; smaller is an icon, bullet or logo (same cut as Document figures)
+_FIGURE_CAPTION = re.compile(
+    r"^\s*(?:hình(?:\s+vẽ)?|đồ\s+thị|sơ\s+đồ|biểu\s+đồ|figure|fig\.?)\s*\d+(?:[.\-]\d+)*",
+    re.IGNORECASE,
+)
+_CAPTION_HOST_TYPES = frozenset({"Caption", "Text"})
+_TABLE_CAPTION = re.compile(r"^\s*(?:bảng|table)\s*\d", re.IGNORECASE)
+_MAX_UNNUMBERED_CAPTION_CHARS = 200
+# Figure references in body text. Both only add metadata (``figure_refs`` on the block's
+# page range entry); they never change the projected text.
+_FIGURE_LABEL = re.compile(
+    r"(?<!\w)(hình(?:\s+vẽ)?|đồ\s+thị|sơ\s+đồ|biểu\s+đồ|figure|fig\.?)\s*(\d+(?:[.\-]\d+)*)",
+    re.IGNORECASE,
+)
+_DEICTIC_FIGURE = re.compile(
+    r"(?<!\w)(?:(?:hình|đồ\s+thị|sơ\s+đồ|biểu\s+đồ)(?:\s+vẽ)?\s+(?:bên|dưới|sau|trên|kèm\s+theo)"
+    r"|(?:như|theo|quan\s+sát|xem|trong|vào)\s+hình(?:\s+vẽ)?|hình\s+vẽ)(?!\w)",
+    re.IGNORECASE,
+)
+_LABEL_PAGE_WINDOW = 3
 
 
 def _page_number(page: dict[str, Any], fallback: int) -> int:
@@ -467,6 +494,242 @@ def _body_follows(blocks: list[Any], start: int) -> bool:
     return False
 
 
+def _block_type(block: Any) -> Any:
+    return block.get("type") or block.get("block_type") if isinstance(block, dict) else None
+
+
+def _is_content_figure(block: Any) -> bool:
+    """A figure worth citing: not decorative, not held, with a bbox of real size or a stored image."""
+    if (
+        not isinstance(block, dict)
+        or _block_type(block) not in _FIGURE_BLOCK_TYPES
+        or block.get("excluded")
+        or block.get("excluded_from_content")
+        or block.get("figure_kind") == "decorative"
+        or block.get("retrieval_eligible") is False
+        or _block_is_held(block)
+    ):
+        return False
+    bbox = block.get("bbox")
+    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+        try:
+            x1, y1, x2, y2 = (float(v) for v in bbox)
+        except (TypeError, ValueError):
+            return False
+        return x2 - x1 >= MIN_FIGURE_SIDE and y2 - y1 >= MIN_FIGURE_SIDE
+    return any(isinstance(a, str) and a for a in block.get("asset_paths") or ())
+
+
+def _norm_text(value: Any) -> str:
+    return " ".join(value.split()).casefold() if isinstance(value, str) else ""
+
+
+def _caption_block_text(block: Any) -> str:
+    """Usable caption text of a caption host block, or ``""``.
+
+    A layout ``Caption`` block is a caption whatever it says (a table caption excepted);
+    a plain ``Text`` block counts only when it starts with a figure label ("Hình 2.3").
+    """
+    kind = _block_type(block)
+    if kind not in _CAPTION_HOST_TYPES:
+        return ""
+    text = _block_text(block)
+    if not text or _TABLE_CAPTION.match(text):
+        return ""
+    if _FIGURE_CAPTION.match(text):
+        return text
+    if kind == "Caption" and len(text) <= _MAX_UNNUMBERED_CAPTION_CHARS:
+        return text
+    return ""
+
+
+def _caption_source(blocks: list[Any], figure: dict[str, Any], caption: str, used: set[int]) -> int | None:
+    """Index of the block the IDP copied ``figure.caption`` from (it keeps that block too)."""
+    order = figure.get("caption_block_order")
+    target = _norm_text(caption)
+    for j, block in enumerate(blocks):
+        if j in used or block is figure or _block_type(block) not in _CAPTION_HOST_TYPES:
+            continue
+        if (order is not None and block.get("order") == order) or (
+            target and _norm_text(_raw_block_readable_text(block)) == target
+        ):
+            return j
+    return None
+
+
+def _figure_caption_plan(
+    blocks: list[Any],
+) -> tuple[dict[int, tuple[str, dict[str, Any]]], set[int]]:
+    """Plan which figure takes which caption.
+
+    Returns ``(emit, skip)``: ``emit[i]`` is the caption text projected at block index ``i``
+    under a figure's metadata; ``skip`` holds the block indexes folded into those entries
+    (the caption block, or the figure block when its caption precedes it). Caption text is
+    always text printed in the document: a caption the IDP attached to the figure is used
+    only when the block it came from is found (or it reads as a numbered figure caption).
+    """
+    emit: dict[int, tuple[str, dict[str, Any]]] = {}
+    skip: set[int] = set()
+    used: set[int] = set()
+    count = len(blocks)
+
+    def take(i: int, j: int, text: str) -> None:
+        used.update((i, j))
+        if j > i:
+            emit[i] = (text, blocks[i])
+            skip.add(j)
+        else:
+            emit[j] = (text, blocks[i])
+            skip.add(i)
+
+    for i, block in enumerate(blocks):
+        if i in used or not _is_content_figure(block):
+            continue
+        attached = block.get("caption")
+        if isinstance(attached, str) and attached.strip():
+            j = _caption_source(blocks, block, attached, used)
+            if j is not None:
+                text = _caption_block_text(blocks[j])
+                if text:
+                    take(i, j, text)
+                # A held or non-caption source stays where it is (held → unavailable marker).
+                continue
+            if _FIGURE_CAPTION.match(attached):
+                emit[i] = (attached.strip(), block)
+                used.add(i)
+                continue
+        own = block.get("text")
+        if isinstance(own, str) and _FIGURE_CAPTION.match(own):
+            emit[i] = (own.strip(), block)
+            used.add(i)
+            continue
+        after = i + 1 if i + 1 < count and i + 1 not in used and _caption_block_text(blocks[i + 1]) else None
+        before = i - 1 if i >= 1 and i - 1 not in used and _caption_block_text(blocks[i - 1]) else None
+        if after is not None and before is not None and i + 2 < count and _is_content_figure(blocks[i + 2]):
+            after = None  # the caption below belongs to the next figure
+        chosen = after if after is not None else before
+        if chosen is not None:
+            take(i, chosen, _caption_block_text(blocks[chosen]))
+    return emit, skip
+
+
+def _label_key(kind: str, number: str) -> str:
+    kind = _norm_text(kind).replace(" vẽ", "").rstrip(".")
+    if kind == "fig":
+        kind = "figure"
+    return f"{kind} {number.replace('-', '.')}"
+
+
+def _figure_labels(caption: str) -> set[str]:
+    match = _FIGURE_CAPTION.match(caption)
+    if not match:
+        return set()
+    label = _FIGURE_LABEL.match(caption.strip())
+    return {_label_key(label.group(1), label.group(2))} if label else set()
+
+
+def _figure_block_id(block: Any) -> str | None:
+    block_id = block.get("block_id") if isinstance(block, dict) else None
+    return block_id if isinstance(block_id, str) and block_id else None
+
+
+_DEICTIC_BLOCK_WINDOW = 8
+
+
+def _box(block: Any) -> tuple[float, float, float, float] | None:
+    bbox = block.get("bbox") if isinstance(block, dict) else None
+    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+        try:
+            x1, y1, x2, y2 = (float(v) for v in bbox)
+        except (TypeError, ValueError):
+            return None
+        return x1, y1, x2, y2
+    return None
+
+
+def _box_gap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    dx = max(0.0, max(a[0], b[0]) - min(a[2], b[2]))
+    dy = max(0.0, max(a[1], b[1]) - min(a[3], b[3]))
+    return (dx * dx + dy * dy) ** 0.5
+
+
+class _FigureRefs:
+    """Links body text to the figures it talks about, from printed text only.
+
+    * A label ("xem Hình 2.3") links to the figure captioned with that label on the
+      nearest page within ``_LABEL_PAGE_WINDOW`` (numbering restarts per chapter); on the
+      same page the nearest block wins, and an exact tie links nothing.
+    * A deictic phrase ("đồ thị như hình bên", "quan sát hình vẽ") links to a content figure
+      at most ``_DEICTIC_BLOCK_WINDOW`` blocks away on the same page: the geometrically
+      nearest one when both have a bbox (a figure "bên" sits beside its text), otherwise the
+      next one, else the previous one. The block window matters for formats without real
+      pages: a DOCX is a single "page".
+    """
+
+    def __init__(self, plans: dict[int, tuple[int, list[Any], dict[int, tuple[str, dict[str, Any]]]]]):
+        # plans: page position -> (printed page number, blocks, caption plan)
+        self._figures: dict[int, list[tuple[int, str, tuple[float, float, float, float] | None]]] = {}
+        self._labels: dict[str, list[tuple[int, int, int, str]]] = {}
+        for page_index, (page_number, blocks, emit) in plans.items():
+            figures = []
+            positions: dict[str, int] = {}
+            for index, block in enumerate(blocks):
+                if _is_content_figure(block) and (block_id := _figure_block_id(block)):
+                    figures.append((index, block_id, _box(block)))
+                    positions[block_id] = index
+            self._figures[page_index] = figures
+            for caption, figure in emit.values():
+                block_id = _figure_block_id(figure)
+                if block_id:
+                    for key in _figure_labels(caption):
+                        self._labels.setdefault(key, []).append(
+                            (page_number, page_index, positions.get(block_id, 0), block_id)
+                        )
+
+    def _by_label(self, key: str, page_index: int, page_number: int, block_index: int) -> str | None:
+        ranked = sorted(
+            (abs(p - page_number), abs(b - block_index) if pi == page_index else 0, fid)
+            for p, pi, b, fid in self._labels.get(key) or ()
+            if abs(p - page_number) <= _LABEL_PAGE_WINDOW
+        )
+        if not ranked or (len(ranked) > 1 and ranked[0][:2] == ranked[1][:2]):
+            return None
+        return ranked[0][2]
+
+    def _by_deixis(self, page_index: int, block_index: int, box) -> str | None:
+        near = [
+            (index, block_id, fbox)
+            for index, block_id, fbox in self._figures.get(page_index) or ()
+            if abs(index - block_index) <= _DEICTIC_BLOCK_WINDOW
+        ]
+        if not near:
+            return None
+        if box is not None and all(fbox is not None for _, _, fbox in near):
+            return min(near, key=lambda f: (_box_gap(box, f[2]), f[0] < block_index, abs(f[0] - block_index)))[1]
+        after = [block_id for index, block_id, _ in near if index > block_index]
+        before = [block_id for index, block_id, _ in near if index < block_index]
+        return after[0] if after else before[-1]
+
+    def refs(self, page_index: int, page_number: int, block_index: int, text: str, box=None) -> list[str]:
+        found: list[str] = []
+        for match in _FIGURE_LABEL.finditer(text):
+            target = self._by_label(_label_key(match.group(1), match.group(2)), page_index, page_number, block_index)
+            if target and target not in found:
+                found.append(target)
+        if not found and _DEICTIC_FIGURE.search(text):
+            target = self._by_deixis(page_index, block_index, box)
+            if target:
+                found.append(target)
+        return found
+
+
+def _with_meta(meta: dict[str, Any] | None, **extra: Any) -> dict[str, Any] | None:
+    extra = {k: v for k, v in extra.items() if v}
+    if not extra:
+        return meta
+    return {**(meta or {}), **extra}
+
+
 def _extract_pages(
     artifact: dict[str, Any],
 ) -> list[tuple[int, list[tuple[str, str | None, dict[str, Any] | None]]]]:
@@ -492,15 +755,36 @@ def _extract_pages(
     if not isinstance(pages, list):
         return []
     extracted = []
+    plans: dict[int, tuple[list[Any], dict[int, tuple[str, dict[str, Any]]], set[int]]] = {}
+    for idx, page in enumerate(pages, 1):
+        if isinstance(page, dict):
+            blocks = page.get("blocks") or []
+            plans[idx] = (blocks, *_figure_caption_plan(blocks))
+    figure_refs = _FigureRefs({
+        k: (_page_number(pages[k - 1], k), blocks, emit) for k, (blocks, emit, _) in plans.items()
+    })
     for idx, page in enumerate(pages, 1):
         if not isinstance(page, dict):
             continue
         num = _page_number(page, idx)
         entries = []
-        blocks = page.get("blocks") or []
+        blocks, figure_entries, folded = plans[idx]
         pending: list[str] = []
         pending_meta: dict[str, Any] | None = None
         for index, block in enumerate(blocks):
+            if index in folded:
+                continue
+            if index in figure_entries:
+                caption, figure = figure_entries[index]
+                if pending:
+                    entries.append((unavailable_marker(pending), None, pending_meta))
+                    pending, pending_meta = [], None
+                labels = sorted(_figure_labels(caption))
+                meta = _with_meta(
+                    _block_meta(figure), figure_caption=True, figure_label=labels[0] if labels else None
+                )
+                entries.append((caption, None, meta))
+                continue
             formatted, heading = _format_block(block)
             if not formatted and (context := _context_heading(block)) and _body_follows(blocks, index + 1):
                 formatted, heading = _format_heading(context, _heading_level(block))
@@ -516,7 +800,8 @@ def _extract_pages(
                 # One marker per run of consecutive unusable blocks.
                 entries.append((unavailable_marker(pending), None, pending_meta))
                 pending, pending_meta = [], None
-            entries.append((formatted, heading, _block_meta(block)))
+            refs = None if heading else figure_refs.refs(idx, num, index, formatted, _box(block))
+            entries.append((formatted, heading, _with_meta(_block_meta(block), figure_refs=refs)))
         if pending:
             entries.append((unavailable_marker(pending), None, pending_meta))
         if entries:

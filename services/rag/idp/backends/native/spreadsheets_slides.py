@@ -146,6 +146,97 @@ def _shape_bbox(
     return clamped
 
 
+MAX_CHART_CATEGORIES = 200
+MAX_CHART_SERIES = 12
+
+
+def _chart_number(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float) and value == int(value) and abs(value) < 1e15:
+        return str(int(value))
+    return str(value)
+
+
+def _chart_title(chart) -> str:
+    try:
+        if chart.has_title and chart.chart_title.has_text_frame:
+            return chart.chart_title.text_frame.text.strip()
+    except (AttributeError, KeyError, ValueError):
+        pass
+    return ""
+
+
+def _chart_rows(chart) -> tuple[list[list[str]], bool]:
+    """Rows of a category or XY chart as stored in the file: exact values, nothing estimated."""
+    plots = list(chart.plots)
+    if not plots:
+        return [], False
+    truncated = False
+    series_list = [(plot, series) for plot in plots for series in plot.series]
+    if len(series_list) > MAX_CHART_SERIES:
+        series_list, truncated = series_list[:MAX_CHART_SERIES], True
+    if not series_list:
+        return [], False
+    names = [(series.name or f"Chuỗi {i}").strip() for i, (_, series) in enumerate(series_list, 1)]
+
+    first_plot = series_list[0][0]
+    xy_values = first_plot.__class__.__name__ == "XyPlot"
+    if xy_values:
+        x_nodes = series_list[0][1]._element.xpath("c:xVal//c:v")
+        categories = [node.text or "" for node in x_nodes]
+        axis_label = "x"
+    else:
+        categories = [str(label) for label in first_plot.categories]
+        axis_label = ""
+    if len(categories) > MAX_CHART_CATEGORIES:
+        categories, truncated = categories[:MAX_CHART_CATEGORIES], True
+    if not categories:
+        return [], False
+
+    columns = []
+    for _, series in series_list:
+        values = list(series.values)[: len(categories)]
+        values += [None] * (len(categories) - len(values))
+        columns.append([_chart_number(v) for v in values])
+    rows = [[axis_label, *names]]
+    for index, category in enumerate(categories):
+        rows.append([category, *(column[index] for column in columns)])
+    return rows, truncated
+
+
+def _chart_blocks(shape, bbox, slide_index: int, offset: int, section: list[str]) -> list[dict]:
+    """Native chart data as an exact table (after the chart's own title, if it has one).
+
+    Only text stored in the file is emitted: the title verbatim as a ``Text`` block (not ``Caption``: an adjacent picture would take it as its caption), never
+    the shape's internal name ("Chart 3") or a made-up label. ``[]`` when it cannot be read.
+    """
+    try:
+        chart = shape.chart
+        rows, truncated = _chart_rows(chart)
+        title = _chart_title(chart)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return []
+    cleaned = clean_table_rows(rows)
+    if len(cleaned) < 2:
+        return []
+    table_html = rows_to_html(rows)
+    flags = [{"code": "TABLE_TRUNCATED", "severity": "warning", "reason": "chart size limit"}] if truncated else []
+    out = []
+    if title:
+        out.append(make_block(
+            f"p{slide_index:04d}_b{offset:03d}", "Text", bbox, title, title, section_path=section,
+        ))
+    table = make_block(
+        f"p{slide_index:04d}_b{offset + len(out):03d}", "Table", bbox,
+        " ".join(" ".join(row) for row in cleaned), table_html,
+        review_flags=flags, section_path=section,
+    )
+    table["table_html"] = table_html
+    out.append(table)
+    return out
+
+
 def pptx_pages(path: Path, assets: Path, profile: str) -> list[dict]:
     del profile
     try:
@@ -215,12 +306,17 @@ def pptx_pages(path: Path, assets: Path, profile: str) -> list[dict]:
                     asset_paths=[str(target)], section_path=[title_shape.text] if title_shape else [],
                 ))
             if shape.has_chart:
-                blocks.append(make_block(
-                    f"p{slide_index:04d}_b{len(blocks):03d}",
-                    "Text", bbox, f"[Chart: {shape.name}]", f"[Chart: {shape.name}]",
-                    review_flags=[{"code": "CHART_NOT_EXTRACTED", "severity": "warning"}],
-                    section_path=[title_shape.text] if title_shape else [],
-                ))
+                section = [title_shape.text] if title_shape else []
+                extracted = _chart_blocks(shape, bbox, slide_index, len(blocks), section)
+                if extracted:
+                    blocks.extend(extracted)
+                else:
+                    blocks.append(make_block(
+                        f"p{slide_index:04d}_b{len(blocks):03d}",
+                        "Text", bbox, f"[Chart: {shape.name}]", f"[Chart: {shape.name}]",
+                        review_flags=[{"code": "CHART_NOT_EXTRACTED", "severity": "warning"}],
+                        section_path=section,
+                    ))
 
         for shape in slide.shapes:
             collect(shape)

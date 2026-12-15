@@ -51,7 +51,7 @@ def _build_sample_corpus(directory: Path) -> None:
         directory,
         encoder=_DeterministicEncoder(),
         max_tokens=48,
-        source_projection="idp-canonical-projection-2",
+        source_projection="idp-canonical-projection-3",
     )
 
 
