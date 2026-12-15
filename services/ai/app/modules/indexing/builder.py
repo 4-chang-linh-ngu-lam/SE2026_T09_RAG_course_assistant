@@ -167,7 +167,10 @@ async def build_and_publish_version(
     if artifact is None:
         raise AppError(404)
     try:
-        full_text, _ = await run_in_threadpool(canonical_to_markdown, artifact)
+        include_held = bool(getattr(runtime.settings, "ai_ingestion_relax_quality_gate", False))
+        full_text, _ = await run_in_threadpool(
+            lambda: canonical_to_markdown(artifact, include_held=include_held)
+        )
     except ValueError:
         del artifact
         raise _DeterministicBuildError() from None

@@ -322,13 +322,13 @@ def _raw_block_readable_text(block: dict[str, Any]) -> str:
     return raw.strip() if isinstance(raw, str) else ""
 
 
-def _block_text(block: dict[str, Any]) -> str:
+def _block_text(block: dict[str, Any], *, include_held: bool = False) -> str:
     if (
         not isinstance(block, dict)
         or block.get("excluded")
         or block.get("excluded_from_content")
-        or _block_is_held(block)
-        or block.get("retrieval_eligible") is False
+        or (not include_held and _block_is_held(block))
+        or (not include_held and block.get("retrieval_eligible") is False)
         or (block.get("type") or block.get("block_type")) in _SKIPPED_BLOCK_TYPES
     ):
         return ""
@@ -413,8 +413,8 @@ def _format_heading(text: str, level: int | None = None) -> tuple[str, str | Non
     return f"{'#' * depth} {collapsed}", collapsed
 
 
-def _format_block(block: dict[str, Any]) -> tuple[str, str | None]:
-    text = _block_text(block)
+def _format_block(block: dict[str, Any], *, include_held: bool = False) -> tuple[str, str | None]:
+    text = _block_text(block, include_held=include_held)
     if not text:
         return "", None
     block_type = block.get("type") or block.get("block_type")
@@ -469,6 +469,8 @@ def _body_follows(blocks: list[Any], start: int) -> bool:
 
 def _extract_pages(
     artifact: dict[str, Any],
+    *,
+    include_held: bool = False,
 ) -> list[tuple[int, list[tuple[str, str | None, dict[str, Any] | None]]]]:
     if not isinstance(artifact, dict):
         return []
@@ -501,7 +503,7 @@ def _extract_pages(
         pending: list[str] = []
         pending_meta: dict[str, Any] | None = None
         for index, block in enumerate(blocks):
-            formatted, heading = _format_block(block)
+            formatted, heading = _format_block(block, include_held=include_held)
             if not formatted and (context := _context_heading(block)) and _body_follows(blocks, index + 1):
                 formatted, heading = _format_heading(context, _heading_level(block))
             if not formatted:
@@ -524,12 +526,16 @@ def _extract_pages(
     return extracted
 
 
-def canonical_to_markdown(artifact: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+def canonical_to_markdown(
+    artifact: dict[str, Any],
+    *,
+    include_held: bool = False,
+) -> tuple[str, list[dict[str, Any]]]:
     """Project Canonical JSON into Markdown plus exact per-page/heading character offsets."""
     parts: list[str] = []
     page_ranges: list[dict[str, Any]] = []
     cursor = 0
-    for page_num, entries in _extract_pages(artifact):
+    for page_num, entries in _extract_pages(artifact, include_held=include_held):
         if not entries:
             continue
         if parts:
