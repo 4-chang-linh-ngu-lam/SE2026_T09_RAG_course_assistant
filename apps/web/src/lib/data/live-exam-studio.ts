@@ -19,8 +19,10 @@ import type {
   ExamQuizSource,
   ExamStudioBlueprintInput,
   ExamStudioPort,
+  VisualBlockCatalog,
 } from '../exam-studio';
 import type { QuizDraftStatus, QuizLevel, QuizSectionSummary, QuizShortage } from '../domain';
+import { parseVisualBlockLenient } from '../visual-geometry';
 import { boolean, dictionary, enumeration, integer, invalid, list, nullable, number, optional, record, text, timestamp, uuid } from './learning-wire';
 import type { LearningCore } from './learning-wire';
 import type { LiveIdentitySession } from './live-identity';
@@ -431,6 +433,56 @@ export function createLiveExamStudio(session: LiveIdentitySession, core: Pick<Le
           ...(editHref ? { editHref } : {}),
         };
       });
+    },
+    getVisualCatalog({ classId, signal }) {
+      return read('getVisualBlockCatalog', { pathParams: { classId }, signal }, (value): VisualBlockCatalog => {
+        const row = record(value);
+        return {
+          mathClasses: list(row.math_classes, item => {
+            const entry = record(item);
+            return {
+              id: text(entry.id),
+              label: text(entry.label),
+              example: text(entry.example),
+            };
+          }),
+          chemCompounds: list(row.chem_compounds, item => {
+            const entry = record(item);
+            return {
+              dictId: text(entry.dict_id),
+              name: text(entry.name),
+              formula: text(entry.formula),
+              smiles: text(entry.smiles),
+            };
+          }),
+        };
+      });
+    },
+    buildVisualBlock({ classId, kind, spec, placement = 'stem', caption = '', alt = '', blockId, signal }) {
+      return read('buildVisualBlock', {
+        pathParams: { classId },
+        body: {
+          kind,
+          spec,
+          placement,
+          caption,
+          alt,
+          ...(blockId?.trim() ? { block_id: blockId.trim() } : {}),
+        },
+        signal,
+      }, value => parseVisualBlockLenient(value) ?? invalid());
+    },
+    buildVisualVariants({ classId, kind, spec, count = 3, signal }) {
+      return read('buildVisualVariants', {
+        pathParams: { classId },
+        body: { kind, spec, count },
+        signal,
+      }, value =>
+        list(record(value).variants, item => {
+          const entry = record(item);
+          return { label: text(entry.label), block: parseVisualBlockLenient(entry.block) ?? invalid() };
+        }),
+      );
     },
   };
 }

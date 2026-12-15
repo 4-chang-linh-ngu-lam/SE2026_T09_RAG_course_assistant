@@ -6,6 +6,8 @@ import type {
   QuizLevel,
   QuizSectionSummary,
   QuizShortage,
+  VisualPlacement,
+  VisualQuestionBlock,
 } from './domain';
 
 export type ExamAiItemType =
@@ -274,6 +276,43 @@ export type ExamLatexLintResult = {
   errors: ExamLatexLintError[];
 };
 
+export type VisualCatalogMathClass = {
+  id: string;
+  label: string;
+  example: string;
+};
+
+export type VisualCatalogChemCompound = {
+  dictId: string;
+  name: string;
+  formula: string;
+  smiles: string;
+};
+
+export type VisualBlockCatalog = {
+  mathClasses: VisualCatalogMathClass[];
+  chemCompounds: VisualCatalogChemCompound[];
+};
+
+export type VisualBlockBuildInput = {
+  classId: string;
+  kind: 'variation_table' | 'function_plot' | 'chem_structure';
+  spec: Record<string, unknown>;
+  placement?: VisualPlacement;
+  caption?: string;
+  alt?: string;
+  blockId?: string;
+  signal?: AbortSignal;
+};
+
+export type VisualVariantsInput = {
+  classId: string;
+  kind: 'variation_table' | 'function_plot';
+  spec: Record<string, unknown>;
+  count?: number;
+  signal?: AbortSignal;
+};
+
 export interface ExamStudioPort {
   loadContext(classId: string, signal?: AbortSignal): Promise<ExamStudioContext>;
   listSections(input: {
@@ -321,6 +360,10 @@ export interface ExamStudioPort {
     formIndex?: number;
     idempotencyKey?: string;
   }): Promise<ExamPaperExportReceipt>;
+  getVisualCatalog?(input: { classId: string; signal?: AbortSignal }): Promise<VisualBlockCatalog>;
+  buildVisualBlock?(input: VisualBlockBuildInput): Promise<VisualQuestionBlock>;
+  /** Engine-made distractor figures of a function figure (placement 'option', not yet bound). */
+  buildVisualVariants?(input: VisualVariantsInput): Promise<Array<{ label: string; block: VisualQuestionBlock }>>;
 }
 
 export interface ExamExportPort {

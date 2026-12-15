@@ -2,6 +2,9 @@
 import { useEffect, useState } from 'react';
 import type { PracticeQuestion, QuestionType } from '@/lib/domain';
 import { MathText } from '@/components/math-text';
+import { QuestionBlocks } from '@/components/question-blocks';
+import { choiceOptionRefs } from '@/lib/question-blocks';
+import { VisualBlockEditor } from '@/components/visual-block-editor';
 import { hasMath } from '@/lib/math-text';
 export const QUESTION_LABELS: Record<QuestionType, string> = { single_choice: 'Một đáp án', multiple_choice: 'Nhiều đáp án', true_false: 'Đúng / Sai', short_answer: 'Trả lời ngắn', short_essay: 'Tự luận ngắn' };
 const option = (index: number) => ({ id: crypto.randomUUID(), label: String.fromCharCode(65 + index), text: '' });
@@ -39,7 +42,7 @@ export function questionValidationIssue(q: PracticeQuestion): string | null {
   return null;
 }
 export function blankQuestion(type: QuestionType, points: number, topic: string, old?: PracticeQuestion): PracticeQuestion {
-  const base = { id: old?.id ?? crypto.randomUUID(), prompt: old?.prompt ?? '', explanation: old?.explanation ?? '', topic: old?.topic ?? topic, points: old?.points ?? points, sourceRef: old?.sourceRef, isReviewed: false };
+  const base = { id: old?.id ?? crypto.randomUUID(), prompt: old?.prompt ?? '', explanation: old?.explanation ?? '', topic: old?.topic ?? topic, points: old?.points ?? points, sourceRef: old?.sourceRef, ...(old?.blocks ? { blocks: old.blocks } : {}), isReviewed: false };
   const options = old && 'options' in old ? old.options : [option(0), option(1)];
   switch (type) {
     case 'single_choice': return { ...base, type, options, correctOptionId: undefined };
@@ -57,7 +60,7 @@ export function answerKeyText(q: PracticeQuestion): string {
   if (q.manualGradingRequired && !(q.expectedAnswer ?? '').trim()) return 'Chấm thủ công';
   return q.expectedAnswer || 'Chưa nhập đáp án';
 }
-export function QuestionFields({ question: q, index, onChange, points, types }: { question: PracticeQuestion; index: number; onChange(q: PracticeQuestion): void; points: number; types: QuestionType[] }) {
+export function QuestionFields({ question: q, index, onChange, points, types, classId, disabled = false }: { question: PracticeQuestion; index: number; onChange(q: PracticeQuestion): void; points: number; types: QuestionType[]; classId?: string; disabled?: boolean }) {
   const update = (next: PracticeQuestion) => onChange({ ...next, isReviewed: false });
   const [acceptedText, setAcceptedText] = useState(() => q.type === 'short_answer' ? (q.acceptedAnswers?.join(', ') ?? '') : '');
   useEffect(() => {
@@ -68,6 +71,18 @@ export function QuestionFields({ question: q, index, onChange, points, types }: 
   return <div className="question-fields">
     <div className="authoring-meta"><label>Loại câu hỏi<select className="input" value={q.type} onChange={e => { const type = availableTypes.find(t => t === e.target.value); if (type) update(blankQuestion(type, points, q.topic ?? '', q)); }}>{availableTypes.map(t => <option key={t} value={t}>{QUESTION_LABELS[t]}</option>)}</select></label><label>Điểm<input className="input" type="number" min="0.01" step="any" value={q.points ?? ''} onChange={e => update({ ...q, points: e.target.value ? Number(e.target.value) : undefined })}/></label><label>Chủ đề<input className="input" value={q.topic ?? ''} onChange={e => update({ ...q, topic: e.target.value })}/></label></div>
     <label>Nội dung câu hỏi<textarea id={`q${index + 1}-prompt`} className="input" rows={4} value={q.prompt} placeholder="Nhập nội dung câu hỏi" onChange={e => update({ ...q, prompt: e.target.value })}/></label>{hasMath(q.prompt) && <MathText as="div" className="math-preview" text={q.prompt} />}
+    {classId ? (
+      <VisualBlockEditor
+        classId={classId}
+        blocks={q.blocks}
+        onChange={blocks => update({ ...q, blocks })}
+        disabled={disabled}
+        maxBlocks={10}
+        options={'options' in q ? choiceOptionRefs(q.options) : undefined}
+      />
+    ) : (
+      <QuestionBlocks blocks={q.blocks} options={'options' in q ? choiceOptionRefs(q.options) : undefined} />
+    )}
     {'options' in q ? <fieldset className="answer-options"><legend>Các phương án và đáp án đúng</legend>{q.options.map((o, i) => <div className="answer-option" key={o.id}>
       <label className="answer-key"><input type={q.type === 'single_choice' ? 'radio' : 'checkbox'} name={`key-${q.id}`} aria-label={`Đáp án đúng ${o.label}`} checked={q.type === 'single_choice' ? q.correctOptionId === o.id : Boolean(q.correctOptionIds?.includes(o.id))} onChange={() => update(q.type === 'single_choice' ? { ...q, correctOptionId: o.id } : { ...q, correctOptionIds: q.correctOptionIds?.includes(o.id) ? q.correctOptionIds.filter(id => id !== o.id) : [...(q.correctOptionIds ?? []), o.id] })}/>{o.label}</label>
       <input className="input" aria-label={`Nội dung phương án ${o.label}`} value={o.text} placeholder={`Nội dung phương án ${o.label}`} onChange={e => update({ ...q, options: q.options.map((item, j) => j === i ? { ...item, text: e.target.value } : item) })}/>

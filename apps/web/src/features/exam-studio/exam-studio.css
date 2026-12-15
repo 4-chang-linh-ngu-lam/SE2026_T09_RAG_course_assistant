@@ -222,6 +222,42 @@
   color: var(--success, #166534);
 }
 
+.exam-edit-group {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border, #cbd5e1);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg, #f8fafc);
+}
+
+.exam-edit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+}
+
+.exam-edit-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+.exam-edit-errors {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--danger, #b91c1c);
+  font-size: 13px;
+}
+
+.exam-edit-warnings {
+  margin: 0;
+  padding-left: 18px;
+  color: #b45309;
+  font-size: 13px;
+}
+
 .exam-critic-metrics {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

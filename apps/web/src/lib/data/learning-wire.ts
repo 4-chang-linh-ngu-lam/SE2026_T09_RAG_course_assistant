@@ -3,6 +3,7 @@ import { ApiError } from '../api/errors';
 import type { LearningHttpRequest } from '../api/http';
 import { learningOperations, learningUuid } from '../api/learning-operations';
 import type { EvidenceQuote, QuestionBlock } from '../domain';
+import { parseVisualBlockLenient } from '../visual-geometry';
 import type { LiveIdentitySession } from './live-identity';
 import type { createLiveCore } from './live-core';
 
@@ -63,7 +64,10 @@ export function questionBlocks(value: unknown): QuestionBlock[] {
   const blocks: QuestionBlock[] = [];
   for (const entry of value) {
     const row = record(entry);
-    if (row.kind === 'table') {
+    if (row.kind === 'variation_table' || row.kind === 'function_plot' || row.kind === 'chem_structure') {
+      const visual = parseVisualBlockLenient(row);
+      if (visual) blocks.push(visual);
+    } else if (row.kind === 'table') {
       const headers = list(row.headers, text);
       const rows = list(row.rows, cells => list(cells, text));
       blocks.push({ kind: 'table', caption: optional(row.caption, text) ?? '', headers, rows });
@@ -80,13 +84,7 @@ export function questionBlocks(value: unknown): QuestionBlock[] {
   }
   return blocks;
 }
-/** Wire form of question blocks (snake_case figure references, as Learning stores them). */
-export function encodeQuestionBlocks(blocks: QuestionBlock[]): Record<string, unknown>[] {
-  return blocks.map(block => block.kind !== 'image' ? { ...block } : {
-    kind: 'image', caption: block.caption, document_id: block.documentId,
-    document_version_id: block.documentVersionId, block_id: block.blockId, ...(block.page ? { page: block.page } : {}),
-  });
-}
+export { encodeQuestionBlocks } from '../question-blocks';
 export function dictionary<T>(value: unknown, decode: (value: unknown, key: string) => T): Record<string, T> {
   return Object.fromEntries(Object.entries(record(value)).map(([key, item]) => [key, decode(item, key)]));
 }

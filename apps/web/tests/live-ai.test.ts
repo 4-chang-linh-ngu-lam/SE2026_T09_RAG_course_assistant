@@ -74,7 +74,7 @@ test('AI proxy forwards only the contracted operations, query keys and headers',
     for (const name of ['Origin', 'Cookie', 'X-Service-Key']) assert.equal(forwarded.get(name), null);
     assert.equal(await response.text(), '{}');
   }
-  assert.equal(calls.length, 24);
+  assert.equal(calls.length, 27);
 });
 
 test('AI proxy rejects unlisted routes, traversal, invalid UUIDs, CSRF and broken upstreams', async () => {

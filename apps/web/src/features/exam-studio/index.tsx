@@ -128,7 +128,26 @@ export function ExamStudioFeature({ params }: Props) {
     void studio
       .listSections({ classId, documentVersionIds: selectedVersionIds, content, signal: controller.signal })
       .then(items => {
-        if (!controller.signal.aborted && alive.current) setSections(items);
+        if (!controller.signal.aborted && alive.current) {
+          setSections(items);
+          const isPlaceholder = (sec: string | string[]) => {
+            const label = (Array.isArray(sec) ? sec.join(' > ') : sec).trim();
+            return label === 'Nội dung tài liệu' || label === 'Nội dung trọng tâm tài liệu';
+          };
+          const realItems = items.filter(s => !isPlaceholder(s.sectionPath));
+          const usable = realItems.length ? realItems : items;
+          if (usable.length) {
+            setMatrix(prev => {
+              const allPlaceholder = prev.length > 0 && prev.every(cell => isPlaceholder(cell.section));
+              if (!allPlaceholder) return prev;
+              const picked = usable.slice(0, 6);
+              return prev.map((cell, idx) => ({
+                ...cell,
+                section: picked[idx % picked.length].sectionPath,
+              }));
+            });
+          }
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted && alive.current) setSections([]);
@@ -194,7 +213,9 @@ export function ExamStudioFeature({ params }: Props) {
 
   /** Preset matrix over the first `limit` discovered sections; exercise rows only where a section has exercises. */
   function presetMatrix(preset: ExamPreset, limit: number): ExamMatrixCell[] {
-    const picked = sections.slice(0, limit);
+    const realSections = sections.filter(s => s.sectionPath.join(' > ').trim() !== 'Nội dung tài liệu');
+    const pool = realSections.length ? realSections : sections;
+    const picked = pool.slice(0, limit);
     if (!picked.length) return buildMatrixFromPreset(preset, ['Nội dung tài liệu'], content, () => false);
     return buildMatrixFromPreset(preset, picked.map(s => s.sectionPath), content, index => (picked[index]?.exerciseUnits ?? 0) > 0);
   }
@@ -454,18 +475,20 @@ export function ExamStudioFeature({ params }: Props) {
               if (alive.current) setBusy(false);
             }
           })()}
-          onReviewDraft={(draftId, decision, opts) => void (async () => {
+          onReviewDraft={async (draftId, decision, opts) => {
             setBusy(true);
             setError(null);
             try {
               await studio.reviewDraft({ classId, draftId, decision, reason: opts?.reason, editedItem: opts?.editedItem });
               await loadJobAndDrafts(activeJob.id);
+              return true;
             } catch (err) {
               if (alive.current) setError(errorMessage(err));
+              return false;
             } finally {
               if (alive.current) setBusy(false);
             }
-          })()}
+          }}
           onRegenerateDraft={(draftId, instruction) => void (async () => {
             setBusy(true);
             setError(null);

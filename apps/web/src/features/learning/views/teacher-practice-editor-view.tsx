@@ -37,6 +37,7 @@ import { answerKeyText, blankQuestion, QuestionFields, questionValidationIssue, 
 import './practice-authoring.css';
 import { MathText } from '@/components/math-text';
 import { QuestionBlocks } from '@/components/question-blocks';
+import { choiceOptionRefs } from '@/lib/question-blocks';
 
 type Props = { route: RouteDefinition; data: WorkspaceData | null; role: Role; reload(): void; params: RouteParams; user: User };
 type Cached = { revision: string; content: PracticeDraftContent; selectedId: string };
@@ -260,7 +261,7 @@ export function TeacherPracticeEditorView({ params, user }: Props) {
         </aside>
         <section className="card question-edit-panel">{question ? <>
           <div className="section-heading"><h2>Câu hỏi {selectedIndex + 1}</h2><span className={`badge ${question.isReviewed ? 'success' : 'warning'}`}>{question.isReviewed ? 'Đã duyệt nháp' : 'Cần duyệt'}</span></div>
-          <QuestionFields question={question} index={selectedIndex} onChange={updateQuestion} points={snapshot.defaultPoints} types={snapshot.questionTypes}/>
+          <QuestionFields question={question} index={selectedIndex} onChange={updateQuestion} points={snapshot.defaultPoints} types={snapshot.questionTypes} classId={scope.classId} disabled={!editable || blocked}/>
           {question.sourceRef && (
             <QuestionEvidenceBox
               title={question.sourceRef.displayText || question.sourceRef.documentTitle}
@@ -421,7 +422,7 @@ export function TeacherPracticeEditorView({ params, user }: Props) {
                   {meta.flags.map(flag => <span key={flag} className="badge warning">{QUIZ_FLAG_LABELS[flag] ?? flag}</span>)}
                 </div>}
                 <MathText as="p" text={item.question.prompt} />
-                <QuestionBlocks blocks={item.question.blocks} />
+                <QuestionBlocks blocks={item.question.blocks} options={'options' in item.question ? choiceOptionRefs(item.question.options) : undefined} />
                 <p><strong>Đáp án dự kiến:</strong> <MathText text={answerKeyText(item.question)} /></p>
                 {item.question.explanation && <MathText as="p" text={item.question.explanation} />}
                 {item.question.sourceRef && (
