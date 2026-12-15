@@ -20,6 +20,8 @@ python -m app
 
 Chạy `alembic upgrade head` trước khi khởi động API và worker. Migration `0010_ai_document_ingestion_jobs` bảo đảm bảng job ingestion và không xóa lịch sử job đã có. Worker nhận lại cùng job identity sau restart; lease/run ID ngăn worker cũ publish index.
 
+Trên Cloud Run, đặt `AI_CLOUD_TASKS_ENABLED=true` cùng project, region, queue, worker job và invoker service account. API chỉ dispatch wake-up sau khi transaction lưu ingestion job đã commit; `python -m app.reconcile_tasks --limit 100` phát lại các job `ACCEPTED` hoặc lease `PROCESSING` đã hết hạn. Cloud Tasks chỉ đánh thức worker; PostgreSQL vẫn là nơi lưu trạng thái và fence execution.
+
 ## Chạy container
 
 Từ thư mục gốc, sao chép `services/ai/.env.example` thành `services/ai/.env` rồi điền URL DB mà container truy cập được. Ví dụ trên Docker Desktop, DB chạy trên máy host có thể dùng tên host `host.docker.internal`. Khởi động bằng lệnh sau.
@@ -47,6 +49,7 @@ Compose chạy migration trước tiến trình HTTP (`ai`) và worker nền (`a
 | Corpus, embedding & reranker | `AI_INDEX_ROOT` trỏ đến generation hoàn chỉnh và phải dùng storage mount dùng chung giữa AI API và worker. Backend mặc định `local` dùng các ONNX path/revision hiện có. `AI_EMBEDDING_BACKEND=external` chọn `AI_EMBEDDING_EXTERNAL_ENDPOINT`, model/provider, dimensions, `cl100k_base` và khóa qua `AI_EMBEDDING_EXTERNAL_API_KEY_FILE` (hoặc env key cho dev). `AI_RERANKER_BACKEND=external` chọn endpoint/model/provider và `AI_RERANKER_EXTERNAL_API_KEY_FILE`. OpenRouter chỉ chấp nhận embedding `openai/text-embedding-3-small`/provider `openai` và reranker `cohere/rerank-5-fast`/provider `cohere`. Cả ba adapter dùng ledger chung PostgreSQL AI; provider approval, billing safety và quota/rate limit phải được bật rõ ràng trước khi khởi động. Khi đổi encoder, profile corpus cũ không tương thích và cần re-index từ source đã được Document cấp quyền. |
 | Document ingestion worker | `AI_INGESTION_MAX_FILE_BYTES`, `AI_INGESTION_TIMEOUT_SECONDS` và `AI_INGESTION_BACKOFF_MIN_SECONDS`/`MAX_SECONDS` giới hạn file, thời gian xử lý và retry; mỗi local job có remote idempotency key bền vững. Mặc định đã được giới hạn tương ứng với upload policy của Document. |
 | Tác vụ nền & luồng | `AI_RAG_WORKERS` giới hạn luồng interactive P0/P1; `AI_BACKGROUND_WORKERS` giới hạn luồng nền riêng cho quiz job, Document ingestion và index build; `AI_INLINE_QUIZ_EXECUTION` bật/tắt chạy quiz ngay trong API `BackgroundTasks` (đặt `false` khi đã chạy `ai-worker` riêng); `AI_RAG_ADMISSION_SECONDS` là thời gian đợi thread; `AI_WORKER_POLL_SECONDS` đặt chu kỳ nghỉ worker; `AI_STALE_OPERATION_SECONDS` đặt ngưỡng phục hồi job/lượt chạy treo. |
+| Cloud Tasks | `AI_CLOUD_TASKS_ENABLED`, `AI_CLOUD_TASKS_PROJECT`, `AI_CLOUD_TASKS_REGION`, `AI_CLOUD_TASKS_QUEUE`, `AI_CLOUD_TASKS_WORKER_JOB` và `AI_CLOUD_TASKS_INVOKER_SERVICE_ACCOUNT` cấu hình wake-up hậu commit và reconciler. Cấp `roles/cloudtasks.enqueuer` cho runtime AI trên đúng queue, `roles/run.invoker` cho invoker trên worker job và quyền `iam.serviceAccounts.actAs` cần thiết; không dùng service account key file. |
 
 Với OpenRouter, đặt `LLM_OPENROUTER_PROVIDER` thành slug của nhà cung cấp để chỉ gửi yêu cầu đến nhà cung cấp đó. Ví dụ `deepinfra`.
 

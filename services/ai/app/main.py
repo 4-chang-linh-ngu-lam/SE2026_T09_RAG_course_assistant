@@ -35,6 +35,7 @@ from app.modules.tutor.learning_internal import router as learning_internal_rout
 from app.modules.tutor.router import router as tutor_router
 from app.runtime.openrouter_budget import create_openrouter_budget
 from app.runtime.rag_runtime import RagRuntime
+from app.runtime.task_dispatch import AICloudTasksSettings, install_ingestion_wakeup_hooks
 
 
 def create_app(
@@ -56,6 +57,7 @@ def create_app(
             )
             raise
         if database is not None:
+            install_ingestion_wakeup_hooks(database.SessionLocal, AICloudTasksSettings())
             try:
                 await run_in_threadpool(
                     recover_stale_state,
