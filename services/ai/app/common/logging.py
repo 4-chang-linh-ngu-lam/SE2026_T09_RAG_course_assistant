@@ -39,6 +39,7 @@ SAFE_EVENTS = frozenset(
         "ingestion_canonical_quality_text_unscored_rejected",
         "ingestion_canonical_quality_text_rejected",
         "ingestion_canonical_quality_page_rejected",
+        "ingestion_partial_publish_review_blocks",
         "tutor_turn_failed",
         "tutor_status_callback_error",
     }

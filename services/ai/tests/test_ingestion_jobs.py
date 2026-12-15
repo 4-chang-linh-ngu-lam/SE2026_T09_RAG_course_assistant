@@ -10,9 +10,11 @@ from sqlalchemy import func, select
 
 from app.background_worker import _new_correlation_id
 from app.common.errors import AppError
+from app.config import Settings
 from app.main import create_app
 from app.modules.indexing.builder import _complete_ingestion_fence
 from app.modules.indexing.ingestion import (
+    _canonical_publish_allowed,
     _canonical_quality_detail_event,
     _canonical_rejection_event,
     process_next_ingestion_job,
@@ -48,6 +50,41 @@ def test_canonical_rejection_event_uses_only_fixed_gate_categories():
             "output_validation_errors": [],
         }
     ) == "ingestion_canonical_publish_policy_rejected"
+
+
+def test_partial_publish_only_relaxes_policy_after_all_quality_gates_pass():
+    report = {
+        "ingestion_auto_publish_pass": False,
+        "ingestion_pass": True,
+        "ingestion_quality_pass": True,
+        "ingestion_review_assisted_pass": True,
+        "output_validation_errors": [],
+    }
+    assert not _canonical_publish_allowed(report, allow_review_assisted_partial_publish=False)
+    assert _canonical_publish_allowed(report, allow_review_assisted_partial_publish=True)
+
+    for field in (
+        "ingestion_pass",
+        "ingestion_quality_pass",
+        "ingestion_review_assisted_pass",
+    ):
+        rejected = {**report, field: False}
+        assert not _canonical_publish_allowed(
+            rejected, allow_review_assisted_partial_publish=True
+        )
+
+    rejected_output = {**report, "output_validation_errors": ["invalid_output"]}
+    assert not _canonical_publish_allowed(
+        rejected_output, allow_review_assisted_partial_publish=True
+    )
+
+
+def test_review_assisted_partial_publish_setting_defaults_closed(monkeypatch):
+    name = "AI_INGESTION_ALLOW_REVIEW_ASSISTED_PARTIAL_PUBLISH"
+    monkeypatch.delenv(name, raising=False)
+    assert Settings().ai_ingestion_allow_review_assisted_partial_publish is False
+    monkeypatch.setenv(name, "true")
+    assert Settings().ai_ingestion_allow_review_assisted_partial_publish is True
 
 
 def test_worker_correlation_id_uses_the_canonical_uuid_wire_format():

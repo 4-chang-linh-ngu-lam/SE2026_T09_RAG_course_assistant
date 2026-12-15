@@ -87,6 +87,21 @@ def _canonical_rejection_event(report: object) -> str:
     return "ingestion_canonical_publish_policy_rejected"
 
 
+def _canonical_publish_allowed(report: object, *, allow_review_assisted_partial_publish: bool) -> bool:
+    if not isinstance(report, dict):
+        return False
+    if report.get("ingestion_auto_publish_pass") is True:
+        return True
+    return bool(
+        allow_review_assisted_partial_publish
+        and report.get("ingestion_pass") is True
+        and report.get("ingestion_quality_pass") is True
+        and report.get("ingestion_review_assisted_pass") is True
+        and isinstance(report.get("output_validation_errors"), list)
+        and not report["output_validation_errors"]
+    )
+
+
 def _canonical_quality_detail_event(audit: object) -> str:
     quality = audit.get("quality") if isinstance(audit, dict) else None
     if not isinstance(quality, dict):
@@ -336,7 +351,12 @@ async def _download_and_parse(
             )
         except InputError as exc:
             raise _RejectedSourceError("ingestion_canonical_input_rejected") from exc
-        if not isinstance(report, dict) or report.get("ingestion_auto_publish_pass") is not True:
+        if not _canonical_publish_allowed(
+            report,
+            allow_review_assisted_partial_publish=(
+                settings.ai_ingestion_allow_review_assisted_partial_publish
+            ),
+        ):
             rejection_event = _canonical_rejection_event(report)
             if rejection_event == "ingestion_canonical_quality_rejected":
                 audit_path = report.get("ingestion_report_path") if isinstance(report, dict) else None
@@ -350,6 +370,10 @@ async def _download_and_parse(
                     except (OSError, ValueError, TypeError):
                         pass
             raise _RejectedSourceError(rejection_event)
+        if report.get("ingestion_auto_publish_pass") is not True:
+            # The canonical projection and retrieval corpus retain held markers and
+            # exclude their text; this mode publishes only the reviewed projection.
+            logger.info("ingestion_partial_publish_review_blocks")
         canonical_path = Path(report.get("canonical_path", ""))
         try:
             resolved_output = output_dir.resolve(strict=True)

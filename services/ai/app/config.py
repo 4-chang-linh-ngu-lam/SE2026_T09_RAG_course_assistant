@@ -179,6 +179,7 @@ class Settings(BaseSettings):
     ai_ingestion_timeout_seconds: float = Field(default=120, gt=0, le=300)
     ai_ingestion_backoff_min_seconds: int = Field(default=5, gt=0, le=300)
     ai_ingestion_backoff_max_seconds: int = Field(default=300, gt=0, le=3600)
+    ai_ingestion_allow_review_assisted_partial_publish: bool = False
     ai_index_gc_grace_seconds: int = Field(default=86400, ge=600, le=2_592_000)
     ai_index_gc_interval_seconds: int = Field(default=600, ge=60, le=86400)
     ai_max_cached_retrievers: int = Field(default=32, ge=1, le=256)
