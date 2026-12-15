@@ -1,5 +1,11 @@
+import hashlib
+import io
 import logging
+import os
+import subprocess
+import tempfile
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID, uuid4
@@ -366,6 +372,91 @@ def download_document_version(
     )
 
 
+_OFFICE_PREVIEW_EXTS: dict[str, str] = {
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/msword": ".doc",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "application/vnd.ms-powerpoint": ".ppt",
+    "text/plain": ".txt",
+    "text/markdown": ".txt",
+}
+
+
+def _open_office_preview_pdf(
+    storage: Storage,
+    storage_key: str,
+    doc_id: UUID,
+    vid: UUID,
+    mime_type: str,
+):
+    preview_key = f"previews/{doc_id}/{vid}.pdf"
+    try:
+        cached = storage.open_read(preview_key)
+        try:
+            pdf_bytes = cached.read()
+        finally:
+            cached.close()
+        return io.BytesIO(pdf_bytes), len(pdf_bytes), hashlib.sha256(pdf_bytes).hexdigest()
+    except ObjectNotFound:
+        pass
+    except StorageError:
+        pass
+
+    ext = _OFFICE_PREVIEW_EXTS[mime_type]
+    try:
+        src_stream = storage.open_read(storage_key)
+    except (ObjectNotFound, StorageError):
+        raise HTTPException(status_code=503, detail="STORAGE_UNAVAILABLE") from None
+
+    with tempfile.TemporaryDirectory(prefix="lumi-preview-") as tmpdir:
+        tmp_path = Path(tmpdir)
+        input_path = tmp_path / f"source{ext}"
+        try:
+            with input_path.open("wb") as out_fp:
+                while chunk := src_stream.read(64 * 1024):
+                    out_fp.write(chunk)
+        finally:
+            src_stream.close()
+
+        env = {**os.environ, "HOME": tmpdir}
+        try:
+            subprocess.run(
+                [
+                    "soffice",
+                    "--headless",
+                    "--nologo",
+                    "--nofirststartwizard",
+                    "--norestore",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    tmpdir,
+                    str(input_path),
+                ],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+                timeout=45,
+            )
+        except FileNotFoundError:
+            raise HTTPException(status_code=415, detail="PREVIEW_FORMAT_UNSUPPORTED") from None
+        except (subprocess.SubprocessError, OSError):
+            raise HTTPException(status_code=503, detail="PREVIEW_CONVERSION_FAILED") from None
+
+        pdf_path = tmp_path / "source.pdf"
+        if not pdf_path.is_file():
+            raise HTTPException(status_code=503, detail="PREVIEW_CONVERSION_FAILED")
+        pdf_bytes = pdf_path.read_bytes()
+
+    try:
+        storage.write(preview_key, io.BytesIO(pdf_bytes))
+    except StorageError:
+        logger.warning("Failed to cache converted preview PDF for %s/%s", doc_id, vid)
+
+    return io.BytesIO(pdf_bytes), len(pdf_bytes), hashlib.sha256(pdf_bytes).hexdigest()
+
+
 @router.get("/classrooms/{cid}/documents/{id}/versions/{vid}/preview")
 def preview_classroom_document_version(
     cid: UUID,
@@ -404,20 +495,27 @@ def preview_classroom_document_version(
         or not version.storage_key
     ):
         raise HTTPException(status_code=404, detail="NOT_FOUND")
-    if version.mime_type != "application/pdf":
+    if version.mime_type != "application/pdf" and version.mime_type not in _OFFICE_PREVIEW_EXTS:
         raise HTTPException(status_code=415, detail="PREVIEW_FORMAT_UNSUPPORTED")
 
     storage_key = version.storage_key
+    mime_type = version.mime_type
     size_bytes = version.size_bytes
     sha256 = version.sha256
-    filename = version.original_filename or "document.pdf"
+    raw_name = version.original_filename or "document.pdf"
+    filename = raw_name if mime_type == "application/pdf" else f"{Path(raw_name).stem}.pdf"
     session.rollback()
     if size_bytes is None or sha256 is None:
         raise HTTPException(status_code=503, detail="DOCUMENT_UNAVAILABLE")
-    try:
-        stream = storage.open_read(storage_key)
-    except (ObjectNotFound, StorageError):
-        raise HTTPException(status_code=503, detail="STORAGE_UNAVAILABLE") from None
+    if mime_type == "application/pdf":
+        try:
+            stream = storage.open_read(storage_key)
+        except (ObjectNotFound, StorageError):
+            raise HTTPException(status_code=503, detail="STORAGE_UNAVAILABLE") from None
+    else:
+        stream, size_bytes, sha256 = _open_office_preview_pdf(
+            storage, storage_key, id, vid, mime_type
+        )
 
     def chunks() -> Iterator[bytes]:
         try:

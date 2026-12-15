@@ -4,7 +4,10 @@ ARG DOCUMENT_BASE_IMAGE
 FROM ${DOCUMENT_BASE_IMAGE}
 USER root
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends clamav clamav-freshclam \
+    && apt-get install -y --no-install-recommends \
+       clamav clamav-freshclam \
+       libreoffice-writer-nogui libreoffice-impress-nogui \
+       fonts-liberation fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/lib/clamav \
     && chown document:document /var/lib/clamav
