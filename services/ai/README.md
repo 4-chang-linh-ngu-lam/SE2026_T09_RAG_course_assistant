@@ -20,6 +20,8 @@ python -m app
 
 `AI_INGESTION_ALLOW_REVIEW_ASSISTED_PARTIAL_PUBLISH` mặc định `false`. Khi bật riêng cho Preview, worker chỉ cho index canonical nếu cấu trúc, quality, review-assisted và output validation đều pass; điều kiện `ingestion_auto_publish_pass` vẫn được giữ nguyên trong report. Canonical projection tiếp tục loại held block khỏi retrieval và biểu diễn phần thiếu bằng marker không thể trích dẫn. Không bật cờ này trong Production nếu chưa có quyết định owner riêng.
 
+Core authentication/access, Learning D6, và Document grant/scope reads có thể bật một lần retry có giới hạn cho timeout/HTTP 503. Các mutation không bật tùy chọn này, tránh lặp ghi hoặc tạo job trùng.
+
 Chạy `alembic upgrade head` trước khi khởi động API và worker. Migration `0010_ai_document_ingestion_jobs` bảo đảm bảng job ingestion và không xóa lịch sử job đã có. Worker nhận lại cùng job identity sau restart; lease/run ID ngăn worker cũ publish index.
 
 Trên Cloud Run, đặt `AI_CLOUD_TASKS_ENABLED=true` cùng project, region, queue, worker job và invoker service account. API chỉ dispatch wake-up sau khi transaction lưu ingestion job đã commit; `python -m app.reconcile_tasks --limit 100` phát lại các job `ACCEPTED` hoặc lease `PROCESSING` đã hết hạn. Cloud Tasks chỉ đánh thức worker; PostgreSQL vẫn là nơi lưu trạng thái và fence execution.

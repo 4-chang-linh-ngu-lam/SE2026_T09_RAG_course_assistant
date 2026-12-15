@@ -81,6 +81,7 @@ class CoreClient:
                 scope="core:auth:introspect",
             ),
             preserve_statuses=(401, 403),
+            retry_transient=True,
         )
         if not result.active:
             raise AppError(401)
@@ -109,6 +110,7 @@ class CoreClient:
             ClassInfo,
             headers={"Authorization": f"Bearer {token}", "X-Correlation-ID": correlation_id},
             public_core=True,
+            retry_transient=True,
         )
         if result.id != class_id or result.school_id != user.school_id:
             raise AppError(404)
@@ -132,6 +134,7 @@ class CoreClient:
                 scope="core:check_access",
             ),
             preserve_statuses=(401, 403),
+            retry_transient=True,
         )
         if (decision.class_id, decision.user_id, decision.action) != (class_id, user.id, action):
             raise AppError(503)

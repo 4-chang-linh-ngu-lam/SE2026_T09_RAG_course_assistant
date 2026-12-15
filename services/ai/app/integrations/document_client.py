@@ -191,6 +191,7 @@ class HttpDocumentClient:
                 audience="document",
                 scope="document:rag_scope:read",
             ),
+            retry_transient=True,
         )
         if payload.classroom_id != class_id:
             raise AppError(503)
@@ -242,6 +243,7 @@ class HttpDocumentClient:
                     reference.model_dump(mode="json") for reference in references
                 ],
             },
+            retry_transient=True,
         )
         if not result.valid or result.invalid_documents:
             raise AppError(404)

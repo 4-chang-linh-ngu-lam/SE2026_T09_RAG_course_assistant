@@ -121,6 +121,7 @@ class HttpLearningClient:
             headers=self._headers(
                 correlation_id, scope="learning:assessment-policy:check"
             ),
+            retry_transient=True,
         )
         if decision.policy == "BLOCK":
             raise AppError(

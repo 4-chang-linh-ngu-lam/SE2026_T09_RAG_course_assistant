@@ -8,14 +8,96 @@ import jwt
 import pytest
 from fastapi import Depends
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.common.auth import get_current_user, verify_internal_service_key
+from app.common.errors import AppError
 from app.common.logging import RedactionFilter
 from app.config import Settings
 from app.integrations.core_client import CoreClient, CurrentUser
+from app.integrations.http import request_model
 from app.main import create_app
 from app.runtime.rag_runtime import RagRuntime
+
+
+class _ReadyResponse(BaseModel):
+    ready: bool
+
+
+def test_idempotent_dependency_read_retries_one_timeout():
+    attempts = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ReadTimeout("cold start", request=request)
+        return httpx.Response(200, json={"ready": True})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            return await request_model(
+                client,
+                "https://core.example",
+                "/internal/v1/check",
+                _ReadyResponse,
+                headers={},
+                retry_transient=True,
+            )
+
+    result = asyncio.run(run())
+    assert result.ready is True
+    assert attempts == 2
+
+
+def test_dependency_read_does_not_retry_without_explicit_opt_in():
+    attempts = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        raise httpx.ReadTimeout("cold start", request=request)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            return await request_model(
+                client,
+                "https://core.example",
+                "/internal/v1/check",
+                _ReadyResponse,
+                headers={},
+            )
+
+    with pytest.raises(AppError) as raised:
+        asyncio.run(run())
+    assert raised.value.status_code == 503
+    assert attempts == 1
+
+
+def test_idempotent_dependency_read_retries_one_503_response():
+    attempts = 0
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        status = 503 if attempts == 1 else 200
+        return httpx.Response(status, json={"ready": True})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            return await request_model(
+                client,
+                "https://core.example",
+                "/internal/v1/check",
+                _ReadyResponse,
+                headers={},
+                retry_transient=True,
+            )
+
+    result = asyncio.run(run())
+    assert result.ready is True
+    assert attempts == 2
 
 
 def test_health_and_correlation(monkeypatch):
@@ -107,7 +189,6 @@ def test_log_filter_discards_chat_and_erases_exception_data():
 
 
 def test_worker_failures_log_the_error_class_but_never_its_message():
-    from app.common.errors import AppError
     from app.common.logging import error_fields
 
     redact = RedactionFilter()
