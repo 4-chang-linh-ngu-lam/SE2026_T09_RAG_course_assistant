@@ -40,19 +40,20 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
     let legacyPreview = false;
     let legacyDownloadFallbackPath: string | undefined;
     let servicePath = path;
-    if (documentApiContract === 'legacy' && service === 'document') {
-      if (operation === 'classDocuments') {
-        servicePath = path.replace(/^\/classes\/([^/]+)\/documents$/, '/classrooms/$1/documents');
-      } else if (operation === 'classDocumentDownload') {
-        const match = path.match(/^\/classes\/([0-9a-f-]{36})\/documents\/([0-9a-f-]{36})\/download$/i);
-        const versionId = incoming.searchParams.get('version_id');
-        if (!match || !versionId || !/^[0-9a-f-]{36}$/i.test(versionId)) {
-          return failure('VALIDATION_ERROR', 'Phiên bản tài liệu chưa sẵn sàng để tải.', 422);
-        }
-        servicePath = `/classrooms/${match[1]}/documents/${match[2]}/versions/${versionId}/preview`;
+    if (service === 'document' && operation === 'classDocumentDownload') {
+      const match = path.match(/^\/classes\/([0-9a-f-]{36})\/documents\/([0-9a-f-]{36})\/download$/i);
+      const versionId = incoming.searchParams.get('version_id');
+      if (match && versionId && /^[0-9a-f-]{36}$/i.test(versionId)) {
         legacyDownloadFallbackPath = `/documents/${match[2]}/versions/${versionId}/download`;
-        legacyPreview = true;
+        if (documentApiContract === 'legacy') {
+          servicePath = `/classrooms/${match[1]}/documents/${match[2]}/versions/${versionId}/preview`;
+          legacyPreview = true;
+        }
+      } else if (documentApiContract === 'legacy') {
+        return failure('VALIDATION_ERROR', 'Phiên bản tài liệu chưa sẵn sàng để tải.', 422);
       }
+    } else if (documentApiContract === 'legacy' && service === 'document' && operation === 'classDocuments') {
+      servicePath = path.replace(/^\/classes\/([^/]+)\/documents$/, '/classrooms/$1/documents');
     }
     let origin: URL;
     try {
