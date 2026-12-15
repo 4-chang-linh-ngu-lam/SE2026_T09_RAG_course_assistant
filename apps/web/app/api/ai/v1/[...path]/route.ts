@@ -8,7 +8,7 @@ const gatewayUrl = process.env.CLOUD_RUN_GATEWAY_URL;
 const proxy = createAiProxy(
   () => gatewayUrl || process.env.AI_API_URL,
   fetch,
-  () => resolveWebOrigin(),
+  request => request ? resolveWebOrigin(request) : undefined,
   undefined,
   Boolean(gatewayUrl),
 );

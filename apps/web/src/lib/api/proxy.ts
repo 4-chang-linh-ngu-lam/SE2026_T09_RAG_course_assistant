@@ -3,7 +3,7 @@ import { findLearningOperation, learningOperationTimeoutMs } from './learning-op
 import { aiCellRegenerateTimeoutMs, aiProposalTimeoutMs, aiStreamTimeoutMs, findAiOperation } from './ai-operations';
 import { cloudRunIamTokenProvider, type CloudRunIamTokenProvider } from './cloud-run-auth';
 
-type OriginResolver = () => string | undefined;
+type OriginResolver = (request?: Request) => string | undefined;
 type UpstreamResolvers = { core: OriginResolver; document?: OriginResolver };
 export type DocumentApiContract = 'current' | 'legacy';
 
@@ -23,7 +23,7 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
     const method = request.method;
     let publicOrigin: string;
     try {
-      const configured = getWebOrigin ? getWebOrigin() : new URL(request.url).origin;
+      const configured = getWebOrigin ? getWebOrigin(request) : new URL(request.url).origin;
       if (!configured) throw new Error();
       const origin = new URL(configured);
       if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) throw new Error();
@@ -119,7 +119,7 @@ export function createLearningProxy(
 
     if (operation.method !== 'GET') {
       let webOrigin: string;
-      try { webOrigin = serviceOrigin(getWebOrigin ? getWebOrigin() : new URL(request.url).origin).origin; }
+      try { webOrigin = serviceOrigin(getWebOrigin ? getWebOrigin(request) : new URL(request.url).origin).origin; }
       catch { return failure('CONFIGURATION_ERROR', 'Dịch vụ học tập chưa sẵn sàng.', 503); }
       if (request.headers.get('Origin') !== webOrigin) {
         return failure('FORBIDDEN', 'Yêu cầu không hợp lệ.', 403);
@@ -197,7 +197,7 @@ export function createAiProxy(
       if (!configured || !/^https?:\/\/[^/?#\\\s@]+\/?$/i.test(configured)) throw new Error('Invalid AI origin');
       const apiPrefix = gatewayBff ? '/api/ai/v1/' : '/api/v1/';
       target = new URL(apiPrefix + parts.map(encodeURIComponent).join('/'), serviceOrigin(configured));
-      if (method !== 'GET' && request.headers.get('Origin') !== serviceOrigin(getWebOrigin()).origin) {
+      if (method !== 'GET' && request.headers.get('Origin') !== serviceOrigin(getWebOrigin(request)).origin) {
         return failure('FORBIDDEN', 'Yêu cầu không hợp lệ.', 403);
       }
     } catch {

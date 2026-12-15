@@ -6,11 +6,9 @@ import { CloudRunIamTokenProvider } from '../src/lib/api/cloud-run-auth';
 
 test('Preview BFF binds writes to the active deployment origin, not a stale static origin', async () => {
   const environment = {
-    VERCEL_ENV: 'preview',
-    VERCEL_URL: 'unique-preview.vercel.app',
     WEB_ORIGIN: 'https://production.example',
   };
-  const originResolver = () => resolveWebOrigin(environment);
+  const originResolver = (request?: Request) => request ? resolveWebOrigin(request, environment) : undefined;
   let forwarded = 0;
   const proxy = createCoreProxy(
     () => 'https://core.example',
@@ -32,10 +30,16 @@ test('Preview BFF binds writes to the active deployment origin, not a stale stat
 });
 
 test('Production BFF continues to require its explicitly configured public origin', () => {
-  assert.equal(resolveWebOrigin({
-    VERCEL_ENV: 'production',
+  const preview = new Request('https://candidate.vercel.app/api/v1/auth/login', {
+    method: 'POST', headers: { Origin: 'https://candidate.vercel.app' }, body: '{}',
+  });
+  assert.equal(resolveWebOrigin(preview, {
+    WEB_ORIGIN: 'https://lumiforbrightfuture.io.vn',
+  }), 'https://candidate.vercel.app');
+  const production = new Request('https://lumiforbrightfuture.io.vn/api/v1/auth/login');
+  assert.equal(resolveWebOrigin(production, { WEB_ORIGIN: 'https://lumiforbrightfuture.io.vn' }), 'https://lumiforbrightfuture.io.vn');
+  assert.equal(resolveWebOrigin(production, {}), undefined);
+  assert.equal(resolveWebOrigin(new Request('http://candidate.vercel.app'), {
     WEB_ORIGIN: 'https://lumiforbrightfuture.io.vn',
   }), 'https://lumiforbrightfuture.io.vn');
-  assert.equal(resolveWebOrigin({ VERCEL_ENV: 'production' }), undefined);
-  assert.equal(resolveWebOrigin({ VERCEL_ENV: 'preview', VERCEL_URL: 'https://attacker.example' }), undefined);
 });

@@ -8,7 +8,7 @@ const gatewayUrl = process.env.CLOUD_RUN_GATEWAY_URL;
 const proxy = createLearningProxy(
   () => gatewayUrl || process.env.LEARNING_API_URL,
   fetch,
-  () => resolveWebOrigin(),
+  request => request ? resolveWebOrigin(request) : undefined,
   undefined,
   Boolean(gatewayUrl),
 );
