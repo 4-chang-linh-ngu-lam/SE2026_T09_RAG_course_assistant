@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { adapter as mockAdapter } from '../dev/mocks/adapter';
+import { TutorMessageContent } from '../src/features/tutor/components/tutor-message-content';
 import { ApiError } from '../src/lib/api/errors';
 import type { TutorConversation, TutorMessage } from '../src/lib/domain';
 import {
@@ -218,4 +221,17 @@ test('groupMessageCitations deduplicates repeated page citations and aggregates 
     }),
     `/student/classes/${CLASS_101_ID}/documents/doc-1?page=34&version=2&quote=Tr%C3%ADch+%C4%91o%E1%BA%A1n`,
   );
+});
+
+test('TutorMessageContent renders bold text and nested inline math without infinite regex recursion', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(TutorMessageContent, {
+      content: 'Thời gian làm bài là **45 phút** và công thức **giá trị $x^2 + 1$** cho **câu 1**.\n\n- **Ý 1:** `code` và $a + b$.\n- **Ý 2:** Hoàn tất.',
+    }),
+  );
+  assert.match(html, /<strong>45 phút<\/strong>/);
+  assert.match(html, /<strong>giá trị <math/);
+  assert.match(html, /<strong>câu 1<\/strong>/);
+  assert.match(html, /<strong>Ý 1:<\/strong>/);
+  assert.match(html, /<strong>Ý 2:<\/strong>/);
 });

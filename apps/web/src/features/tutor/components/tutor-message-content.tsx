@@ -1,5 +1,5 @@
 'use client';
-import type { ReactNode } from 'react';
+import React, { type ReactNode } from 'react';
 import { MathFormula } from '@/features/document/reader-content';
 
 const VIETNAMESE_DIACRITICS_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
@@ -11,11 +11,16 @@ function renderInlineSegment(segment: string, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   let last = 0;
   let tokenIdx = 0;
-  INLINE_TOKEN_RE.lastIndex = 0;
+  // Use a fresh RegExp per call so recursive bold rendering never resets the outer cursor.
+  const tokenRe = new RegExp(INLINE_TOKEN_RE.source, 'g');
 
   let match: RegExpExecArray | null;
-  while ((match = INLINE_TOKEN_RE.exec(segment)) !== null) {
+  while ((match = tokenRe.exec(segment)) !== null) {
     const raw = match[0];
+    if (!raw.length) {
+      tokenRe.lastIndex += 1;
+      continue;
+    }
     const start = match.index;
     if (start > last) {
       nodes.push(segment.slice(last, start));
