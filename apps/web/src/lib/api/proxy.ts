@@ -109,7 +109,7 @@ function serviceOrigin(configured: string | undefined): URL {
 export function createLearningProxy(
   getOrigin: () => string | undefined,
   fetcher: typeof fetch = fetch,
-  getWebOrigin?: () => string | undefined,
+  getWebOrigin?: OriginResolver,
   iamTokens: CloudRunIamTokenProvider = cloudRunIamTokenProvider,
   gatewayBff = false,
 ) {
@@ -181,7 +181,7 @@ export function createLearningProxy(
 export function createAiProxy(
   getOrigin: () => string | undefined,
   fetcher: typeof fetch = fetch,
-  getWebOrigin: () => string | undefined = () => undefined,
+  getWebOrigin: OriginResolver = () => undefined,
   iamTokens: CloudRunIamTokenProvider = cloudRunIamTokenProvider,
   gatewayBff = false,
 ) {
