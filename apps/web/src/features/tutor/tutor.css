@@ -1666,14 +1666,18 @@
 }
 
 @container (max-width: 860px) {
-  .tutor-workspace-grid,
-  .tutor-workspace-grid.is-history-collapsed,
-  .tutor-workspace-grid.is-citations-collapsed,
-  .tutor-workspace-grid.is-history-collapsed.is-citations-collapsed,
-  .tutor-workspace-grid.is-preview-open,
-  .tutor-workspace-grid.is-preview-open.is-history-collapsed,
-  .tutor-workspace-grid.is-preview-open.is-preview-wide,
-  .tutor-workspace-grid.is-preview-open.is-history-collapsed.is-preview-wide {
+  .tutor-workspace-root .tutor-workspace-grid,
+  .tutor-workspace-root .tutor-workspace-grid:not(.is-preview-open),
+  .tutor-workspace-root .tutor-workspace-grid.is-history-collapsed,
+  .tutor-workspace-root .tutor-workspace-grid.is-history-collapsed:not(.is-preview-open),
+  .tutor-workspace-root .tutor-workspace-grid.is-citations-collapsed,
+  .tutor-workspace-root .tutor-workspace-grid.is-citations-collapsed:not(.is-preview-open),
+  .tutor-workspace-root .tutor-workspace-grid.is-history-collapsed.is-citations-collapsed,
+  .tutor-workspace-root .tutor-workspace-grid.is-history-collapsed.is-citations-collapsed:not(.is-preview-open),
+  .tutor-workspace-root .tutor-workspace-grid.is-preview-open,
+  .tutor-workspace-root .tutor-workspace-grid.is-preview-open.is-history-collapsed,
+  .tutor-workspace-root .tutor-workspace-grid.is-preview-open.is-preview-wide,
+  .tutor-workspace-root .tutor-workspace-grid.is-preview-open.is-history-collapsed.is-preview-wide {
     grid-template-columns: minmax(0, 1fr);
   }
 
