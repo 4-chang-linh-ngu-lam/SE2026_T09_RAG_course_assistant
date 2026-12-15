@@ -78,3 +78,45 @@ def test_evidence_sanitizer_detects_and_quarantines_without_mutating_text():
     assert len(quarantined) == 1
     assert quarantined[0]["text"] == injected_text  # text is never mutated
     assert "indirect_prompt_injection_suspected" in quarantined[0]["source_warnings"]
+
+
+def test_docx_sanitizer_keeps_word_prefixes_and_declarations_pandoc_needs():
+    # Pandoc's DOCX reader finds elements by the document's own prefixes (w:p, w:r); a
+    # rewrite to ns0:p, or dropping the w14 declaration mc:Ignorable names, breaks every DOCX.
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" '
+        'xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" '
+        'mc:Ignorable="w14"><w:body><w:p>'
+        "<w:r><w:t>Tính </w:t></w:r>"
+        '<w:r><w:object><v:shape><v:imagedata o:title=""/></v:shape></w:object></w:r>'
+        "<w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r>"
+        "</w:p></w:body></w:document>"
+    ).encode("utf-8")
+    cleaned, removed = sanitize_docx_xml_bytes(xml)
+    text = cleaned.decode("utf-8")
+    assert removed == 1 and "hidden" not in text
+    assert "<w:p>" in text and "<w:object>" in text and "<v:imagedata" in text and "ns0:" not in text
+    assert 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"' in text
+
+
+def test_docx_sanitizer_returns_untouched_bytes_when_nothing_is_hidden():
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body><w:p><w:r><w:t>Bình thường</w:t></w:r></w:p></w:body></w:document>"
+    ).encode("utf-8")
+    assert sanitize_docx_xml_bytes(xml) == (xml, 0)
+
+
+def test_docx_sanitizer_does_not_expand_entities():
+    xml = (
+        b'<?xml version="1.0"?><!DOCTYPE d [<!ENTITY x "BOOM">]>'
+        b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        b"<w:body><w:p><w:r><w:t>&x;</w:t></w:r>"
+        b"<w:r><w:rPr><w:vanish/></w:rPr><w:t>h</w:t></w:r></w:p></w:body></w:document>"
+    )
+    cleaned, removed = sanitize_docx_xml_bytes(xml)
+    assert removed == 1 and b"BOOM" not in cleaned.split(b"]>")[-1]

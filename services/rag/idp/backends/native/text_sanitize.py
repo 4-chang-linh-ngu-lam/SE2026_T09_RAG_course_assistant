@@ -92,28 +92,46 @@ def _is_hidden_docx_run(run_el: ET.Element) -> bool:
     return False
 
 
-def sanitize_docx_xml_bytes(xml_bytes: bytes) -> tuple[bytes, int]:
-    """Remove hidden OOXML runs and invisible smuggling characters from a Word XML part."""
-    try:
-        from defusedxml import ElementTree as SafeET
+def _parse_word_xml(xml_bytes: bytes):
+    """Parse a Word XML part keeping its namespace prefixes and declarations.
 
-        root = SafeET.fromstring(xml_bytes)
-    except ImportError:
-        root = ET.fromstring(xml_bytes)
+    The result is written back and read by Pandoc, whose DOCX reader finds elements by
+    the document's own prefixes (``w:p``). ElementTree renames them (``ns0:p``) and
+    drops unused declarations that ``mc:Ignorable`` still names, after which Pandoc
+    rejects every DOCX ("couldn't parse docx file"). lxml keeps both; entities are not
+    resolved and nothing is fetched (no XXE, no entity expansion).
+    """
+    from lxml import etree
+
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, huge_tree=False)
+    return etree, etree.fromstring(xml_bytes, parser)
+
+
+def sanitize_docx_xml_bytes(xml_bytes: bytes) -> tuple[bytes, int]:
+    """Remove hidden OOXML runs and invisible smuggling characters from a Word XML part.
+
+    Returns the original bytes untouched when there is nothing to remove.
+    """
+    etree, root = _parse_word_xml(xml_bytes)
 
     removed_runs = 0
-    for parent in root.iter():
+    for parent in list(root.iter()):
         to_remove = [child for child in list(parent) if child.tag == f"{_W}r" and _is_hidden_docx_run(child)]
         for child in to_remove:
             parent.remove(child)
             removed_runs += 1
 
+    cleaned_chars = 0
     for text_el in root.iter(f"{_W}t"):
         if text_el.text:
-            cleaned, _ = strip_invisible_unicode(text_el.text)
-            text_el.text = cleaned
+            cleaned, count = strip_invisible_unicode(text_el.text)
+            if count:
+                text_el.text = cleaned
+                cleaned_chars += count
 
-    return ET.tostring(root, encoding="utf-8", xml_declaration=True), removed_runs
+    if not removed_runs and not cleaned_chars:
+        return xml_bytes, 0
+    return etree.tostring(root, encoding="UTF-8", xml_declaration=True, standalone=True), removed_runs
 
 
 def create_sanitized_docx_copy(source_path: Path) -> tuple[Path, int]:
@@ -134,7 +152,7 @@ def create_sanitized_docx_copy(source_path: Path) -> tuple[Path, int]:
                     try:
                         data, removed = sanitize_docx_xml_bytes(data)
                         removed_total += removed
-                    except ET.ParseError:
+                    except (ET.ParseError, ValueError, SyntaxError):
                         pass
                 zout.writestr(item, data)
     except Exception:

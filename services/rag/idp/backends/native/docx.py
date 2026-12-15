@@ -4,12 +4,86 @@ from __future__ import annotations
 
 import html
 import json
+import posixpath
 import re
 import zipfile
+from contextvars import ContextVar
 from pathlib import Path
 
 from idp.backends.native.pdf import make_block, make_page
 from idp.backends.native.text_sanitize import create_sanitized_docx_copy
+
+# --- Pictures that are not figures ---------------------------------------------------------
+# A MathType / Equation Editor formula is an OLE object; Pandoc only sees its preview picture
+# (WMF/EMF/PNG), so the formula used to vanish from the sentence and come back as a "figure".
+# The OLE ProgID says for certain what the picture is. A picture shorter than a text line
+# placed inside a sentence is a symbol or a pasted formula, never a figure either.
+_OLE_FORMULA_PROGID = re.compile(r"^Equation\.", re.I)
+_RELATIONSHIP = re.compile(r'<Relationship\b(?=[^>]*\bId="(?P<id>[^"]+)")(?=[^>]*\bTarget="(?P<target>[^"]+)")')
+INLINE_PICTURE_MAX_HEIGHT_IN = 0.4
+UNAVAILABLE_FORMULA = "\u27e6Phần tài liệu chưa dùng được: công thức\u27e7"
+UNAVAILABLE_SYMBOL = "\u27e6Phần tài liệu chưa dùng được: ký hiệu dạng ảnh\u27e7"
+FORMULA_IMAGE_CODE = "FORMULA_IMAGE_NOT_READ"
+INLINE_PICTURE_CODE = "INLINE_PICTURE_NOT_READ"
+_FORMULA_MEDIA: ContextVar[frozenset[str]] = ContextVar("docx_formula_media", default=frozenset())
+
+
+def ole_formula_media(path: Path) -> frozenset[str]:
+    """File names (``image3.wmf``) of the preview pictures of OLE equation objects."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            parts = [n for n in names if re.fullmatch(r"word/(document|footnotes|endnotes)\.xml", n)]
+            out: set[str] = set()
+            for part in parts:
+                xml = z.read(part).decode("utf-8", "replace")
+                rels_name = posixpath.join(posixpath.dirname(part), "_rels", posixpath.basename(part) + ".rels")
+                if rels_name not in names:
+                    continue
+                rels_xml = z.read(rels_name).decode("utf-8", "replace")
+                targets = {
+                    m.group("id"): m.group("target")
+                    for m in _RELATIONSHIP.finditer(rels_xml)
+                }
+                for obj in re.finditer(r"<w:object\b.*?</w:object>", xml, flags=re.S):
+                    body = obj.group(0)
+                    progid = re.search(r'\bProgID="([^"]*)"', body)
+                    if not progid or not _OLE_FORMULA_PROGID.match(progid.group(1)):
+                        continue
+                    for rid in re.findall(r'<v:imagedata\b[^>]*\br:id="([^"]+)"', body):
+                        if rid in targets:
+                            out.add(posixpath.basename(targets[rid]))
+            return frozenset(out)
+    except (OSError, zipfile.BadZipFile, KeyError):
+        return frozenset()
+
+
+def _length_in(value: str) -> float | None:
+    m = re.fullmatch(r"\s*([0-9]*\.?[0-9]+)\s*(in|cm|mm|pt|px)?\s*", value or "")
+    if not m:
+        return None
+    number, unit = float(m.group(1)), m.group(2) or "px"
+    return number / {"in": 1.0, "cm": 2.54, "mm": 25.4, "pt": 72.0, "px": 96.0}[unit]
+
+
+def picture_role(node: dict) -> str | None:
+    """``formula`` (OLE equation preview), ``inline`` (shorter than a line), or None (a figure)."""
+    try:
+        attrs = dict(node["c"][0][2])
+        target = str(node["c"][2][0])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    name = posixpath.basename(target.replace("\\", "/"))
+    if name and name in _FORMULA_MEDIA.get():
+        return "formula"
+    height = _length_in(attrs.get("height", ""))
+    if height is not None and height <= INLINE_PICTURE_MAX_HEIGHT_IN:
+        return "inline"
+    return None
+
+
+def _picture_marker(role: str) -> str:
+    return UNAVAILABLE_FORMULA if role == "formula" else UNAVAILABLE_SYMBOL
 
 
 def _pandoc_json_file(path: Path, assets: Path):
@@ -86,6 +160,8 @@ def _inlines_text(inlines) -> str:
             out.append(str(c[1]) if isinstance(c, list) and len(c) > 1 else str(c))
         elif t == "Math":
             out.append("$" + str(c[1]) + "$")
+        elif t == "Image" and (role := picture_role(node)):
+            out.append(_picture_marker(role))
         elif t in {"Link", "Image"}:
             out.append(_inlines_text(c[1]))
         elif t == "Note":
@@ -132,9 +208,13 @@ def _inlines_md(inlines, assets: Path, latex: list, images: list) -> str:
         elif t == "Image":
             target = str(c[2][0])
             asset = _asset_path(assets, target)
+            role = picture_role(node)
             if asset:
-                images.append((str(asset), _inlines_text(c[1])))
-            out.append("![" + _inlines_text(c[1]) + "](" + target + ")")
+                images.append((str(asset), _inlines_text(c[1]), role))
+            if role:
+                out.append(_picture_marker(role))
+            else:
+                out.append("![" + _inlines_text(c[1]) + "](" + target + ")")
         elif t == "Quoted":
             out.append("“" + _inlines_md(c[1], assets, latex, images) + "”")
         elif t == "Note":
@@ -340,9 +420,24 @@ def ast_to_blocks(ast_blocks, assets: Path) -> list[dict]:
                     section_path[:] = [x[1] for x in section_stack]
                     add("SectionHeader", text.strip(), "## " + md.strip(), latex=tex, images=[x[0] for x in imgs])
                     continue
-                if text.strip():
-                    add("Text", text, md, latex=tex, images=[x[0] for x in imgs])
-                for asset, alt in imgs:
+                unread = [x for x in imgs if x[2]]
+                remainder = text
+                for marker in (UNAVAILABLE_FORMULA, UNAVAILABLE_SYMBOL):
+                    remainder = remainder.replace(marker, "")
+                if unread and not remainder.strip() and not any(x[2] == "formula" for x in unread):
+                    pass  # a lone picture shorter than a line (bullet, icon): nothing to read
+                elif text.strip():
+                    # The marker stands where the unread formula is, so the sentence never
+                    # silently loses it; QA reports it as a missing part. Info: not held.
+                    add("Text", text, md, latex=tex, images=[x[0] for x in imgs], flags=[{
+                        "block_id": f"b{len(blocks):04d}",
+                        "code": FORMULA_IMAGE_CODE if any(x[2] == "formula" for x in unread) else INLINE_PICTURE_CODE,
+                        "severity": "info",
+                        "count": len(unread),
+                    }] if unread else None)
+                for asset, alt, role in imgs:
+                    if role:
+                        continue
                     flags = []
                     if not alt.strip():
                         flags.append({
@@ -376,7 +471,7 @@ def ast_to_blocks(ast_blocks, assets: Path) -> list[dict]:
                 body_md = _blocks_md(body_blocks, assets, tex, imgs)
                 body_text = _blocks_text(body_blocks)
                 if imgs:
-                    for asset, alt in imgs:
+                    for asset, alt, _role in imgs:
                         caption_text = cap or alt
                         add(
                             "Picture",
@@ -421,6 +516,9 @@ def docx_source_audit(path: Path) -> dict:
     textboxes = xml.count("<w:txbxContent")
     charts = sum(1 for n in names if n.startswith("word/charts/")) + xml.count("<c:chart")
     ole = xml.count("<o:OLEObject")
+    # OLE equations (MathType, Equation Editor) are handled: their place in the text is
+    # marked as an unread formula. Only other embedded objects are unsupported.
+    ole_equations = len(re.findall(r'<o:OLEObject\b[^>]*\bProgID="Equation\.', xml, flags=re.I))
     smartart = sum(1 for n in names if n.startswith("word/diagrams/"))
     comments = "word/comments.xml" in names
     tracked = xml.count("<w:ins ") + xml.count("<w:del ")
@@ -431,7 +529,7 @@ def docx_source_audit(path: Path) -> dict:
     for part_name, count in (
         ("textboxes", textboxes),
         ("charts", charts),
-        ("ole_objects", ole),
+        ("ole_objects", ole - ole_equations),
         ("smartart", smartart),
         ("comments", 1 if comments else 0),
         ("tracked_changes", tracked),
@@ -445,6 +543,7 @@ def docx_source_audit(path: Path) -> dict:
         "textboxes": textboxes,
         "charts": charts,
         "ole_objects": ole,
+        "ole_equations": ole_equations,
         "smartart": smartart,
         "comments": comments,
         "tracked_changes": tracked,
@@ -461,5 +560,9 @@ def extract_docx_pages(path: Path, assets: Path) -> tuple[list[dict], dict]:
         ast = _pandoc_json_file(sanitized_path, assets)
     finally:
         sanitized_path.unlink(missing_ok=True)
-    blocks = ast_to_blocks(ast.get("blocks", []), assets)
+    token = _FORMULA_MEDIA.set(ole_formula_media(path))
+    try:
+        blocks = ast_to_blocks(ast.get("blocks", []), assets)
+    finally:
+        _FORMULA_MEDIA.reset(token)
     return [make_page(1, blocks, None, page_number=1)], docx_source_audit(path)
