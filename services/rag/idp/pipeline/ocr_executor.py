@@ -17,7 +17,14 @@ from idp.evidence.vl_fusion import vl_reread_page
 from idp.evidence.recovery import RecoveryOptions, recover_text_regions
 from idp.pipeline.native_escalation import apply_budget_skipped_flags
 from idp.pipeline.page_router import PageDecision
-from idp.pipeline.region_router import RegionAction, RegionRouter, RegionTask, _area, _intersect_area
+from idp.pipeline.region_router import (
+    DECORATIVE_FIGURE_REASON,
+    RegionAction,
+    RegionRouter,
+    RegionTask,
+    _area,
+    _intersect_area,
+)
 from idp.pipeline.reporting import add_block_flag, add_page_flag, page_has_extractable_content, scale_box
 from idp.pipeline.scheduler import AdaptiveScheduler
 from idp.processing.figure import (
@@ -34,6 +41,7 @@ from idp.processing.preprocess import analyze_page, preprocess_image, write_prep
 from idp.processing.reading_order import order_page_blocks, sort_page_headers
 from idp.processing.render import PageRenderCache
 from idp.processing.table import GridTableReader, RuledTableDetector, parse_table_html, table_html
+from idp.processing.vector_figure import graft_native_figures
 from idp.validation.calibration import build_confidence_meta
 
 
@@ -122,6 +130,7 @@ def run_scan_page_with_retry(
     inc_ocr_calls: Callable[[dict, int], None],
     ocr_page_image_fn: Callable,
     detect_panels_fn: Callable,
+    native_figures: list[dict] | None = None,
 ) -> dict:
     pid = dec.page_id
     rendered = render_cache.get_page_image(pid)
@@ -235,6 +244,7 @@ def run_scan_page_with_retry(
         ocr_page_image_fn=ocr_page_image_fn,
         detect_panels_fn=detect_panels_fn,
         precomputed_lines=lines,
+        native_figures=native_figures,
     )
     page["render_provenance"] = {
         "dpi": rendered.dpi,
@@ -273,6 +283,7 @@ def process_ocr_page(
     ocr_page_image_fn: Callable,
     detect_panels_fn: Callable,
     precomputed_lines: list[dict] | None = None,
+    native_figures: list[dict] | None = None,
 ) -> dict:
     with Image.open(image_path) as opened:
         img_w, img_h = opened.size
@@ -418,6 +429,8 @@ def process_ocr_page(
 
     apply_budget_skipped_flags(page, tasks)
     _apply_layout_block_types(page, tasks)
+    if native_figures:
+        page["blocks"] = graft_native_figures(page["blocks"], native_figures, page_id, pw * ph)
     page["blocks"] = order_page_blocks(page["blocks"], pw)
     sort_page_headers(page["blocks"], pw)
     page["blocks"] = merge_adjacent_section_headers(page["blocks"])
@@ -570,7 +583,7 @@ def execute_figure_task(
     blk["source"] = "layout_figure"
     blk["block_crop_path"] = str(crop_path)
     blk["visual_labels"] = [{"text": l["text"], "bbox": l.get("bbox")} for l in labels if l.get("text")]
-    blk["figure_kind"] = "content"
+    blk["figure_kind"] = "decorative" if DECORATIVE_FIGURE_REASON in task.reasons else "content"
     page["blocks"].append(blk)
 
 

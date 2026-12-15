@@ -9,6 +9,7 @@ from pathlib import Path
 from idp.backends.native.text_sanitize import is_hidden_pdf_span, strip_invisible_unicode
 from idp.input.validation import encoding_issues, needs_ocr, open_fitz_doc, repeated_watermark_tokens
 from idp.processing.figure import prepare_page_figures
+from idp.processing.vector_figure import page_vector_figures
 from idp.processing.formula import decode_omx_char, reconstruct_page_math
 from idp.processing.reading_order import column_reading_order, native_reading_order
 from idp.processing.table import (
@@ -378,7 +379,21 @@ def extract_pdf_page_raw(
                 "bbox": list(rect),
                 "asset": str(target),
                 "caption": "",
+                "xref": xref,
             })
+
+    # Figures drawn with vector paths (graphs, geometry, variation-table arrows); their axis
+    # labels move into the figure instead of becoming stray text lines.
+    text_indexes = [i for i, e in enumerate(entries) if e.get("kind") == "text"]
+    figures, label_positions = page_vector_figures(
+        page,
+        [entries[i] for i in text_indexes],
+        exclude=[e["bbox"] for e in entries if e.get("kind") == "image"],
+    )
+    if figures:
+        labels = {text_indexes[pos] for pos in label_positions}
+        entries = [e for i, e in enumerate(entries) if i not in labels]
+        entries.extend({"kind": "vector_figure", **figure} for figure in figures)
 
     entries = column_reading_order(native_reading_order(entries), float(page.rect.width))
     watermark_tokens = repeated_watermark_tokens([
@@ -397,6 +412,24 @@ def extract_pdf_page_raw(
     return raw_page, sizes
 
 
+_REPEATED_IMAGE_MIN_PAGES = 3
+_MARGIN_BAND = 0.06
+
+
+def _repeated_image_xrefs(pages_raw: list[dict]) -> set[int]:
+    """Images drawn on at least ``_REPEATED_IMAGE_MIN_PAGES`` pages: logos, banners, watermarks."""
+    counts: dict[int, int] = {}
+    for item in pages_raw:
+        seen = {e.get("xref") for e in item["entries"] if e.get("kind") == "image" and e.get("xref") is not None}
+        for xref in seen:
+            counts[xref] = counts.get(xref, 0) + 1
+    return {xref for xref, count in counts.items() if count >= _REPEATED_IMAGE_MIN_PAGES}
+
+
+def _in_margin_band(bbox: list[float], page_height: float) -> bool:
+    return bbox[3] <= _MARGIN_BAND * page_height or bbox[1] >= (1 - _MARGIN_BAND) * page_height
+
+
 def build_native_pdf_pages(
     pages_raw: list[dict],
     all_sizes: list[float],
@@ -406,6 +439,7 @@ def build_native_pdf_pages(
     """Convert raw PyMuPDF page entries into structured canonical-ready page dicts."""
     median_size = sorted(all_sizes)[len(all_sizes) // 2] if all_sizes else 10.0
     running_lines = _running_line_entries(pages_raw)
+    repeated_images = _repeated_image_xrefs(pages_raw)
     pages: list[dict] = []
     for item in pages_raw:
         page_no = item["index"] + 1
@@ -436,7 +470,20 @@ def build_native_pdf_pages(
                     section_path=list(section_path),
                 )
                 img_block["source"] = "pymupdf"
+                if e.get("xref") in repeated_images or _in_margin_band(bbox, item["height"]):
+                    # A logo/banner repeated on many pages or sitting in the header/footer band.
+                    img_block["figure_kind"] = "decorative"
                 blocks.append(img_block)
+                continue
+            if e["kind"] == "vector_figure":
+                fig_block = make_block(bid, "Picture", bbox, "", "", section_path=list(section_path))
+                # Deterministic native extraction; no asset file: Document crops the PDF by bbox.
+                fig_block["source"] = "pymupdf"
+                fig_block["figure_kind"] = "content"
+                fig_block["visual_labels"] = [
+                    {"text": label["text"], "bbox": list(label["bbox"])} for label in e.get("labels") or ()
+                ]
+                blocks.append(fig_block)
                 continue
             text = e["text"]
             size = e["size"]

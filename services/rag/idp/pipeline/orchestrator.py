@@ -450,17 +450,27 @@ class AdaptiveHybridOrchestrator:
             page["page_route"] = dec.as_dict()
             pages_by_id[dec.page_id] = page
 
-        if native_indices:
+        # A digital page sent to OCR only because its text layer is unreadable still has
+        # exact drawings and embedded images: keep the figures native extraction finds.
+        graft_ids = {dec.page_id for dec in ocr_decisions if "garbled_text_layer" in dec.reasons}
+        native_figures: dict[int, list[dict]] = {}
+        if native_indices or graft_ids:
             native_pages = extract_pdf_native_pages(
                 source,
                 assets_dir,
                 tables=self.config.tables,
                 table_engine=self.config.table_engine,
-                page_indices=native_indices,
+                page_indices=native_indices | {pid - 1 for pid in graft_ids},
                 reconstruct_math=self.config.router.enable_glyph_math_reconstruction,
             )
             for page in native_pages:
                 pid = int(page["page_id"])
+                if pid in graft_ids:
+                    native_figures[pid] = [
+                        b for b in page["blocks"]
+                        if b.get("block_type") in {"Picture", "PictureGroup", "Diagram", "Chart"}
+                    ]
+                    continue
                 dec = decisions[pid - 1]
                 page["profile"] = resolved_profile.name
                 page["parser"] = "pymupdf"
@@ -579,6 +589,7 @@ class AdaptiveHybridOrchestrator:
                         inc_ocr_calls=self._inc_ocr_calls,
                         ocr_page_image_fn=ocr_page_image,
                         detect_panels_fn=detect_panels,
+                        native_figures=native_figures.get(dec.page_id),
                     )
 
                 results = scheduler.run_cpu_batch(run_scan_page, batch)
