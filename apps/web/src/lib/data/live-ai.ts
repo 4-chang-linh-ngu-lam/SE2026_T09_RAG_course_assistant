@@ -49,7 +49,12 @@ function sourceLocator(location: Record<string, unknown> | undefined) {
   return optional(location?.section, text) ?? '';
 }
 
-function decodeMessage(value: unknown, classId: string, conversationId: string): TutorMessage {
+function decodeMessage(
+  value: unknown,
+  classId: string,
+  conversationId: string,
+  documentTitles?: ReadonlyMap<string, string>,
+): TutorMessage {
   const row = record(value);
   const base = { id: uuid(row.id), conversationId, timestamp: timestamp(row.created_at) };
   if (enumeration(row.role, 'USER', 'ASSISTANT') === 'USER') {
@@ -75,16 +80,21 @@ function decodeMessage(value: unknown, classId: string, conversationId: string):
       const validDocumentId = rawDocumentId && learningUuid.test(rawDocumentId) ? rawDocumentId.toLowerCase() : undefined;
       const pageNumber = isAccessible ? optional(location?.page, integer) : undefined;
       const version = isAccessible ? (optional(location?.version, integer) ?? optional(cite.version, integer)) : undefined;
-      const baseReaderHref = isAccessible && validDocumentId
+      const baseReaderHref = isAccessible && validDocumentId && version !== undefined
         ? routeHref('s.reader', { classId, documentId: validDocumentId }) : null;
       const readerQuery = new URLSearchParams();
+      if (version !== undefined) readerQuery.set('version', String(version));
       if (pageNumber !== undefined) readerQuery.set('page', String(pageNumber));
       if (isAccessible && excerpt.trim()) readerQuery.set('quote', excerpt.trim().slice(0, 140));
       const queryString = readerQuery.toString();
       const readerHref = !isAccessible ? '#'
         : baseReaderHref ? (queryString ? `${baseReaderHref}?${queryString}` : baseReaderHref)
         : (routeHref('s.documents', { classId }) ?? '#');
-      const documentTitle = optional(location?.document_name, text) ?? 'Tài liệu lớp học';
+      const locationTitle = optional(location?.document_name, text)?.trim();
+      const titleFromClass = rawDocumentId ? documentTitles?.get(rawDocumentId.toLowerCase()) : undefined;
+      const documentTitle = locationTitle && locationTitle !== 'Tài liệu lớp học'
+        ? locationTitle
+        : titleFromClass ?? locationTitle ?? 'Tài liệu lớp học';
       const key = JSON.stringify([sourceId, documentTitle, location?.page, location?.slide, location?.section, quote, isAccessible]);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -731,6 +741,9 @@ export async function regenerateQuizDraft(
 export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCore, 'readClass'>, options: LiveAiOptions = {}) {
   const read = aiReader(session);
   const learning = learningReader(session);
+  const documentTitlesByClass = new Map<string, ReadonlyMap<string, string>>();
+  const decodeTutorMessage = (value: unknown, classId: string, conversationId: string) =>
+    decodeMessage(value, classId, conversationId, documentTitlesByClass.get(classId.toLowerCase()));
 
   async function loadAssessmentLock(classId: string, signal?: AbortSignal) {
     try {
@@ -773,7 +786,7 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
       const messages = await read(
         'listTutorMessages',
         { pathParams: { conversationId }, signal },
-        value => list(value, item => decodeMessage(item, classId, conversationId)),
+        value => list(value, item => decodeTutorMessage(item, classId, conversationId)),
       );
       checkSession(session, generation);
       return messages;
@@ -831,7 +844,7 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
                 }
               }
               if (event === 'message') {
-                const message = decodeAi(value => decodeMessage(value, classId, conversationId), data);
+                const message = decodeAi(value => decodeTutorMessage(value, classId, conversationId), data);
                 if (message.id !== messageId || message.role !== 'assistant' || message.isStreaming || finalMessage) invalid();
                 finalMessage = message;
                 input.onChunk?.(message.content);
@@ -891,7 +904,7 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
               const messages = await read(
                 'listTutorMessages',
                 { pathParams: { conversationId: conv.id }, signal },
-                value => list(value, item => decodeMessage(item, classId, conv.id)),
+                value => list(value, item => decodeTutorMessage(item, classId, conv.id)),
               );
               return {
                 id: conv.id,
@@ -947,6 +960,14 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
         ]);
         const classHasSources = loadedDocs === null ? true : loadedDocs.length > 0;
         const classDocuments = loadedDocs ?? [];
+        if (loadedDocs !== null) {
+          const titles = new Map<string, string>();
+          for (const item of classDocuments) {
+            titles.set(item.id.toLowerCase(), item.title);
+            if (item.activeVersionId) titles.set(item.activeVersionId.toLowerCase(), item.title);
+          }
+          documentTitlesByClass.set(classId.toLowerCase(), titles);
+        }
         checkSession(session, generation);
         const active = params.compose === 'new' ? undefined
           : conversations.find(conversation => conversation.id === params.conversationId) ?? conversations[0];
@@ -954,7 +975,7 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
         if (active && !resolvedLock.isOfficialAssessmentActive) {
           try {
             active.messages = await read('listTutorMessages', { pathParams: { conversationId: active.id }, signal },
-              value => list(value, item => decodeMessage(item, classId, active.id)));
+              value => list(value, item => decodeTutorMessage(item, classId, active.id)));
             active.preview = active.messages.at(-1)?.content ?? '';
           } catch (error) {
             if (error instanceof ApiError && (error.code === 'ASSESSMENT_LOCK_ACTIVE' || error.status === 403)) {

@@ -239,6 +239,7 @@ test('s.tutor deep-links citations to s.reader, loads Document classHasSources &
                   {
                     document_id: docId,
                     source_id: randomUUID(),
+                    version: 2,
                     quote: 'b^2 = a * b\'',
                     location: { document_name: 'Đề cương Toán 9', page: 3 },
                   },
@@ -280,7 +281,7 @@ test('s.tutor deep-links citations to s.reader, loads Document classHasSources &
   assert.equal(tutor.classDocuments?.[0].id, docId);
   assert.equal(tutor.quickNotes.length, 1);
   assert.equal(tutor.quickNotes[0].id, noteId);
-  assert.equal(tutor.citations[0].readerHref, `/student/classes/${classId}/documents/${docId}?page=3&quote=${new URLSearchParams({ quote: tutor.citations[0].excerpt }).get('quote') ? new URLSearchParams({ quote: tutor.citations[0].excerpt }).toString().slice(6) : ''}`);
+  assert.equal(tutor.citations[0].readerHref, `/student/classes/${classId}/documents/${docId}?version=2&page=3&quote=${new URLSearchParams({ quote: tutor.citations[0].excerpt }).get('quote') ? new URLSearchParams({ quote: tutor.citations[0].excerpt }).toString().slice(6) : ''}`);
   assert.equal(tutor.citations[1].readerHref, `/student/classes/${classId}/documents`);
 
   docsMode = 'empty';

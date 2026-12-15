@@ -11,6 +11,7 @@ import { createLiveAssessment } from '../src/lib/data/live-assessment';
 import { createLiveCore } from '../src/lib/data/live-core';
 import { createLiveIdentitySession } from '../src/lib/data/live-identity';
 import { createLivePracticeAuthoring } from '../src/lib/data/live-practice-authoring';
+import type { DocumentItem, PersonalNoteItem } from '../src/lib/domain';
 
 const classId = randomUUID(), conversationId = randomUUID(), otherConversationId = randomUUID();
 const messageId = randomUUID(), jobId = randomUUID(), draftId = randomUUID(), documentId = randomUUID();
@@ -159,7 +160,12 @@ test('AI proxy pipes SSE before the upstream finishes and preserves JSON errors'
 });
 
 type Reply = (request: Request) => Response | Promise<Response>;
-function harness(replies: Record<string, Reply>, roles = ['STUDENT']) {
+type TestDocumentContext = {
+  listClassDocuments(classId: string, signal?: AbortSignal): Promise<DocumentItem[]>;
+  listClassNotes(classId: string, signal?: AbortSignal): Promise<PersonalNoteItem[]>;
+};
+
+function harness(replies: Record<string, Reply>, roles = ['STUDENT'], documentContext?: TestDocumentContext) {
   const calls: string[] = [];
   let lost = 0;
   const fetcher: typeof fetch = async (input, init) => {
@@ -183,7 +189,7 @@ function harness(replies: Record<string, Reply>, roles = ['STUDENT']) {
   };
   const session = createLiveIdentitySession({ fetcher, onLost: () => { lost++; } });
   const core = createLiveCore(session);
-  const ai = createLiveAi(session, core, { pollDelayMs: 0 });
+  const ai = createLiveAi(session, core, { pollDelayMs: 0, ...(documentContext ? { documentContext } : {}) });
   return {
     calls, session, ai, lost: () => lost,
     practice: createLivePracticeAuthoring(session, core, ai),
@@ -241,6 +247,44 @@ test('student workspace loads owned history, masks revoked citations and selects
   assert.equal(fresh.kind === 'ready' && fresh.tutorWorkspace?.activeConversationId, null);
   assert.equal(h.calls.filter(call => call.includes('/messages')).length, 2);
   assert.ok(h.calls.every(call => !call.includes(unknownId)));
+});
+
+test('legacy Document citations resolve a visible title from the current class roster', async () => {
+  const legacyCitation = {
+    source_id: documentVersionId,
+    document_id: documentId,
+    version: 3,
+    quote: 'Native source evidence for regression.',
+    location: { document_name: 'Tài liệu lớp học' },
+  };
+  const legacyAssistant = {
+    ...assistant,
+    rendered: { claims: [{ text: 'Native source evidence for regression.', basis: 'source', citations: [legacyCitation] }] },
+  };
+  const document: DocumentItem = {
+    id: documentId, title: 'Phase 6 native RAG fixture', format: 'PDF', currentVersion: 3,
+    activeVersionId: documentVersionId, processingStatus: 'READY', ownerId: userId,
+    ownerName: 'Teacher', createdAt: now, updatedAt: now,
+  };
+  const h = harness({
+    [listKey]: () => Response.json([conversation()]),
+    [historyKey]: () => Response.json([legacyAssistant]),
+    [lockKey]: () => Response.json({ items: [] }),
+  }, ['STUDENT'], {
+    listClassDocuments: async () => [document],
+    listClassNotes: async () => [],
+  });
+
+  const result = await h.ai.workspace.load('s.tutor', { classId });
+  assert.equal(result.kind, 'ready');
+  if (result.kind !== 'ready') return;
+  const citationResult = result.tutorWorkspace?.citations[0];
+  assert.equal(citationResult?.documentTitle, 'Phase 6 native RAG fixture');
+  assert.equal(citationResult?.isAccessible, true);
+  assert.equal(
+    citationResult?.readerHref,
+    `/student/classes/${classId}/documents/${documentId}?version=3&quote=Native+source+evidence+for+regression.`,
+  );
 });
 
 test('D6 lock skips Tutor history loading and handles 403 ASSESSMENT_LOCK_ACTIVE gracefully', async () => {
