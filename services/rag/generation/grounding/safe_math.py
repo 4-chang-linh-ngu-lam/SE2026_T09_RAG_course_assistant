@@ -76,6 +76,41 @@ _MULTI_ARG_FUNCTIONS = _TWO_ARG_REQUIRED | {"log", "round"}
 _CONSTANTS = {"pi": math.pi, "e": math.e}
 _BINARY = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
 _DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d)")
+MAX_LATEX_CHARS = 300
+
+_PLAIN_NUM_RE = re.compile(r"(?<![\w.,])[-−]?\d+(?:[.,]\d+)*(?:\s?\\?%)?")
+_MATH_SPAN_RE = re.compile(
+    r"\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|"
+    r"(?<!\\)\$(?!\$)((?:\\.|[^$\\\n])+?)\$"
+)
+_LATEX_FRAC_CMD_RE = re.compile(r"\\(?:d|t|c)?frac(?![A-Za-z])")
+_LATEX_SQRT_CMD_RE = re.compile(r"\\sqrt(?![A-Za-z])")
+_LATEX_STRIP_CMD_RE = re.compile(
+    r"\\(?:left|right|displaystyle|textstyle|scriptstyle|Bigl|Bigr|Big|Bigg|bigl|bigr|big|bigg|quad|qquad|[,;!:])(?![A-Za-z])"
+)
+_LATEX_DECIMAL_COMMA_RE = re.compile(r"(?<=\d)\s*\{\s*,\s*\}\s*(?=\d)")
+_LATEX_PCT_RE = re.compile(r"(?<=[\d)\s])\\?%")
+_LATEX_TEXT_WRAPPER_RE = re.compile(r"(?:\\[,;:!\s]|~)*\\(?:text|mathrm|mathbf|mathsf|mathit|textbf|operatorname)\s*\{([^{}]*)\}")
+_DEGREE_SUFFIX_RE = re.compile(r"(?:\^\s*\{\s*\\circ\s*\}|\\circ(?![A-Za-z])|°\s*[CFK]?)\s*$")
+_PLAIN_UNIT_SUFFIX_RE = re.compile(
+    r"(?:\s+(?:km/h|m/s(?:\^2)?|g/mol|kg/m\^3|g/cm\^3|cm\^?[23]?|dm\^?[23]?|mm\^?[23]?|m\^?[23]?|"
+    r"km|kg|mg|mmol|mol|lít|lit|ml|mL|giờ|gio|phút|phut|giây|min|rad|độ|do|đvC|amu|"
+    r"Hz|Pa|atm|bar|N|J|W|V|A|K|L|h|s|g|m|l))+\s*$"
+)
+_IMPLICIT_NUM_MULT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(\d+(?:\.\d+)?)\s*(?=(?:pi\b|sqrt\b|sin\b|cos\b|tan\b|asin\b|acos\b|atan\b|ln\b|log\b|exp\b|abs\b|\())"
+)
+_IMPLICIT_CLOSE_PAREN_MULT_RE = re.compile(
+    r"(\))\s*(?=(?:\d|pi\b|sqrt\b|sin\b|cos\b|tan\b|asin\b|acos\b|atan\b|ln\b|log\b|exp\b|abs\b|\())"
+)
+_IMPLICIT_PI_MULT_RE = re.compile(r"\b(pi)\s*(?=(?:\d|\())")
+_STANDALONE_LATEX_EXPR_RE = re.compile(
+    r"[-−]?\s*\\(?:(?:d|t|c)?frac|sqrt)(?:(?:\s*\[[^\]]+\])|\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}){1,2}"
+)
+_SIMPLE_SLASH_FRAC_RE = re.compile(
+    r"(?<![A-Za-z0-9_./])([-−]?\d+(?:[.,]\d+)?)\s*/\s*(\d+(?:[.,]\d+)?)(?![A-Za-z0-9_./])"
+)
+
 
 
 class MathError(ValueError):
@@ -270,7 +305,7 @@ def solve_quadratic(a: float, b: float, c: float) -> tuple[float, ...]:
 
 def verify_computation_claim(
     expression: str,
-    claimed_value: str | int | float,
+    claimed_value: str | float,
     *,
     rel_tol: float = 1e-6,
 ) -> dict[str, object]:
@@ -288,3 +323,268 @@ def verify_computation_claim(
         "claimed": claimed,
         "error": None if matched else "mismatch",
     }
+
+
+def _extract_brace_group(text: str, pos: int) -> tuple[str, int] | None:
+    """Return ``(content, next_index)`` for a balanced ``{...}`` group at ``pos``."""
+    n = len(text)
+    while pos < n and text[pos].isspace():
+        pos += 1
+    if pos >= n or text[pos] != "{":
+        return None
+    depth = 0
+    start = pos + 1
+    i = pos
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i], i + 1
+        i += 1
+    return None
+
+
+def _extract_tex_arg(text: str, pos: int) -> tuple[str, int] | None:
+    """Extract a ``{...}`` group or single-char TeX argument (e.g. ``\\frac12``)."""
+    group = _extract_brace_group(text, pos)
+    if group is not None:
+        return group
+    n = len(text)
+    while pos < n and text[pos].isspace():
+        pos += 1
+    if pos < n and (text[pos].isdigit() or text[pos] in "exy"):
+        return text[pos], pos + 1
+    return None
+
+
+def _rewrite_fracs(text: str) -> str:
+    s = text
+    for _ in range(8):
+        match = _LATEX_FRAC_CMD_RE.search(s)
+        if match is None:
+            break
+        num_arg = _extract_tex_arg(s, match.end())
+        if num_arg is None:
+            break
+        num, pos1 = num_arg
+        den_arg = _extract_tex_arg(s, pos1)
+        if den_arg is None:
+            break
+        den, pos2 = den_arg
+        s = f"{s[:match.start()]}(({num})/({den})){s[pos2:]}"
+    return s
+
+
+def _rewrite_sqrts(text: str) -> str:
+    s = text
+    for _ in range(8):
+        match = _LATEX_SQRT_CMD_RE.search(s)
+        if match is None:
+            break
+        pos = match.end()
+        while pos < len(s) and s[pos].isspace():
+            pos += 1
+        root: str | None = None
+        if pos < len(s) and s[pos] == "[":
+            end_bracket = s.find("]", pos + 1)
+            if end_bracket == -1:
+                break
+            root = s[pos + 1 : end_bracket].strip()
+            pos = end_bracket + 1
+        body_arg = _extract_tex_arg(s, pos)
+        if body_arg is None:
+            break
+        body, pos2 = body_arg
+        repl = f"(({body})**(1/({root})))" if root else f"(sqrt({body}))"
+        s = f"{s[:match.start()]}{repl}{s[pos2:]}"
+    return s
+
+
+def _rewrite_brace_exponents(text: str) -> str:
+    s = text
+    for _ in range(8):
+        idx = s.find("^")
+        while idx != -1:
+            if idx + 1 < len(s) and s[idx + 1] == "^":
+                idx = s.find("^", idx + 2)
+                continue
+            group = _extract_brace_group(s, idx + 1)
+            if group is not None:
+                exp, end_pos = group
+                s = f"{s[:idx]}**({exp}){s[end_pos:]}"
+                break
+            idx = s.find("^", idx + 1)
+        else:
+            break
+    return s
+
+
+def normalize_latex_numeric(expr: str) -> str:
+    """Convert bounded LaTeX numeric/arithmetic notation into a ``safe_math`` expression."""
+    if not isinstance(expr, str):
+        raise MathError("not a string")
+    s = expr.strip()
+    if not s or len(s) > MAX_LATEX_CHARS:
+        raise MathError("expression length")
+    s = (
+        s.replace("$$", " ")
+        .replace(r"\[", " ")
+        .replace(r"\]", " ")
+        .replace(r"\(", " ")
+        .replace(r"\)", " ")
+        .replace("$", " ")
+        .replace("–", "-")
+        .replace("—", "-")
+        .replace("−", "-")
+    )
+    s = _LATEX_STRIP_CMD_RE.sub(" ", s)
+    s = _LATEX_DECIMAL_COMMA_RE.sub(".", s)
+    s = re.sub(r"\\(?:cdot|times|ast)(?![A-Za-z])", "*", s)
+    s = re.sub(r"\\div(?![A-Za-z])", "/", s)
+    s = re.sub(r"\\arcsin(?![A-Za-z])", "asin", s)
+    s = re.sub(r"\\arccos(?![A-Za-z])", "acos", s)
+    s = re.sub(r"\\arctan(?![A-Za-z])", "atan", s)
+    s = re.sub(r"\\(sin|cos|tan|ln|exp)(?![A-Za-z])", r"\1", s)
+    s = re.sub(r"\\pi(?![A-Za-z])", "pi", s)
+    s = _rewrite_fracs(s)
+    s = _rewrite_sqrts(s)
+    s = _rewrite_brace_exponents(s)
+    s = s.replace("{", "(").replace("}", ")")
+    s = _LATEX_PCT_RE.sub("/100", s)
+    s = normalise_expression(s)
+    s = _IMPLICIT_NUM_MULT_RE.sub(r"\1*", s)
+    s = _IMPLICIT_CLOSE_PAREN_MULT_RE.sub(r"\1*", s)
+    s = _IMPLICIT_PI_MULT_RE.sub(r"\1*", s)
+    return " ".join(s.split())
+
+
+def _append_unique_float(out: list[float], val: float) -> None:
+    if not math.isfinite(val):
+        return
+    if not any(math.isclose(val, prev, rel_tol=1e-12, abs_tol=1e-12) for prev in out):
+        out.append(float(val))
+
+
+def _strip_piece_wrappers(piece: str) -> str:
+    cleaned = _LATEX_TEXT_WRAPPER_RE.sub(" ", piece)
+    cleaned = _DEGREE_SUFFIX_RE.sub("", cleaned)
+    cleaned = _PLAIN_UNIT_SUFFIX_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+def _try_eval_latex_piece(piece: str, out: list[float]) -> bool:
+    raw = piece.strip()
+    if not raw:
+        return False
+    has_pct = "%" in raw
+    stripped = _strip_piece_wrappers(raw)
+    if not stripped:
+        return False
+    for variant in (stripped, stripped.rstrip(".,;:!?")):
+        if not variant:
+            continue
+        try:
+            norm = normalize_latex_numeric(variant)
+            val = evaluate(norm)
+        except MathError:
+            continue
+        _append_unique_float(out, val)
+        if has_pct and abs(val) <= 100.0:
+            # Allow both decimal form (0.25) and percent-magnitude (25) when `%` was written.
+            pct_val = val * 100.0
+            if math.isfinite(pct_val):
+                _append_unique_float(out, pct_val)
+        return True
+    return False
+
+
+def _collect_plain_numbers(text: str, out: list[float]) -> None:
+    for match in _PLAIN_NUM_RE.finditer(text):
+        tok = match.group(0)
+        is_pct = tok.endswith("%")
+        num_str = tok.rstrip("%").rstrip("\\").strip()
+        try:
+            val = parse_number(num_str)
+        except MathError:
+            continue
+        _append_unique_float(out, val)
+        if is_pct:
+            _append_unique_float(out, val / 100.0)
+
+
+def extract_numeric_candidates(text: str) -> list[float]:
+    """Extract numeric values and evaluated LaTeX/fraction constants from text."""
+    if not isinstance(text, str) or not text.strip():
+        return []
+    out: list[float] = []
+    plain_spans: list[tuple[int, int]] = []
+
+    for match in _MATH_SPAN_RE.finditer(text):
+        plain_spans.append((match.start(), match.end()))
+        body = next((g for g in match.groups() if g is not None), "")
+        if not body:
+            continue
+        # Split multi-value answers like `x_1 = 2; x_2 = \frac{1}{2}` without breaking `5,85`.
+        chunk = _LATEX_TEXT_WRAPPER_RE.sub(
+            lambda m: " ; " if re.search(r"\b(?:và|hoặc|hay|or|and)\b", m.group(1), re.IGNORECASE) else " ",
+            body,
+        )
+        chunk = re.sub(r"\\approx|\\simeq|\\equiv", "=", chunk)
+        for segment in re.split(r"[;=]|,\s+", chunk):
+            if _try_eval_latex_piece(segment, out):
+                continue
+            masked_seg = segment
+            for sub_match in _STANDALONE_LATEX_EXPR_RE.finditer(segment):
+                sub = sub_match.group(0)
+                if _try_eval_latex_piece(sub, out):
+                    masked_seg = masked_seg.replace(sub, " ", 1)
+            _collect_plain_numbers(masked_seg, out)
+
+    buf: list[str] = []
+    cursor = 0
+    for a, b in plain_spans:
+        buf.append(text[cursor:a])
+        buf.append(" ")
+        cursor = b
+    buf.append(text[cursor:])
+    outside = "".join(buf)
+
+    for sub_match in _STANDALONE_LATEX_EXPR_RE.finditer(outside):
+        sub = sub_match.group(0)
+        if _try_eval_latex_piece(sub, out):
+            outside = outside.replace(sub, " ", 1)
+
+    for frac_match in _SIMPLE_SLASH_FRAC_RE.finditer(outside):
+        num_str, den_str = frac_match.group(1), frac_match.group(2)
+        try:
+            val = evaluate(f"{parse_number(num_str)}/{parse_number(den_str)}")
+        except MathError:
+            continue
+        _append_unique_float(out, val)
+        outside = outside.replace(frac_match.group(0), " ", 1)
+
+    _collect_plain_numbers(outside, out)
+    return out
+
+
+def extract_computation_operands(comp: str) -> list[float]:
+    """Extract operand constants inside a computation expression (without evaluating whole sums)."""
+    if not isinstance(comp, str) or not comp.strip():
+        return []
+    out: list[float] = []
+    _collect_plain_numbers(comp, out)
+    for sub in _STANDALONE_LATEX_EXPR_RE.findall(comp):
+        _try_eval_latex_piece(sub, out)
+    try:
+        norm = normalize_latex_numeric(comp)
+    except MathError:
+        return out
+    _collect_plain_numbers(norm, out)
+    return out
+

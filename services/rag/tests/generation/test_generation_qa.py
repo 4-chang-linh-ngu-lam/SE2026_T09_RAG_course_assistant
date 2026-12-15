@@ -234,8 +234,11 @@ def test_condense_only_for_context_dependent_follow_ups(fake_generator):
                {"role": "assistant", "content": "Ở lục lạp."}]
     follow = condense_mod.condense(pipeline, "Nó có chức năng gì?", history)
     assert follow["condensed"] and follow["standalone_question"].startswith("Lục lạp")
-    assert condense_mod.route("QUICK_QA", "EXERCISE_HELP") == "STEP_BY_STEP"
+    assert condense_mod.route("QUICK_QA", "EXERCISE_HELP") == "QUICK_QA"
+    assert condense_mod.route("STEP_BY_STEP", "EXERCISE_HELP") == "STEP_BY_STEP"
     assert condense_mod.route("QUICK_QA", "OUT_OF_SCOPE") == "DECLINE"
+    assert condense_mod.route("QUICK_QA", "SOCIAL") == "SOCIAL"
+    assert condense_mod.route("QUICK_QA", "RECAP") == "RECAP"
 
 
 @pytest.mark.unit

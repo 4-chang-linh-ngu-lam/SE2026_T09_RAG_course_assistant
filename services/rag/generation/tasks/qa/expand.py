@@ -127,8 +127,11 @@ def expand_query(
             "error_code": result.error_code,
             "provenance": result.provenance,
         }
-    out = {"queries": result.value["queries"], "provenance": result.provenance}
-    norm_q = result.value.get("normalized_query")
+    val = result.value if isinstance(result.value, dict) else {}
+    raw_queries = val.get("queries")
+    queries = list(raw_queries) if isinstance(raw_queries, list) else []
+    out = {"queries": queries, "provenance": result.provenance}
+    norm_q = val.get("normalized_query")
     if isinstance(norm_q, str) and norm_q.strip():
         out["normalized_query"] = norm_q
     return out

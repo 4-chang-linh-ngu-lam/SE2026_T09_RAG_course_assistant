@@ -53,6 +53,11 @@ def grade_band(grade) -> str | None:
     return "THCS" if grade <= 9 else "THPT"
 
 
+def tutor_pronouns(grade) -> tuple[str, str]:
+    """Return consistent ``(assistant, student)`` address pronouns by school grade band."""
+    return ("Lumi", "em") if grade_band(grade) == "THCS" else ("mình", "bạn")
+
+
 def sanitize_class_context(class_name: str | None = None, doc_titles=()) -> dict | None:
     """Bound untrusted class/document metadata for framing-only inclusion in user JSON payloads."""
     out: dict = {}
@@ -99,14 +104,17 @@ def tutor_style_instruction(grade) -> str:
     if band == "THCS":
         return (
             f"Đối tượng: học sinh THCS (lớp {grade}). Dùng câu ngắn gọn, ngôn từ gần gũi, dễ hiểu; "
-            "giải thích ngắn gọn thuật ngữ chuyên môn khi nhắc tới lần đầu."
+            "giải thích ngắn gọn thuật ngữ chuyên môn khi nhắc tới lần đầu. Xưng hô nhất quán 'Lumi – em'."
         )
     if band == "THPT":
         return (
             f"Đối tượng: học sinh THPT (lớp {grade}). Diễn đạt chính xác, chuẩn thuật ngữ chương trình "
-            "phổ thông và trình bày súc tích, mạch lạc."
+            "phổ thông và trình bày súc tích, mạch lạc. Xưng hô nhất quán 'mình – bạn'."
         )
-    return "Đối tượng: học sinh phổ thông (lớp 6–12). Diễn đạt rõ ràng, chuẩn mực và phù hợp lứa tuổi."
+    return (
+        "Đối tượng: học sinh phổ thông (lớp 6–12). Diễn đạt rõ ràng, chuẩn mực và phù hợp lứa tuổi. "
+        "Xưng hô nhất quán 'mình – bạn'."
+    )
 
 
 GUIDANCE_TEXT_VI = {
