@@ -20,28 +20,10 @@ async function inflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('Trình duyệt không hỗ trợ giải nén DOCX trực tiếp.');
   }
-  const stream = new DecompressionStream('deflate-raw');
-  const writer = stream.writable.getWriter();
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
-  await writer.write(copy);
-  await writer.close();
-  const reader = stream.readable.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    total += value.byteLength;
-  }
-  const out = new Uint8Array(total);
-  let pos = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, pos);
-    pos += chunk.byteLength;
-  }
-  return out;
+  const decompressed = new Blob([copy]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  return new Uint8Array(await new Response(decompressed).arrayBuffer());
 }
 
 async function readZipEntry(buffer: ArrayBuffer, targetName: string): Promise<Uint8Array | null> {
