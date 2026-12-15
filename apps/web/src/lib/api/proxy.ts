@@ -34,9 +34,22 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
       return failure('FORBIDDEN', 'Yêu cầu không hợp lệ.', 403);
     }
     const service = operationUpstream(operation);
-    const servicePath = documentApiContract === 'legacy' && service === 'document' && operation === 'classDocuments'
-      ? path.replace(/^\/classes\/([^/]+)\/documents$/, '/classrooms/$1/documents')
-      : path;
+    const incoming = new URL(request.url);
+    let legacyPreview = false;
+    let servicePath = path;
+    if (documentApiContract === 'legacy' && service === 'document') {
+      if (operation === 'classDocuments') {
+        servicePath = path.replace(/^\/classes\/([^/]+)\/documents$/, '/classrooms/$1/documents');
+      } else if (operation === 'classDocumentDownload') {
+        const match = path.match(/^\/classes\/([0-9a-f-]{36})\/documents\/([0-9a-f-]{36})\/download$/i);
+        const versionId = incoming.searchParams.get('version_id');
+        if (!match || !versionId || !/^[0-9a-f-]{36}$/i.test(versionId)) {
+          return failure('VALIDATION_ERROR', 'Phiên bản tài liệu chưa sẵn sàng để tải.', 422);
+        }
+        servicePath = `/classrooms/${match[1]}/documents/${match[2]}/versions/${versionId}/preview`;
+        legacyPreview = true;
+      }
+    }
     let origin: URL;
     try {
       const configured = origins[service]?.(); if (!configured) throw new Error();
@@ -46,9 +59,8 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
       return failure('CONFIGURATION_ERROR', service === 'document' ? 'Dịch vụ tài liệu chưa sẵn sàng.' : 'Dịch vụ chưa sẵn sàng.', 503);
     }
     const target = new URL('/api/v1' + servicePath, origin);
-    const incoming = new URL(request.url);
     // Forward only query parameters explicitly documented for the matched operation.
-    for (const key of operationQueryParameters[operation] ?? []) {
+    for (const key of legacyPreview ? [] : operationQueryParameters[operation] ?? []) {
       if (incoming.searchParams.has(key)) target.searchParams.set(key, incoming.searchParams.get(key)!);
     }
     // Binary pass-through: original files and question figures (PNG) from Document.

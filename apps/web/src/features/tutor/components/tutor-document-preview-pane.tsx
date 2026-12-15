@@ -169,7 +169,7 @@ export function TutorDocumentPreviewPane({
     setPdfState({ key: docIdentity, loading: true });
 
     void adapter.document
-      .downloadClassDocument(target.classId, target.documentId, resolvedVersion)
+      .downloadClassDocument(target.classId, target.documentId, resolvedVersion, currentData?.versionId)
       .then(({ blob }) => {
         const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
         if (!active) {
@@ -223,6 +223,7 @@ export function TutorDocumentPreviewPane({
         target.classId,
         target.documentId,
         resolvedVersion,
+        currentData?.versionId,
       );
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');

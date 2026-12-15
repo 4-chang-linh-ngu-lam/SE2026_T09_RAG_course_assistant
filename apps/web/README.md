@@ -14,6 +14,8 @@ Live is the default. Set server-only `CORE_API_URL` and `WEB_ORIGIN` in `.env.lo
 
 For a Vercel Preview that reaches private Cloud Run services through the public Lumi Gateway, set server-only `CLOUD_RUN_GATEWAY_URL` to the Gateway origin. The Learning and AI proxies then use the Gateway's `/api/learning/v1` and `/api/ai/v1` routes and forward the already-validated browser `Origin` header. Without this setting, those proxies target `LEARNING_API_URL` and `AI_API_URL` directly at `/api/v1` for local or direct-service deployments.
 
+When the Gateway is configured with `DOCUMENT_API_CONTRACT=legacy`, it maps class document downloads to the exact active version's PDF preview. If the structured reader route is unavailable, the Student reader verifies the document is still listed for the class and opens that active PDF only; it never substitutes a newer version for a historical citation. Legacy PDF-only preview does not provide extracted page text or page-level notes.
+
 For an isolated UI preview: `npm run dev:mock`. Preview accounts and data exist only in `dev/mocks/fixtures.ts`; Student username `minh.anh10a1`, staff `ha.nguyen@lumi.example` / `nam.pham@lumi.example`. Enter any nonempty password in this development-only adapter. The preview banner is always shown; no email/file/grade/backend persistence occurs. Refreshing a tab loses the in-memory preview session.
 
 ```powershell

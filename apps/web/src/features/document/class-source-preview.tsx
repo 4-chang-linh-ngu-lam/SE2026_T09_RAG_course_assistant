@@ -97,7 +97,12 @@ export function ClassSourcePreviewDialog({ request, onClose }: { request: Source
     setSnapshot(null);
     setViewMode('extracted');
     setPage(request.page ?? 1);
-    void adapter.document.previewClassSource(request).then(data => { if (active) setSnapshot({ key, data }); }).catch(error => { if (active) setSnapshot({ key, error: error instanceof Error ? error.message : 'Chưa thể mở nguồn tài liệu.' }); });
+    void adapter.document.previewClassSource(request).then(data => {
+      if (active) {
+        setSnapshot({ key, data });
+        if (data.format === 'PDF' && data.pages.length === 0) setViewMode('pdf');
+      }
+    }).catch(error => { if (active) setSnapshot({ key, error: error instanceof Error ? error.message : 'Chưa thể mở nguồn tài liệu.' }); });
     return () => { active = false; };
   }, [key, retry]);
 
@@ -107,7 +112,8 @@ export function ClassSourcePreviewDialog({ request, onClose }: { request: Source
     if (pdfState.key === pdfKey && (pdfState.url || pdfState.loading)) return;
     let active = true;
     setPdfState({ key: pdfKey, loading: true });
-    void adapter.document.downloadClassDocument(request.classId, request.documentId, request.version)
+    const versionId = snapshot?.key === key ? snapshot.data?.versionId : undefined;
+    void adapter.document.downloadClassDocument(request.classId, request.documentId, request.version, versionId)
       .then(({ blob }) => {
         const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
         if (!active) { URL.revokeObjectURL(url); return; }
@@ -119,7 +125,7 @@ export function ClassSourcePreviewDialog({ request, onClose }: { request: Source
         if (active) setPdfState({ key: pdfKey, error: err instanceof Error ? err.message : 'Chưa thể tải bản PDF gốc.' });
       });
     return () => { active = false; };
-  }, [key, viewMode]);
+  }, [key, viewMode, snapshot]);
 
   useEffect(() => () => { if (pdfUrlRef.current) { URL.revokeObjectURL(pdfUrlRef.current); pdfUrlRef.current = null; } }, []);
 

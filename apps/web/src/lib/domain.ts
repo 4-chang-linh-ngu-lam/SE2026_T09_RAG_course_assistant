@@ -209,6 +209,8 @@ export type DocumentItem = {
   description?: string;
   format: DocumentFormat;
   currentVersion: number;
+  /** Opaque serving version ID used only by Document's authorized original-file route. */
+  activeVersionId?: string;
   processingStatus: ProcessingStatus;
   processingError?: string;
   ownerId: string;

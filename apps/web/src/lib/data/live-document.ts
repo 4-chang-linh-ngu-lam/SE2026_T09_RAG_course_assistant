@@ -283,10 +283,49 @@ function decodeClassSourcePreview(value: unknown, classId: string, documentId: s
     classId,
     documentId,
     version: reader.viewingVersion ?? reader.servingVersion,
+    versionId: reader.document.activeVersionId,
     format: reader.document.format,
     title: reader.document.title,
     totalPages: reader.totalPages,
     pages: reader.pageContents,
+  };
+}
+
+async function legacyPdfReader(
+  request: HttpRequest,
+  classId: string,
+  documentId: string,
+  version: number | undefined,
+  requestedPage: number | undefined,
+  loadNotes: (classId: string, signal?: AbortSignal) => Promise<PersonalNoteItem[]>,
+  signal?: AbortSignal,
+): Promise<DocumentReaderModel> {
+  const documents = await readPages(request, 'classDocuments', record, signal, { classId });
+  const rows = await Promise.all(documents.map(row => loadDocumentItem(request, row, signal, classId)));
+  const document = rows.find(item => item.id === documentId.toLowerCase());
+  if (
+    !document?.activeVersionId
+    || document.format !== 'PDF'
+    || (version !== undefined && version !== document.currentVersion)
+  ) {
+    throw new ApiError('NOT_FOUND', 'Không tìm thấy phiên bản tài liệu đang được chia sẻ.', 404);
+  }
+  let notes: PersonalNoteItem[] = [];
+  try {
+    notes = await loadNotes(classId, signal);
+  } catch (error) {
+    if (!(error instanceof ApiError && [404, 503].includes(error.status))) throw error;
+  }
+  return {
+    document,
+    isSourceAccessible: true,
+    servingVersion: document.currentVersion,
+    viewingVersion: document.currentVersion,
+    outline: [],
+    currentPage: Math.max(requestedPage ?? 1, 1),
+    totalPages: Math.max(document.pageCount ?? 1, 1),
+    pageContents: [],
+    notes: notes.filter(note => note.documentId === documentId.toLowerCase()),
   };
 }
 
@@ -351,6 +390,7 @@ function runtimeDocumentItem(
     title: text(dto.title),
     format,
     currentVersion: latest ? integer(latest.version_number) : 0,
+    ...(classScoped && selectedId ? { activeVersionId: selectedId } : {}),
     processingStatus: runtimeIngestionStatus(dto.ingestion_status, version?.file_status ?? latest?.file_status),
     ownerId: identifier(dto.owner_id),
     ownerName: 'Giáo viên',
@@ -592,20 +632,36 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
       })), true);
     },
     async previewClassSource({ classId, documentId, version }) {
-      return session.authenticated(async request => decodeClassSourcePreview(await request('classDocumentReader', {
-        pathParams: { classId, documentId }, query: version !== undefined ? { version } : undefined,
-      }), classId, documentId, version));
+      return session.authenticated(async request => {
+        try {
+          return decodeClassSourcePreview(await request('classDocumentReader', {
+            pathParams: { classId, documentId }, query: version !== undefined ? { version } : undefined,
+          }), classId, documentId, version);
+        } catch (error) {
+          if (!(error instanceof ApiError && error.status === 404)) throw error;
+          const documents = await listClassDocuments(classId);
+          const document = documents.find(item => item.id === documentId.toLowerCase());
+          if (!document?.activeVersionId || document.format !== 'PDF' ||
+              (version !== undefined && version !== document.currentVersion)) {
+            throw error;
+          }
+          return {
+            classId, documentId, version: document.currentVersion, versionId: document.activeVersionId,
+            format: document.format, title: document.title, totalPages: Math.max(document.pageCount ?? 1, 1), pages: [],
+          };
+        }
+      });
     },
     async loadClassFigure(classId, figure) {
       return session.authenticated(request => request('classDocumentFigure', {
         pathParams: { classId, documentId: figure.documentId, versionId: figure.documentVersionId, blockId: figure.blockId },
       }));
     },
-    async downloadClassDocument(classId, documentId, version) {
+    async downloadClassDocument(classId, documentId, version, versionId) {
       return session.authenticated(async request => {
         let filename: string | undefined;
         const blob = await request('classDocumentDownload', {
-          pathParams: { classId, documentId }, query: { version },
+          pathParams: { classId, documentId }, query: { version, version_id: versionId },
           onResponse: response => { filename = downloadFilename(response.headers.get('content-disposition')); },
         });
         return { blob, filename };
@@ -675,9 +731,25 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
         });
       case 's.reader':
         return session.authenticated(async request => {
-          const readerModel = decodeDocumentReader(await request('classDocumentReader', {
-            pathParams: { classId, documentId }, query: { version: routeVersion(params.version) }, signal,
-          }));
+          let readerModel: DocumentReaderModel;
+          const requestedVersion = routeVersion(params.version);
+          try {
+            readerModel = decodeDocumentReader(await request('classDocumentReader', {
+              pathParams: { classId, documentId }, query: { version: requestedVersion }, signal,
+            }));
+          } catch (error) {
+            if (!(error instanceof ApiError && error.status === 404)) throw error;
+            if (params.version !== undefined && requestedVersion === undefined) throw error;
+            readerModel = await legacyPdfReader(
+              request,
+              classId,
+              documentId,
+              requestedVersion,
+              routeVersion(params.page),
+              listClassNotes,
+              signal,
+            );
+          }
           const requestedDocument = documentId.toLowerCase(), requestedClass = classId.toLowerCase();
           if (readerModel.document.id !== requestedDocument || readerModel.notes.some(note => note.documentId !== requestedDocument || note.classId !== requestedClass)) return invalid();
           return { kind: 'ready', readerModel };

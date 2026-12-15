@@ -107,7 +107,7 @@ export const operationQueryParameters: Partial<Record<OperationId, readonly stri
   documents: ['cursor', 'limit', 'status', 'format', 'search'], documentVersions: ['cursor', 'limit'], documentGrants: ['cursor', 'limit'],
   deleteDocument: ['confirm_multi_class'],
   classDocuments: ['cursor', 'limit', 'format', 'search'],
-  classDocumentReader: ['version'], classDocumentDownload: ['version'],
+  classDocumentReader: ['version'], classDocumentDownload: ['version', 'version_id'],
   myNotes: ['cursor', 'limit', 'class_id', 'document_id'], myBookmarks: ['cursor', 'limit', 'class_id'],
 };
 

@@ -329,6 +329,50 @@ test('class document enrichment fetches only the currently granted version', asy
   assert.equal(calls.some(path => path === `/api/v1/documents/${id}/versions`), false);
 });
 
+test('legacy PDF-only reader uses only the active class-granted version', async () => {
+  const calls: string[] = [];
+  const live = liveFor(async input => {
+    const url = new URL(String(input), 'http://web');
+    calls.push(`${url.pathname}${url.search}`);
+    if (url.pathname === `/api/v1/classes/${classId}/documents/${id}/reader`) {
+      return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 });
+    }
+    if (url.pathname === `/api/v1/classes/${classId}/documents`) {
+      return Response.json(page([runtimeDocument]));
+    }
+    if (url.pathname === `/api/v1/documents/${id}/versions/${versionId}`) {
+      return Response.json({ ...runtimeVersion, page_count: 1 });
+    }
+    if (url.pathname === '/api/v1/users/me/notes') return Response.json(page([]));
+    if (url.pathname === `/api/v1/classes/${classId}/documents/${id}/download`) {
+      return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), {
+        headers: { 'Content-Type': 'application/pdf' },
+      });
+    }
+    throw new Error(`Unexpected request ${url.pathname}`);
+  });
+
+  const reader = await live.loadWorkspace('s.reader', { classId, documentId: id });
+  assert.equal(reader?.kind === 'ready' && reader.readerModel?.isSourceAccessible, true);
+  assert.equal(reader?.kind === 'ready' && reader.readerModel?.document.activeVersionId, versionId);
+  assert.equal(reader?.kind === 'ready' && reader.readerModel?.pageContents?.length, 0);
+  assert.equal(reader?.kind === 'ready' && reader.readerModel?.document.format, 'PDF');
+  const preview = await live.document.previewClassSource({ classId, documentId: id, version: 2 });
+  assert.equal(preview.versionId, versionId);
+  assert.deepEqual(preview.pages, []);
+
+  const downloaded = await live.document.downloadClassDocument(classId, id, 2, versionId);
+  assert.equal(downloaded.blob.type, 'application/pdf');
+  assert.ok(calls.some(call => call.includes(`download?version=2&version_id=${versionId}`)));
+
+  const historicalReader = live.loadWorkspace('s.reader', { classId, documentId: id, version: '1' });
+  assert.ok(historicalReader);
+  await assert.rejects(
+    historicalReader,
+    (error: unknown) => error instanceof ApiError && error.status === 404,
+  );
+});
+
 test('live Document mutations use the contracted paths, confirm flags and narrow note edits', async () => {
   const calls: string[] = [];
   const adapter = liveFor(async (input, init) => {

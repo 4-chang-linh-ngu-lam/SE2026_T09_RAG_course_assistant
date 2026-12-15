@@ -133,6 +133,7 @@ test('proxy forwards only documented query parameters and Admin mutation headers
 const documentId = '00000000-0000-4000-8000-000000000201';
 const documentClassId = '00000000-0000-4000-8000-000000000202';
 const noteId = '00000000-0000-4000-8000-000000000203';
+const documentVersionId = '00000000-0000-4000-8000-000000000204';
 const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x80, 0xff, 0x00, 0xfe]);
 const origins = { core: () => 'http://core:8000', document: () => 'http://document:8001' };
 
@@ -188,7 +189,7 @@ test('proxy routes Document resources by operation and isolates invalid or missi
   }
 });
 
-test('legacy Document mode rewrites only the classroom document listing route', async () => {
+test('legacy Document mode rewrites class listing and exact-version PDF preview routes', async () => {
   const targets: string[] = [];
   const proxy = createCoreProxy(origins, async target => {
     targets.push(String(target));
@@ -207,6 +208,26 @@ test('legacy Document mode rewrites only the classroom document listing route', 
   assert.equal(targets.at(-1), `http://document:8001/api/v1/documents/${documentId}`);
   assert.equal((await send('POST', `classes/${documentClassId}/documents/grants`)).status, 200);
   assert.equal(targets.at(-1), `http://document:8001/api/v1/classes/${documentClassId}/documents/grants`);
+
+  const downloadPath = `classes/${documentClassId}/documents/${documentId}/download`;
+  const downloadRequest = new Request(
+    `http://web/api/v1/${downloadPath}?version=2&version_id=${documentVersionId}`,
+  );
+  assert.equal((await proxy(downloadRequest, downloadPath.split('/'))).status, 200);
+  assert.equal(
+    targets.at(-1),
+    `http://document:8001/api/v1/classrooms/${documentClassId}/documents/${documentId}/versions/${documentVersionId}/preview`,
+  );
+  const beforeInvalidDownload = targets.length;
+  const missingVersion = await proxy(
+    new Request(`http://web/api/v1/${downloadPath}?version=2`), downloadPath.split('/'),
+  );
+  assert.equal(missingVersion.status, 422);
+  assert.equal(targets.length, beforeInvalidDownload);
+
+  const readerPath = `classes/${documentClassId}/documents/${documentId}/reader`;
+  await send('GET', readerPath);
+  assert.equal(targets.at(-1), `http://document:8001/api/v1/${readerPath}`);
 });
 
 test('Document path templates validate every UUID and downloads preserve file headers and bytes', async () => {

@@ -19,6 +19,7 @@ export function StudentReaderView({data,params,reload}:Props){
  const router=useRouter();const {user}=useSession();const model=data?.kind==='ready'?data.readerModel:undefined;const doc=model?.document;const docId=doc?.id??params.documentId??'';const lastResolvedVersion=useRef(Number(params.version??1));const viewingVer=model?.viewingVersion??model?.servingVersion??lastResolvedVersion.current;if(model)lastResolvedVersion.current=viewingVer;const requestedPageRead=useRef<string|null>(null);const pageSync=useRef<{context:string;query:string|undefined}|null>(null);
  const [currentPage,setCurrentPage]=useState(1);const [newNoteText,setNewNoteText]=useState('');const [editingNote,setEditingNote]=useState<PersonalNoteItem|null>(null);const [editingText,setEditingText]=useState('');const [deleteNote,setDeleteNote]=useState<PersonalNoteItem|null>(null);const [outlineOpen,setOutlineOpen]=useState(false);const [notesOpen,setNotesOpen]=useState(false);const [actionError,setActionError]=useState<string|null>(null);const pendingKeys=useRef(new Set<string>());const [pendingSnapshot,setPendingSnapshot]=useState<ReadonlySet<string>>(()=>new Set());const [zoom,setZoom]=useState(100);const [fullscreen,setFullscreen]=useState(false);const [viewMode,setViewMode]=useState<'extracted'|'pdf'>('extracted');const [pdfState,setPdfState]=useState<{key:string;url?:string;loading?:boolean;error?:string}>({key:''});const pdfUrlRef=useRef<string|null>(null);const root=useRef<HTMLDivElement>(null);const operationScope=useRef(createReaderOperationScope()).current;const noteInput=useRef<HTMLTextAreaElement>(null);const notesTrigger=useRef<HTMLButtonElement>(null);const outlineTrigger=useRef<HTMLButtonElement>(null);
  const activeQuote=params.quote||(typeof window!=='undefined'?new URLSearchParams(window.location.search).get('quote')??undefined:undefined);
+ useEffect(()=>{if(model?.isSourceAccessible&&doc?.format==='PDF'&&!model.pageContents?.length)setViewMode('pdf');},[doc?.format,model?.isSourceAccessible,model?.pageContents?.length,viewingVer]);
  const draftKey=`${user?.id??'anon'}:reader-note:${params.classId}:${docId}:${viewingVer}:${currentPage}`;
  useUnsavedChanges(Boolean(newNoteText.trim()) || Boolean(editingNote && editingText !== editingNote.noteText), {queryKeys:['page','version','quote']});
  const operationIdentity={actorId:user?.id??'anon',classId:params.classId,documentId:docId,version:viewingVer,page:currentPage};
@@ -51,7 +52,7 @@ export function StudentReaderView({data,params,reload}:Props){
   if(pdfState.key===pdfKey&&(pdfState.url||pdfState.loading))return;
   let active=true;
   setPdfState({key:pdfKey,loading:true});
-  void adapter.document.downloadClassDocument(params.classId,doc.id,viewingVer)
+  void adapter.document.downloadClassDocument(params.classId,doc.id,viewingVer,doc.activeVersionId)
    .then(({blob})=>{
     const url=URL.createObjectURL(new Blob([blob],{type:'application/pdf'}));
     if(!active){URL.revokeObjectURL(url);return;}
@@ -91,7 +92,7 @@ export function StudentReaderView({data,params,reload}:Props){
  }
  function downloadSource(){
   if(!doc||!isAccessible)return;
-  action(()=>adapter.document.downloadClassDocument(params.classId,doc.id,viewingVer),({blob,filename})=>{
+    action(()=>adapter.document.downloadClassDocument(params.classId,doc.id,viewingVer,doc.activeVersionId),({blob,filename})=>{
    const url=URL.createObjectURL(blob);
    const link=document.createElement('a');
    link.href=url;
