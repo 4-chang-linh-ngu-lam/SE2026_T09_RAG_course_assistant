@@ -1,0 +1,63 @@
+# Local GPU layout detector (PP-DocLayoutV3) for the document worker.
+#
+# Scanned pages (and digital pages sent to OCR) get Picture/Table/Formula regions only
+# when a layout detector is configured; without it a scan yields text lines only.
+# GPU: ~0.3 s/page (CPU in-process would be ~10 s/page).
+#
+# Usage: add `:compose.layout.yaml` to COMPOSE_FILE and set in .env
+#   IDP_LAYOUT_MODEL_DIR=<folder containing the PP-DocLayoutV3 weights>
+#   IDP_LAYOUT_URL=http://layout-server:8112
+#   IDP_ALLOWED_MODEL_HOSTS=["layout-server"]
+# then `docker compose up -d layout-server document-worker`.
+# The server is reachable only on the compose network (no published port); set
+# IDP_MODEL_SERVICE_KEY on both sides to require a shared key.
+services:
+  layout-server:
+    image: ${IDP_LAYOUT_IMAGE:-lumi-rag-paddle:gpu}
+    working_dir: /srv
+    entrypoint:
+      - python
+      - -m
+      - tools.gpu_layout_server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8112"
+      - --allow-non-loopback
+      - --model-dir
+      - /models/PP-DocLayoutV3
+      - --layout-policy
+      - ${IDP_LAYOUT_POLICY:-v3_vl16}
+      - --revision
+      - ${IDP_LAYOUT_REVISION:-pp-doclayoutv3-1}
+      - --device
+      - ${IDP_LAYOUT_DEVICE:-gpu:0}
+    environment:
+      PYTHONPATH: /srv
+      PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
+      IDP_MODEL_SERVICE_KEY: ${IDP_MODEL_SERVICE_KEY:-}
+    volumes:
+      - ./services/rag/idp:/srv/idp:ro
+      - ./services/rag/tools:/srv/tools:ro
+      - ${IDP_LAYOUT_MODEL_DIR:?set IDP_LAYOUT_MODEL_DIR to the PP-DocLayoutV3 folder}:/models/PP-DocLayoutV3:ro
+    networks:
+      - default
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8112/health', timeout=4)"]
+      interval: 15s
+      timeout: 6s
+      retries: 10
+      start_period: 60s
+    restart: unless-stopped
+
+  document-worker:
+    depends_on:
+      layout-server:
+        condition: service_healthy
