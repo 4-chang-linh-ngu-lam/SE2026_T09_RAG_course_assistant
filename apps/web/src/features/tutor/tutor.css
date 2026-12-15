@@ -2428,6 +2428,82 @@
   font-weight: 700;
 }
 
+/* BUSINESS_RULES C7: claims and citations read automatically from a figure. */
+.tutor-source-claim {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tutor-figure-reading-claim {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #f5f3ff;
+  border: 1px solid #ddd6fe;
+}
+
+.tutor-figure-reading-badge {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ede9fe;
+  border: 1px solid #c4b5fd;
+  color: #5b21b6;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.tutor-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.tutor-figure {
+  flex: 1 1 220px;
+  max-width: 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+}
+
+.tutor-figure .question-figure {
+  margin: 0;
+}
+
+.tutor-figure .question-figure img {
+  max-height: 320px;
+}
+
+.tutor-figure-page {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.citation-figure-reading {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.citation-figure-reading p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #334155;
+}
+
 .tutor-partial-notice {
   margin-top: 10px;
   padding: 8px 11px;

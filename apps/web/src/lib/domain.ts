@@ -321,12 +321,25 @@ export type CitationItem = {
   excerpt: string;
   readerHref: string;
   isAccessible: boolean;
+  /** BUSINESS_RULES C7: the excerpt is a machine reading of a figure, never printed document text. */
+  kind?: 'figure_reading';
+  figure?: { documentVersionId: string; blockId: string };
+};
+
+/** A document figure shown with a tutor answer (reference only; Document serves it under the viewer's grant). */
+export type TutorMedia = QuestionImageBlock & {
+  /** Why the figure belongs to the answer: its reading was cited, the cited text refers to it, its caption was quoted, or (last resort) it is on the cited page. */
+  via: 'reading' | 'anchor' | 'caption' | 'page';
 };
 
 export type TutorClaim = {
   text: string;
   basis: 'source' | 'general';
   label?: string;
+  /** BUSINESS_RULES C7: the claim rests on a machine reading of a figure. */
+  figureReading?: boolean;
+  /** Figures that go with this claim. */
+  media?: TutorMedia[];
 };
 
 export type TutorMessage = {
@@ -350,6 +363,8 @@ export type TutorMessage = {
   pedagogicalHint?: string;
   knowledgeType?: 'CLASS_SOURCE' | 'GENERAL_KNOWLEDGE';
   citations?: CitationItem[];
+  /** Figures not tied to any displayed claim. */
+  media?: TutorMedia[];
   isStreaming?: boolean;
   isFailed?: boolean;
   isIncomplete?: boolean;
