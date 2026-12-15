@@ -43,3 +43,28 @@ test('Production BFF continues to require its explicitly configured public origi
     WEB_ORIGIN: 'https://lumiforbrightfuture.io.vn',
   }), 'https://lumiforbrightfuture.io.vn');
 });
+
+test('Preview BFF resolves the forwarded Vercel host when the framework URL is internal', () => {
+  const previewOrigin = 'https://se-2026-t09-rag-course-assistant-unique.vercel.app';
+  const request = new Request('http://internal-next:3000/api/v1/auth/login', {
+    method: 'POST',
+    headers: {
+      Origin: previewOrigin,
+      Host: 'internal-next:3000',
+      'X-Forwarded-Host': 'se-2026-t09-rag-course-assistant-unique.vercel.app',
+    },
+    body: '{}',
+  });
+  assert.equal(resolveWebOrigin(request, { WEB_ORIGIN: 'https://old-preview.vercel.app' }), previewOrigin);
+
+  const attacker = new Request('http://internal-next:3000/api/v1/auth/login', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://attacker.vercel.app',
+      Host: 'internal-next:3000',
+      'X-Forwarded-Host': 'se-2026-t09-rag-course-assistant-unique.vercel.app',
+    },
+    body: '{}',
+  });
+  assert.equal(resolveWebOrigin(attacker, { WEB_ORIGIN: 'https://old-preview.vercel.app' }), 'https://old-preview.vercel.app');
+});
