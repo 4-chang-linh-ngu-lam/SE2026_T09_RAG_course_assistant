@@ -109,6 +109,35 @@ def test_canonical_quality_detail_uses_only_fixed_safe_events(quality, expected)
     assert _canonical_quality_detail_event({"quality": quality}) == expected
 
 
+def test_canonical_publish_allowed_respects_relax_quality_gate_flag():
+    from app.modules.indexing.ingestion import _canonical_publish_allowed
+
+    report = {
+        "ingestion_pass": True,
+        "ingestion_quality_pass": False,
+        "ingestion_review_assisted_pass": False,
+        "ingestion_auto_publish_pass": False,
+        "output_validation_errors": [],
+    }
+    assert _canonical_publish_allowed(report, allow_review_assisted_partial_publish=True) is False
+    assert (
+        _canonical_publish_allowed(
+            report,
+            allow_review_assisted_partial_publish=True,
+            relax_quality_gate=True,
+        )
+        is True
+    )
+    assert (
+        _canonical_publish_allowed(
+            {**report, "output_validation_errors": ["broken_schema"]},
+            allow_review_assisted_partial_publish=True,
+            relax_quality_gate=True,
+        )
+        is False
+    )
+
+
 def test_document_submit_is_durable_idempotent_and_poll_is_identity_scoped(
     service_auth, sqlite_db
 ):

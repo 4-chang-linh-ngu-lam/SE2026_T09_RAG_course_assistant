@@ -87,11 +87,22 @@ def _canonical_rejection_event(report: object) -> str:
     return "ingestion_canonical_publish_policy_rejected"
 
 
-def _canonical_publish_allowed(report: object, *, allow_review_assisted_partial_publish: bool) -> bool:
+def _canonical_publish_allowed(
+    report: object,
+    *,
+    allow_review_assisted_partial_publish: bool,
+    relax_quality_gate: bool = False,
+) -> bool:
     if not isinstance(report, dict):
         return False
     if report.get("ingestion_auto_publish_pass") is True:
         return True
+    if relax_quality_gate:
+        return bool(
+            report.get("ingestion_pass") is True
+            and isinstance(report.get("output_validation_errors"), list)
+            and not report["output_validation_errors"]
+        )
     return bool(
         allow_review_assisted_partial_publish
         and report.get("ingestion_pass") is True
@@ -356,6 +367,7 @@ async def _download_and_parse(
             allow_review_assisted_partial_publish=(
                 settings.ai_ingestion_allow_review_assisted_partial_publish
             ),
+            relax_quality_gate=settings.ai_ingestion_relax_quality_gate,
         ):
             rejection_event = _canonical_rejection_event(report)
             if rejection_event == "ingestion_canonical_quality_rejected":
