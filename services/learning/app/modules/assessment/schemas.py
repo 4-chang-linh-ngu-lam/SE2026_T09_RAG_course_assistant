@@ -9,10 +9,13 @@ from pydantic import (
     ConfigDict,
     Field,
     FiniteFloat,
+    SerializerFunctionWrapHandler,
+    model_serializer,
     model_validator,
 )
 
 from app.modules.bank.grading_engine import normalize_question_type
+from app.modules.exam_export.visual_contract import VISUAL_KINDS, validate_visual_block
 
 GradingPolicy = Literal["BEST", "LATEST", "AVERAGE"]
 QuestionId = Annotated[str, Field(min_length=1, max_length=100)]
@@ -108,8 +111,22 @@ class QuestionGroup(InputModel):
     )
 
 
+_VISUAL_ONLY_FIELDS = (
+    "id",
+    "schema_version",
+    "origin",
+    "placement",
+    "option_id",
+    "spec",
+    "computed",
+    "engine",
+    "spec_hash",
+    "alt",
+)
+
+
 class ContentBlock(InputModel):
-    kind: Literal["table", "note", "image"]
+    kind: Literal["table", "note", "image", "variation_table", "function_plot", "chem_structure"]
     caption: str = Field(default="", max_length=300)
     headers: list[str] = Field(default_factory=list, max_length=12)
     rows: list[list[str]] = Field(default_factory=list, max_length=50)
@@ -119,6 +136,19 @@ class ContentBlock(InputModel):
     document_version_id: UUID | None = None
     block_id: str | None = Field(default=None, min_length=1, max_length=200)
     page: int | None = Field(default=None, ge=1)
+    # kind=variation_table|function_plot|chem_structure: Dual-Target Visual Block v1
+    # (services/rag/visual/contract.py). ``computed`` is what gets drawn; ``spec``/``engine`` are
+    # teacher-only and never leave Learning towards a student.
+    id: str | None = Field(default=None, max_length=64)
+    schema_version: int | None = None
+    origin: str | None = None
+    placement: str | None = None
+    option_id: str | None = Field(default=None, max_length=64)
+    spec: dict[str, Any] | None = None
+    computed: dict[str, Any] | None = None
+    engine: dict[str, Any] | None = None
+    spec_hash: str | None = Field(default=None, max_length=100)
+    alt: str | None = Field(default=None, max_length=400)
 
     @model_validator(mode="after")
     def image_reference(self) -> "ContentBlock":
@@ -127,6 +157,36 @@ class ContentBlock(InputModel):
         if is_image != has_ref:
             raise ValueError("image blocks need document_id, document_version_id and block_id")
         return self
+
+    @model_validator(mode="after")
+    def visual_contract(self) -> "ContentBlock":
+        """Visuals pass the shared contract (fail closed); other kinds carry no visual fields."""
+        if self.kind not in VISUAL_KINDS:
+            if any(getattr(self, name) is not None for name in _VISUAL_ONLY_FIELDS):
+                raise ValueError("visual fields are only allowed on visual blocks")
+            return self
+        if self.document_id or self.document_version_id or self.block_id or self.page:
+            raise ValueError("visual blocks do not take a document figure reference")
+        if self.headers or self.rows or self.text:
+            raise ValueError("visual blocks do not take table or note content")
+        raw = self.model_dump(include={"kind", "caption", *_VISUAL_ONLY_FIELDS}, exclude_none=True)
+        try:
+            clean = validate_visual_block(raw, require_spec=False)
+        except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+            raise ValueError(f"invalid visual block: {exc}") from exc
+        for name in _VISUAL_ONLY_FIELDS:
+            setattr(self, name, clean.get(name))
+        self.caption = clean["caption"]
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unused_visual_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Table/note/image keep their stored shape: the visual fields appear on visuals only."""
+        data = handler(self)
+        for name in _VISUAL_ONLY_FIELDS:
+            if data.get(name) is None:
+                data.pop(name, None)
+        return data
 
 
 class MatrixSnapshotRow(InputModel):
@@ -268,6 +328,10 @@ class Question(InputModel):
                 raise ValueError("Duplicate choice")
         if self.type == "true_false" and len(self.statements) > 4:
             raise ValueError("Too many statements")
+        option_ids = {choice.id for choice in self.options}
+        bound = [block.option_id for block in self.blocks if block.option_id is not None]
+        if any(oid not in option_ids for oid in bound) or len(set(bound)) != len(bound):
+            raise ValueError("a figure must be bound to an existing option, at most one per option")
         return self
 
 

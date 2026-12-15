@@ -695,7 +695,9 @@ def active_lock(session: Session, student_id: UUID, school_id: UUID) -> bool:
 
 
 def _public_question(question: dict, grants: GrantSnapshot | None) -> dict:
-    public = with_visible_blocks(strip_answer_keys(question), grants)
+    public = with_visible_blocks(
+        strip_answer_keys(question, audience="student"), grants, audience="student"
+    )
     for field in ("source", "sourceRef"):
         if public.get(field):
             public[field] = mask_current_source(public[field], grants)
