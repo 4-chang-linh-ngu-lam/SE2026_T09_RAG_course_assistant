@@ -476,6 +476,7 @@ export const QUIZ_FLAG_LABELS: Record<string, string> = {
   equivalent_numeric_options: 'Có 2 phương án trùng giá trị số học',
   true_false_trivial_negation_pair: 'Cặp mệnh đề Đúng/Sai chỉ đảo phủ định máy móc',
   essay_rubric_copies_model_answer: 'Rubric giáo viên bị trùng nguyên văn đáp án mẫu',
+  visual_requested_missing: 'Thiếu hình minh họa theo yêu cầu ma trận',
 };
 export type QuizRejectReason =
   | 'wrong_key'

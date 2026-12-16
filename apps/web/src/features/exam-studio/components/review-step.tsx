@@ -48,6 +48,7 @@ const WARNING_LABELS: Record<string, string> = {
   latex_math_syntax_issues: 'Có công thức máy in đề không đọc được (sai cú pháp, lệnh ngoài danh sách hoặc ký hiệu ngoài $…$); cần sửa trước khi xuất PDF.',
   thpt_4char_numeric_issues: 'Có câu Phần III vượt quá định dạng 4 ký tự (-, 0–9).',
   trivial_true_false_pairs: 'Có câu Đúng/Sai chứa cặp mệnh đề chỉ thêm/bỏ từ phủ định máy móc.',
+  visual_requested_missing: 'Có câu hỏi ở hàng ma trận yêu cầu hình minh họa nhưng AI chưa dựng được hình phù hợp (đã chuyển sang rà soát kỹ).',
 };
 
 const DRAFT_STATUS_BADGE: Record<QuizDraftStatus, { label: string; tone: string }> = {

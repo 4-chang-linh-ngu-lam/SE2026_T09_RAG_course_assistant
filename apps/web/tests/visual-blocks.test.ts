@@ -258,11 +258,13 @@ test('visual geometry helpers project plots, asymptotes, bonds, and atom labels 
 
   const internalC = { id: 1, el: 'C', x: 0, y: 0, charge: 0, h: 2 };
   const terminalC = { id: 0, el: 'C', x: 0, y: 0, charge: 0, h: 3 };
+  const isolatedCh4 = { id: 4, el: 'C', x: 0, y: 0, charge: 0, h: 4 };
   const chargedN = { id: 2, el: 'N', x: 1, y: 0, charge: 1, h: 3 };
   const anionO = { id: 3, el: 'O', x: 2, y: 0, charge: -2, h: 0 };
 
   assert.equal(formatAtomLabel(internalC, 'skeletal', false), null);
-  assert.deepEqual(formatAtomLabel(terminalC, 'skeletal', true), { symbol: 'C', hCount: 3, chargeText: '' });
+  assert.equal(formatAtomLabel(terminalC, 'skeletal', false), null);
+  assert.deepEqual(formatAtomLabel(isolatedCh4, 'skeletal', true), { symbol: 'C', hCount: 4, chargeText: '' });
   assert.deepEqual(formatAtomLabel(internalC, 'condensed_2d', false), { symbol: 'C', hCount: 2, chargeText: '' });
   assert.deepEqual(formatAtomLabel(chargedN, 'condensed_2d', true), { symbol: 'N', hCount: 3, chargeText: '+' });
   assert.deepEqual(formatAtomLabel(anionO, 'condensed_2d', true), { symbol: 'O', hCount: 0, chargeText: '2-' });

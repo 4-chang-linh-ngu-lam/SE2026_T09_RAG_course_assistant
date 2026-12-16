@@ -149,9 +149,16 @@
 
 .exam-matrix-table {
   width: 100%;
-  min-width: 860px;
+  min-width: 960px;
   border-collapse: collapse;
   font-size: 13.5px;
+}
+
+.exam-visual-preset-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .exam-matrix-table th,

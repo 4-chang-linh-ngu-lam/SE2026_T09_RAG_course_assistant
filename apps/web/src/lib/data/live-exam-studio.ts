@@ -259,6 +259,7 @@ function encodeMatrixCell(cell: ExamMatrixCell) {
     ...(cell.sectionKey ? { section_key: cell.sectionKey } : {}),
     ...(cell.points !== undefined ? { points: cell.points } : {}),
     ...(cell.answerFormat ? { answer_format: cell.answerFormat } : {}),
+    ...(cell.visualMode && cell.visualMode !== 'auto' ? { visual_mode: cell.visualMode } : {}),
   };
 }
 

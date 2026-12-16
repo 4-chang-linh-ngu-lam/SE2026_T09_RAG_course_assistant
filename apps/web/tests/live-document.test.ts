@@ -28,7 +28,7 @@ const note = {
   version_number: 2, locator: 'Trang 1', page_number: 1, note_text: 'Ghi chú của tôi',
   updated_at: created, source_quote: null, is_source_accessible: false,
 };
-const policy = { max_size_bytes: 20971520, max_pages: 300, allowed_extensions: ['.md'], allowed_mime_types: ['text/markdown'] };
+const policy = { max_size_bytes: 104857600, max_pages: 300, allowed_extensions: ['.md'], allowed_mime_types: ['text/markdown'] };
 const klass = { id: classId, name: 'Toán', code: 'TOAN-CORE', grade_level: 9, enrollment_mode: 'MANUAL', status: 'ACTIVE', teaching_role: 'ASSISTING' };
 const grant = { class_id: classId, document_id: id, is_active: true, serving_version: 2, granted_at: created, class_code: 'TOAN' };
 const detail = { document, versions: [version], grants: [grant] };
@@ -64,7 +64,7 @@ test('Document decoders map wire enums, version flags and the upload policy', ()
   assert.equal(review.id, versionId);
   assert.equal(review.status, 'NEEDS_REVIEW');
   assert.deepEqual(review.reviewSummary, { reviewItemCount: 2, flagCodes: ['FAST_OCR_REVIEW'], flaggedPages: [1, 2] });
-  assert.deepEqual(decodeDocumentPolicy(policy), { maxSizeBytes: 20971520, maxPages: 300, allowedExtensions: ['.md'], allowedMimeTypes: ['text/markdown'] });
+  assert.deepEqual(decodeDocumentPolicy(policy), { maxSizeBytes: 104857600, maxPages: 300, allowedExtensions: ['.md'], allowedMimeTypes: ['text/markdown'] });
   for (const badVersion of [
     { ...version, id: 'not-a-uuid' }, { ...version, is_superseded: 'false' },
     { ...version, processing_status: 'SUPERSEDED' }, { ...version, file_size_bytes: 0 },

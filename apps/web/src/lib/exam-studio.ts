@@ -19,8 +19,48 @@ export type ExamAiItemType =
 
 export type ExamSourceMode = 'theory' | 'exercise';
 export type ExamAnswerFormat = 'text' | 'thpt_4char_numeric';
+export type ExamVisualMode = 'auto' | 'prefer' | 'required' | 'off';
+export type ExamVisualDomain = 'math' | 'chem' | null;
 export type ExamFormat = 'STANDARD' | 'THPT_2025' | 'HYBRID';
 export type ExamJobStatus = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED';
+
+export const EXAM_VISUAL_MODE_LABELS: Record<ExamVisualMode, string> = {
+  auto: 'Tự động',
+  prefer: 'Ưu tiên có hình',
+  required: 'Bắt buộc có hình',
+  off: 'Không vẽ hình',
+};
+
+export type ExamSubjectOption = {
+  id: string;
+  label: string;
+  visualSupport: ExamVisualDomain;
+  visualHint?: string;
+};
+
+export const EXAM_SUBJECT_OPTIONS: readonly ExamSubjectOption[] = [
+  {
+    id: 'Toán học',
+    label: 'Toán học',
+    visualSupport: 'math',
+    visualHint: 'Hỗ trợ AI tự vẽ hình: Bảng biến thiên, Đồ thị hàm số',
+  },
+  {
+    id: 'Hóa học',
+    label: 'Hóa học',
+    visualSupport: 'chem',
+    visualHint: 'Hỗ trợ AI tự vẽ hình: Công thức cấu tạo 2D',
+  },
+  { id: 'Vật lí', label: 'Vật lí', visualSupport: null },
+  { id: 'Sinh học', label: 'Sinh học', visualSupport: null },
+  { id: 'Tin học', label: 'Tin học', visualSupport: null },
+  { id: 'Ngữ văn', label: 'Ngữ văn', visualSupport: null },
+  { id: 'Lịch sử', label: 'Lịch sử', visualSupport: null },
+  { id: 'Địa lí', label: 'Địa lí', visualSupport: null },
+  { id: 'GDKTPL', label: 'GDKTPL', visualSupport: null },
+  { id: 'Tiếng Anh', label: 'Tiếng Anh', visualSupport: null },
+  { id: 'Khác', label: 'Khác / Tổng hợp', visualSupport: null },
+];
 
 export type ExamPresetSection = {
   sectionKey: string;
@@ -64,6 +104,7 @@ export type ExamMatrixCell = {
   source: ExamSourceMode;
   points?: number;
   answerFormat?: ExamAnswerFormat;
+  visualMode?: ExamVisualMode;
 };
 
 export type ExamPaperHeader = {
@@ -404,6 +445,101 @@ const EXERCISE_ELIGIBLE_TYPES = new Set<ExamAiItemType>(['single_choice', 'short
 export function defaultSchoolYearLabel(now = new Date()): string {
   const year = now.getMonth() >= 7 ? now.getFullYear() : now.getFullYear() - 1;
   return `${year} - ${year + 1}`;
+}
+
+function foldSubjectText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+}
+
+export function subjectVisualSupport(subjectDomain: string): ExamVisualDomain {
+  const matched = EXAM_SUBJECT_OPTIONS.find(opt => opt.id === subjectDomain);
+  if (matched) return matched.visualSupport;
+  const norm = foldSubjectText(subjectDomain);
+  const words = new Set(norm.match(/[a-z0-9]+/g) ?? []);
+  if (words.has('toan') || norm.includes('math')) return 'math';
+  if (words.has('hoa') || norm.includes('chem')) return 'chem';
+  return null;
+}
+
+export function inferExamSubject(
+  presetId: string,
+  ...hints: Array<string | undefined>
+): string {
+  for (const hint of hints) {
+    if (typeof hint !== 'string' || !hint.trim()) continue;
+    const norm = foldSubjectText(hint);
+    const words = new Set(norm.match(/[a-z0-9]+/g) ?? []);
+    if (words.has('toan') || norm.includes('math')) return 'Toán học';
+    if (words.has('hoa') || norm.includes('chem')) return 'Hóa học';
+    if (norm.includes('vat li') || norm.includes('vat ly') || norm.includes('phys')) return 'Vật lí';
+    if (words.has('sinh') || norm.includes('bio')) return 'Sinh học';
+    if (words.has('tin') || norm.includes('informatic')) return 'Tin học';
+    if (norm.includes('ngu van') || words.has('van') || norm.includes('literature')) return 'Ngữ văn';
+    if (norm.includes('lich su') || words.has('su') || norm.includes('history')) return 'Lịch sử';
+    if (norm.includes('dia li') || norm.includes('dia ly') || words.has('dia') || norm.includes('geograph')) return 'Địa lí';
+    if (words.has('gdktpl') || norm.includes('kinh te phap luat')) return 'GDKTPL';
+    if (norm.includes('tieng anh') || words.has('anh') || norm.includes('english')) return 'Tiếng Anh';
+  }
+  if (presetId === 'thpt_2025_toan') return 'Toán học';
+  return 'Khác';
+}
+
+export function resolveApiSubject(subjectDomain: string, paperSubjectName?: string): string {
+  const cleanDomain = subjectDomain.trim();
+  if (cleanDomain && cleanDomain !== 'Khác') return cleanDomain;
+  return (paperSubjectName ?? '').trim();
+}
+
+const VISUAL_BOOST_PRIORITY: Record<ExamAiItemType, number> = {
+  single_choice: 0,
+  true_false_4: 1,
+  short_answer: 2,
+  multiple_choice: 3,
+  short_essay: 4,
+};
+
+export function applyMatrixVisualPreset(
+  matrix: ExamMatrixCell[],
+  preset: 'off' | 'auto' | 'boost',
+): ExamMatrixCell[] {
+  if (preset === 'off') {
+    return matrix.map(cell => ({ ...cell, visualMode: 'off' }));
+  }
+  if (preset === 'auto') {
+    return matrix.map(cell => {
+      const next = { ...cell };
+      delete next.visualMode;
+      return next;
+    });
+  }
+  const totalCount = matrix.reduce((sum, cell) => sum + cell.count, 0);
+  const targetCount = Math.max(1, Math.round(totalCount * 0.25));
+  const candidateIndices = matrix
+    .map((cell, idx) => ({ cell, idx }))
+    .filter(item => item.cell.type !== 'short_essay')
+    .sort((a, b) => {
+      const diff = VISUAL_BOOST_PRIORITY[a.cell.type] - VISUAL_BOOST_PRIORITY[b.cell.type];
+      return diff !== 0 ? diff : a.idx - b.idx;
+    });
+  const picked = new Set<number>();
+  let acc = 0;
+  for (const item of candidateIndices) {
+    if (acc >= targetCount) break;
+    picked.add(item.idx);
+    acc += item.cell.count;
+  }
+  return matrix.map((cell, idx) => {
+    if (picked.has(idx)) {
+      return { ...cell, visualMode: 'prefer' as const };
+    }
+    const next = { ...cell };
+    delete next.visualMode;
+    return next;
+  });
 }
 
 // Levels whose items a content mode takes from the book's exercises (mirrors presets.py).

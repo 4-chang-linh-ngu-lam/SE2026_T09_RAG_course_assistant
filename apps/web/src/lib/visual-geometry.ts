@@ -358,9 +358,9 @@ export function computeBondSegments(
 export function formatAtomLabel(
   atom: ChemStructureComputed['atoms'][number],
   style: ChemStructureComputed['style'],
-  isTerminalOrIsolated: boolean,
+  isIsolated: boolean,
 ): { symbol: string; hCount: number; chargeText: string } | null {
-  if (style === 'skeletal' && atom.el === 'C' && atom.charge === 0 && !isTerminalOrIsolated) {
+  if (style === 'skeletal' && atom.el === 'C' && atom.charge === 0 && !isIsolated) {
     return null;
   }
   const chargeText =

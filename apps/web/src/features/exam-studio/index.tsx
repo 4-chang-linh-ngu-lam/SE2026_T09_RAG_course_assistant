@@ -9,6 +9,9 @@ import type { QuizContent, QuizSectionSummary, Role, RouteParams, User, Workspac
 import {
   buildMatrixFromPreset,
   defaultSchoolYearLabel,
+  inferExamSubject,
+  resolveApiSubject,
+  subjectVisualSupport,
   type ExamDraftItem,
   type ExamMatrixCell,
   type ExamPaperExportReceipt,
@@ -58,6 +61,7 @@ export function ExamStudioFeature({ params }: Props) {
   const [sections, setSections] = useState<QuizSectionSummary[]>([]);
   const [loadingSections, setLoadingSections] = useState(false);
   const [content, setContent] = useState<QuizContent>('mixed');
+  const [subjectDomain, setSubjectDomain] = useState<string>('Khác');
   const [focusTopic, setFocusTopic] = useState('');
   const [allowFactReuse, setAllowFactReuse] = useState(false);
   const [explanations, setExplanations] = useState(true);
@@ -96,6 +100,7 @@ export function ExamStudioFeature({ params }: Props) {
       if (ctx.presets.length && !selectedPresetId) {
         const first = ctx.presets[0];
         setSelectedPresetId(first.id);
+        setSubjectDomain(prev => (prev === 'Khác' ? inferExamSubject(first.id, ctx.classSummary.name) : prev));
         setPaperHeader(prev => ({
           ...prev,
           examName: prev.examName || first.label,
@@ -239,6 +244,21 @@ export function ExamStudioFeature({ params }: Props) {
     };
   }
 
+  function handleSubjectDomainChange(next: string) {
+    setSubjectDomain(next);
+    setPreflight(null);
+    if (subjectVisualSupport(next) === null) {
+      setMatrix(prev =>
+        prev.map(cell => {
+          if (cell.visualMode !== 'prefer' && cell.visualMode !== 'required') return cell;
+          const nextCell = { ...cell };
+          delete nextCell.visualMode;
+          return nextCell;
+        }),
+      );
+    }
+  }
+
   async function runPreflight() {
     if (!selectedVersionIds.length || !matrix.length || preflightBusy) return;
     setPreflightBusy(true);
@@ -247,7 +267,7 @@ export function ExamStudioFeature({ params }: Props) {
       const result = await studio.preflight({
         classId,
         purpose: 'ASSESSMENT_DRAFT',
-        subject: paperHeader.subjectName || context!.classSummary.name,
+        subject: resolveApiSubject(subjectDomain, paperHeader.subjectName || context!.classSummary.name),
         documentVersionIds: selectedVersionIds,
         content,
         focusTopic,
@@ -276,7 +296,7 @@ export function ExamStudioFeature({ params }: Props) {
       const created = await studio.createExamJob({
         classId,
         purpose: 'ASSESSMENT_DRAFT',
-        subject: paperHeader.subjectName || context!.classSummary.name,
+        subject: resolveApiSubject(subjectDomain, paperHeader.subjectName || context!.classSummary.name),
         documentVersionIds: selectedVersionIds,
         content,
         focusTopic,
@@ -391,6 +411,9 @@ export function ExamStudioFeature({ params }: Props) {
           selectedPresetId={selectedPresetId}
           onSelectPreset={preset => {
             setSelectedPresetId(preset.id);
+            if (preset.id === 'thpt_2025_toan') {
+              setSubjectDomain(prev => (prev === 'Khác' ? 'Toán học' : prev));
+            }
             setPaperHeader(prev => ({
               ...prev,
               examName: preset.label,
@@ -399,6 +422,8 @@ export function ExamStudioFeature({ params }: Props) {
             setMatrix(presetMatrix(preset, 6));
             setPreflight(null);
           }}
+          subjectDomain={subjectDomain}
+          onSubjectDomainChange={handleSubjectDomainChange}
           paperHeader={paperHeader}
           onHeaderChange={setPaperHeader}
           sources={context.sources}

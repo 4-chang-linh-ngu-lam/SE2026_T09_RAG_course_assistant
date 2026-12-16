@@ -642,8 +642,8 @@ export function ChemStructureVisual({ block }: { block: ChemStructureBlock }) {
 
         {/* Atom labels */}
         {atoms.map(atom => {
-          const isTerminalOrIsolated = (degreeById.get(atom.id) ?? 0) <= 1;
-          const label = formatAtomLabel(atom, style, isTerminalOrIsolated);
+          const isIsolated = (degreeById.get(atom.id) ?? 0) === 0;
+          const label = formatAtomLabel(atom, style, isIsolated);
           if (!label) return null;
           const cx = atom.x * scale;
           const cy = -atom.y * scale;
