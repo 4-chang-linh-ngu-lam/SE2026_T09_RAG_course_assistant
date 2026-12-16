@@ -1,6 +1,8 @@
 import inspect
 import math
+import re
 import time
+import unicodedata
 from collections.abc import Callable
 from threading import Event
 from typing import Literal
@@ -494,6 +496,63 @@ def _attach_global_bm25_hits(
     return out
 
 
+_DOC_TITLE_STOPWORDS = frozenset(
+    {
+        "tai", "lieu", "tài", "liệu", "lop", "lớp", "hoc", "học", "mon", "môn",
+        "de", "đề", "bai", "bài", "tap", "tập", "trang", "cau", "câu", "phan", "phần",
+        "phien", "phiên", "ban", "bản", "cua", "của", "trong", "nay", "này", "minh", "mình",
+        "dang", "đang", "doc", "đọc", "pdf", "docx", "pptx", "txt",
+    }
+)
+_DOC_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+def _norm_doc_text(text: str) -> str:
+    return " ".join(_DOC_TOKEN_RE.findall(unicodedata.normalize("NFC", text or "").casefold()))
+
+
+def _narrow_active_by_named_document(
+    active: list,
+    question: str,
+    context_hint: str,
+) -> list:
+    """When a class has multiple documents and the student explicitly names one, lock retrieval to it."""
+    if len(active) <= 1:
+        return active
+    candidates_text = [_norm_doc_text(question)]
+    if context_hint and context_hint.strip():
+        candidates_text.append(_norm_doc_text(context_hint))
+    for query_norm in candidates_text:
+        if not query_norm:
+            continue
+        query_tokens = set(query_norm.split())
+        scored: list[tuple[float, int, tuple]] = []
+        for idx, pair in enumerate(active):
+            grant = pair[0]
+            raw_title = getattr(grant, "document_title", None) or ""
+            title_norm = _norm_doc_text(raw_title)
+            if not title_norm or len(title_norm) < 4:
+                continue
+            if title_norm in query_norm:
+                scored.append((2.0 + len(title_norm) / 1000.0, idx, pair))
+                continue
+            title_tokens = [t for t in title_norm.split() if len(t) >= 2 and t not in _DOC_TITLE_STOPWORDS]
+            if len(title_tokens) < 2:
+                continue
+            matched = sum(1 for t in title_tokens if t in query_tokens)
+            overlap = matched / len(title_tokens)
+            if overlap >= 0.65 and matched >= 2:
+                scored.append((overlap, idx, pair))
+        if not scored:
+            continue
+        scored.sort(key=lambda item: item[0], reverse=True)
+        top_score = scored[0][0]
+        runner_up = scored[1][0] if len(scored) > 1 else 0.0
+        if top_score >= 2.0 or (top_score - runner_up >= 0.20):
+            return [scored[0][2]]
+    return active
+
+
 def _retrieve_records(
     database: Database,
     runtime: RagRuntime,
@@ -511,10 +570,12 @@ def _retrieve_records(
     ranked = []
     indexed_sources: set[str] = set()
     caller_cache = query_vector_cache if query_vector_cache is not None else {}
-    active = corpora() if corpora is not None else list(active_corpora(database, runtime, scope))
-    active_source_ids = {grant.source_id for grant, _ in active}
+    raw_active = corpora() if corpora is not None else list(active_corpora(database, runtime, scope))
+    active = _narrow_active_by_named_document(raw_active, question, context_hint)
+    narrowed_to_named = len(active) < len(raw_active)
+    active_source_ids = {grant.source_id for grant, _ in raw_active}
     unindexed_canonical: dict[str, list[dict]] = {}
-    for grant in scope.grants:
+    for grant in ([] if narrowed_to_named else scope.grants):
         if grant.source_id in active_source_ids:
             continue
         if cancelled.is_set():

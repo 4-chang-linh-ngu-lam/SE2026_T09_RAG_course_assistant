@@ -1,5 +1,5 @@
 'use client';
-import {Suspense,useCallback,useEffect,useMemo,useState} from 'react';
+import {Suspense,useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {useRouter, useSearchParams} from 'next/navigation';
@@ -19,6 +19,47 @@ import {AuthView} from '@/features/identity/auth-view';
 const FeatureEntry=dynamic(()=>import('@/features').then(module=>module.FeatureEntry),{
   loading:()=> <StatePanel busy title="Đang mở nội dung…"/>,
 });
+
+function hasActiveDocumentProcessing(data:WorkspaceData|null):boolean{
+  if(!data||data.kind!=='ready')return false;
+  const isBusy=(status:string|undefined)=>status==='PROCESSING'||status==='PENDING';
+  if(data.libraryDocuments?.some(d=>isBusy(d.processingStatus)))return true;
+  if(data.classDocuments?.some(d=>isBusy(d.processingStatus)))return true;
+  if(data.sourceDocumentDetail){
+    if(isBusy(data.sourceDocumentDetail.document.processingStatus))return true;
+    if(data.sourceDocumentDetail.versions.some(v=>isBusy(v.status)))return true;
+  }
+  return false;
+}
+
+const LIVE_REFRESH_EXCLUDED_ROUTES=new Set<RouteId>([
+  's.tutor',
+  's.examAttempt',
+  's.assignment',
+  't.assessmentEditor',
+  't.assignmentEditor',
+  't.practiceEditor',
+  't.examStudio',
+]);
+
+const LIVE_PERIODIC_REFRESH_ROUTES=new Set<string>([
+  's.home',
+  't.home',
+  's.classes',
+  't.classes',
+  's.overview',
+  't.overview',
+  's.feed',
+  't.feed',
+  's.documents',
+  't.documents',
+  't.library',
+  't.libraryDocument',
+  's.notifications',
+  't.notifications',
+  's.calendar',
+  't.calendar',
+]);
 
 function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams}){
   const session=useSession(),route=getRoute(routeId),searchParams=useSearchParams(),router=useRouter();
@@ -45,6 +86,9 @@ function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams})
     setDomain(previous=>previous?.key===summaryKey&&JSON.stringify(previous.value)===JSON.stringify(value)?previous:{key:summaryKey,value});
   },[summaryKey,params.classId]);
 
+  const lastActivityRef=useRef<number>(Date.now());
+  const lastAutoSyncRef=useRef<number>(0);
+
   useEffect(()=>{
     if(!publicRoute&&session.status==='signed-out'&&!session.user){
       router.replace('/login?next='+encodeURIComponent(windowPath(route.path,effectiveParams)));
@@ -61,6 +105,51 @@ function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams})
     return()=>controller.abort();
     // Position-only query updates keep the current resource; explicit reload reads current params.
   },[loadKey,scopeKey,selfLoading,publicRoute,session.status]);
+
+  const activeData=snapshot&&(snapshot.key===loadKey||snapshot.scopeKey===scopeKey)?snapshot.data:null;
+  const docProcessingActive=hasActiveDocumentProcessing(activeData);
+
+  // Live silent sync across workspace screens (on tab focus, while docs are processing, and during active viewing),
+  // stopping completely when tab is hidden or user is idle > 3 min to preserve 0 VND Auto-freeze.
+  useEffect(()=>{
+    if(selfLoading||publicRoute||session.status!=='authenticated'||!session.user)return;
+    if(LIVE_REFRESH_EXCLUDED_ROUTES.has(routeId))return;
+
+    const IDLE_FREEZE_MS=3*60*1000;
+    const MIN_SYNC_GAP_MS=8000;
+    const triggerRefresh=()=>{
+      if(typeof document!=='undefined'&&document.visibilityState!=='visible')return;
+      const now=Date.now();
+      if(now-lastAutoSyncRef.current<MIN_SYNC_GAP_MS)return;
+      lastAutoSyncRef.current=now;
+      setRevision(value=>value+1);
+    };
+    const markActive=()=>{lastActivityRef.current=Date.now();};
+    const handleFocusOrVisible=()=>{
+      markActive();
+      if(typeof document==='undefined'||document.visibilityState==='visible')triggerRefresh();
+    };
+
+    window.addEventListener('pointerdown',markActive,{passive:true});
+    window.addEventListener('keydown',markActive,{passive:true});
+    window.addEventListener('focus',handleFocusOrVisible);
+    document.addEventListener('visibilitychange',handleFocusOrVisible);
+
+    const pollMs=docProcessingActive?12_000:LIVE_PERIODIC_REFRESH_ROUTES.has(routeId)?30_000:0;
+    const timer=pollMs>0?window.setInterval(()=>{
+      if(document.visibilityState!=='visible')return;
+      if(!docProcessingActive&&Date.now()-lastActivityRef.current>IDLE_FREEZE_MS)return;
+      triggerRefresh();
+    },pollMs):null;
+
+    return()=>{
+      if(timer!==null)window.clearInterval(timer);
+      window.removeEventListener('pointerdown',markActive);
+      window.removeEventListener('keydown',markActive);
+      window.removeEventListener('focus',handleFocusOrVisible);
+      document.removeEventListener('visibilitychange',handleFocusOrVisible);
+    };
+  },[routeId,selfLoading,publicRoute,session.status,session.user,docProcessingActive]);
 
   if(publicRoute)return <AuthView key={routeId} route={route}/>;
   if(session.status==='loading')return <main id="main-content" tabIndex={-1} className="standalone"><Brand/><StatePanel busy title="Đang kiểm tra phiên…"/></main>;

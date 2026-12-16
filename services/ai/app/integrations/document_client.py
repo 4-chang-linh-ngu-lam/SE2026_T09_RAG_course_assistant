@@ -24,6 +24,7 @@ class ActiveGrant(BaseModel):
     source_id: SourceID
     access_scope: Literal["CLASS_GRANT", "TEACHER_LIBRARY"] = "CLASS_GRANT"
     index_ref: str | None = Field(default=None, min_length=1, max_length=512)
+    document_title: str | None = None
 
 
 class GrantSnapshot(BaseModel):
@@ -99,6 +100,7 @@ class _RagScopeDocumentRef(BaseModel):
     document_id: UUID
     version_id: UUID
     index_ref: StrictStr = Field(min_length=1, max_length=512)
+    title: StrictStr | None = None
 
 
 class _RagScopePayload(BaseModel):
@@ -196,16 +198,20 @@ class HttpDocumentClient:
         if payload.classroom_id != class_id:
             raise AppError(503)
         try:
-            grants = tuple(
-                ActiveGrant(
-                    document_id=reference.document_id,
-                    document_version_id=reference.version_id,
-                    source_id=str(reference.version_id),
-                    index_ref=reference.index_ref,
+            grants = []
+            for reference in payload.documents:
+                if reference.title:
+                    self._remember_document_name(reference.version_id, reference.title)
+                grants.append(
+                    ActiveGrant(
+                        document_id=reference.document_id,
+                        document_version_id=reference.version_id,
+                        source_id=str(reference.version_id),
+                        index_ref=reference.index_ref,
+                        document_title=reference.title,
+                    )
                 )
-                for reference in payload.documents
-            )
-            return GrantSnapshot(class_id=class_id, school_id=school_id, grants=grants)
+            return GrantSnapshot(class_id=class_id, school_id=school_id, grants=tuple(grants))
         except ValueError:
             raise AppError(503) from None
 
