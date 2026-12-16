@@ -24,6 +24,30 @@ _ALL_ALLOWED_ELEMENTS = frozenset(
     set(_SIMPLE_ORGANIC_VALENCES)
     | {"H", "Na", "K", "Ca", "Mg", "Al", "Fe", "Cu", "Zn", "Ag", "Si"}
 )
+_ATOMIC_WEIGHTS: dict[str, float] = {
+    "H": 1.0,
+    "B": 11.0,
+    "C": 12.0,
+    "N": 14.0,
+    "O": 16.0,
+    "F": 19.0,
+    "Na": 23.0,
+    "Mg": 24.0,
+    "Al": 27.0,
+    "Si": 28.0,
+    "P": 31.0,
+    "S": 32.0,
+    "Cl": 35.5,
+    "K": 39.0,
+    "Ca": 40.0,
+    "Fe": 56.0,
+    "Cu": 64.0,
+    "Zn": 65.0,
+    "Br": 80.0,
+    "Ag": 108.0,
+    "I": 127.0,
+}
+_EXPANDED_H_BOND_LEN = 0.72
 
 # Normalized trigonometric vertices for regular polygons (bond length 1.0).
 def _hex_ring(cx: float = 0.0, cy: float = 0.0, start_deg: float = 90.0) -> list[tuple[float, float]]:
@@ -743,6 +767,79 @@ def _parse_linear_smiles(smiles: str) -> tuple[list[dict[str, Any]], list[dict[s
     return atoms_out, bonds
 
 
+def _expand_explicit_hydrogens(
+    atoms: list[dict[str, Any]], bonds: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Expand implicit ``atom["h"]`` counts into explicit H nodes & single bonds for ``expanded`` mode."""
+    extra_h = sum(int(a.get("h", 0)) for a in atoms)
+    if extra_h == 0:
+        return [dict(a) for a in atoms], [dict(b) for b in bonds]
+    if len(atoms) + extra_h > MAX_CHEM_ATOMS:
+        raise ValueError("too_many_chem_atoms")
+    if len(bonds) + extra_h > MAX_CHEM_BONDS:
+        raise ValueError("too_many_chem_bonds")
+
+    out_atoms = [dict(a) for a in atoms]
+    out_bonds = [dict(b) for b in bonds]
+    by_id = {a["id"]: a for a in out_atoms}
+    neighbors: dict[int, list[int]] = {a["id"]: [] for a in out_atoms}
+    for b in out_bonds:
+        neighbors[b["a"]].append(b["b"])
+        neighbors[b["b"]].append(b["a"])
+
+    next_id = max((a["id"] for a in out_atoms), default=-1) + 1
+    for atom in list(out_atoms):
+        h_count = int(atom.get("h", 0))
+        if h_count <= 0:
+            continue
+        ax, ay = float(atom["x"]), float(atom["y"])
+        nbr_angles = sorted(
+            math.atan2(float(by_id[nid]["y"]) - ay, float(by_id[nid]["x"]) - ax) % (2.0 * math.pi)
+            for nid in neighbors[atom["id"]]
+        )
+        deg = len(nbr_angles)
+        if deg == 0:
+            if h_count == 1:
+                chosen = [0.0]
+            elif h_count == 2:
+                chosen = [math.radians(30.0), math.radians(150.0)]
+            elif h_count == 3:
+                chosen = [math.radians(90.0), math.radians(210.0), math.radians(330.0)]
+            else:
+                chosen = [0.0, math.pi / 2.0, math.pi, 3.0 * math.pi / 2.0][:h_count]
+        elif deg == 1:
+            theta0 = nbr_angles[0]
+            opp = theta0 + math.pi
+            if h_count == 1:
+                chosen = [opp]
+            elif h_count == 2:
+                chosen = [opp - math.radians(55.0), opp + math.radians(55.0)]
+            elif h_count == 3:
+                chosen = [opp - math.radians(90.0), opp, opp + math.radians(90.0)]
+            else:
+                chosen = [theta0 + (2.0 * math.pi) * (j + 1) / (h_count + 1) for j in range(h_count)]
+        else:
+            best_start = 0.0
+            best_span = -1.0
+            for idx, ang in enumerate(nbr_angles):
+                nxt = nbr_angles[0] + 2.0 * math.pi if idx + 1 == deg else nbr_angles[idx + 1]
+                span = nxt - ang
+                if span > best_span:
+                    best_span = span
+                    best_start = ang
+            chosen = [best_start + best_span * (j + 1) / (h_count + 1) for j in range(h_count)]
+
+        for ang in chosen:
+            hx = ax + _EXPANDED_H_BOND_LEN * math.cos(ang)
+            hy = ay + _EXPANDED_H_BOND_LEN * math.sin(ang)
+            out_atoms.append(_atom(next_id, "H", hx, hy, h=0, charge=0))
+            out_bonds.append(_bond(atom["id"], next_id, order=1, aromatic=False))
+            next_id += 1
+        atom["h"] = 0
+
+    return out_atoms, out_bonds
+
+
 def _compute_viewbox(atoms: list[dict[str, Any]], padding: float = 0.85) -> list[float]:
     xs = [float(a["x"]) for a in atoms]
     ys = [float(a["y"]) for a in atoms]
@@ -751,6 +848,236 @@ def _compute_viewbox(atoms: list[dict[str, Any]], padding: float = 0.85) -> list
     width = round(max(xs) - min(xs) + 2.0 * padding, 4)
     height = round(max(ys) - min(ys) + 2.0 * padding, 4)
     return [min_x, min_y, max(width, 1.5), max(height, 1.5)]
+
+
+def chem_facts(block_or_computed: dict[str, Any]) -> dict[str, Any]:
+    """Deterministic chemical facts extracted from ``computed`` (invariant across styles).
+
+    Returns molecular formula, molar mass, element counts, pi-bond / ring / unsaturation counts,
+    and THPT organic functional-group counts without ever reading ``spec`` or ``name``.
+    """
+    computed = (
+        block_or_computed["computed"]
+        if isinstance(block_or_computed.get("computed"), dict)
+        else block_or_computed
+    )
+    atoms = list(computed.get("atoms") or [])
+    bonds = list(computed.get("bonds") or [])
+    by_id: dict[int, dict[str, Any]] = {int(a["id"]): a for a in atoms}
+
+    counts: Counter[str] = Counter()
+    for atom in atoms:
+        counts[str(atom["el"])] += 1
+        if int(atom.get("h", 0)) > 0:
+            counts["H"] += int(atom["h"])
+    ordered_counts: dict[str, int] = {}
+    for priority in ("C", "H", "O", "N"):
+        if counts[priority]:
+            ordered_counts[priority] = int(counts[priority])
+    for el in sorted(counts):
+        if el not in ordered_counts and counts[el]:
+            ordered_counts[el] = int(counts[el])
+
+    formula = _formula_from_atoms(atoms)
+    molar_mass = round(sum(_ATOMIC_WEIGHTS.get(el, 0.0) * cnt for el, cnt in ordered_counts.items()), 2)
+
+    heavy_ids = {aid for aid, atom in by_id.items() if atom["el"] != "H"}
+    eff_h: dict[int, int] = {aid: int(by_id[aid].get("h", 0)) for aid in heavy_ids}
+    heavy_adj: dict[int, list[tuple[int, dict[str, Any]]]] = {aid: [] for aid in heavy_ids}
+    heavy_bonds: list[dict[str, Any]] = []
+    for bond in bonds:
+        a, b = int(bond["a"]), int(bond["b"])
+        if a in heavy_ids and b in heavy_ids:
+            heavy_bonds.append(bond)
+            heavy_adj[a].append((b, bond))
+            heavy_adj[b].append((a, bond))
+        elif a in heavy_ids and by_id.get(b, {}).get("el") == "H":
+            eff_h[a] += 1
+        elif b in heavy_ids and by_id.get(a, {}).get("el") == "H":
+            eff_h[b] += 1
+
+    # Connected components among heavy atoms for exact cycle rank (ring_count).
+    visited: set[int] = set()
+    components = 0
+    for aid in heavy_ids:
+        if aid in visited:
+            continue
+        components += 1
+        q: deque[int] = deque([aid])
+        visited.add(aid)
+        while q:
+            u = q.popleft()
+            for v, _ in heavy_adj[u]:
+                if v not in visited:
+                    visited.add(v)
+                    q.append(v)
+    ring_count = max(0, len(heavy_bonds) - len(heavy_ids) + components)
+
+    arom_bonds = [b for b in heavy_bonds if b.get("aromatic")]
+    non_arom_pi = sum(max(0, int(b.get("order", 1)) - 1) for b in heavy_bonds if not b.get("aromatic"))
+    # Aromatic rings in CHEM_DICTIONARY use alternating 2/1 while SMILES parser uses order=1;
+    # both encode 1 pi electron pair per 2 aromatic ring edges.
+    arom_pi = len(arom_bonds) // 2
+    pi_bonds = non_arom_pi + arom_pi
+    degree_of_unsaturation = pi_bonds + ring_count
+
+    groups: Counter[str] = Counter()
+    consumed_oh_ids: set[int] = set()
+    carbonyl_carbon_ids: set[int] = set()
+
+    # Benzene rings: 6 aromatic C atoms forming a connected 6-cycle of aromatic bonds.
+    arom_c_adj: dict[int, list[int]] = {}
+    for bond in arom_bonds:
+        a, b = int(bond["a"]), int(bond["b"])
+        if by_id[a]["el"] == "C" and by_id[b]["el"] == "C":
+            arom_c_adj.setdefault(a, []).append(b)
+            arom_c_adj.setdefault(b, []).append(a)
+    arom_c_seen: set[int] = set()
+    for start in arom_c_adj:
+        if start in arom_c_seen:
+            continue
+        comp: list[int] = []
+        q = deque([start])
+        arom_c_seen.add(start)
+        while q:
+            u = q.popleft()
+            comp.append(u)
+            for v in arom_c_adj[u]:
+                if v not in arom_c_seen:
+                    arom_c_seen.add(v)
+                    q.append(v)
+        if len(comp) == 6 and all(len(arom_c_adj[u]) == 2 for u in comp):
+            groups["benzene_ring"] += 1
+
+    # Non-aromatic C=C and C#C bonds
+    for bond in heavy_bonds:
+        if bond.get("aromatic"):
+            continue
+        a, b = int(bond["a"]), int(bond["b"])
+        if by_id[a]["el"] == "C" and by_id[b]["el"] == "C":
+            if int(bond.get("order", 1)) == 2:
+                groups["double_cc"] += 1
+            elif int(bond.get("order", 1)) == 3:
+                groups["triple_cc"] += 1
+
+    # Carbonyl groups (-COOH, -COO-, -CHO, -CO-) classified mutually exclusively per C
+    for aid in sorted(heavy_ids):
+        atom = by_id[aid]
+        if atom["el"] != "C" or int(atom.get("charge", 0)) != 0:
+            continue
+        nbrs = heavy_adj[aid]
+        carbonyl_os = [
+            nid
+            for nid, b in nbrs
+            if not b.get("aromatic")
+            and int(b.get("order", 1)) == 2
+            and by_id[nid]["el"] == "O"
+            and len(heavy_adj[nid]) == 1
+            and eff_h.get(nid, 0) == 0
+            and int(by_id[nid].get("charge", 0)) == 0
+        ]
+        if len(carbonyl_os) != 1:
+            continue
+        co_id = carbonyl_os[0]
+        carbonyl_carbon_ids.add(aid)
+        other_nbrs = [(nid, b) for nid, b in nbrs if nid != co_id]
+        single_oh = [
+            nid
+            for nid, b in other_nbrs
+            if int(b.get("order", 1)) == 1
+            and by_id[nid]["el"] == "O"
+            and len(heavy_adj[nid]) == 1
+            and eff_h.get(nid, 0) == 1
+            and int(by_id[nid].get("charge", 0)) == 0
+        ]
+        ether_o_to_c = [
+            nid
+            for nid, b in other_nbrs
+            if int(b.get("order", 1)) == 1
+            and by_id[nid]["el"] == "O"
+            and len(heavy_adj[nid]) == 2
+            and eff_h.get(nid, 0) == 0
+            and int(by_id[nid].get("charge", 0)) == 0
+            and any(on != aid and by_id[on]["el"] == "C" for on, _ in heavy_adj[nid])
+        ]
+        if single_oh:
+            groups["carboxyl"] += 1
+            consumed_oh_ids.add(single_oh[0])
+        elif ether_o_to_c:
+            groups["ester"] += 1
+        elif eff_h.get(aid, 0) >= 1 and all(
+            by_id[nid]["el"] == "C" and int(b.get("order", 1)) == 1 for nid, b in other_nbrs
+        ):
+            groups["aldehyde"] += 1
+        elif len(other_nbrs) >= 2 and all(
+            by_id[nid]["el"] == "C" and int(b.get("order", 1)) == 1 for nid, b in other_nbrs
+        ):
+            groups["ketone"] += 1
+
+    # Alcohol vs phenol -OH groups (excluding -OH belonging to -COOH)
+    arom_atom_ids = {int(b["a"]) for b in arom_bonds} | {int(b["b"]) for b in arom_bonds}
+    for aid in sorted(heavy_ids):
+        if aid in consumed_oh_ids:
+            continue
+        atom = by_id[aid]
+        if atom["el"] == "O" and int(atom.get("charge", 0)) == 0 and eff_h.get(aid, 0) == 1 and len(heavy_adj[aid]) == 1:
+            cid, b = heavy_adj[aid][0]
+            if int(b.get("order", 1)) == 1 and by_id[cid]["el"] == "C":
+                if cid in arom_atom_ids:
+                    groups["phenol_oh"] += 1
+                else:
+                    groups["alcohol_oh"] += 1
+        elif atom["el"] == "N" and int(atom.get("charge", 0)) == 0 and eff_h.get(aid, 0) == 2 and len(heavy_adj[aid]) == 1:
+            cid, b = heavy_adj[aid][0]
+            if int(b.get("order", 1)) == 1 and by_id[cid]["el"] == "C" and cid not in carbonyl_carbon_ids:
+                groups["primary_amine"] += 1
+
+    return {
+        "formula": formula,
+        "molar_mass": molar_mass,
+        "atom_counts": ordered_counts,
+        "total_atoms": int(sum(ordered_counts.values())),
+        "pi_bonds": pi_bonds,
+        "ring_count": ring_count,
+        "degree_of_unsaturation": degree_of_unsaturation,
+        "functional_groups": {k: int(v) for k, v in sorted(groups.items()) if v > 0},
+    }
+
+
+_GROUP_LABELS: dict[str, str] = {
+    "carboxyl": "nhóm cacboxyl (-COOH)",
+    "ester": "nhóm chức este (-COO-)",
+    "aldehyde": "nhóm anđehit (-CHO)",
+    "ketone": "nhóm xeton (-CO-)",
+    "alcohol_oh": "nhóm hiđroxyl ancol (-OH)",
+    "phenol_oh": "nhóm hiđroxyl phenol (-OH)",
+    "primary_amine": "nhóm amino (-NH2)",
+    "benzene_ring": "vòng benzen",
+    "double_cc": "liên kết đôi C=C",
+    "triple_cc": "liên kết ba C#C",
+}
+
+
+def describe_chem_facts(facts: dict[str, Any]) -> list[str]:
+    """Objective Vietnamese descriptions of ``chem_facts`` (no compound name leaked)."""
+    mass = facts["molar_mass"]
+    mass_text = str(int(mass)) if isinstance(mass, float) and mass.is_integer() else str(mass)
+    atom_parts = [f"{cnt} nguyên tử {el}" for el, cnt in (facts.get("atom_counts") or {}).items()]
+    lines = [
+        f"Công thức phân tử: {facts['formula']}.",
+        f"Phân tử khối: {mass_text}.",
+    ]
+    if atom_parts:
+        lines.append("Thành phần nguyên tử: " + ", ".join(atom_parts) + ".")
+    lines.append(
+        f"Số liên kết pi: {facts['pi_bonds']}; số vòng: {facts['ring_count']}; "
+        f"độ bất bão hòa k = {facts['degree_of_unsaturation']}."
+    )
+    groups = facts.get("functional_groups") or {}
+    group_parts = [f"{cnt} {_GROUP_LABELS.get(key, key)}" for key, cnt in groups.items() if cnt > 0]
+    if group_parts:
+        lines.append("Nhóm chức / đặc điểm cấu tạo: " + ", ".join(group_parts) + ".")
+    return lines
 
 
 def build_chem_structure_block(
@@ -799,6 +1126,9 @@ def build_chem_structure_block(
     expected_formula = str(spec.get("expected_formula") or "").strip()
     if expected_formula and normalize_formula(expected_formula) != normalize_formula(formula):
         raise ValueError(f"chem_formula_mismatch:{formula}!={expected_formula}")
+
+    if style == "expanded":
+        atoms, bonds = _expand_explicit_hydrogens(atoms, bonds)
 
     clean_spec = {
         **({"dict_id": dict_id} if dict_id else {}),

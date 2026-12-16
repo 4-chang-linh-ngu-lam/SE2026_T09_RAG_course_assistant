@@ -19,6 +19,7 @@ from .tasks.quiz.facts import (
     FACT_EXTRACT_V2,
 )
 from .tasks.quiz.verify import ITEM_SPECS, ITEM_SPECS_V2, ITEM_VERIFY, SOLVER
+from .tasks.quiz.visual_plan import VISUAL_PLAN
 
 _SPECS: dict[tuple[str, str], TaskSpec] = {}
 _LATEST: dict[str, TaskSpec] = {}
@@ -49,7 +50,7 @@ def catalog() -> list[dict]:
 
 for _spec in (ENTAILMENT, CLAIM_JUDGE, COMPACT_MEMORY, CONDENSE, PLAN, RECAP, EXPAND_QUERY, EVIDENCE_FOLLOWUP, QUICK,
               SYNTHESIZE, STEP_PLAN, STEP_CHECK, STEP_TURN, EXPLAIN_MISTAKE, FACT_EXTRACT,
-              EXERCISE_EXTRACT, SOLVER, ITEM_VERIFY, *ITEM_SPECS.values()):
+              EXERCISE_EXTRACT, SOLVER, ITEM_VERIFY, VISUAL_PLAN, *ITEM_SPECS.values()):
     register(_spec)
 for _alt in (QUICK_JUDGED, QUICK_V2, QUICK_V2_JUDGED, STEP_PLAN_V2, FACT_EXTRACT_V2, EXERCISE_EXTRACT_V2,
              *ITEM_SPECS_V2.values()):

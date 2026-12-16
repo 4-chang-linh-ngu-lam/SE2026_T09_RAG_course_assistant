@@ -8,10 +8,13 @@ fact kinds; cells without enough material are reported before generation.
 from __future__ import annotations
 
 import random
+import re
 from dataclasses import dataclass, field
+from typing import Literal
 
 from ....search.retrieval_lexical import accent_fold
 from ....search.retrieval_plan import terms
+from ...contracts.errors import norm_key
 from ...runtime.sampling import derive_seed
 from .facts import LEVELS
 from .knowledge_units import KnowledgeUnit, exercise_owner_label, section_matches
@@ -31,6 +34,100 @@ EXERCISE_ITEM_TYPES = ("single_choice", "short_answer", "short_essay")
 
 
 ANSWER_FORMATS = ("text", "thpt_4char_numeric")
+VISUAL_MODES = ("auto", "prefer", "required", "off")
+
+_MATH_AFFINITY_CUES = (
+    "ham so",
+    "dao ham",
+    "cuc tri",
+    "cuc dai",
+    "cuc tieu",
+    "tiem can",
+    "dong bien",
+    "nghich bien",
+    "do thi",
+    "bang bien thien",
+    "bang xet dau",
+    "bac ba",
+    "bac 3",
+    "trung phuong",
+    "bac 4",
+    "phan thuc",
+    "don dieu",
+    "diem uon",
+)
+_CHEM_AFFINITY_CUES = (
+    "cong thuc cau tao",
+    "cau tao phan tu",
+    "cau tao hoa hoc",
+    "dong phan",
+    "nhom chuc",
+    "ancol",
+    "alcohol",
+    "axit cacboxylic",
+    "cacboxylic",
+    "axit axetic",
+    "axit fomic",
+    "axit lactic",
+    "este",
+    "ester",
+    "amin",
+    "amine",
+    "andehit",
+    "aldehyde",
+    "xeton",
+    "ketone",
+    "hidrocacbon",
+    "hydrocarbon",
+    "ankan",
+    "anken",
+    "ankin",
+    "benzen",
+    "benzene",
+    "phenol",
+    "etanol",
+    "ethanol",
+    "metanol",
+    "metan",
+    "etilen",
+    "axetilen",
+    "glucozo",
+    "fructozo",
+    "saccarozo",
+    "glixin",
+    "alanin",
+    "anilin",
+    "toluen",
+    "stiren",
+    "clobenzen",
+    "lien ket pi",
+    "mach cacbon",
+)
+
+
+def visual_subject_domain(subject: object) -> Literal["math", "chem"] | None:
+    """Subjects whose items may carry an engine-built illustration; ``None`` for all others.
+
+    Word-level match for short Vietnamese stems so "Khoa học tự nhiên" is not read as "Hóa".
+    """
+    if not isinstance(subject, str) or not subject.strip():
+        return None
+    norm = accent_fold(norm_key(subject))
+    words = set(re.findall(r"[a-z0-9]+", norm))
+    if "toan" in words or "math" in norm:
+        return "math"
+    if "hoa" in words or "chem" in norm:
+        return "chem"
+    return None
+
+
+def visual_affinity_score(domain: str | None, text: str) -> int:
+    """Count subject-specific visualizable keywords in ``text`` for unit/fact prioritization."""
+    if domain not in ("math", "chem") or not isinstance(text, str) or not text.strip():
+        return 0
+    folded = accent_fold(text)
+    cues = _MATH_AFFINITY_CUES if domain == "math" else _CHEM_AFFINITY_CUES
+    return sum(1 for cue in cues if cue in folded)
 
 
 @dataclass(frozen=True)
@@ -43,6 +140,7 @@ class MatrixRow:
     section_key: str | None = None
     points: float | None = None
     answer_format: str | None = None
+    visual_mode: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -102,7 +200,7 @@ def parse_quiz_spec(data: dict) -> QuizSpec:
     rows = []
     for row in data.get("matrix") or []:
         if not isinstance(row, dict) or set(row) - {
-            "section", "type", "level", "count", "source", "section_key", "points", "answer_format"
+            "section", "type", "level", "count", "source", "section_key", "points", "answer_format", "visual_mode"
         }:
             raise _err("matrix_row")
         section = row.get("section")
@@ -129,6 +227,10 @@ def parse_quiz_spec(data: dict) -> QuizSpec:
         answer_format = row.get("answer_format")
         if answer_format is not None and answer_format not in ANSWER_FORMATS:
             raise _err("matrix_answer_format")
+        raw_vm = row.get("visual_mode")
+        visual_mode = "auto" if raw_vm is None else raw_vm
+        if not isinstance(visual_mode, str) or visual_mode not in VISUAL_MODES:
+            raise _err("matrix_visual_mode")
         rows.append(
             MatrixRow(
                 section if isinstance(section, str) else tuple(section),
@@ -139,6 +241,7 @@ def parse_quiz_spec(data: dict) -> QuizSpec:
                 section_key.strip() if isinstance(section_key, str) else None,
                 points,
                 answer_format,
+                visual_mode,
             )
         )
     if sum(r.count for r in rows) > MAX_ITEMS_PER_JOB:
@@ -285,6 +388,7 @@ def fill_blueprint(
     rng = random.Random(seed)
     units = [u for u in units if in_scope(u, spec.scope)]
     focus_tokens = topic_tokens(focus_topic)
+    domain = visual_subject_domain(spec.subject)
     used, kind_use, ku_use_count, slots, shortages = set(), {}, {}, [], []
     fact_use_count: dict[str, int] = {}
     used_pairs: set[tuple[str, str, str]] = set()
@@ -294,6 +398,11 @@ def fill_blueprint(
             return 0
         stmt_tokens = topic_tokens(fact.get("statement", ""))
         return len(focus_tokens & stmt_tokens)
+
+    def _vis_score(unit: KnowledgeUnit, fact: dict, visual_mode: str) -> int:
+        if domain is None or visual_mode not in ("prefer", "required"):
+            return 0
+        return visual_affinity_score(domain, f"{unit.text} {fact.get('statement', '')}")
 
     # Pass 1: one primary fact per slot, so every cell is served before any
     # slot takes extra context facts.
@@ -310,12 +419,31 @@ def fill_blueprint(
             pool = [(u, f) for u, f in candidates if f["id"] not in used]
             if not pool:
                 break
-            pool.sort(key=lambda uf: (
-                uf[1]["level_hint"] != row.level,
-                ku_use_count.get(uf[0].id, 0),
-                -_overlap(uf[1]),
-                kind_use.get(uf[1]["kind"], 0),
-            ))
+            if domain is not None and row.visual_mode == "required":
+                pool.sort(key=lambda uf: (
+                    uf[1]["level_hint"] != row.level,
+                    not (_vis_score(uf[0], uf[1], row.visual_mode) > 0),
+                    ku_use_count.get(uf[0].id, 0),
+                    -_vis_score(uf[0], uf[1], row.visual_mode),
+                    -_overlap(uf[1]),
+                    kind_use.get(uf[1]["kind"], 0),
+                ))
+            elif domain is not None and row.visual_mode == "prefer":
+                pool.sort(key=lambda uf: (
+                    uf[1]["level_hint"] != row.level,
+                    ku_use_count.get(uf[0].id, 0),
+                    not (_vis_score(uf[0], uf[1], row.visual_mode) > 0),
+                    -_overlap(uf[1]),
+                    -_vis_score(uf[0], uf[1], row.visual_mode),
+                    kind_use.get(uf[1]["kind"], 0),
+                ))
+            else:
+                pool.sort(key=lambda uf: (
+                    uf[1]["level_hint"] != row.level,
+                    ku_use_count.get(uf[0].id, 0),
+                    -_overlap(uf[1]),
+                    kind_use.get(uf[1]["kind"], 0),
+                ))
             unit, primary = pool[0]
             used.add(primary["id"])
             ku_use_count[unit.id] = ku_use_count.get(unit.id, 0) + 1
@@ -327,19 +455,43 @@ def fill_blueprint(
                           "ku_id": unit.id, "fact_ids": [primary["id"]], "seed": derive_seed(seed, slot_id),
                           "source": row.source, "form_index": (n % forms) + 1,
                           "section_key": row.section_key or default_section_key(row.type),
-                          "points": row.points, "answer_format": row.answer_format})
+                          "points": row.points, "answer_format": row.answer_format,
+                          "visual_mode": row.visual_mode})
             filled += 1
         if allow_fact_reuse and filled < requested and candidates:
             for n in range(filled, requested):
                 reuse_pool = list(candidates)
-                reuse_pool.sort(key=lambda uf: (
-                    fact_use_count.get(uf[1]["id"], 0),
-                    ku_use_count.get(uf[0].id, 0),
-                    (uf[1]["id"], row.type, row.level) in used_pairs,
-                    uf[1]["level_hint"] != row.level,
-                    -_overlap(uf[1]),
-                    kind_use.get(uf[1]["kind"], 0),
-                ))
+                if domain is not None and row.visual_mode == "required":
+                    reuse_pool.sort(key=lambda uf: (
+                        fact_use_count.get(uf[1]["id"], 0),
+                        not (_vis_score(uf[0], uf[1], row.visual_mode) > 0),
+                        ku_use_count.get(uf[0].id, 0),
+                        (uf[1]["id"], row.type, row.level) in used_pairs,
+                        uf[1]["level_hint"] != row.level,
+                        -_vis_score(uf[0], uf[1], row.visual_mode),
+                        -_overlap(uf[1]),
+                        kind_use.get(uf[1]["kind"], 0),
+                    ))
+                elif domain is not None and row.visual_mode == "prefer":
+                    reuse_pool.sort(key=lambda uf: (
+                        fact_use_count.get(uf[1]["id"], 0),
+                        ku_use_count.get(uf[0].id, 0),
+                        not (_vis_score(uf[0], uf[1], row.visual_mode) > 0),
+                        (uf[1]["id"], row.type, row.level) in used_pairs,
+                        uf[1]["level_hint"] != row.level,
+                        -_overlap(uf[1]),
+                        -_vis_score(uf[0], uf[1], row.visual_mode),
+                        kind_use.get(uf[1]["kind"], 0),
+                    ))
+                else:
+                    reuse_pool.sort(key=lambda uf: (
+                        fact_use_count.get(uf[1]["id"], 0),
+                        ku_use_count.get(uf[0].id, 0),
+                        (uf[1]["id"], row.type, row.level) in used_pairs,
+                        uf[1]["level_hint"] != row.level,
+                        -_overlap(uf[1]),
+                        kind_use.get(uf[1]["kind"], 0),
+                    ))
                 unit, primary = reuse_pool[0]
                 used.add(primary["id"])
                 ku_use_count[unit.id] = ku_use_count.get(unit.id, 0) + 1
@@ -351,7 +503,8 @@ def fill_blueprint(
                               "ku_id": unit.id, "fact_ids": [primary["id"]], "seed": derive_seed(seed, slot_id),
                               "source": row.source, "form_index": (n % forms) + 1,
                               "section_key": row.section_key or default_section_key(row.type),
-                              "points": row.points, "answer_format": row.answer_format})
+                              "points": row.points, "answer_format": row.answer_format,
+                              "visual_mode": row.visual_mode})
                 filled += 1
         if filled < requested:
             shortages.append({"row_index": row_index, "section": row.section, "type": row.type,

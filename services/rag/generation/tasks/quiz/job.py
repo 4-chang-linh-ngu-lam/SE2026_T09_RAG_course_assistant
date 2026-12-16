@@ -8,27 +8,32 @@ service's responsibility.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+from ....visual import VISUAL_KINDS
 from ...pipeline import GenerationCancelled, GroundedTaskPipeline
 from ...runtime.sampling import derive_seed
 from ...runtime.scheduler import P1_TEACHER, P2_BACKGROUND
-from . import review
+from . import review, visual_plan
 from .assemble import assemble, item_text, key_position_histogram, near_duplicates
 from .blueprint import (
+    VISUAL_MODES,
     QuizSpec,
     fill_blueprint,
     in_scope,
     row_source_units,
     topic_tokens,
+    visual_subject_domain,
 )
 from .checks import text_external_reference_issue
 from .exam_critic import evaluate_exam
 from .facts import cache_key, extract_facts
 from .figures import evidence_figures
+from .items import VISUAL_MAX_NEW_TOKENS
 from .tables import evidence_tables
 from .verify import ensure_type
 
@@ -101,24 +106,78 @@ def generate_item(pipeline: GroundedTaskPipeline, spec: QuizSpec, slot: dict, un
         task_input["focus_topic"] = focus_topic.strip()
     if isinstance(instruction, str) and instruction.strip():
         task_input["revision_instruction"] = instruction.strip()
+    row_index = slot.get("row_index")
+    visual_mode = slot.get("visual_mode")
+    if visual_mode not in VISUAL_MODES:
+        visual_mode = (
+            spec.matrix[row_index].visual_mode
+            if type(row_index) is int and 0 <= row_index < len(spec.matrix)
+            else "auto"
+        )
+    domain = visual_subject_domain(spec.subject)
+    plan_provenance: list = []
+    extra_flags: list[str] = []
+    if visual_mode == "off":
+        task_input["visual_mode"] = "off"
+    elif visual_plan.should_plan_visual(domain, unit.text, facts, visual_mode):
+        plan_res = visual_plan.plan_visual(
+            pipeline,
+            domain=domain,  # type: ignore[arg-type]
+            item_type=slot["type"],
+            level=slot["level"],
+            grade=spec.grade,
+            subject=spec.subject,
+            language=spec.language,
+            explanations=spec.options.explanations,
+            visual_mode=visual_mode,
+            facts=task_input["facts"],
+            evidence=[unit.evidence()],
+            source=source,
+            focus_topic=focus_topic,
+            instruction=instruction,
+            seed=derive_seed(seed, "visual_plan"),
+            priority=priority,
+            cancelled=cancelled,
+        )
+        plan_provenance.extend(plan_res.provenance)
+        if plan_res.ok and isinstance(plan_res.value, dict) and plan_res.value.get("use_visual") is True:
+            task_input["planned_visual"] = plan_res.value
+            desired = VISUAL_MAX_NEW_TOKENS.get(slot["type"], item_spec.max_new_tokens)
+            ceiling = getattr(pipeline.generator, "output_ceiling", None)
+            target_tokens = (
+                min(desired, ceiling)
+                if isinstance(ceiling, int) and ceiling >= item_spec.max_new_tokens
+                else desired
+            )
+            if target_tokens > item_spec.max_new_tokens:
+                item_spec = dataclasses.replace(item_spec, max_new_tokens=target_tokens)
+        else:
+            task_input["planned_visual"] = {"use_visual": False}
     result = pipeline.run(item_spec, task_input, [unit.evidence()], seed=seed,
                           priority=priority, cancelled=cancelled)
+    if visual_mode == "required" and result.ok:
+        blocks = (result.value or {}).get("blocks") or []
+        if not any(isinstance(b, dict) and b.get("kind") in VISUAL_KINDS for b in blocks):
+            extra_flags.append("visual_requested_missing")
+    all_flags = sorted(set(result.flags) | set(extra_flags)) if extra_flags else result.flags
+    generation_records = [*plan_provenance, *result.provenance]
     last = result.provenance[-1] if result.provenance else {}
     draft = {"id": _draft_id(job_id, slot["slot_id"]), "job_id": job_id, "slot_id": slot["slot_id"],
              "row_index": slot.get("row_index"),
              "section_key": slot.get("section_key"),
              "points": slot.get("points"),
              "answer_format": slot.get("answer_format"),
+             **({"visual_mode": visual_mode} if visual_mode != "auto" else {}),
              "type": slot["type"], "level": slot["level"], "source": source,
              "form_index": int(slot.get("form_index") or 1), "ku_id": unit.id,
              "fact_ids": slot["fact_ids"],
-             "seed": seed, "attempts": result.attempts, "flags": result.flags,
+             "seed": seed, "attempts": result.attempts, "flags": all_flags,
              "item": result.value if result.ok else None,
              "error_code": None if result.ok else result.error_code,
              "provenance": {k: last.get(k) for k in ("task", "task_version", "model_sha256", "build_info",
                                                      "schema_sha256", "evidence_sha256", "sampling")},
-             "generation_records": result.provenance, "status": review.GENERATED}
-    status = (review.REJECTED_AUTO if not result.ok else review.FLAGGED if result.flags else review.PASSED)
+             "generation_records": generation_records, "status": review.GENERATED}
+    status = (review.REJECTED_AUTO if not result.ok else review.FLAGGED if all_flags else review.PASSED)
     return review.transition(draft, status, status_at_generation=status)
 
 
@@ -426,9 +485,14 @@ def regenerate(pipeline, spec: QuizSpec, draft: dict, unit, facts, *, verify: st
     count = draft.get("regenerations", 0) + 1
     if focus_topic is None:
         focus_topic = spec.focus_topic
+    row_index = draft.get("row_index")
+    visual_mode = draft.get("visual_mode")
+    if visual_mode not in VISUAL_MODES and type(row_index) is int and 0 <= row_index < len(spec.matrix):
+        visual_mode = spec.matrix[row_index].visual_mode
     slot = {"slot_id": draft["slot_id"], "type": draft["type"], "level": draft["level"],
-            "row_index": draft.get("row_index"), "section_key": draft.get("section_key"),
+            "row_index": row_index, "section_key": draft.get("section_key"),
             "points": draft.get("points"), "answer_format": draft.get("answer_format"),
+            **({"visual_mode": visual_mode} if visual_mode in VISUAL_MODES else {}),
             "fact_ids": draft["fact_ids"], "seed": derive_seed(draft["seed"], "regenerate", count),
             "source": draft.get("source") or "theory", "form_index": int(draft.get("form_index") or 1)}
     fresh = generate_item(pipeline, spec, slot, unit, facts, job_id=draft["job_id"], verify=verify,

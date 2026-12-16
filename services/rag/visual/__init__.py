@@ -8,7 +8,13 @@ Learning validators) never fail when ``sympy`` is not installed.
 
 from __future__ import annotations
 
-from .chem_engine import CHEM_DICTIONARY, build_chem_structure_block, normalize_formula
+from .chem_engine import (
+    CHEM_DICTIONARY,
+    build_chem_structure_block,
+    chem_facts,
+    describe_chem_facts,
+    normalize_formula,
+)
 from .contract import (
     VISUAL_ENGINE_NAME,
     VISUAL_ENGINE_VERSION,
@@ -59,7 +65,9 @@ __all__ = [
     "build_function_plot_block",
     "build_manual_variation_table_block",
     "build_variation_table_block",
+    "chem_facts",
     "compute_spec_hash",
+    "describe_chem_facts",
     "describe_function_facts",
     "function_facts",
     "function_variants",

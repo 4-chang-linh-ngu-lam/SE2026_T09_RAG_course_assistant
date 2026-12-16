@@ -7,6 +7,7 @@ Every item cites exact evidence quotes from its knowledge unit.
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 from typing import Literal
@@ -37,7 +38,7 @@ from ...grounding.safe_math import (
     parse_number,
 )
 from ...policy.config import style_instruction
-from .blueprint import LEVEL_LABELS
+from .blueprint import LEVEL_LABELS, visual_subject_domain
 from .figures import evidence_figures, figure_block, prompt_figures
 from .tables import evidence_tables, prompt_tables, table_block
 
@@ -88,6 +89,10 @@ _VISUAL_RULES = {"math": _VISUAL_MATH_RULE, "chem": _VISUAL_CHEM_RULE}
 _VISUAL_MATH_CLASSES = ("poly3", "poly4_even", "rat_11", "rat_21")
 _VISUAL_CAPTION_CHARS = 300
 MAX_ITEM_BLOCKS = 3
+
+_PLANNED_VISUAL_STEM_RULE = """ PRE-COMPUTED FIGURE (planned_figure, shown to students): The system has already generated and verified the exact figure in `planned_figure` for this question (do NOT output any `visual` JSON field). Write the question so it naturally refers to this visible figure ("bảng biến thiên sau" / "bảng xét dấu sau" / "đồ thị sau" / "hình sau" / "công thức cấu tạo sau"). Every value, monotonic interval, extremum, asymptote, root count, molecular formula, molar mass, pi-bond count, or functional group in your key, distractors, statements, and explanation MUST strictly match the verified truths in `planned_figure.facts`. For Chemistry figures, NEVER reveal the compound's name or formula in stem when that is the answer being asked. Still cite 1-2 supporting items from `evidence`."""
+
+_PLANNED_VISUAL_SOLUTION_RULE = """ SOLUTION-ONLY FIGURE (planned_figure, teacher explanation ONLY): The system has attached `planned_figure` strictly to the teacher's solution (`placement="solution"`): STUDENTS CANNOT SEE THIS FIGURE while answering (do NOT output any `visual` JSON field). Keep `stem` / `context` / `options` / `statements` 100% self-contained with all equations/formulas written inline, and NEVER write "hình sau", "đồ thị sau", "bảng biến thiên sau", or "bảng sau" in student-facing text. You may reference the verified calculations in `planned_figure.facts` inside `explanation`."""
 
 _FOCUS_HINT = """ Prioritize testing concepts related to the requested focus_topic while remaining strictly grounded in the evidence."""
 
@@ -142,19 +147,8 @@ def _subject_quality_hint(subject: object) -> str:
 
 
 def _visual_subject_domain(subject: object) -> Literal["math", "chem"] | None:
-    """Subjects whose items may carry an engine-built illustration; ``None`` for all others.
-
-    Word-level match for the short Vietnamese stems so "Khoa học tự nhiên" is not read as "Hóa".
-    """
-    if not isinstance(subject, str) or not subject.strip():
-        return None
-    norm = accent_fold(norm_key(subject))
-    words = set(re.findall(r"[a-z0-9]+", norm))
-    if "toan" in words or "math" in norm:
-        return "math"
-    if "hoa" in words or "chem" in norm:
-        return "chem"
-    return None
+    """Subjects whose items may carry an engine-built illustration; ``None`` for all others."""
+    return visual_subject_domain(subject)
 
 
 def _counts(task_input):
@@ -213,7 +207,18 @@ def _build_messages(task_input, evidence, *, sentence_ids: bool):
             system += _COMPUTATION_HINT
     system += _MATH_RULE
     system += _subject_quality_hint(task_input.get("subject"))
-    if visual_domain := _visual_subject_domain(task_input.get("subject")):
+    visual_mode = task_input.get("visual_mode")
+    planned = task_input.get("planned_visual")
+    if visual_mode == "off":
+        pass
+    elif isinstance(planned, dict):
+        if planned.get("use_visual") is True and isinstance(planned.get("block"), dict):
+            system += (
+                _PLANNED_VISUAL_SOLUTION_RULE
+                if planned.get("placement") == "solution"
+                else _PLANNED_VISUAL_STEM_RULE
+            )
+    elif visual_domain := _visual_subject_domain(task_input.get("subject")):
         system += _VISUAL_RULES[visual_domain]
     tables = evidence_tables(evidence)
     if tables:
@@ -233,6 +238,25 @@ def _build_messages(task_input, evidence, *, sentence_ids: bool):
                           **({"method": f["method"]} if f.get("method") else {})}
                          for f in task_input["facts"]],
                "evidence": evidence_view}
+    if (
+        visual_mode != "off"
+        and isinstance(planned, dict)
+        and planned.get("use_visual") is True
+        and isinstance(planned.get("block"), dict)
+    ):
+        planned_block = planned["block"]
+        planned_fig: dict[str, object] = {
+            "kind": planned_block.get("kind"),
+            "placement": planned.get("placement", "stem"),
+            "facts": list(planned.get("figure_lines") or []),
+        }
+        if planned.get("pedagogy_focus"):
+            planned_fig["pedagogy_focus"] = planned["pedagogy_focus"]
+        if planned.get("function_expr"):
+            planned_fig["function_expr"] = planned["function_expr"]
+        if planned.get("variant_exprs"):
+            planned_fig["distractor_function_candidates"] = list(planned["variant_exprs"])
+        payload["planned_figure"] = planned_fig
     if tables:
         payload["tables"] = prompt_tables(tables)
     if figures:
@@ -416,7 +440,11 @@ def _schema_with_tables(task_input, evidence, *, sentence_ids: bool):
         schema = _with_choice(schema, "table", table_ids)
     if figure_ids := [f["id"] for f in evidence_figures(evidence)]:
         schema = _with_choice(schema, "figure", figure_ids)
-    if visual_domain := _visual_subject_domain(task_input.get("subject")):
+    if (
+        task_input.get("visual_mode") != "off"
+        and "planned_visual" not in task_input
+        and (visual_domain := _visual_subject_domain(task_input.get("subject")))
+    ):
         schema = _with_visual(schema, _visual_schema(visual_domain))
     return schema
 
@@ -694,13 +722,12 @@ def _try_ai_visual(raw: dict) -> dict | None:
         return None
 
 
-def _attach_table(item: dict, value, evidence) -> dict:
+def _attach_table(item: dict, value, evidence, *, task_input=None) -> dict:
     """Copy the evidence table / figure reference the model named into ``blocks``.
 
     The model only names an id; content always comes from the evidence, never from the model.
-    An optional ``visual`` spec is rebuilt by the deterministic visual engine; a spec the engine
-    rejects is dropped (fail-soft), and ``checks.find_external_reference_issues`` flags a stem that
-    still points at a figure that is not there.
+    A pre-computed visual from Phase 1 ``planned_visual`` is attached verbatim; otherwise a legacy
+    ``visual`` spec is rebuilt by the deterministic visual engine (fail-soft).
     """
     if not isinstance(value, dict):
         return item
@@ -715,8 +742,17 @@ def _attach_table(item: dict, value, evidence) -> dict:
         if figure is None:
             raise ContractError("unknown_figure")
         blocks.append(figure_block(figure))
-    if (
-        isinstance(raw_visual := value.get("visual"), dict)
+    planned = (task_input or {}).get("planned_visual")
+    if isinstance(planned, dict):
+        if (
+            planned.get("use_visual") is True
+            and isinstance(planned.get("block"), dict)
+            and len(blocks) < MAX_ITEM_BLOCKS
+        ):
+            blocks.append(copy.deepcopy(planned["block"]))
+    elif (
+        (task_input or {}).get("visual_mode") != "off"
+        and isinstance(raw_visual := value.get("visual"), dict)
         and len(blocks) < MAX_ITEM_BLOCKS
         and (visual_block := _try_ai_visual(raw_visual))
     ):
@@ -726,12 +762,16 @@ def _attach_table(item: dict, value, evidence) -> dict:
 
 def validate(value, task_input, evidence):
     item = _validate(value, task_input, evidence, sentence_ids=False)
-    return _exercise_checked(_attach_table(item, value, evidence), task_input)
+    return _exercise_checked(
+        _attach_table(item, value, evidence, task_input=task_input), task_input
+    )
 
 
 def validate_v2(value, task_input, evidence):
     item = _validate(value, task_input, evidence, sentence_ids=True)
-    return _exercise_checked(_attach_table(item, value, evidence), task_input)
+    return _exercise_checked(
+        _attach_table(item, value, evidence, task_input=task_input), task_input
+    )
 
 
 MAX_NEW_TOKENS = {
@@ -740,4 +780,12 @@ MAX_NEW_TOKENS = {
     "true_false_4": 768,
     "short_answer": 448,
     "short_essay": 576,
+}
+
+VISUAL_MAX_NEW_TOKENS = {
+    "single_choice": 640,
+    "multiple_choice": 640,
+    "true_false_4": 768,
+    "short_answer": 576,
+    "short_essay": 640,
 }

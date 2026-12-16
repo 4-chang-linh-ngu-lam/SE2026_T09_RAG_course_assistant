@@ -1,11 +1,11 @@
-"""Deterministic check of an item's answer key against its engine-built math figure.
+"""Deterministic check of an item's answer key against its engine-built math or chem figure.
 
-An AI item may carry a ``variation_table`` / ``function_plot`` block computed by ``rag.visual``
-from the model's own ``expr``. The model writes the key from mental arithmetic; this module
-recomputes the function's features (``function_facts``) and compares them with the key, every
-distractor and every true/false statement it can read. It is conservative: a question about a
-transformed function (``f(x+1)``, ``g(x)``, ``|f(x)|``, ``f'(x)``), a parameter, an equation or
-a negated stem, and any option it cannot parse, get no verdict instead of a guess.
+An AI item may carry a ``variation_table`` / ``function_plot`` / ``chem_structure`` block
+computed by ``rag.visual``. The model writes the key from mental arithmetic; this module
+recomputes the figure's features (``function_facts`` / ``table_facts`` / ``chem_facts``) and
+compares them with the key, every distractor and every true/false statement it can read. It
+is conservative: a question about a transformed function (``f(x+1)``, ``g(x)``, ``|f(x)|``,
+``f'(x)``), a parameter, or any option it cannot parse gets no verdict instead of a guess.
 
 Verdicts are reject codes for ``checks_verifier``:
   * ``visual_key_mismatch``       the key contradicts the figure
@@ -20,15 +20,19 @@ import unicodedata
 from collections.abc import Callable
 from typing import Any
 
+from ....visual import chem_facts, describe_chem_facts, normalize_formula
 from ...grounding.safe_math import MathError, evaluate, normalize_latex_numeric
 
 _MATH_KINDS = ("variation_table", "function_plot")
 _TOL = 1e-6
 
-# Questions whose answer is not a feature of the drawn function itself.
-_OFF_FUNCTION_RE = re.compile(
+# Questions whose answer is not a direct property of the drawn math figure.
+_TRANSFORM_OR_PARAM_RE = re.compile(
     r"f\s*\(\s*(?!x\s*\))|(?<![a-z\\])[gh]\s*\(|f\s*'|f\s*\^\s*\{?\s*\\prime|f\s*\\prime|\|"
-    r"|tham số|phương trình|bất phương trình|giá trị lớn nhất|giá trị nhỏ nhất|trên đoạn|nghiệm"
+    r"|tham số|bất phương trình"
+)
+_EXTENDED_MATH_CUE_RE = re.compile(
+    r"phương trình|giá trị lớn nhất|giá trị nhỏ nhất|trên đoạn|nghiệm"
 )
 _NEGATION_RE = re.compile(r"(?<!\w)(?:sai|không|ngoại trừ|trừ)(?!\w)")
 _MATH_SPAN_RE = re.compile(r"\$([^$]+)\$")
@@ -38,10 +42,15 @@ def _fold(text: str) -> str:
     return unicodedata.normalize("NFC", text).lower()
 
 
+def _fold_positive_domain(text: str) -> str:
+    """Ignore ``không xác định`` (undefined point) when checking whether a stem is negated."""
+    return _fold(text).replace("không xác định", " ")
+
+
 # --------------------------------------------------------------------------- intent
 
 def _intent(text: str) -> str | None:
-    """The single feature a stem or statement asks about, or None when unclear."""
+    """The single feature a math stem or statement asks about, or None when unclear."""
     t = _fold(text)
     found: set[str] = set()
     if "tiệm cận đứng" in t:
@@ -50,7 +59,7 @@ def _intent(text: str) -> str | None:
         found.add("hasym")
     if "tiệm cận xiên" in t:
         found.add("oasym")
-    if "điểm cực trị" in t and ("bao nhiêu" in t or "số điểm" in t):
+    if "điểm cực trị" in t and ("bao nhiêu" in t or "số điểm" in t or "mấy" in t):
         found.add("n_extrema")
     for word, tag in (("cực đại", "max"), ("cực tiểu", "min")):
         if word not in t:
@@ -164,14 +173,228 @@ def _line(text: str) -> tuple[float, float] | None:
 
 
 def _statement_value(text: str, reader: Callable[[str], Any]) -> Any:
-    """Read a value out of a full sentence: its only math span, else the tail after bằng/là/tại."""
+    """Read a value out of a full sentence: its only math span, else the tail after bằng/là/tại/có."""
     spans = [s for s in _MATH_SPAN_RE.findall(text) if reader(s) is not None]
     if len(spans) == 1:
         return reader(spans[0])
     if spans:
         return None
-    m = re.search(r"(?:bằng|là|tại|trên)\s+(.+)$", unicodedata.normalize("NFC", text).strip())
+    m = re.search(r"(?:bằng|là|tại|trên|có)\s+(.+)$", unicodedata.normalize("NFC", text).strip())
     return reader(m.group(1)) if m else None
+
+
+# --------------------------------------------------------------------------- f(x)=c roots & segment extrema
+
+_ROOT_COUNT_CUE_RE = re.compile(
+    r"(?:số nghiệm|bao nhiêu nghiệm|có mấy nghiệm|"
+    r"có\s+(?:(?:đúng|tất cả|duy nhất)\s+)?(?:\d+|vô|một|hai|ba|bốn|năm|sáu)\s+nghiệm|vô nghiệm|nghiệm duy nhất)"
+)
+_UNSUPPORTED_ROOT_STMT_RE = re.compile(r"ít nhất|nhiều nhất|tối thiểu|tối đa|dương|âm|trên khoảng|trên đoạn|thuộc")
+_FX_TOKEN_RE = re.compile(r"f\s*\(\s*x\s*\)")
+_LINEAR_FX_UNBRACED_RE = re.compile(
+    r"([^=,.;?!$\n]*?f\s*\(\s*x\s*\)[^=,.;?!$\n]*=\s*[-+−\d\s*/^().\\{}f(x)]+)"
+)
+
+
+def _eval_linear_u(expr: str) -> tuple[float, float] | None:
+    """Evaluate a linear expression in dummy variable ``u`` as ``(slope, intercept)``."""
+    try:
+        norm = normalize_latex_numeric(_clean(expr))
+    except MathError:
+        return None
+    norm = re.sub(r"(\d|\))\s*u", r"\1*u", norm)
+    if re.search(r"[a-tv-z]", norm.replace("sqrt", "").replace("pi", "")):
+        return None
+    try:
+        c = evaluate(norm.replace("u", "(0)"))
+        m = evaluate(norm.replace("u", "(1)")) - c
+        if not math.isclose(evaluate(norm.replace("u", "(2)")), 2.0 * m + c, abs_tol=1e-9):
+            return None
+    except MathError:
+        return None
+    if not (math.isfinite(m) and math.isfinite(c)):
+        return None
+    return m, c
+
+
+def _solve_fx_const_eq(raw_eq: str) -> float | None:
+    if raw_eq.count("=") != 1:
+        return None
+    lhs_raw, rhs_raw = raw_eq.split("=", 1)
+    lhs_u = _eval_linear_u(_FX_TOKEN_RE.sub("u", lhs_raw))
+    rhs_u = _eval_linear_u(_FX_TOKEN_RE.sub("u", rhs_raw))
+    if lhs_u is None or rhs_u is None:
+        return None
+    slope = lhs_u[0] - rhs_u[0]
+    if abs(slope) <= 1e-9:
+        return None
+    target = (rhs_u[1] - lhs_u[1]) / slope
+    return target if math.isfinite(target) else None
+
+
+def _extract_fx_const_target(text: str) -> float | None:
+    """Extract target constant ``c`` from a linear constant equation like ``2f(x) - 3 = 0``."""
+    folded = _fold(text)
+    if _TRANSFORM_OR_PARAM_RE.search(folded) or _UNSUPPORTED_ROOT_STMT_RE.search(folded):
+        return None
+    if not _ROOT_COUNT_CUE_RE.search(folded):
+        return None
+
+    spans = [s for s in _MATH_SPAN_RE.findall(text) if "=" in s and _FX_TOKEN_RE.search(s)]
+    candidates = [val for eq in spans if (val := _solve_fx_const_eq(eq)) is not None]
+    if not candidates:
+        unbraced = [m.group(1) for m in _LINEAR_FX_UNBRACED_RE.finditer(text)]
+        candidates = [val for eq in unbraced if (val := _solve_fx_const_eq(eq)) is not None]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+_ROOT_WORD_MAP = {"vô nghiệm": 0, "duy nhất": 1, "một": 1, "hai": 2, "ba": 3, "bốn": 4, "năm": 5, "sáu": 6}
+
+
+def _claimed_root_count(text: str) -> int | None:
+    t = _fold(text)
+    if "vô nghiệm" in t:
+        return 0
+    m = re.search(
+        r"\bcó\s+(?:(?:đúng|tất\s+cả)\s+)?(?:(duy\s+nhất)|(\d+|một|hai|ba|bốn|năm|sáu)(?:\s+(?:duy\s+nhất))?)\s+nghiệm\b",
+        t,
+    )
+    if m:
+        if m.group(1):
+            return 1
+        tok = m.group(2)
+        return int(tok) if tok.isdigit() else _ROOT_WORD_MAP.get(tok)
+    if "nghiệm duy nhất" in t:
+        return 1
+    return None
+
+
+def _variation_computed(block: dict) -> dict[str, Any] | None:
+    kind = block.get("kind")
+    if kind == "variation_table":
+        computed = block.get("computed")
+        if not isinstance(computed, dict) or computed.get("rows") == ["sign"] or not computed.get("ys"):
+            return None
+        return computed
+    if kind == "function_plot" and isinstance(block.get("spec"), dict) and "function" in block["spec"]:
+        try:
+            from ....visual import build_variation_table_block
+
+            return build_variation_table_block(block["spec"])["computed"]
+        except (ImportError, ValueError, TypeError, ArithmeticError, NotImplementedError):
+            return None
+    return None
+
+
+def _y_endpoint_val(entry: dict[str, Any], side: str | None = None) -> float | None:
+    node = entry[side] if side and entry.get("kind") == "jump" else entry
+    v = node.get("v") if isinstance(node, dict) else None
+    return _endpoint(_clean(v)) if isinstance(v, str) else None
+
+
+def count_variation_roots(computed: dict[str, Any], target: float) -> int | None:
+    """Count real solutions of ``f(x) = target`` across all monotonic branches of a variation table."""
+    xs = computed.get("xs") or []
+    d_marks = computed.get("d_marks") or []
+    ys = computed.get("ys") or []
+    n = len(xs)
+    if n < 2 or len(ys) != n or len(d_marks) != n:
+        return None
+    total = 0
+    for idx in range(n - 1):
+        start = _y_endpoint_val(ys[idx], "right")
+        end = _y_endpoint_val(ys[idx + 1], "left")
+        if start is None or end is None:
+            return None
+        lo, hi = min(start, end), max(start, end)
+        if lo + _TOL < target < hi - _TOL:
+            total += 1
+    for idx in range(n):
+        if d_marks[idx] == "d" or ys[idx].get("kind") != "value":
+            continue
+        x_val = _endpoint(_clean(xs[idx].get("exact") or ""))
+        if x_val is None or not math.isfinite(x_val):
+            continue
+        y_val = _y_endpoint_val(ys[idx])
+        if y_val is None or not math.isfinite(y_val):
+            return None
+        if _close(y_val, target):
+            total += 1
+    return total
+
+
+def _extract_segment_extremum_query(text: str) -> tuple[str, float, float] | None:
+    t = _fold(text)
+    if _TRANSFORM_OR_PARAM_RE.search(t):
+        return None
+    has_max = "giá trị lớn nhất" in t
+    has_min = "giá trị nhỏ nhất" in t
+    if has_max == has_min or "trên đoạn" not in t:
+        return None
+    pairs = list(dict.fromkeys(_pairs(text)))
+    if len(pairs) != 1 or pairs[0][0] != "[" or pairs[0][3] != "]":
+        return None
+    _, a, b, _ = pairs[0]
+    if not (math.isfinite(a) and math.isfinite(b) and a < b):
+        return None
+    return ("seg_max" if has_max else "seg_min"), a, b
+
+
+def _compute_segment_extremum(block: dict, a: float, b: float, want: str) -> float | None:
+    spec = block.get("spec")
+    if isinstance(spec, dict) and isinstance(spec.get("function"), dict):
+        try:
+            import sympy as sp
+
+            from ....visual.math_engine import (
+                _X,
+                _real_roots_of_poly,
+                _validate_function_class,
+                parse_safe_math_expr,
+            )
+
+            fn_spec = spec["function"]
+            expr, poles = _validate_function_class(
+                parse_safe_math_expr(str(fn_spec.get("expr") or "")),
+                str(fn_spec.get("class") or ""),
+            )
+            if any(a - _TOL <= float(p.evalf()) <= b + _TOL for p in poles):
+                return None
+            deriv = sp.together(sp.diff(expr, _X))
+            d_num, _ = sp.fraction(deriv)
+            crit = _real_roots_of_poly(sp.Poly(sp.expand(d_num), _X))
+            xs_probe: list[sp.Expr] = [sp.Rational(str(a)), sp.Rational(str(b))]
+            for c in crit:
+                cf = float(c.evalf())
+                if a + _TOL < cf < b - _TOL:
+                    xs_probe.append(c)
+            vals = [float(expr.subs(_X, pt).evalf()) for pt in xs_probe]
+        except (ImportError, ValueError, TypeError, ArithmeticError, NotImplementedError):
+            return None
+        if not vals or any(not math.isfinite(v) for v in vals):
+            return None
+        return max(vals) if want == "seg_max" else min(vals)
+
+    computed = _variation_computed(block)
+    if computed is None:
+        return None
+    xs = computed.get("xs") or []
+    d_marks = computed.get("d_marks") or []
+    ys = computed.get("ys") or []
+    x_nums = [_endpoint(_clean(entry.get("exact") or "")) for entry in xs]
+    ia = next((i for i, xv in enumerate(x_nums) if xv is not None and math.isfinite(xv) and _close(xv, a)), None)
+    ib = next((i for i, xv in enumerate(x_nums) if xv is not None and math.isfinite(xv) and _close(xv, b)), None)
+    if ia is None or ib is None or ia >= ib:
+        return None
+    vals: list[float] = []
+    for idx in range(ia, ib + 1):
+        if d_marks[idx] == "d" or ys[idx].get("kind") != "value":
+            return None
+        v = _y_endpoint_val(ys[idx])
+        if v is None or not math.isfinite(v):
+            return None
+        vals.append(v)
+    return max(vals) if want == "seg_max" else min(vals)
 
 
 # --------------------------------------------------------------------------- truth
@@ -246,6 +469,121 @@ def _truth(intent: str, value: Any, facts: dict[str, Any]) -> bool | None:
     return None
 
 
+# --------------------------------------------------------------------------- chem checking
+
+def _chem_visual(item: dict) -> dict | None:
+    found = [
+        b
+        for b in item.get("blocks") or []
+        if isinstance(b, dict)
+        and b.get("kind") == "chem_structure"
+        and isinstance(b.get("computed"), dict)
+        and b.get("placement", "stem") == "stem"
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+_CHEM_WRAPPER_CMD_RE = re.compile(r"\\(?:ce|mathrm|text|mathbf)\s*\{([^{}]*)\}")
+_FORMULA_TOKEN_RE = re.compile(r"(?:[A-Z][a-z]?\d*|[()]\d*)+")
+
+
+def _formula_reader(text: str) -> str | None:
+    if not isinstance(text, str):
+        return None
+    s = unicodedata.normalize("NFC", text).strip().replace("$", "")
+    prev = None
+    while prev != s:
+        prev = s
+        s = _CHEM_WRAPPER_CMD_RE.sub(r"\1", s)
+    s = re.sub(r"_\{(\d+)\}|_(\d)", lambda m: m.group(1) or m.group(2), s)
+    s = re.sub(r"\s+", "", s)
+    if not s or not any(ch.isupper() for ch in s) or not _FORMULA_TOKEN_RE.fullmatch(s):
+        return None
+    norm = normalize_formula(s)
+    return norm or None
+
+
+def _chem_intent(text: str) -> str | None:
+    t = _fold(text)
+    found: set[str] = set()
+    if "công thức phân tử" in t:
+        found.add("chem_formula")
+    if "phân tử khối" in t or "khối lượng mol" in t:
+        found.add("chem_molar_mass")
+    if re.search(r"liên kết\s*(?:pi|π|\\pi)(?!\w)", t):
+        found.add("chem_pi")
+    if re.search(r"\bsố\s+vòng\b", t):
+        found.add("chem_rings")
+    if "độ bất bão hòa" in t:
+        found.add("chem_k")
+    if re.search(r"\bsố\s+nguyên\s+tử\s+(?:cacbon|carbon|c)\b", t):
+        found.add("chem_c")
+    if re.search(r"\bsố\s+nguyên\s+tử\s+(?:hiđro|hi-đro|hydro|hydrogen|h)\b", t):
+        found.add("chem_h")
+    if re.search(r"\bsố\s+nguyên\s+tử\s+(?:oxi|oxy|oxygen|o)\b", t):
+        found.add("chem_o")
+    if re.search(r"\bsố\s+nguyên\s+tử\s+(?:nitơ|nitrogen|n)\b", t):
+        found.add("chem_n")
+    if re.search(r"\bnhóm\s+(?:chức\s+)?(?:cacboxyl|carboxyl)\b|(?:^|[^\w-])(?:-?cooh)\b", t):
+        found.add("chem_cooh")
+    if re.search(r"\bnhóm\s+(?:chức\s+)?(?:este|ester)\b|(?:^|[^\w-])(?:-?coo-?)(?!h)\b", t):
+        found.add("chem_ester")
+    if re.search(r"\bnhóm\s+(?:chức\s+)?(?:hiđroxyl|hydroxyl)\b|(?:^|[^\w-])(?:-oh)\b", t):
+        found.add("chem_oh")
+    if re.search(r"\bnhóm\s+(?:chức\s+)?amino\b|(?:^|[^\w-])(?:-?nh_?\{?2\}?)\b", t):
+        found.add("chem_nh2")
+    return found.pop() if len(found) == 1 else None
+
+
+def _chem_reader(intent: str) -> Callable[[str], Any]:
+    return _formula_reader if intent == "chem_formula" else _number
+
+
+def _chem_truth(intent: str, value: Any, facts: dict[str, Any], *, raw_text: str = "") -> bool | None:
+    if value is None or not facts:
+        return None
+    if intent == "chem_formula":
+        return value == normalize_formula(facts["formula"])
+    if intent == "chem_molar_mass":
+        return _close(value, float(facts["molar_mass"]))
+    if intent == "chem_pi":
+        return _close(value, float(facts["pi_bonds"]))
+    if intent == "chem_rings":
+        return _close(value, float(facts["ring_count"]))
+    if intent == "chem_k":
+        return _close(value, float(facts["degree_of_unsaturation"]))
+    atom_map = {"chem_c": "C", "chem_h": "H", "chem_o": "O", "chem_n": "N"}
+    if intent in atom_map:
+        return _close(value, float(facts["atom_counts"].get(atom_map[intent], 0)))
+    groups = facts.get("functional_groups") or {}
+    if intent == "chem_cooh":
+        return _close(value, float(groups.get("carboxyl", 0)))
+    if intent == "chem_ester":
+        return _close(value, float(groups.get("ester", 0)))
+    if intent == "chem_nh2":
+        return _close(value, float(groups.get("primary_amine", 0)))
+    if intent == "chem_oh":
+        folded = _fold(raw_text)
+        if groups.get("carboxyl", 0) and not any(
+            kw in folded for kw in ("hiđroxyl", "hydroxyl", "ancol", "phenol")
+        ):
+            return None
+        return _close(value, float(groups.get("alcohol_oh", 0) + groups.get("phenol_oh", 0)))
+    return None
+
+
+def _chem_claim_truth(text: str, facts: dict[str, Any]) -> bool | None:
+    folded = _fold_positive_domain(text)
+    if _NEGATION_RE.search(folded):
+        return None
+    intent = _chem_intent(text)
+    if intent is None:
+        return None
+    reader = _chem_reader(intent)
+    val = _statement_value(text, reader)
+    return _chem_truth(intent, val, facts, raw_text=text)
+
+
 # --------------------------------------------------------------------------- item level
 
 def math_visual(item: dict) -> dict | None:
@@ -285,48 +623,151 @@ def _facts(block: dict) -> dict[str, Any] | None:
     return facts
 
 
+def _variation_extrema_count(computed: dict[str, Any]) -> int | None:
+    if computed.get("rows") == ["sign"]:
+        return None
+    d_marks = computed.get("d_marks") or []
+    arrows = computed.get("arrows") or []
+    count = 0
+    for idx in range(1, len(d_marks) - 1):
+        if d_marks[idx] == "0" and idx < len(arrows) and arrows[idx - 1] != arrows[idx]:
+            count += 1
+    return count
+
+
+def visual_support_text(item: dict) -> str:
+    """Plain-text numeric & chemical facts extracted from student-visible visual blocks (pure stdlib).
+
+    Used by ``checks.deterministic_flags`` so numbers that visibly come from an engine-built
+    stem/option figure (e.g. extremum coordinates, molar mass, atom counts) are not falsely flagged
+    as ``key_number_not_in_source``. Never imports SymPy.
+    """
+    tokens: list[str] = []
+    for block in item.get("blocks") or []:
+        if not isinstance(block, dict) or block.get("placement", "stem") == "solution":
+            continue
+        kind = block.get("kind")
+        computed = block.get("computed") if isinstance(block.get("computed"), dict) else None
+        if computed is None:
+            continue
+        if kind == "variation_table":
+            for entry in computed.get("xs") or []:
+                if isinstance(entry, dict):
+                    for key in ("tex", "exact"):
+                        raw = str(entry.get(key) or "").strip()
+                        if raw and "inf" not in raw and r"\infty" not in raw:
+                            tokens.append(f"${raw}$" if "\\" in raw else raw)
+            for y_cell in computed.get("ys") or []:
+                if not isinstance(y_cell, dict):
+                    continue
+                if y_cell.get("kind") == "jump":
+                    for side in ("left", "right"):
+                        val = str((y_cell.get(side) or {}).get("v") or "").strip()
+                        if val and "inf" not in val and r"\infty" not in val:
+                            tokens.append(f"${val}$" if "\\" in val else val)
+                else:
+                    val = str(y_cell.get("v") or "").strip()
+                    if val and "inf" not in val and r"\infty" not in val:
+                        tokens.append(f"${val}$" if "\\" in val else val)
+            extrema = _variation_extrema_count(computed)
+            if extrema is not None:
+                tokens.append(f"{extrema} điểm cực trị")
+            d_marks = computed.get("d_marks") or []
+            vert_count = d_marks.count("d")
+            if vert_count > 0:
+                tokens.append(f"{vert_count} tiệm cận đứng")
+        elif kind == "function_plot":
+            for pt in computed.get("points") or []:
+                if isinstance(pt, dict):
+                    if isinstance(pt.get("x"), (int, float)):
+                        tokens.append(str(pt["x"]).rstrip("0").rstrip(".") or "0")
+                    if isinstance(pt.get("y"), (int, float)):
+                        tokens.append(str(pt["y"]).rstrip("0").rstrip(".") or "0")
+            asym_list = computed.get("asymptotes") or []
+            for asym in asym_list:
+                if not isinstance(asym, dict):
+                    continue
+                for key in ("x", "y", "slope", "intercept"):
+                    if isinstance(asym.get(key), (int, float)):
+                        tokens.append(str(asym[key]).rstrip("0").rstrip(".") or "0")
+            ticks = computed.get("ticks") or {}
+            for axis in ("x", "y"):
+                for val in ticks.get(axis) or []:
+                    if isinstance(val, (int, float)):
+                        tokens.append(str(val).rstrip("0").rstrip(".") or "0")
+            if asym_list:
+                tokens.append(f"{len(asym_list)} tiệm cận")
+        elif kind == "chem_structure":
+            facts = chem_facts(block)
+            tokens.extend(describe_chem_facts(facts))
+    return "\n".join(tokens)
+
+
+def block_figure_lines(block: dict) -> list[str]:
+    """What the student (or solution) reads off one visual block, as plain/TeX lines."""
+    if not isinstance(block, dict):
+        return []
+    lines: list[str] = []
+    if block.get("kind") in _MATH_KINDS and isinstance(block.get("spec"), dict):
+        facts = _facts(block)
+        if facts is None:
+            return []
+        from ....visual import describe_function_facts
+
+        if block["kind"] == "function_plot":
+            label = "Đồ thị của hàm số y = f(x)"
+        elif list(block["spec"].get("rows") or []) == ["sign"]:
+            label = "Bảng xét dấu đạo hàm f'(x)"
+        else:
+            label = "Bảng biến thiên của hàm số y = f(x)"
+        lines.append(f"{label} cho thấy:")
+        lines.extend(describe_function_facts(facts))
+    elif block.get("kind") == "chem_structure" and isinstance(block.get("computed"), dict):
+        spec = block.get("spec") if isinstance(block.get("spec"), dict) else {}
+        smiles = spec.get("smiles") or ""
+        facts = chem_facts(block)
+        header = "Hình vẽ công thức cấu tạo của một chất" + (f" (SMILES {smiles})" if smiles else "") + " có:"
+        lines.append(header)
+        lines.extend(describe_chem_facts(facts))
+    return lines
+
+
 def figure_lines(item: dict) -> list[str]:
-    """What the student reads off the item's figure, as text for the solver; [] when none."""
+    """What the student reads off the item's figure, as text for the generator/verifier/solver."""
     lines: list[str] = []
     for block in item.get("blocks") or []:
         if not isinstance(block, dict) or block.get("placement", "stem") != "stem":
             continue
-        if block.get("kind") in _MATH_KINDS and isinstance(block.get("spec"), dict):
-            facts = _facts(block)
-            if facts is None:
-                continue
-            from ....visual import describe_function_facts
-
-            if block["kind"] == "function_plot":
-                label = "Đồ thị của hàm số y = f(x)"
-            elif list(block["spec"].get("rows") or []) == ["sign"]:
-                label = "Bảng xét dấu đạo hàm f'(x)"
-            else:
-                label = "Bảng biến thiên của hàm số y = f(x)"
-            lines.append(f"{label} cho thấy:")
-            lines.extend(describe_function_facts(facts))
-        elif block.get("kind") == "chem_structure":
-            computed = block.get("computed") or {}
-            spec = block.get("spec") or {}
-            smiles = spec.get("smiles") or ""
-            formula = computed.get("formula") or ""
-            if smiles or formula:
-                lines.append(
-                    "Hình vẽ công thức cấu tạo của một chất"
-                    + (f" (SMILES {smiles})" if smiles else "")
-                    + (f", công thức phân tử {formula}" if formula else "")
-                    + "."
-                )
+        lines.extend(block_figure_lines(block))
     return lines
 
 
-_CLAIM_STEM_RE = re.compile(r"(?:mệnh đề|khẳng định|phát biểu)[^?.]*đúng")
+_CLAIM_STEM_RE = re.compile(r"(?:mệnh đề|khẳng định|phát biểu)[^?.]*\bđúng\b")
+_NEG_CLAIM_STEM_RE = re.compile(
+    r"(?:mệnh đề|khẳng định|phát biểu)[^?.]*\b(?:sai|không\s+đúng|không\s+chính\s+xác)\b"
+)
 
 
-def _claim_truth(text: str, facts: dict[str, Any]) -> bool | None:
+def _claim_truth(text: str, facts: dict[str, Any], block: dict | None = None) -> bool | None:
     """Truth of one self-contained claim (an option or a statement), None when unreadable."""
-    folded = _fold(text)
-    if _NEGATION_RE.search(folded) or _OFF_FUNCTION_RE.search(folded):
+    folded = _fold_positive_domain(text)
+    if _NEGATION_RE.search(folded) or _TRANSFORM_OR_PARAM_RE.search(folded):
+        return None
+    if block is not None and (target := _extract_fx_const_target(text)) is not None:
+        claimed_cnt = _claimed_root_count(text)
+        computed = _variation_computed(block)
+        actual_cnt = count_variation_roots(computed, target) if computed is not None else None
+        if claimed_cnt is not None and actual_cnt is not None:
+            return actual_cnt == claimed_cnt
+        return None
+    if block is not None and (seg := _extract_segment_extremum_query(text)) is not None:
+        want, a, b = seg
+        expected_val = _compute_segment_extremum(block, a, b, want)
+        claimed_val = _statement_value(text, _number)
+        if expected_val is not None and claimed_val is not None:
+            return _close(claimed_val, expected_val)
+        return None
+    if _EXTENDED_MATH_CUE_RE.search(folded):
         return None
     intent = _intent(text)
     if intent is None or not facts:
@@ -346,40 +787,132 @@ def _choice_verdict(item: dict, truth: Callable[[str], bool | None]) -> str | No
     return None
 
 
-def check_visual_answer(item: dict) -> str | None:
-    """A reject code when the key/options/statements contradict the item's math figure."""
-    block = math_visual(item)
-    kind = item.get("type")
-    if block is None or kind not in ("single_choice", "multiple_choice", "short_answer", "true_false_4"):
-        return None
+def _negated_choice_verdict(item: dict, truth: Callable[[str], bool | None]) -> str | None:
+    """Inverted check for negative ``single_choice`` stems (key must be FALSE, distractors TRUE)."""
+    if any(truth(k) is True for k in _choice_keys(item)):
+        return "visual_key_mismatch"
+    if any(truth(d["text"]) is False for d in item.get("distractors") or []):
+        return "visual_distractor_true"
+    return None
 
+
+def _check_chem_visual(item: dict, block: dict) -> str | None:
+    kind = item.get("type")
+    if kind not in ("single_choice", "multiple_choice", "short_answer", "true_false_4"):
+        return None
+    facts = chem_facts(block)
     if kind == "true_false_4":
-        if _OFF_FUNCTION_RE.search(_fold(item.get("context") or "")):
-            return None
-        statements = [s for s in item.get("statements") or [] if _intent(s.get("text") or "")]
-        facts = _facts(block) if statements else None
-        if not facts:
-            return None
-        for statement in statements:
-            truth = _claim_truth(statement["text"], facts)
+        for statement in item.get("statements") or []:
+            truth = _chem_claim_truth(statement.get("text") or "", facts)
             if truth is not None and truth != bool(statement.get("truth")):
                 return "visual_statement_mismatch"
         return None
 
     stem = item.get("stem") or ""
-    folded = _fold(stem)
-    if _NEGATION_RE.search(folded) or _OFF_FUNCTION_RE.search(folded):
+    folded = _fold_positive_domain(stem)
+    is_negated = bool(_NEGATION_RE.search(folded))
+    if kind != "single_choice" and is_negated:
         return None
+    claim_pos = not is_negated and kind != "short_answer" and bool(_CLAIM_STEM_RE.search(folded))
+    claim_neg = is_negated and kind == "single_choice" and bool(_NEG_CLAIM_STEM_RE.search(folded))
+    if claim_pos:
+        return _choice_verdict(item, lambda text: _chem_claim_truth(text, facts))
+    if claim_neg:
+        return _negated_choice_verdict(item, lambda text: _chem_claim_truth(text, facts))
+
+    intent = _chem_intent(stem)
+    if intent is None:
+        return None
+    reader = _chem_reader(intent)
+    if kind == "short_answer":
+        answer = item.get("answer") or {}
+        if intent == "chem_formula":
+            if answer.get("kind") != "text":
+                return None
+            val = reader(str(answer.get("value") or ""))
+        else:
+            if answer.get("kind") != "number":
+                return None
+            val = float(answer["value_number"])
+        return "visual_key_mismatch" if _chem_truth(intent, val, facts, raw_text=stem) is False else None
+
+    if is_negated:
+        return _negated_choice_verdict(item, lambda text: _chem_truth(intent, reader(text), facts, raw_text=stem))
+    return _choice_verdict(item, lambda text: _chem_truth(intent, reader(text), facts, raw_text=stem))
+
+
+def check_visual_answer(item: dict) -> str | None:
+    """A reject code when the key/options/statements contradict the item's math or chem figure."""
+    kind = item.get("type")
+    if kind not in ("single_choice", "multiple_choice", "short_answer", "true_false_4"):
+        return None
+
+    block = math_visual(item)
+    if block is None:
+        chem_blk = _chem_visual(item)
+        return _check_chem_visual(item, chem_blk) if chem_blk is not None else None
+
+    if kind == "true_false_4":
+        if _TRANSFORM_OR_PARAM_RE.search(_fold(item.get("context") or "")):
+            return None
+        facts: dict[str, Any] | None = None
+        for statement in item.get("statements") or []:
+            stmt_text = statement.get("text") or ""
+            if facts is None and (_intent(stmt_text) or _EXTENDED_MATH_CUE_RE.search(_fold(stmt_text))):
+                facts = _facts(block)
+            truth = _claim_truth(stmt_text, facts or {}, block=block)
+            if truth is not None and truth != bool(statement.get("truth")):
+                return "visual_statement_mismatch"
+        return None
+
+    stem = item.get("stem") or ""
+    folded = _fold_positive_domain(stem)
+    if _TRANSFORM_OR_PARAM_RE.search(folded):
+        return None
+
+    is_negated = bool(_NEGATION_RE.search(folded))
+    if kind != "single_choice" and is_negated:
+        return None
+
+    if (target := _extract_fx_const_target(stem)) is not None and not is_negated:
+        computed = _variation_computed(block)
+        actual = count_variation_roots(computed, target) if computed is not None else None
+        if actual is None:
+            return None
+        if kind == "short_answer":
+            ans = item.get("answer") or {}
+            if ans.get("kind") != "number":
+                return None
+            return "visual_key_mismatch" if not _close(float(ans["value_number"]), float(actual)) else None
+        return _choice_verdict(item, lambda text: None if (v := _number(text)) is None else _close(v, float(actual)))
+
+    if (seg := _extract_segment_extremum_query(stem)) is not None and not is_negated:
+        want, a, b = seg
+        expected = _compute_segment_extremum(block, a, b, want)
+        if expected is None:
+            return None
+        if kind == "short_answer":
+            ans = item.get("answer") or {}
+            if ans.get("kind") != "number":
+                return None
+            return "visual_key_mismatch" if not _close(float(ans["value_number"]), expected) else None
+        return _choice_verdict(item, lambda text: None if (v := _number(text)) is None else _close(v, expected))
+
+    if _EXTENDED_MATH_CUE_RE.search(folded):
+        return None
+
     intent = _intent(stem)
-    claim_options = intent is None and kind != "short_answer" and bool(_CLAIM_STEM_RE.search(folded))
-    if intent is None and not claim_options:
+    claim_pos = intent is None and not is_negated and kind != "short_answer" and bool(_CLAIM_STEM_RE.search(folded))
+    claim_neg = intent is None and is_negated and kind == "single_choice" and bool(_NEG_CLAIM_STEM_RE.search(folded))
+    if intent is None and not claim_pos and not claim_neg:
         return None
     facts = _facts(block)
     if not facts:
         return None
-    if claim_options:
-        # "Mệnh đề nào dưới đây đúng?": every option is a claim about the figure.
-        return _choice_verdict(item, lambda text: _claim_truth(text, facts))
+    if claim_pos:
+        return _choice_verdict(item, lambda text: _claim_truth(text, facts, block=block))
+    if claim_neg:
+        return _negated_choice_verdict(item, lambda text: _claim_truth(text, facts, block=block))
     assert intent is not None
     if kind == "short_answer":
         answer = item.get("answer") or {}
@@ -387,4 +920,6 @@ def check_visual_answer(item: dict) -> str | None:
             return None
         return "visual_key_mismatch" if _truth(intent, float(answer["value_number"]), facts) is False else None
     reader = _reader(intent)
+    if is_negated:
+        return _negated_choice_verdict(item, lambda text: _truth(intent, reader(text), facts))
     return _choice_verdict(item, lambda text: _truth(intent, reader(text), facts))

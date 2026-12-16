@@ -16,6 +16,7 @@ from ...contracts.citations import quotes_text
 from ...contracts.errors import norm_key
 from ...grounding.lexical import quote_contradiction, unsupported_numbers
 from ...grounding.safe_math import MathError, close, evaluate, normalize_latex_numeric
+from .visual_check import visual_support_text
 
 _BANNED = ("tất cả các đáp án", "tất cả đáp án", "cả a và b", "cả a, b", "không có đáp án nào",
            "các đáp án trên", "all of the above", "none of the above", "both a and b")
@@ -309,15 +310,31 @@ def _student_visible_text_fields(item: dict) -> list[str]:
     return fields
 
 
+_VARIATION_WORD_RE = re.compile(r"\bbảng\s+(?:biến\s+thiên|xét\s+dấu)\b", re.IGNORECASE | re.UNICODE)
+_NON_TABLE_VISUAL_WORD_RE = re.compile(r"\b(?:đồ\s*thị|sơ\s*đồ|biểu\s*đồ)\b", re.IGNORECASE | re.UNICODE)
+
+
 def find_external_reference_issues(item: dict) -> list[str]:
     """Scan student-visible fields for references to unseen external material."""
     issues: list[str] = []
-    kinds = {b.get("kind") for b in item.get("blocks") or [] if isinstance(b, dict)}
+    visible_blocks = [
+        b
+        for b in item.get("blocks") or []
+        if isinstance(b, dict) and b.get("placement", "stem") != "solution"
+    ]
+    kinds = {b.get("kind") for b in visible_blocks}
     has_table = "table" in kinds or "variation_table" in kinds
     has_figure = bool(kinds & {"image", "function_plot", "chem_structure"})
     for field_text in _student_visible_text_fields(item):
+        # "Cho bảng biến thiên như hình vẽ sau" with a variation_table block is self-contained,
+        # whereas "Quan sát đồ thị sau" with only a variation_table still needs a plot/image.
+        field_has_figure = has_figure or (
+            "variation_table" in kinds
+            and bool(_VARIATION_WORD_RE.search(field_text))
+            and not _NON_TABLE_VISUAL_WORD_RE.search(field_text)
+        )
         issue = text_external_reference_issue(
-            field_text, has_table=has_table, has_figure=has_figure
+            field_text, has_table=has_table, has_figure=field_has_figure
         )
         if issue:
             issues.append(issue)
@@ -553,19 +570,21 @@ def deterministic_flags(
             flags.append("correct_echoes_stem")
         if has_equivalent_numeric_options(options):
             flags.append("equivalent_numeric_options")
-    # Numbers in the key must exist in the unit unless a verified computation produced them.
+    # Numbers in the key must exist in the unit (or student-visible visual figures) unless a verified computation produced them.
+    vis_support = visual_support_text(item)
+    number_support = f"{unit_text}\n{vis_support}" if vis_support else unit_text
     if item["type"] in ("single_choice", "multiple_choice"):
-        if not item.get("computation_verified") and any(unsupported_numbers(c, unit_text) for c in correct):
+        if not item.get("computation_verified") and any(unsupported_numbers(c, number_support) for c in correct):
             flags.append("key_number_not_in_source")
         ev_quotes = quotes_text(item.get("evidence") or [])
         if ev_quotes and any(quote_contradiction(c, ev_quotes) is not None for c in correct):
             flags.append("key_contradicts_evidence")
     elif item["type"] == "short_answer" and item["answer"]["kind"] == "number":
-        if not item["answer"]["computation_verified"] and unsupported_numbers(item["answer"]["value"], unit_text):
+        if not item["answer"]["computation_verified"] and unsupported_numbers(item["answer"]["value"], number_support):
             flags.append("key_number_not_in_source")
     elif item["type"] == "true_false_4":
         for statement in item["statements"]:
-            if statement["truth"] and unsupported_numbers(statement["text"], unit_text):
+            if statement["truth"] and unsupported_numbers(statement["text"], number_support):
                 flags.append("true_statement_number_not_in_source")
                 break
         for statement in item["statements"]:

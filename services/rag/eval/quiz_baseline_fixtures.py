@@ -364,6 +364,36 @@ WAVE3_VISUAL_CASES: list[dict] = [
         "spec": {"dict_id": "chem:acetic_acid"},
         "forbidden_terms": ["axetic", "c2h4o2"],
     },
+    {
+        "id": "chem-expanded-lactic-acid",
+        "kind": "chem_expanded",
+        "spec": {"dict_id": "chem:lactic_acid", "style": "expanded", "expected_formula": "C3H6O3"},
+        "expect_formula": "C3H6O3",
+        "expect_total_atoms": 12,
+        "expect_bonds": 11,
+        "min_dist": 0.40,
+    },
+    {
+        "id": "chem-facts-style-and-aromatic-parity",
+        "kind": "chem_facts_parity",
+        "dict_id": "chem:benzene",
+        "smiles_ring": "Clc1ccccc1",
+        "expect_pi": 3,
+        "expect_rings": 1,
+        "expect_k": 4,
+    },
+    {
+        "id": "visual-answer-check-extended",
+        "kind": "visual_answer_check",
+    },
+    {
+        "id": "visual-two-phase-plan-and-readability",
+        "kind": "visual_two_phase_plan",
+    },
+    {
+        "id": "visual-mode-blueprint-and-priority",
+        "kind": "visual_mode_blueprint",
+    },
 ]
 
 LIVE_SUBJECT_RECORDS: list[dict] = [

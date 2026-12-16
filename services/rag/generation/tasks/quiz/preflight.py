@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ....search.retrieval_lexical import accent_fold
-from .blueprint import QuizSpec, row_source_units
+from .blueprint import QuizSpec, row_source_units, visual_subject_domain
 from .facts import cache_key
 from .job import is_content_rich
 from .presets import default_section_key
@@ -65,6 +65,7 @@ def analyze_coverage(
     total_extract_calls = 0
     total_item_calls = 0
     hard_shortage = False
+    has_visual_domain = visual_subject_domain(spec.subject) is not None
 
     for row_index, row in enumerate(spec.matrix):
         row_units = row_source_units(spec, row_index, scoped, matched_units_by_row)
@@ -120,6 +121,8 @@ def analyze_coverage(
 
         est_extract = min(uncached_units, max(requested * 3, 6)) if status == "uncached" else 0
         est_items = requested * (2 if row.type == "short_essay" else 3)
+        if has_visual_domain and row.visual_mode in ("prefer", "required"):
+            est_items += requested
         total_extract_calls += est_extract
         total_item_calls += est_items
 
@@ -131,6 +134,7 @@ def analyze_coverage(
                 "type": row.type,
                 "level": row.level,
                 "source": row.source,
+                "visual_mode": row.visual_mode,
                 "requested": requested,
                 "points_per_item": row_points,
                 "available_units": len(row_units),

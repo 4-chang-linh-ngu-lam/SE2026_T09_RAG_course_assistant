@@ -161,6 +161,7 @@ def evaluate_exam(
     duplicate_slots: list[str] = []
     equivalent_option_slots: list[str] = []
     trivial_tf_slots: list[str] = []
+    visual_missing_slots: list[str] = []
     flagged_count = 0
     rejected_count = 0
 
@@ -177,6 +178,8 @@ def evaluate_exam(
             equivalent_option_slots.append(slot_id)
         if "true_false_trivial_negation_pair" in combined_flags:
             trivial_tf_slots.append(slot_id)
+        if "visual_requested_missing" in combined_flags:
+            visual_missing_slots.append(slot_id)
 
         if draft.get("status") == REJECTED_AUTO or draft.get("item") is None:
             rejected_count += 1
@@ -214,6 +217,8 @@ def evaluate_exam(
         warnings.append("thpt_4char_numeric_issues")
     if trivial_tf_slots:
         warnings.append("trivial_true_false_pairs")
+    if visual_missing_slots:
+        warnings.append("visual_requested_missing")
 
     return {
         "total_items": len(drafts),
@@ -232,6 +237,7 @@ def evaluate_exam(
         "duplicate_slots": duplicate_slots,
         "equivalent_option_slots": equivalent_option_slots,
         "trivial_tf_slots": trivial_tf_slots,
+        "visual_missing_slots": visual_missing_slots,
         "shortage_count": len(shortages or []),
         "warnings": warnings,
         "flags_by_slot": {slot: sorted(fs) for slot, fs in flags_by_slot.items()},

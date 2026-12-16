@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from rag.generation.contracts.errors import ContractError
 from rag.generation.eval.metrics import quiz_report
 from rag.generation.grounding.lexical import unsupported_numbers
 from rag.generation.grounding.safe_math import (
@@ -24,8 +25,13 @@ from rag.generation.grounding.safe_math import (
     evaluate,
     normalize_latex_numeric,
 )
-from rag.generation.tasks.quiz import review
-from rag.generation.tasks.quiz.blueprint import MatrixRow, QuizSpec
+from rag.generation.tasks.quiz import review, visual_check
+from rag.generation.tasks.quiz.blueprint import (
+    MatrixRow,
+    QuizSpec,
+    fill_blueprint,
+    parse_quiz_spec,
+)
 from rag.generation.tasks.quiz.checks import (
     deterministic_flags,
     has_equivalent_numeric_options,
@@ -36,11 +42,17 @@ from rag.generation.tasks.quiz.checks import (
 from rag.generation.tasks.quiz.exam_critic import evaluate_exam
 from rag.generation.tasks.quiz.facts import _lexical as fact_lexical_gate
 from rag.generation.tasks.quiz.items import LEVEL_TASK, _subject_quality_hint
+from rag.generation.tasks.quiz.knowledge_units import build_knowledge_units
+from rag.generation.tasks.quiz.visual_plan import (
+    _check_math_readability,
+    build_planned_visual_block,
+)
 from rag.visual import (
     VisualContractError,
     build_chem_structure_block,
     build_function_plot_block,
     build_variation_table_block,
+    chem_facts,
     public_visual_block,
     validate_visual_block,
     verify_math_visual_claim,
@@ -451,6 +463,223 @@ def _eval_wave3_visual_cases() -> dict[str, Any]:
                     or any(term in alt_l for term in case["forbidden_terms"])
                 ):
                     failures.append({"id": case["id"], "reason": "chem_student_payload_leaked"})
+            elif case["kind"] == "chem_expanded":
+                blk = build_chem_structure_block(case["spec"], block_id=f"chem-{case['id']}")
+                comp = blk["computed"]
+                coords = [(a["x"], a["y"]) for a in comp["atoms"]]
+                min_dist = min(
+                    ((coords[i][0] - coords[j][0]) ** 2 + (coords[i][1] - coords[j][1]) ** 2) ** 0.5
+                    for i in range(len(coords))
+                    for j in range(i + 1, len(coords))
+                )
+                if (
+                    comp["formula"] != case["expect_formula"]
+                    or len(comp["atoms"]) != case["expect_total_atoms"]
+                    or len(comp["bonds"]) != case["expect_bonds"]
+                    or any(a["h"] != 0 for a in comp["atoms"])
+                    or min_dist < case["min_dist"]
+                ):
+                    failures.append({"id": case["id"], "reason": "chem_expanded_failed"})
+            elif case["kind"] == "chem_facts_parity":
+                blks = [
+                    build_chem_structure_block({"dict_id": case["dict_id"], "style": st})
+                    for st in ("condensed_2d", "skeletal", "expanded")
+                ]
+                fact_sets = [chem_facts(b) for b in blks]
+                ring_smiles = chem_facts(build_chem_structure_block({"smiles": case["smiles_ring"]}))
+                if (
+                    not all(fs == fact_sets[0] for fs in fact_sets)
+                    or fact_sets[0]["pi_bonds"] != case["expect_pi"]
+                    or fact_sets[0]["ring_count"] != case["expect_rings"]
+                    or fact_sets[0]["degree_of_unsaturation"] != case["expect_k"]
+                    or ring_smiles["pi_bonds"] != case["expect_pi"]
+                    or ring_smiles["ring_count"] != case["expect_rings"]
+                ):
+                    failures.append({"id": case["id"], "reason": "chem_facts_parity_failed"})
+            elif case["kind"] == "visual_answer_check":
+                lactic = build_chem_structure_block({"dict_id": "chem:lactic_acid"})
+                vt = build_variation_table_block({"function": {"class": "poly3", "expr": "x^3 - 3*x + 2"}})
+                checks_ok = (
+                    visual_check.check_visual_answer(
+                        {
+                            "type": "single_choice",
+                            "stem": "Phân tử khối của hợp chất sau bằng bao nhiêu?",
+                            "correct_answer": "$60$",
+                            "distractors": [{"text": "$90$"}, {"text": "$46$"}],
+                            "blocks": [lactic],
+                        }
+                    )
+                    == "visual_key_mismatch"
+                    and visual_check.check_visual_answer(
+                        {
+                            "type": "single_choice",
+                            "stem": "Số liên kết pi của chất sau là",
+                            "correct_answer": "$1$",
+                            "distractors": [{"text": "$2$"}, {"text": "$0$"}],
+                            "blocks": [lactic],
+                        }
+                    )
+                    is None
+                    and visual_check.check_visual_answer(
+                        {
+                            "type": "single_choice",
+                            "stem": "Số nghiệm của phương trình $f(x) = 2$ là",
+                            "correct_answer": "$2$",
+                            "distractors": [{"text": "$3$"}, {"text": "$1$"}],
+                            "blocks": [vt],
+                        }
+                    )
+                    == "visual_key_mismatch"
+                    and visual_check.check_visual_answer(
+                        {
+                            "type": "single_choice",
+                            "stem": "Giá trị lớn nhất của hàm số trên đoạn $[-2; 2]$ bằng",
+                            "correct_answer": "$4$",
+                            "distractors": [{"text": "$0$"}, {"text": "$2$"}],
+                            "blocks": [vt],
+                        }
+                    )
+                    is None
+                    and visual_check.check_visual_answer(
+                        {
+                            "type": "single_choice",
+                            "stem": "Khẳng định nào sau đây là SAI?",
+                            "correct_answer": "Hàm số đạt cực đại tại $x = -1$.",
+                            "distractors": [{"text": "Hàm số đồng biến trên $(1; +\\infty)$."}],
+                            "blocks": [vt],
+                        }
+                    )
+                    == "visual_key_mismatch"
+                )
+                if not checks_ok:
+                    failures.append({"id": case["id"], "reason": "visual_answer_check_failed"})
+            elif case["kind"] == "visual_two_phase_plan":
+                sol_plot = build_planned_visual_block(
+                    {
+                        "kind": "function_plot",
+                        "function_class": "poly3",
+                        "expr": "x^3 - 3*x + 2",
+                        "hide_guides": True,
+                        "caption": "Minh họa lời giải",
+                    },
+                    placement="solution",
+                )
+                chem_exp = build_planned_visual_block(
+                    {
+                        "kind": "chem_structure",
+                        "dict_id": "chem:lactic_acid",
+                        "style": "expanded",
+                        "caption": "",
+                    },
+                    placement="stem",
+                )
+                ugly_plot = build_planned_visual_block(
+                    {
+                        "kind": "function_plot",
+                        "function_class": "poly3",
+                        "expr": "x^3 - 5*x",
+                        "caption": "",
+                    },
+                    placement="stem",
+                )
+                _check_math_readability(sol_plot)
+                rejected_ugly = False
+                try:
+                    _check_math_readability(ugly_plot)
+                except ContractError as err:
+                    rejected_ugly = err.code == "visual_unreadable_values"
+                sol_lines = visual_check.block_figure_lines(sol_plot)
+                chem_lines = visual_check.block_figure_lines(chem_exp)
+                if (
+                    sol_plot["placement"] != "solution"
+                    or sol_plot["spec"].get("view") != {"guides": False}
+                    or chem_exp["spec"].get("style") != "expanded"
+                    or not rejected_ugly
+                    or not sol_lines
+                    or not chem_lines
+                ):
+                    failures.append({"id": case["id"], "reason": "visual_two_phase_plan_failed"})
+            elif case["kind"] == "visual_mode_blueprint":
+                parsed_spec = parse_quiz_spec(
+                    {
+                        "class_id": "eval-vm",
+                        "purpose": "ASSESSMENT_DRAFT",
+                        "grade": 12,
+                        "subject": "Toán học",
+                        "language": "vi",
+                        "scope": [{"document_version_id": "doc-eval", "section_paths": []}],
+                        "matrix": [
+                            {
+                                "section": "Chương 1",
+                                "type": "single_choice",
+                                "level": "hieu",
+                                "count": 1,
+                                "visual_mode": "required",
+                            },
+                            {
+                                "section": "Chương 1",
+                                "type": "short_answer",
+                                "level": "hieu",
+                                "count": 1,
+                                "visual_mode": "off",
+                            },
+                        ],
+                    }
+                )
+                rejected_opt4 = False
+                try:
+                    parse_quiz_spec(
+                        {
+                            "class_id": "eval-vm",
+                            "purpose": "PRACTICE",
+                            "grade": 12,
+                            "subject": "Toán học",
+                            "scope": [{"document_version_id": "doc-eval", "section_paths": []}],
+                            "matrix": [
+                                {
+                                    "section": "Chương 1",
+                                    "type": "single_choice",
+                                    "level": "biet",
+                                    "count": 1,
+                                    "visual_mode": "options_4",
+                                }
+                            ],
+                        }
+                    )
+                except ValueError:
+                    rejected_opt4 = True
+                rec_plain = {
+                    "id": "r-plain",
+                    "source_id": "src-eval",
+                    "document_version_id": "doc-eval",
+                    "section_path": ["Chương 1", "Bài 1"],
+                    "text": "Giới thiệu chung về quy ước ký hiệu tập hợp và phép toán logic cơ bản trong chương đầu.",
+                }
+                rec_vis = {
+                    "id": "r-vis",
+                    "source_id": "src-eval",
+                    "document_version_id": "doc-eval",
+                    "section_path": ["Chương 1", "Bài 2"],
+                    "text": "Khảo sát hàm số bậc ba và vẽ bảng biến thiên xác định cực đại cực tiểu, khoảng đồng biến nghịch biến.",
+                }
+                kus = build_knowledge_units(
+                    [rec_plain, rec_vis],
+                    count_tokens=lambda t: max(1, len(t) // 4),
+                    max_tokens=400,
+                )
+                facts_map = {
+                    kus[0].id: [{"id": "f-plain", "statement": "Quy ước ký hiệu logic.", "kind": "definition", "level_hint": "hieu"}],
+                    kus[1].id: [{"id": "f-vis", "statement": "Bảng biến thiên chỉ rõ cực trị và khoảng đồng biến của hàm số.", "kind": "property", "level_hint": "hieu"}],
+                }
+                plan = fill_blueprint(parsed_spec, kus, facts_map, seed=11)
+                if (
+                    not rejected_opt4
+                    or [r.visual_mode for r in parsed_spec.matrix] != ["required", "off"]
+                    or plan["slots"][0]["fact_ids"] != ["f-vis"]
+                    or plan["slots"][0]["visual_mode"] != "required"
+                    or plan["slots"][1]["visual_mode"] != "off"
+                ):
+                    failures.append({"id": case["id"], "reason": "visual_mode_blueprint_failed"})
         except ValueError as exc:
             failures.append({"id": case["id"], "reason": str(exc)})
     total = len(WAVE3_VISUAL_CASES)

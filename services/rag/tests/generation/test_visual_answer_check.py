@@ -5,15 +5,22 @@ import math
 from types import SimpleNamespace
 
 import pytest
+
 from rag.generation.tasks.quiz import visual_check
+from rag.generation.tasks.quiz.checks import (
+    deterministic_flags,
+    find_external_reference_issues,
+)
 from rag.generation.tasks.quiz.verify import (
     ITEM_SPECS,
     checks_verifier,
     solver_verifier,
+    support_verifier,
 )
 from rag.visual import (
     VISUAL_ENGINE_VERSION,
     VisualContractError,
+    build_chem_structure_block,
     build_function_plot_block,
     build_variation_table_block,
     describe_function_facts,
@@ -297,3 +304,240 @@ def test_solver_question_has_no_figure_without_a_visual():
 
     solver_verifier(item, SimpleNamespace(evidence=[{"text": "x"}], task_input={}, seed=3, run=run))
     assert "figure" not in seen["question"]
+
+
+# --------------------------------------------------------------------------- 1A+1B: support_verifier, checks, roots/segment/negation, chem
+
+def test_support_verifier_receives_figure_lines_in_batched_and_full_modes():
+    vt = _table()
+    tf_item = {
+        "type": "true_false_4",
+        "context": "Cho hàm số $y = f(x)$ có bảng biến thiên sau.",
+        "statements": [
+            {"text": "Hàm số đồng biến trên $(1; +\\infty)$.", "truth": True},
+            {"text": "Giá trị cực đại bằng $4$.", "truth": True},
+            {"text": "Hàm số nghịch biến trên $(2; 3)$.", "truth": False},
+            {"text": "Hàm số đạt cực tiểu tại $x = 0$.", "truth": False},
+        ],
+        "blocks": [vt],
+    }
+
+    batched_seen = {}
+
+    def run_batched(spec, task_input, evidence):
+        batched_seen["messages"] = spec.build_messages(task_input, evidence)
+        return SimpleNamespace(ok=True, value={"statement_verdicts": ["entailed", "entailed", "contradicted", "contradicted"]})
+
+    verdict_b = support_verifier(
+        tf_item,
+        SimpleNamespace(evidence=[{"id": "S1", "title": "Hàm số", "text": "Lý thuyết cực trị."}], task_input={"verify": "batched"}, seed=1, run=run_batched),
+    )
+    assert verdict_b.reject is None
+    assert "cực đại tại $x = -1$" in batched_seen["messages"][1]["content"]
+    assert "figure" in batched_seen["messages"][0]["content"]
+
+    full_calls = []
+
+    def run_full(spec, task_input, evidence):
+        full_calls.append(spec.build_messages(task_input, evidence))
+        return SimpleNamespace(ok=True, value="entailed" if "90" in task_input["statement"] else "contradicted")
+
+    chem_blk = build_chem_structure_block({"dict_id": "chem:lactic_acid"})
+    sc_chem = {
+        "type": "single_choice",
+        "stem": "Quan sát công thức cấu tạo sau. Phân tử khối của chất này là?",
+        "correct_answer": "$90$",
+        "distractors": [{"text": "$60$"}, {"text": "$46$"}],
+        "blocks": [chem_blk],
+    }
+    verdict_f = support_verifier(
+        sc_chem,
+        SimpleNamespace(evidence=[{"id": "S1", "title": "Axit", "text": "Axit cacboxylic."}], task_input={"verify": "full"}, seed=1, run=run_full),
+    )
+    assert len(full_calls) == 3
+    assert all("Phân tử khối: 90." in call[1]["content"] for call in full_calls)
+    assert all("figure" in call[0]["content"] for call in full_calls)
+    assert verdict_f.reject is None
+    assert verdict_f.flags == []
+
+
+def test_deterministic_flags_exempt_visual_numbers_and_ref_check_skips_solution():
+    vt = _table()
+    item = _choice(INC, "$4$", ["$0$", "$2$"], vt)
+    # Unit text has NO number "4", but the visual figure has y_max = 4.
+    flags = deterministic_flags(item, "Hàm số bậc ba có hai điểm cực trị.")
+    assert "key_number_not_in_source" not in flags
+
+    # An invented number "99" absent from both source text and visual is STILL flagged!
+    invented = _choice(INC, "$99$", ["$0$", "$2$"], vt)
+    assert "key_number_not_in_source" in deterministic_flags(invented, "Hàm số bậc ba có hai điểm cực trị.")
+
+    # placement="solution" must NOT satisfy "hình sau" in the stem, whereas stem variation_table satisfies "bảng biến thiên như hình vẽ sau".
+    sol_item = {
+        "type": "single_choice",
+        "stem": "Quan sát hình sau để chọn khoảng đồng biến.",
+        "correct_answer": "$(1; +\\infty)$",
+        "distractors": [{"text": "$(-1; 1)$"}],
+        "blocks": [{**vt, "placement": "solution"}],
+    }
+    assert find_external_reference_issues(sol_item) == ["missing_visual_reference"]
+
+    bbt_stem_ok = {
+        "type": "single_choice",
+        "stem": "Cho bảng biến thiên như hình vẽ sau. Hàm số đồng biến trên khoảng nào?",
+        "correct_answer": "$(1; +\\infty)$",
+        "distractors": [{"text": "$(-1; 1)$"}],
+        "blocks": [vt],
+    }
+    assert find_external_reference_issues(bbt_stem_ok) == []
+
+    plot_cue_on_bbt = {
+        "type": "single_choice",
+        "stem": "Quan sát đồ thị sau. Hàm số đồng biến trên khoảng nào?",
+        "correct_answer": "$(1; +\\infty)$",
+        "distractors": [{"text": "$(-1; 1)$"}],
+        "blocks": [vt],
+    }
+    assert find_external_reference_issues(plot_cue_on_bbt) == ["missing_visual_reference"]
+
+
+def test_variation_roots_and_segment_extrema_and_negated_stems():
+    vt = _table()  # x^3 - 3x + 2 -> max 4 at -1, min 0 at 1
+    assert visual_check.count_variation_roots(vt["computed"], 2.0) == 3
+    assert visual_check.count_variation_roots(vt["computed"], 4.0) == 2
+    assert visual_check.count_variation_roots(vt["computed"], -1.0) == 1
+
+    rat = _table("(2*x + 1)/(x - 1)", "rat_11")  # y -> 2 at +-inf, jump at 1
+    assert visual_check.count_variation_roots(rat["computed"], 2.0) == 0
+    assert visual_check.count_variation_roots(rat["computed"], 1.0) == 1
+
+    assert visual_check.check_visual_answer(
+        _choice("Số nghiệm của phương trình $2f(x) - 4 = 0$ là", "$3$", ["$1$", "$2$", "$0$"], vt)
+    ) is None
+    assert visual_check.check_visual_answer(
+        _choice("Số nghiệm của phương trình $f(x) = 4$ là", "$3$", ["$2$", "$1$"], vt)
+    ) == "visual_key_mismatch"
+    assert visual_check.check_visual_answer(
+        _choice("Số nghiệm của phương trình $f(x) = 2$ là", "$1$", ["$0$", "$2$"], rat)
+    ) == "visual_key_mismatch"
+    assert visual_check.check_visual_answer(
+        _choice("Số nghiệm của phương trình $f(x) = 2$ là", "$0$", ["$1$", "$2$"], rat)
+    ) is None
+    assert visual_check.check_visual_answer(
+        _choice("Số nghiệm của phương trình $f(x) = 5$ là", "$1$", ["$2$", "$3$"], vt)
+    ) is None
+
+    # true_false_4 with an f(x) = c root count statement
+    tf_roots = {
+        "type": "true_false_4",
+        "context": "Cho hàm số $y = f(x)$ có bảng biến thiên sau.",
+        "statements": [
+            {"text": "Phương trình $f(x) = 2$ có ba nghiệm phân biệt.", "truth": True},
+            {"text": "Hàm số đồng biến trên $(1; +\\infty)$.", "truth": True},
+            {"text": "Giá trị nhỏ nhất của hàm số trên đoạn $[-2; 2]$ bằng $0$.", "truth": True},
+            {"text": "Phương trình $f(x) = 5$ vô nghiệm.", "truth": False},
+        ],
+        "blocks": [vt],
+    }
+    assert visual_check.check_visual_answer(tf_roots) is None
+    tf_roots_bad = {**tf_roots, "statements": [{**tf_roots["statements"][0], "truth": False}, *tf_roots["statements"][1:]]}
+    assert visual_check.check_visual_answer(tf_roots_bad) == "visual_statement_mismatch"
+
+    # Segment extrema on function plot (x^3 - 3x + 2 on [-2; 2]: max=4, min=0; on [-2; 0]: f(-2)=-8+6+2=0, f(-1)=4, f(0)=2)
+    fp = build_function_plot_block({"function": {"class": "poly3", "expr": "x^3 - 3*x + 2"}})
+    assert visual_check.check_visual_answer(
+        _choice("Tìm giá trị lớn nhất của hàm số trên đoạn $[-2; 2]$.", "$4$", ["$2$", "$0$", "$-2$"], fp)
+    ) is None
+    assert visual_check.check_visual_answer(
+        _choice("Tìm giá trị nhỏ nhất của hàm số trên đoạn $[-2; 2]$.", "$2$", ["$0$", "$4$"], fp)
+    ) == "visual_key_mismatch"
+    assert visual_check.check_visual_answer(
+        {
+            "type": "short_answer",
+            "stem": "Giá trị lớn nhất của hàm số trên đoạn $[0; 2]$ bằng bao nhiêu?",
+            "answer": {"kind": "number", "value": "4", "value_number": 4.0},
+            "blocks": [fp],
+        }
+    ) is None
+    # Interval crossing pole in rat_11 abstains conservatively
+    fp_rat = build_function_plot_block({"function": {"class": "rat_11", "expr": "(2*x + 1)/(x - 1)"}})
+    assert visual_check.check_visual_answer(
+        _choice("Tìm giá trị lớn nhất của hàm số trên đoạn $[0; 2]$.", "$5$", ["$3$"], fp_rat)
+    ) is None
+
+    # Negated single_choice stems
+    assert visual_check.check_visual_answer(
+        _choice(
+            "Khẳng định nào sau đây là SAI?",
+            "Hàm số đồng biến trên $(-1; 1)$.",
+            ["Hàm số đạt cực đại tại $x = -1$.", "Giá trị cực tiểu bằng $0$."],
+            vt,
+        )
+    ) is None
+    assert visual_check.check_visual_answer(
+        _choice(
+            "Khẳng định nào sau đây là SAI?",
+            "Hàm số đạt cực đại tại $x = -1$.",
+            ["Hàm số nghịch biến trên $(1; 3)$."],
+            vt,
+        )
+    ) == "visual_key_mismatch"
+    assert visual_check.check_visual_answer(
+        _choice(
+            "Hàm số KHÔNG đồng biến trên khoảng nào dưới đây?",
+            "$(-1; 1)$",
+            ["$(-\\infty; -2)$", "$(1; 3)$"],
+            vt,
+        )
+    ) is None
+    assert visual_check.check_visual_answer(
+        _choice(
+            "Hàm số KHÔNG đồng biến trên khoảng nào dưới đây?",
+            "$(1; 3)$",
+            ["$(-1; 1)$"],
+            vt,
+        )
+    ) == "visual_key_mismatch"
+
+
+def test_chem_visual_answer_check_covers_formula_mass_pi_atoms_and_groups():
+    lactic = build_chem_structure_block({"dict_id": "chem:lactic_acid"})  # C3H6O3, M=90, pi=1, COOH=1, OH=1
+    chloro = build_chem_structure_block({"smiles": "Clc1ccccc1"})  # C6H5Cl, M=112.5, pi=3, rings=1
+
+    assert visual_check.check_visual_answer(
+        _choice("Công thức phân tử của chất sau là", r"$\ce{C3H6O3}$", [r"$\ce{C2H4O2}$", r"$\ce{C3H8O3}$"], lactic)
+    ) is None
+    assert visual_check.check_visual_answer(
+        _choice("Công thức phân tử của chất sau là", r"$C_2H_4O_2$", [r"$C_3H_6O_3$"], lactic)
+    ) == "visual_key_mismatch"
+    assert visual_check.check_visual_answer(
+        _choice("Phân tử khối của hợp chất sau bằng", "$90$", ["$60$", "$74$", "$46$"], lactic)
+    ) is None
+    assert visual_check.check_visual_answer(
+        _choice("Số liên kết pi trong phân tử chất sau là", "$3$", ["$1$", "$2$", "$0$"], chloro)
+    ) is None
+    assert visual_check.check_visual_answer(
+        _choice("Số nguyên tử hiđro trong phân tử chất sau là", "$6$", ["$5$", "$8$"], lactic)
+    ) is None
+    assert visual_check.check_visual_answer(
+        _choice("Phân tử chất sau có bao nhiêu nhóm cacboxyl (-COOH)?", "$1$", ["$0$", "$2$"], lactic)
+    ) is None
+    assert visual_check.check_visual_answer(
+        _choice("Phân tử chất sau có bao nhiêu nhóm chức hiđroxyl (-OH)?", "$1$", ["$0$", "$2$"], lactic)
+    ) is None
+    assert visual_check.check_visual_answer(
+        {
+            "type": "short_answer",
+            "stem": "Phân tử khối của chất sau là bao nhiêu?",
+            "answer": {"kind": "number", "value": "112.5", "value_number": 112.5},
+            "blocks": [chloro],
+        }
+    ) is None
+    assert visual_check.check_visual_answer(
+        {
+            "type": "short_answer",
+            "stem": "Viết công thức phân tử của chất sau.",
+            "answer": {"kind": "text", "value": "C6H5Cl"},
+            "blocks": [chloro],
+        }
+    ) is None

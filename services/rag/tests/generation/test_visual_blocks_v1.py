@@ -15,6 +15,8 @@ from rag.visual import (
     build_chem_structure_block,
     build_function_plot_block,
     build_variation_table_block,
+    chem_facts,
+    describe_chem_facts,
     normalize_formula,
     public_visual_block,
     validate_visual_block,
@@ -214,7 +216,7 @@ def test_wave3_audit_hardening_math_dos_unhashable_chem_rings_ions_and_lazy_symp
     assert normalize_formula("Ca(OH)2") == "H2CaO2"
     assert normalize_formula("Al2(SO4)3") == "Al2O12S3"
 
-    # 8. Pure contract callers (like quiz.tables) must NOT eagerly import sympy.
+    # 8. Pure contract callers (like quiz.tables, quiz.checks) must NOT eagerly import sympy.
     services_root = Path(__file__).resolve().parents[3]
     probe = subprocess.run(
         [
@@ -224,6 +226,7 @@ def test_wave3_audit_hardening_math_dos_unhashable_chem_rings_ions_and_lazy_symp
                 "import sys; "
                 "import rag.visual; "
                 "import rag.generation.tasks.quiz.tables; "
+                "import rag.generation.tasks.quiz.checks; "
                 "assert 'sympy' not in sys.modules, 'sympy imported eagerly'"
             ),
         ],
@@ -233,3 +236,56 @@ def test_wave3_audit_hardening_math_dos_unhashable_chem_rings_ions_and_lazy_symp
         text=True,
     )
     assert probe.returncode == 0, probe.stderr or probe.stdout
+
+
+@pytest.mark.unit
+def test_chem_expanded_mode_and_facts_parity_across_dictionary():
+    for dict_id, entry in CHEM_DICTIONARY.items():
+        blk = build_chem_structure_block({"dict_id": dict_id, "style": "expanded"})
+        comp = blk["computed"]
+        assert comp["formula"] == entry["formula"]
+        assert comp["style"] == "expanded"
+        assert all(a["h"] == 0 for a in comp["atoms"])
+        assert all(a["el"] == "H" for a in comp["atoms"][len(entry["atoms"]) :])
+        coords = [(a["x"], a["y"]) for a in comp["atoms"]]
+        if len(coords) >= 2:
+            min_dist = min(
+                ((coords[i][0] - coords[j][0]) ** 2 + (coords[i][1] - coords[j][1]) ** 2) ** 0.5
+                for i in range(len(coords))
+                for j in range(i + 1, len(coords))
+            )
+            assert min_dist >= 0.40, f"overlap in expanded {dict_id}: {min_dist}"
+        facts_by_style = [
+            chem_facts(build_chem_structure_block({"dict_id": dict_id, "style": st}))
+            for st in ("condensed_2d", "skeletal", "expanded")
+        ]
+        assert facts_by_style[0] == facts_by_style[1] == facts_by_style[2]
+
+    # Too many atoms after hydrogen expansion fails cleanly with too_many_chem_atoms.
+    with pytest.raises(ValueError, match="too_many_chem_atoms"):
+        build_chem_structure_block({"smiles": "C" * 14, "style": "expanded"})
+
+    lactic_facts = chem_facts(build_chem_structure_block({"dict_id": "chem:lactic_acid", "style": "expanded"}))
+    assert lactic_facts["formula"] == "C3H6O3"
+    assert lactic_facts["molar_mass"] == 90.0
+    assert lactic_facts["pi_bonds"] == 1
+    assert lactic_facts["ring_count"] == 0
+    assert lactic_facts["functional_groups"] == {"alcohol_oh": 1, "carboxyl": 1}
+
+    methyl_formate_facts = chem_facts(build_chem_structure_block({"dict_id": "chem:methyl_formate"}))
+    assert methyl_formate_facts["functional_groups"] == {"ester": 1}
+
+    styrene_facts = chem_facts(build_chem_structure_block({"dict_id": "chem:styrene"}))
+    assert styrene_facts["pi_bonds"] == 4 and styrene_facts["ring_count"] == 1
+    assert styrene_facts["degree_of_unsaturation"] == 5
+    assert styrene_facts["functional_groups"] == {"benzene_ring": 1, "double_cc": 1}
+
+    chloro_facts = chem_facts(build_chem_structure_block({"smiles": "Clc1ccccc1", "style": "expanded"}))
+    assert chloro_facts["formula"] == "C6H5Cl" and chloro_facts["molar_mass"] == 112.5
+    assert chloro_facts["pi_bonds"] == 3 and chloro_facts["ring_count"] == 1
+    assert chloro_facts["functional_groups"] == {"benzene_ring": 1}
+
+    desc = describe_chem_facts(chloro_facts)
+    assert any("112.5" in line for line in desc)
+    assert any("C6H5Cl" in line for line in desc)
+    assert not any("Clobenzen" in line for line in desc)

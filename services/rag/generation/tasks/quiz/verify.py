@@ -119,8 +119,12 @@ def _verify_messages(task_input, evidence):
     else:
         key_text = item["answer"]["value"] + (" " + item["answer"]["unit"] if item["answer"].get("unit") else "")
         question_view = {"type": kind, "stem": item["stem"], "key_answer": key_text}
+    system = _VERIFY_SYSTEM
+    if fig_lines := visual_check.figure_lines(item):
+        question_view["figure"] = fig_lines
+        system += _FIGURE_NOTE
     payload = {"task": "quiz.verify_item", "question": question_view, "evidence": prompt_view(evidence)}
-    return [{"role": "system", "content": _VERIFY_SYSTEM},
+    return [{"role": "system", "content": system},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
 
 
@@ -240,8 +244,10 @@ def support_verifier(item, ctx) -> Verdict:
                 flags.append("key_not_entailed")
         return Verdict(item, flags)
 
+    fig_lines = visual_check.figure_lines(item) or None
+
     def judge(statement, question=""):
-        verdict = entailment(ctx, statement, ctx.evidence, question=question)
+        verdict = entailment(ctx, statement, ctx.evidence, question=question, figure=fig_lines)
         if verdict is None:
             flags.append("judge_unavailable")
         return verdict
@@ -357,18 +363,20 @@ _RETRY_HINTS = {
         "Rewrite 'computation' so it uses the actual numeric values stated in the question stem."
     ),
     "visual_key_mismatch": (
-        "Previous attempt was rejected: the system computed the variation table / graph from your "
-        "expr and your correct answer contradicts it. Recompute the derivative, its sign changes, "
-        "the extrema and the asymptotes of exactly that expr (or change expr) before writing the key."
+        "Previous attempt was rejected: the system computed the math/chem figure (variation table, "
+        "graph from your expr, or chemical structure) and your correct answer contradicts it. "
+        "Recompute the derivative, extrema, asymptotes, roots/extrema on the segment, or chemical "
+        "formula/mass/pi bonds/functional groups directly from that exact figure before writing the key."
     ),
     "visual_distractor_true": (
-        "Previous attempt was rejected: for the function drawn from your expr, one distractor is ALSO "
-        "correct (for example a sub-interval of a monotonic interval, or another extremum). Make every "
-        "distractor false for that exact function."
+        "Previous attempt was rejected: for the figure computed from your expr or chem_structure, "
+        "one distractor is ALSO correct (for example a sub-interval of a monotonic interval, another "
+        "extremum, or matching chemical count). Make every distractor false for that exact figure."
     ),
     "visual_statement_mismatch": (
-        "Previous attempt was rejected: a true/false statement's truth value contradicts the variation "
-        "table / graph the system computed from your expr. Recompute each statement from that exact function."
+        "Previous attempt was rejected: a true/false statement's truth value contradicts the figure "
+        "(variation table, graph from your expr, or chem_structure) computed by the system. "
+        "Recompute each statement from that exact figure."
     ),
     "equivalent_numeric_options": (
         "Previous attempt had two options with mathematically equivalent numeric values "
