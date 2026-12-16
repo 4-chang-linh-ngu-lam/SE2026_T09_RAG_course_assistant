@@ -280,6 +280,12 @@ def test_rag_runtime_http_embedding_no_llm_fallback_and_ssrf_config(tmp_path, mo
         q_index = runtime.qdrant_index()
         assert q_index is not None
         assert q_index.max_groups == settings.ai_qdrant_max_groups
+        # ADR-002 §2.4 defaults.
+        assert (q_index.max_groups, q_index.overfetch_factor, q_index.exact_threshold) == (
+            256,
+            2,
+            10000,
+        )
     finally:
         asyncio.run(runtime.close())
 

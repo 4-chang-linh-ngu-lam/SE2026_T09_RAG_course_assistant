@@ -57,9 +57,9 @@ class Settings(BaseSettings):
     ai_qdrant_url: str | None = None
     ai_qdrant_api_key: SecretStr | None = None
     ai_qdrant_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
-    ai_qdrant_max_groups: int = Field(default=16, ge=1, le=128)
-    ai_qdrant_overfetch_factor: int = Field(default=3, ge=1, le=20)
-    ai_qdrant_exact_threshold: int = Field(default=1000, ge=0, le=100000)
+    ai_qdrant_max_groups: int = Field(default=256, ge=1, le=1024)  # ADR-002 §2.4
+    ai_qdrant_overfetch_factor: int = Field(default=2, ge=1, le=20)
+    ai_qdrant_exact_threshold: int = Field(default=10000, ge=0, le=100000)
     ai_corpus_isolation_timeout_seconds: float | None = Field(default=None, gt=0, le=3600)
     ai_indexing_lease_seconds: int = Field(default=60, ge=15, le=600)
     ai_reranker_mode: Literal["disabled", "http"] = "disabled"

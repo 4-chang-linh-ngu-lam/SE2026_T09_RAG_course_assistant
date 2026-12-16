@@ -14,9 +14,10 @@ from .rag_corpus import load_index_bundle
 from .store_errors import QdrantStoreError
 
 _POINT_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "lumi:qdrant:point:v1")
-DEFAULT_MAX_GROUPS = 16
-DEFAULT_OVERFETCH_FACTOR = 3
-DEFAULT_EXACT_THRESHOLD = 1000
+# ADR-002 §2.4; classes with more documents than max_groups are searched in batches.
+DEFAULT_MAX_GROUPS = 256
+DEFAULT_OVERFETCH_FACTOR = 2
+DEFAULT_EXACT_THRESHOLD = 10000
 
 
 def collection_name(generation_id: uuid.UUID | str) -> str:
