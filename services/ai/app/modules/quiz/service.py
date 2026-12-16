@@ -1182,6 +1182,8 @@ def _slot_layout(source: dict) -> dict:
         layout["points"] = float(points)
     if source.get("answer_format") in ("text", "thpt_4char_numeric"):
         layout["answer_format"] = source["answer_format"]
+    if source.get("visual_mode") in ("prefer", "required", "off"):
+        layout["visual_mode"] = source["visual_mode"]
     return layout
 
 
@@ -1201,6 +1203,8 @@ def _draft_layout(spec: QuizSpec | None, slot_id: str, meta: dict, item_type: ob
             layout.setdefault("points", float(row.points))
         if row.answer_format:
             layout.setdefault("answer_format", row.answer_format)
+        if row.visual_mode in ("prefer", "required", "off"):
+            layout.setdefault("visual_mode", row.visual_mode)
     layout.setdefault("section_key", default_section_key(str(item_type or "")))
     return layout
 

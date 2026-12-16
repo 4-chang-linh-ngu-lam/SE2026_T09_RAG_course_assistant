@@ -59,10 +59,11 @@ Level = Literal["biet", "hieu", "van_dung"]
 Source = Literal["theory", "exercise"]
 Content = Literal["theory", "exercise", "mixed"]
 AnswerFormat = Literal["text", "thpt_4char_numeric"]
+VisualMode = Literal["auto", "prefer", "required", "off"]
 JobMode = Literal["QUICK_QUIZ", "THPT_EXAM"]
 _EXERCISE_ITEM_TYPES = ("single_choice", "short_answer", "short_essay")
 # Matrix fields only emitted when set, so legacy specs and proposals keep their shape.
-_OPTIONAL_CELL_FIELDS = ("section_key", "points", "answer_format")
+_OPTIONAL_CELL_FIELDS = ("section_key", "points", "answer_format", "visual_mode")
 
 
 class QuizInput(BaseModel):
@@ -83,6 +84,7 @@ class MatrixCell(QuizInput):
     section_key: SectionKey | None = None
     points: float | None = Field(default=None, gt=0, le=9999.99)
     answer_format: AnswerFormat | None = None
+    visual_mode: VisualMode | None = None
 
     @model_validator(mode="after")
     def validate_exercise_type(self):
@@ -484,7 +486,10 @@ async def _spec_data(
             {
                 key: value
                 for key, value in row.items()
-                if key not in _OPTIONAL_CELL_FIELDS or value is not None
+                if not (
+                    (key in _OPTIONAL_CELL_FIELDS and value is None)
+                    or (key == "visual_mode" and value == "auto")
+                )
             }
             for row in data["matrix"]
         ]
@@ -688,7 +693,22 @@ async def propose(
         api.correlation_id,
         item_types=tuple(body.item_types) if body.item_types else None,
     )
-    return [MatrixCell.model_validate(row, from_attributes=True) for row in proposed]
+    return [
+        MatrixCell.model_validate(
+            {
+                "section": list(row.section) if isinstance(row.section, tuple) else row.section,
+                "type": row.type,
+                "level": row.level,
+                "count": row.count,
+                "source": row.source,
+                "section_key": row.section_key,
+                "points": row.points,
+                "answer_format": row.answer_format,
+                "visual_mode": None if row.visual_mode == "auto" else row.visual_mode,
+            }
+        )
+        for row in proposed
+    ]
 
 
 async def _run_job(api: ApiServices, user: Actor, class_id: UUID, job_id: UUID) -> None:
