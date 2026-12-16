@@ -464,6 +464,78 @@ def test_chem_structure_becomes_a_clean_tikzpicture():
     skeletal = visual_block_tex(visual("chem_structure", {**CHEM, "style": "skeletal"}))
     assert r"\mathrm{CH}" not in skeletal and r"{$\mathrm{OH}$}" in skeletal
 
+    isolated_ch4 = {
+        "atoms": [{"id": 0, "el": "C", "x": 0, "y": 0, "charge": 0, "h": 4}],
+        "bonds": [],
+        "viewBox": [-0.85, -0.85, 1.7, 1.7],
+        "formula": "CH4",
+        "style": "skeletal",
+        "name": "",
+    }
+    ch4_skeletal_tex = visual_block_tex(visual("chem_structure", isolated_ch4))
+    assert r"\mathrm{CH}_{4}" in ch4_skeletal_tex
+
+    expanded_h2o = {
+        "atoms": [
+            {"id": 0, "el": "O", "x": 0.0, "y": 0.0, "charge": 0, "h": 0},
+            {"id": 1, "el": "H", "x": 0.6, "y": 0.35, "charge": 0, "h": 0},
+            {"id": 2, "el": "H", "x": -0.6, "y": 0.35, "charge": 0, "h": 0},
+        ],
+        "bonds": [
+            {"a": 0, "b": 1, "order": 1, "aromatic": False},
+            {"a": 0, "b": 2, "order": 1, "aromatic": False},
+        ],
+        "viewBox": [-1.45, -0.85, 2.9, 2.05],
+        "formula": "H2O",
+        "style": "expanded",
+        "name": "",
+    }
+    expanded_tex = visual_block_tex(visual("chem_structure", expanded_h2o))
+    assert r"{$\mathrm{O}$}" in expanded_tex and expanded_tex.count(r"{$\mathrm{H}$}") == 2
+
+
+def test_variation_table_mid_values_emit_tkz_tab_ima():
+    cubic_inflection = {
+        "xs": [
+            {"tex": r"-\infty", "exact": "-inf"},
+            {"tex": "0", "exact": "0"},
+            {"tex": r"+\infty", "exact": "+inf"},
+        ],
+        "d_marks": ["", "0", ""],
+        "signs": ["+", "+"],
+        "arrows": ["up", "up"],
+        "ys": [
+            {"kind": "inf", "v": r"-\infty", "pos": "bottom"},
+            {"kind": "value", "v": "0", "pos": "mid"},
+            {"kind": "inf", "v": r"+\infty", "pos": "top"},
+        ],
+    }
+    tex = visual_block_tex(visual("variation_table", cubic_inflection))
+    assert r"\tkzTabVar{-/$-\infty$,R/,+/$+\infty$}" in tex
+    assert r"\tkzTabIma{1}{3}{2}{$0$}" in tex
+
+    two_mids = {
+        "xs": [
+            {"tex": r"-\infty", "exact": "-inf"},
+            {"tex": "-1", "exact": "-1"},
+            {"tex": "0", "exact": "0"},
+            {"tex": r"+\infty", "exact": "+inf"},
+        ],
+        "d_marks": ["", "", "0", ""],
+        "signs": ["+", "+", "+"],
+        "arrows": ["up", "up", "up"],
+        "ys": [
+            {"kind": "inf", "v": r"-\infty", "pos": "bottom"},
+            {"kind": "value", "v": "-1", "pos": "mid"},
+            {"kind": "value", "v": "0", "pos": "mid"},
+            {"kind": "inf", "v": r"+\infty", "pos": "top"},
+        ],
+    }
+    two_tex = visual_block_tex(visual("variation_table", two_mids))
+    assert r"\tkzTabVar{-/$-\infty$,R/,R/,+/$+\infty$}" in two_tex
+    assert r"\tkzTabIma{1}{4}{2}{$-1$}" in two_tex
+    assert r"\tkzTabIma{1}{4}{3}{$0$}" in two_tex
+
 
 def test_chem_structure_charges_triple_and_aromatic_bonds():
     ions = {

@@ -165,6 +165,7 @@ def _variation_tex(computed: dict[str, Any]) -> str:
             line.append(signs[idx])
 
     variation: list[str] = []
+    ima_lines: list[str] = []
     for idx, entry in enumerate(ys):
         if entry["kind"] == "jump":
             if not 0 < idx < n - 1:
@@ -175,7 +176,20 @@ def _variation_tex(computed: dict[str, Any]) -> str:
                 f"/${_label(left['v'])}$/${_label(right['v'])}$"
             )
         elif entry["pos"] == "mid":
-            variation.append("R/")  # curve passes through; no value shown at a plain mid point
+            if idx == 0 or idx == n - 1:
+                raise VisualTexError("variation_mid_border")
+            variation.append("R/")
+            left_i = next(
+                (j for j in range(idx - 1, -1, -1) if ys[j]["kind"] == "jump" or ys[j]["pos"] != "mid"),
+                None,
+            )
+            right_i = next(
+                (j for j in range(idx + 1, n) if ys[j]["kind"] == "jump" or ys[j]["pos"] != "mid"),
+                None,
+            )
+            if left_i is None or right_i is None:
+                raise VisualTexError("variation_mid_bounds")
+            ima_lines.append(rf"\tkzTabIma{{{left_i + 1}}}{{{right_i + 1}}}{{{idx + 1}}}{{${_label(entry['v'])}$}}")
         else:
             variation.append(f"{_pos_sign(entry['pos'])}/${_label(entry['v'])}$")
 
@@ -197,6 +211,7 @@ def _variation_tex(computed: dict[str, Any]) -> str:
     ]
     if not sign_only:
         body.append(rf"\tkzTabVar{{{','.join(variation)}}}")
+        body.extend(ima_lines)
     body.append(r"\end{tikzpicture}")
     return "\n".join(body)
 
@@ -292,11 +307,11 @@ def _plot_tex(computed: dict[str, Any]) -> str:
 # --------------------------------------------------------------------------- chem_structure
 
 
-def _atom_label(atom: dict[str, Any], style: str) -> str:
+def _atom_label(atom: dict[str, Any], style: str, *, is_isolated: bool = False) -> str:
     element, hydrogens, charge = atom["el"], atom["h"], atom["charge"]
     if element not in _ALLOWED_ELEMENTS or not 0 <= hydrogens <= 4 or not -3 <= charge <= 3:
         raise VisualTexError("atom_not_allowed")
-    if element == "C" and charge == 0 and style == "skeletal":
+    if element == "C" and charge == 0 and style == "skeletal" and not is_isolated:
         return ""
     text = r"\mathrm{" + element + ("H" if hydrogens else "") + "}"
     if hydrogens > 1:
@@ -310,6 +325,10 @@ def _chem_tex(computed: dict[str, Any]) -> str:
     atoms, bonds = computed["atoms"], computed["bonds"]
     view_x, view_y, view_w, view_h = (float(v) for v in computed["viewBox"])
     by_id = {atom["id"]: atom for atom in atoms}
+    degree_by_id: dict[int, int] = {}
+    for bond in bonds:
+        degree_by_id[bond["a"]] = degree_by_id.get(bond["a"], 0) + 1
+        degree_by_id[bond["b"]] = degree_by_id.get(bond["b"], 0) + 1
     longest = max(
         (
             math.hypot(by_id[b["a"]]["x"] - by_id[b["b"]]["x"], by_id[b["a"]]["y"] - by_id[b["b"]]["y"])
@@ -338,7 +357,8 @@ def _chem_tex(computed: dict[str, Any]) -> str:
         if bond["aromatic"] and order == 1:
             lines.append(_segment(ax + nx * 0.11, ay + ny * 0.11, bx + nx * 0.11, by + ny * 0.11, True))
     for atom in atoms:
-        label = _atom_label(atom, computed["style"])
+        is_isolated = degree_by_id.get(atom["id"], 0) == 0
+        label = _atom_label(atom, computed["style"], is_isolated=is_isolated)
         if label:
             x, y = place(atom)
             lines.append(rf"\node[fill=white,inner sep=1pt] at ({_num(x)},{_num(y)}) {{${label}$}};")
