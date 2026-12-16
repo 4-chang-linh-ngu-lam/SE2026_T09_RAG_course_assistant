@@ -507,6 +507,9 @@ function routeVersion(value: string | undefined): number | undefined {
 
 export function createLiveDocument(session: LiveIdentitySession, classes: ClassReads) {
   const document: DataAdapter['document'] = {
+    async listClassDocuments(classId, signal) {
+      return listClassDocuments(classId, signal);
+    },
     async uploadDocument(input) {
       const body = uploadBody(input);
       body.set('title', input.title);

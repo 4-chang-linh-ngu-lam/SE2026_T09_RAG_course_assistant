@@ -76,6 +76,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
   const [showHistoryDesktop, setShowHistoryDesktop] = useState(true);
   const [showCitationsDesktop, setShowCitationsDesktop] = useState(true);
   const [previewTarget, setPreviewTarget] = useState<TutorPreviewTarget | null>(null);
+  const [liveClassDocuments, setLiveClassDocuments] = useState<DocumentItem[] | null>(null);
   const [isPreviewWide, setIsPreviewWide] = useState(false);
   const [rightPanelTab, setRightPanelTab] = useState<'citations' | 'documents' | 'notes'>('citations');
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -119,6 +120,10 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
   const instantScrollRef = useRef(true);
   const prevLoadingConvIdRef = useRef<string | null>(null);
   const prevSelectedConvIdRef = useRef<string | null>(null);
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastDocSyncRef = useRef<number>(0);
+  const docSyncAbortRef = useRef<AbortController | null>(null);
+  const syncClassDocumentsRef = useRef<(force?: boolean) => void>(() => {});
 
   // Sync local conversation store with initial/reloaded server workspace data while preserving loaded threads.
   useEffect(() => {
@@ -131,6 +136,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       setPendingUserMessage(null);
       setActionError(null);
       setPreviewTarget(null);
+      setLiveClassDocuments(tutorData?.classDocuments ?? null);
       setShowScrollToBottom(false);
       instantScrollRef.current = true;
       if (tutorData) {
@@ -157,6 +163,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
 
     if (!tutorData || tutorData === lastTutorDataRef.current) return;
     lastTutorDataRef.current = tutorData;
+    setLiveClassDocuments(tutorData.classDocuments ?? []);
 
     for (const conv of tutorData.conversations) {
       if (conv.id === tutorData.activeConversationId || conv.messages.length > 0) {
@@ -310,6 +317,92 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
     }
   };
 
+  // Silently sync class documents in-place (no F5 needed) while keeping 0 idle traffic when tab is hidden or inactive.
+  useEffect(() => {
+    const fetchClassDocs = adapter.document.listClassDocuments;
+    if (!activeClassId || !fetchClassDocs || tutorData?.isOfficialAssessmentActive) {
+      syncClassDocumentsRef.current = () => {};
+      return;
+    }
+
+    const capturedScopeId = scopeId;
+    const capturedClassId = activeClassId;
+    const IDLE_FREEZE_MS = 3 * 60 * 1000;
+    const MIN_SYNC_GAP_MS = 5000;
+    const ACTIVE_POLL_MS = 20_000;
+
+    const runSync = (force = false) => {
+      if (scopeIdRef.current !== capturedScopeId) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (!force && now - lastDocSyncRef.current < MIN_SYNC_GAP_MS) return;
+      lastDocSyncRef.current = now;
+
+      docSyncAbortRef.current?.abort();
+      const controller = new AbortController();
+      docSyncAbortRef.current = controller;
+
+      void fetchClassDocs(capturedClassId, controller.signal)
+        .then(docs => {
+          if (controller.signal.aborted || scopeIdRef.current !== capturedScopeId) return;
+          setLiveClassDocuments(docs);
+          setPreviewTarget(current => {
+            if (!current || current.classId !== capturedClassId) return current;
+            const updated = docs.find(d => d.id.toLowerCase() === current.documentId.toLowerCase());
+            if (!updated) return null;
+            const nextVersionId = updated.activeVersionId ?? current.versionId;
+            const nextVersion = updated.currentVersion ?? current.version;
+            if (nextVersionId === current.versionId && nextVersion === current.version && updated.title === current.documentTitle) {
+              return current;
+            }
+            return {
+              ...current,
+              documentTitle: updated.title,
+              versionId: nextVersionId,
+              version: nextVersion,
+              format: updated.format ?? current.format,
+            };
+          });
+        })
+        .catch(() => {
+          // Silent background sync: ignore transient network errors and keep current view intact.
+        });
+    };
+
+    syncClassDocumentsRef.current = runSync;
+
+    const markActive = () => {
+      lastActivityRef.current = Date.now();
+    };
+    const handleFocusOrVisible = () => {
+      markActive();
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        runSync(false);
+      }
+    };
+
+    window.addEventListener('pointerdown', markActive, { passive: true });
+    window.addEventListener('keydown', markActive, { passive: true });
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (activeStreamRef.current) return;
+      if (Date.now() - lastActivityRef.current > IDLE_FREEZE_MS) return;
+      runSync(false);
+    }, ACTIVE_POLL_MS);
+
+    return () => {
+      docSyncAbortRef.current?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('pointerdown', markActive);
+      window.removeEventListener('keydown', markActive);
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+    };
+  }, [activeClassId, scopeId, tutorData?.isOfficialAssessmentActive]);
+
   // Restore draft when activeClassId, selectedConvId, or userId changes
   useEffect(() => {
     if (activeClassId) {
@@ -451,8 +544,8 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
   }
 
   const isAssessmentLocked = tutorData.isOfficialAssessmentActive;
-  const hasSources = tutorData.classHasSources;
-  const classDocuments: DocumentItem[] = tutorData.classDocuments ?? [];
+  const classDocuments: DocumentItem[] = liveClassDocuments ?? tutorData.classDocuments ?? [];
+  const hasSources = liveClassDocuments !== null ? classDocuments.length > 0 : tutorData.classHasSources;
 
   // Derive citations from current assistant message or default
   const lastAssistantMsg = activeConv?.messages.filter(m => m.role === 'assistant').slice(-1)[0];
@@ -736,6 +829,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
             assistantMessage: finalMessage,
           }),
         }));
+        syncClassDocumentsRef.current(true);
 
         // Silently reconcile server message IDs (e.g. real user message UUIDs for retries) in the background.
         const listMessages = adapter.tutor.listMessages;

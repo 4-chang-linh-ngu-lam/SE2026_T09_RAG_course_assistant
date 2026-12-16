@@ -83,6 +83,7 @@ export interface DataAdapter {
     markAllAsRead(): Promise<void>;
   };
   document: {
+    listClassDocuments?(classId: string, signal?: AbortSignal): Promise<DocumentItem[]>;
     previewClassSource(input: {classId: string; documentId: string; version?: number}): Promise<ClassSourcePreview>;
     uploadDocument(file: { name: string; size: number; type: string; file?: File | Blob; title: string; description?: string }): Promise<DocumentItem>;
     uploadVersion(documentId: string, file: { name: string; size: number; type: string; file?: File | Blob }): Promise<DocumentVersion>;
