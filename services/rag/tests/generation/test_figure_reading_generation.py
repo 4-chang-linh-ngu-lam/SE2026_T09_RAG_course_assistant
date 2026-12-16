@@ -127,3 +127,28 @@ def test_text_citations_render_unchanged_and_figure_citations_are_labelled():
     assert figure_cite["kind"] == "figure_reading" and figure_cite["location"] is None
     assert figure_cite["figure"] == FIGURE
     assert figure_of(fig_cite) == FIGURE and figure_of(text_cite) is None
+
+
+def test_generate_with_image_routes_only_to_pinned_providers_that_keep_no_data():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        body = {"choices": [{"message": {"content": '{"informative": false}'}, "finish_reason": "stop"}]}
+        return httpx.Response(200, json=body)
+
+    gen = _generator(handler, openrouter_provider="deepinfra")
+    try:
+        gen.generate_with_image("s", "t", b"img", model="vision-model", timeout=5)
+        gen.generate_with_image("s", "t", b"img", model="vision-model", provider="google-vertex", timeout=5)
+        gen.generate_with_image("s", "t", b"img", timeout=5)
+    finally:
+        gen.close()
+    # Another model: no text-provider pin, but never a provider that stores prompts.
+    assert seen[0]["provider"] == {"data_collection": "deny"}
+    assert seen[1]["provider"] == {
+        "data_collection": "deny",
+        "only": ["google-vertex"],
+        "allow_fallbacks": False,
+    }
+    assert seen[2]["provider"]["only"] == ["deepinfra"]

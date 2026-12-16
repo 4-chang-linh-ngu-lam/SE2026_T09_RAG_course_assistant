@@ -136,8 +136,13 @@ class Settings(BaseSettings):
     ai_sentence_id_citations: bool = True
     ai_tutor_max_media: int = Field(default=4, ge=0, le=20)
     # BUSINESS_RULES C7: figures read by an image-capable model become labelled evidence.
+    # Off until AI_FIGURE_READING_MODEL names an image-capable model: figure crops then
+    # leave the deployment, so the text model is never used for them by default.
     ai_tutor_figure_reading_max: int = Field(default=2, ge=0, le=4)
     ai_figure_reading_model: str | None = Field(default=None, min_length=1, max_length=128)
+    ai_figure_reading_openrouter_provider: str | None = Field(
+        default=None, max_length=128, pattern=r"^[a-z0-9-]+(?:/[a-z0-9-]+)*$"
+    )
     ai_figure_reading_timeout_seconds: float = Field(default=12.0, gt=1, le=60)
     ai_step_v2_enabled: bool = True
     ai_soft_landing_enabled: bool = True

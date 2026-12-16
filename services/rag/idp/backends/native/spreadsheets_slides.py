@@ -12,6 +12,10 @@ from idp.input.validation import InputError
 from idp.processing.table import clean_table_rows, rows_to_html
 
 
+_PPTX_IMAGE_SUFFIXES = frozenset(
+    {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".wmf", ".emf", ".svg"}
+)
+
 def csv_pages(path: Path, assets: Path, profile: str) -> list[dict]:
     del assets, profile
     raw, _ = decode_txt(path)
@@ -296,10 +300,29 @@ def pptx_pages(path: Path, assets: Path, profile: str) -> list[dict]:
                     block["table_html"] = table_html
                     blocks.append(block)
             if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
-                suffix = Path(shape.image.filename or "image.png").suffix or ".png"
+                try:
+                    image = shape.image
+                    blob = image.blob
+                    suffix = Path(image.filename or "image.png").suffix.lower()
+                except (ValueError, KeyError, AttributeError) as error:
+                    # A linked (not embedded) or broken picture: keep the slide, flag the loss.
+                    bid = f"p{slide_index:04d}_b{len(blocks):03d}"
+                    blocks.append(make_block(
+                        bid, "Picture", bbox, shape.name, "",
+                        section_path=[title_shape.text] if title_shape else [],
+                        review_flags=[{
+                            "block_id": bid,
+                            "code": "IMAGE_EXTRACTION_FAILED",
+                            "severity": "warning",
+                            "error": type(error).__name__,
+                        }],
+                    ))
+                    return
+                if suffix not in _PPTX_IMAGE_SUFFIXES:
+                    suffix = ".png"
                 target = assets / f"pptx_{slide_index:03d}_{len(blocks):03d}{suffix}"
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(shape.image.blob)
+                target.write_bytes(blob)
                 blocks.append(make_block(
                     f"p{slide_index:04d}_b{len(blocks):03d}",
                     "Picture", bbox, shape.name, f"![{shape.name}]({target.as_posix()})",

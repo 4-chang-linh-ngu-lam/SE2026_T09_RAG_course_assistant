@@ -477,6 +477,7 @@ export const QUIZ_FLAG_LABELS: Record<string, string> = {
   true_false_trivial_negation_pair: 'Cặp mệnh đề Đúng/Sai chỉ đảo phủ định máy móc',
   essay_rubric_copies_model_answer: 'Rubric giáo viên bị trùng nguyên văn đáp án mẫu',
   visual_requested_missing: 'Thiếu hình minh họa theo yêu cầu ma trận',
+  visual_key_unverified: 'Chưa đối chiếu được đáp án với hình',
 };
 export type QuizRejectReason =
   | 'wrong_key'

@@ -354,6 +354,7 @@ def extract_pdf_page_raw(
         })
 
     seen = set()
+    image_failures: list[dict] = []
     for img in page.get_images(full=True):
         xref = img[0]
         if xref in seen:
@@ -361,18 +362,28 @@ def extract_pdf_page_raw(
         seen.add(xref)
         try:
             rects = page.get_image_rects(xref)
-        except Exception:
+        except Exception as error:  # noqa: BLE001 - recorded as a review flag below.
+            image_failures.append({"xref": xref, "stage": "rects", "error": type(error).__name__})
             rects = []
         if not rects:
             continue
-        try:
-            info = doc.extract_image(xref)
-        except Exception:
-            continue
-        ext = info.get("ext", "png")
-        target = assets / f"p{page_index + 1:04d}_img{xref}.{ext}"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(info["image"])
+        target = _existing_image_asset(assets, xref)
+        if target is None:
+            try:
+                info = doc.extract_image(xref)
+            except Exception as error:  # noqa: BLE001 - recorded as a review flag below.
+                image_failures.append({"xref": xref, "stage": "extract", "error": type(error).__name__})
+                continue
+            data = info.get("image") or b""
+            if not data or len(data) > _MAX_IMAGE_BYTES:
+                image_failures.append({"xref": xref, "stage": "size", "bytes": len(data)})
+                continue
+            ext = info.get("ext", "png")
+            # One file per image for the whole document: a logo on every page is
+            # stored once, under the first page that draws it.
+            target = assets / f"p{page_index + 1:04d}_img{xref}.{ext}"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
         for rect in rects:
             entries.append({
                 "kind": "image",
@@ -408,8 +419,19 @@ def extract_pdf_page_raw(
         "table_attempts": attempts,
         "table_engine": chosen_engine,
         "watermark_tokens": watermark_tokens,
+        "image_failures": image_failures,
     }
     return raw_page, sizes
+
+
+_MAX_IMAGE_BYTES = 32 * 1024 * 1024
+
+
+def _existing_image_asset(assets: Path, xref: int) -> Path | None:
+    """The file an earlier page already wrote for this image xref, if any."""
+    if not assets.is_dir():
+        return None
+    return next(iter(sorted(assets.glob(f"p*_img{xref}.*"))), None)
 
 
 _REPEATED_IMAGE_MIN_PAGES = 3
@@ -547,6 +569,18 @@ def build_native_pdf_pages(
             "engine": item.get("table_engine"),
             "attempts": item.get("table_attempts", []),
         }
+        for failure in item.get("image_failures") or ():
+            # An image drawn on the page that could not be read: the figure is lost,
+            # so the page must not publish as if it were complete.
+            page_obj["review"].append({
+                "page": page_no,
+                "block_id": None,
+                "block_type": "Picture",
+                "bbox": None,
+                "code": "IMAGE_EXTRACTION_FAILED",
+                "severity": "warning",
+                **failure,
+            })
         tokens = item.get("watermark_tokens") or []
         if tokens:
             page_obj["watermark_candidates"] = tokens

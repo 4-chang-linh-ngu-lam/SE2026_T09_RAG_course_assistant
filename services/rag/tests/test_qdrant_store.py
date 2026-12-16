@@ -216,3 +216,108 @@ def test_load_generation_without_vectors_validates_integrity(tmp_path):
     vec_file.write_bytes(b"corrupted" + vec_file.read_bytes()[9:])
     with pytest.raises(ValueError, match="checksum mismatch"):
         load_generation(emb_dir, load_vectors=False)
+
+
+def _build_version_corpus(cdir, vid: str, text: str, enc) -> None:
+    build_corpus(
+        [TextDocument(source_id=vid, text=text, format="markdown")],
+        cdir,
+        encoder=enc,
+        max_tokens=32,
+        batch_size=4,
+    )
+    manifest = json.loads((cdir / "manifest.json").read_text("utf-8"))
+    manifest["document_version_id"] = vid
+    (cdir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_reupload_same_version_with_new_content_replaces_points(tmp_path):
+    """Approving a held block re-publishes the version with new chunk ids."""
+    enc = _TopicEncoder()
+    gen_id = uuid.uuid4()
+    index = QdrantCorpusIndex(QdrantClient(":memory:"))
+    vid, other = str(uuid.uuid4()), str(uuid.uuid4())
+
+    _build_version_corpus(tmp_path / "other", other, "# OtherA\n\nothera notes.", enc)
+    index.upload(tmp_path / "other", generation_id=gen_id)
+    _build_version_corpus(
+        tmp_path / "v1", vid, "# BigDoc\n\nbigdoc one.\n\nbigdoc two.\n\nbigdoc three.", enc
+    )
+    first = index.upload(tmp_path / "v1", generation_id=gen_id)
+
+    _build_version_corpus(
+        tmp_path / "v2", vid, "# TinyTopic\n\ntinytopic approved block.", enc
+    )
+    second = index.upload(tmp_path / "v2", generation_id=gen_id)
+    rows, _, _, _ = load_generation(tmp_path / "v2" / "embeddings")
+    assert second["points"] == len(rows)
+    assert second["points"] != first["points"] or first["points"] == len(rows)
+
+    hits = index.search_grouped(
+        generation_id=gen_id,
+        query_vector=np.asarray([0.6, 0.8, 0.0, 0.0], dtype=np.float32),
+        document_version_ids=[vid],
+        limit=10,
+    )
+    assert {cid for cid, _ in hits} <= {row["chunk_id"] for row in rows}
+    # The other version's points are untouched.
+    other_rows, _, _, _ = load_generation(tmp_path / "other" / "embeddings")
+    other_hits = index.search_grouped(
+        generation_id=gen_id,
+        query_vector=np.asarray([0.0, 0.0, 0.0, 1.0], dtype=np.float32),
+        document_version_ids=[other],
+        limit=10,
+    )
+    assert {cid for cid, _ in other_hits} == {row["chunk_id"] for row in other_rows}
+
+
+def test_vector_contract_mismatch_is_retriable_store_error(tmp_path):
+    from rag.indexing.qdrant_store import QdrantStoreError
+
+    enc = _TopicEncoder()
+    gen_id = uuid.uuid4()
+    client = QdrantClient(":memory:")
+    client.create_collection(
+        collection_name=collection_name(gen_id),
+        vectors_config=models.VectorParams(size=8, distance=models.Distance.COSINE),
+    )
+    index = QdrantCorpusIndex(client)
+    vid = str(uuid.uuid4())
+    _build_version_corpus(tmp_path / "v", vid, "# H\n\nhello world", enc)
+    with pytest.raises(QdrantStoreError):
+        index.upload(tmp_path / "v", generation_id=gen_id)
+    assert not issubclass(QdrantStoreError, ValueError)
+
+
+def test_per_version_search_keeps_each_documents_top_hits(tmp_path):
+    """One strong document must not crowd a weaker one out of dense recall."""
+    enc = _TopicEncoder()
+    gen_id = uuid.uuid4()
+    index = QdrantCorpusIndex(QdrantClient(":memory:"))
+    strong, weak = str(uuid.uuid4()), str(uuid.uuid4())
+    _build_version_corpus(
+        tmp_path / "s",
+        strong,
+        "# TinyTopic\n\n" + "\n\n".join(f"tinytopic fact {i}." for i in range(6)),
+        enc,
+    )
+    _build_version_corpus(tmp_path / "w", weak, "# Axis2\n\naxis2 notes.", enc)
+    index.upload(tmp_path / "s", generation_id=gen_id)
+    index.upload(tmp_path / "w", generation_id=gen_id)
+    weak_rows, _, _, _ = load_generation(tmp_path / "w" / "embeddings")
+    weak_ids = {row["chunk_id"] for row in weak_rows}
+    query = np.asarray([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+
+    combined = index.search_grouped(
+        generation_id=gen_id, query_vector=query, document_version_ids=[strong, weak], limit=1
+    )
+    per_version = index.search_grouped(
+        generation_id=gen_id,
+        query_vector=query,
+        document_version_ids=[strong, weak],
+        limit=1,
+        per_version=True,
+    )
+    assert not weak_ids & {cid for cid, _ in combined}
+    assert weak_ids & {cid for cid, _ in per_version}
+    assert len(per_version) == 2

@@ -11,6 +11,7 @@ from qdrant_client.http import models
 
 from .embedding_store import load_generation, profile_id
 from .rag_corpus import load_index_bundle
+from .store_errors import QdrantStoreError
 
 _POINT_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "lumi:qdrant:point:v1")
 DEFAULT_MAX_GROUPS = 16
@@ -262,7 +263,7 @@ class QdrantCorpusIndex:
         info = self.client.get_collection(collection)
         params = info.config.params.vectors
         if params.size != dimension or params.distance != models.Distance.COSINE:
-            raise ValueError("Qdrant collection vector contract differs from corpus")
+            raise QdrantStoreError("Qdrant collection vector contract differs from corpus")
         payload_schema = getattr(info, "payload_schema", None) or {}
         if "document_version_id" not in payload_schema:
             self.client.create_payload_index(
@@ -302,20 +303,31 @@ class QdrantCorpusIndex:
                 points=points[start : start + 128],
                 wait=True,
             )
+        version_filter = models.FieldCondition(
+            key="document_version_id",
+            match=models.MatchValue(value=document_version_id),
+        )
+        # Re-indexing a version (approved held blocks, new chunker or projection)
+        # yields different chunk ids: drop the version's points that the new
+        # bundle no longer has, after the new ones are in, so readers never see
+        # an empty version and the count below matches the corpus.
+        new_ids = [point.id for point in points]
+        stale_filter = models.Filter(
+            must=[version_filter],
+            must_not=[models.HasIdCondition(has_id=new_ids)] if new_ids else [],
+        )
+        self.client.delete(
+            collection_name=collection,
+            points_selector=models.FilterSelector(filter=stale_filter),
+            wait=True,
+        )
         count = self.client.count(
             collection_name=collection,
-            count_filter=models.Filter(
-                must=[
-                    models.FieldCondition(
-                        key="document_version_id",
-                        match=models.MatchValue(value=document_version_id),
-                    )
-                ]
-            ),
+            count_filter=models.Filter(must=[version_filter]),
             exact=True,
         ).count
         if count != len(rows):
-            raise ValueError("Qdrant point count differs from corpus rows")
+            raise QdrantStoreError("Qdrant point count differs from corpus rows")
         return {
             "collection": collection,
             "generation_id": str(generation_id),
@@ -334,7 +346,13 @@ class QdrantCorpusIndex:
         max_groups: int | None = None,
         overfetch_factor: int | None = None,
         exact_threshold: int | None = None,
+        per_version: bool = False,
     ) -> list[tuple[str, float]]:
+        """Top ``limit`` chunks across the versions, or per version with ``per_version``.
+
+        ``per_version`` keeps each version's own top ``limit``, so one strong
+        document cannot crowd every other granted document out of dense recall.
+        """
         vids = list(dict.fromkeys(str(v) for v in document_version_ids if v))
         if not vids or limit <= 0:
             return []
@@ -356,6 +374,7 @@ class QdrantCorpusIndex:
         depth = int(limit)
         group_size = depth * eff_overfetch
         scored: dict[str, float] = {}
+        by_version: dict[str, dict[str, float]] = {}
 
         for start in range(0, len(vids), eff_max_groups):
             batch = vids[start : start + eff_max_groups]
@@ -400,7 +419,18 @@ class QdrantCorpusIndex:
                     score = float(hit.score)
                     if cid not in scored or score > scored[cid]:
                         scored[cid] = score
+                    bucket = by_version.setdefault(payload["document_version_id"], {})
+                    if cid not in bucket or score > bucket[cid]:
+                        bucket[cid] = score
 
+        if per_version:
+            kept: dict[str, float] = {}
+            for bucket in by_version.values():
+                top = sorted(bucket.items(), key=lambda item: (-item[1], item[0]))[:depth]
+                for cid, score in top:
+                    if cid not in kept or score > kept[cid]:
+                        kept[cid] = score
+            return sorted(kept.items(), key=lambda item: (-item[1], item[0]))
         ranked = sorted(scored.items(), key=lambda item: (-item[1], item[0]))
         return ranked[:depth]
 

@@ -6,6 +6,7 @@ inside builder/validator functions when math blocks are actually constructed.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 
@@ -15,6 +16,8 @@ from ...contracts.errors import ContractError
 from ...contracts.evidence import prompt_view
 from ...pipeline import GroundedTaskPipeline, TaskResult, TaskSpec
 from ...runtime.budget import TRIM_SENTENCES
+
+_log = logging.getLogger(__name__)
 from ...runtime.sampling import GROUNDED_QA
 from ...runtime.scheduler import P2_BACKGROUND
 from .blueprint import LEVEL_LABELS, VISUAL_MODES
@@ -401,7 +404,11 @@ def _plan_validate(value: dict[str, Any], task_input: dict[str, Any], _evidence:
     )
     try:
         block = build_planned_visual_block(raw_visual, placement=placement)
-    except ImportError:
+    except ImportError as exc:
+        # The figure renderer (sympy) is not installed: log it instead of dropping silently.
+        # Retrying the planner cannot help; a "required" slot is flagged
+        # ``visual_requested_missing`` by the job.
+        _log.warning("visual_renderer_unavailable: %s", exc)
         return _empty_plan()
     except (ValueError, TypeError, ArithmeticError, NotImplementedError):
         raise ContractError("visual_spec_invalid") from None

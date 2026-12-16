@@ -479,6 +479,7 @@ class OpenAICompatibleGenerator:
             raise ValueError("timeout must be in (0, 600]")
 
         self.base_url = clean_base
+        self.is_openrouter = is_openrouter
         self._api_key = api_key.strip()
         self.model = model.strip()
         self.openrouter_provider = clean_provider
@@ -733,8 +734,13 @@ class OpenAICompatibleGenerator:
         model: str | None = None,
         max_new_tokens: int = 700,
         timeout: float | None = None,
+        provider: str | None = None,
     ) -> dict[str, Any]:
         """One JSON completion over a single image (figure reading).
+
+        On OpenRouter the image goes only to ``provider`` when given, else to the
+        pinned text provider when the image model is the text model, and never to a
+        provider that keeps prompts (``data_collection: deny``).
 
         Uses its own model name when given, never the fallback model (which may not
         read images), and no circuit breaker: a vision failure must not open the
@@ -778,8 +784,14 @@ class OpenAICompatibleGenerator:
             "response_format": {"type": "json_object"},
             "stream": False,
         }
-        if self.openrouter_provider is not None and model in (None, self.model):
-            payload["provider"] = {"only": [self.openrouter_provider], "allow_fallbacks": False}
+        if getattr(self, "is_openrouter", False):
+            pinned = _validate_openrouter_provider(
+                provider, is_openrouter=True, label="provider"
+            ) or (self.openrouter_provider if model in (None, self.model) else None)
+            preferences: dict[str, Any] = {"data_collection": "deny"}
+            if pinned is not None:
+                preferences.update({"only": [pinned], "allow_fallbacks": False})
+            payload["provider"] = preferences
         if self.disable_reasoning:
             payload["reasoning"] = {"enabled": False}
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._api_key}"}

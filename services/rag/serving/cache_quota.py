@@ -4,11 +4,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
 from collections import OrderedDict
 from typing import Protocol
+
+_log = logging.getLogger(__name__)
+
+
+def _store_errors() -> tuple[type[BaseException], ...]:
+    """Errors of an unreachable or failing Redis (connection, timeout, server)."""
+    try:
+        from redis.exceptions import RedisError
+    except ImportError:  # pragma: no cover - redis is optional for local serving.
+        return (OSError,)
+    return (RedisError, OSError)
+
+
+_STORE_ERRORS = _store_errors()
 
 _ATOMIC_QUOTA_LUA = """
 local current = redis.call('INCR', KEYS[1])
@@ -130,16 +145,28 @@ class RedisAnswerCache:
         self.ttl_seconds = ttl_seconds
 
     def get(self, key: str) -> dict | None:
-        raw = self._redis.get(key)
+        """Cached answer, or ``None`` on a miss, an unreadable entry or a Redis outage."""
+        try:
+            raw = self._redis.get(key)
+        except _STORE_ERRORS:
+            _log.warning("answer_cache_unavailable op=get")
+            return None
         if not raw:
             return None
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8")
-        return json.loads(raw)
+        try:
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8")
+            value = json.loads(raw)
+        except (UnicodeDecodeError, ValueError):
+            return None
+        return value if isinstance(value, dict) else None
 
     def set(self, key: str, value: dict) -> None:
         raw = json.dumps(value, ensure_ascii=False, allow_nan=False)
-        self._redis.setex(key, self.ttl_seconds, raw)
+        try:
+            self._redis.setex(key, self.ttl_seconds, raw)
+        except _STORE_ERRORS:
+            _log.warning("answer_cache_unavailable op=set")
 
 
 class QuotaLimiter(Protocol):
@@ -231,6 +258,10 @@ class RedisQuotaLimiter:
             if callable(getattr(redis_client, "register_script", None))
             else None
         )
+        # While Redis is unreachable, quotas are still enforced per process.
+        self._fallback = InMemoryQuotaLimiter(
+            tenant_rpm=tenant_rpm, tenant_daily=tenant_daily, user_rpm=user_rpm, clock=clock
+        )
 
     def _incr_atomic(self, key: str, ttl: int) -> int:
         if self._lua_script is not None:
@@ -250,6 +281,13 @@ class RedisQuotaLimiter:
             )
 
     def check_and_consume(self, tenant_id: str, user_id: str) -> None:
+        try:
+            self._check_redis(tenant_id, user_id)
+        except _STORE_ERRORS:
+            _log.warning("quota_store_unavailable fallback=in_process")
+            self._fallback.check_and_consume(tenant_id, user_id)
+
+    def _check_redis(self, tenant_id: str, user_id: str) -> None:
         now = int(self._clock())
         minute_bucket = now // 60
         day_bucket = now // 86400

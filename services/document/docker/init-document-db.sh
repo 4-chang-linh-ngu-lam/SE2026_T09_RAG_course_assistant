@@ -10,6 +10,11 @@ DOCUMENT_DB_RUNTIME_PASSWORD="${DOCUMENT_DB_RUNTIME_PASSWORD:-}"
 exec psql -X -v ON_ERROR_STOP=1 \
     -v doc_user="$DOCUMENT_DB_USER" -v doc_pass="$DOCUMENT_DB_PASSWORD" \
     -v doc_runtime_user="$DOCUMENT_DB_RUNTIME_USER" -v doc_runtime_pass="$DOCUMENT_DB_RUNTIME_PASSWORD" <<'SQL'
+-- ai-db-init and document-db-init run at the same time and both GRANT/REVOKE on the
+-- database row: serialize them (session lock, released when psql exits), or one fails
+-- with "tuple concurrently updated".
+SELECT pg_advisory_lock(73170016) \gset
+
 BEGIN;
 
 -- A dedicated login must never change the bootstrap role or be able to assume another role.

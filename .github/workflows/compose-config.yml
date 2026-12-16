@@ -1,0 +1,58 @@
+name: Compose config
+on:
+  pull_request:
+    paths:
+      - 'compose*.yaml'
+      - '.github/workflows/compose-config.yml'
+  push:
+    branches: [main, 'feature/**', 'feat/**', 'fix/**', 'codex/**']
+    paths:
+      - 'compose*.yaml'
+      - '.github/workflows/compose-config.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compose-config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate every documented overlay combination
+        run: |
+          set -euo pipefail
+          # Placeholder values for variables the overlays require (no secrets).
+          cat > /tmp/compose-ci.env <<'EOF'
+          VL_OCR_MODEL_DIR=./ci-models/vl
+          IDP_VL_OCR_REVISION=ci
+          IDP_LAYOUT_MODEL_DIR=./ci-models/layout
+          OCR_SSH_USER=ci
+          OCR_SSH_HOST=ci.invalid
+          AI_EMBEDDING_HOST_DIR=./ci-models/embedding
+          AI_RERANKER_HOST_DIR=./ci-models/reranker
+          AI_RERANKER_REPO=ci
+          AI_RERANKER_REVISION=ci
+          AI_RERANKER_VARIANT=ci
+          EOF
+          sed -i 's/^ *//' /tmp/compose-ci.env
+          combos=(
+            "compose.yaml"
+            "compose.yaml compose.full.yaml"
+            "compose.yaml compose.full.yaml compose.latex.yaml"
+            "compose.yaml compose.full.yaml compose.layout.yaml"
+            "compose.yaml compose.full.yaml compose.vl.yaml"
+            "compose.yaml compose.full.yaml compose.layout.yaml compose.vl.yaml"
+            "compose.yaml compose.idp-serving.yaml"
+            "compose.yaml compose.full.yaml compose.idp-serving.yaml"
+            "compose.yaml compose.full.yaml compose.observability.yaml"
+            "compose.yaml compose.full.yaml compose.ai-models.yaml compose.ai-reranker.yaml"
+            "compose.yaml compose.full.yaml compose.ai-models.yaml compose.dev-lite.yaml"
+          )
+          for combo in "${combos[@]}"; do
+            args=()
+            for f in $combo; do args+=(-f "$f"); done
+            echo "::group::$combo"
+            docker compose --env-file /tmp/compose-ci.env "${args[@]}" config -q
+            docker compose --env-file /tmp/compose-ci.env "${args[@]}" --profile layout config -q
+            echo "::endgroup::"
+          done

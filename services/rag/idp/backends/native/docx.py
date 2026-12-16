@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import posixpath
 import re
+import subprocess
 import zipfile
 from contextvars import ContextVar
 from pathlib import Path
@@ -94,13 +96,35 @@ def _pandoc_json_file(path: Path, assets: Path):
             "DOCX requires pypandoc/pandoc (`pip install pypandoc_binary` or system pandoc)."
         ) from exc
     assets.mkdir(parents=True, exist_ok=True)
-    raw = pypandoc.convert_file(
-        str(path),
-        "json",
-        format="docx",
-        extra_args=[f"--extract-media={assets}"],
-    )
-    return json.loads(raw)
+    # Run pandoc directly with a deadline: a pathological DOCX must not hang the
+    # worker past its lease (pypandoc has no timeout).
+    try:
+        proc = subprocess.run(
+            [
+                pypandoc.get_pandoc_path(),
+                str(path),
+                "--from=docx",
+                "--to=json",
+                f"--extract-media={assets}",
+            ],
+            capture_output=True,
+            timeout=_pandoc_timeout_seconds(),
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("DOCX conversion timed out") from None
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip()[:300]
+        raise RuntimeError(f"DOCX conversion failed: {detail}")
+    return json.loads(proc.stdout.decode("utf-8"))
+
+
+def _pandoc_timeout_seconds() -> float:
+    try:
+        value = float(os.environ.get("IDP_PANDOC_TIMEOUT_SECONDS", "180"))
+    except ValueError:
+        value = 180.0
+    return min(max(value, 10.0), 3600.0)
 
 
 def pandoc_json_text(text: str):

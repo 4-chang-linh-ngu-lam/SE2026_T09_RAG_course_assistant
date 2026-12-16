@@ -293,6 +293,7 @@ def process_ocr_page(
 
     layout_regions: list[dict] = []
     layout_failed = False
+    detector_failures: list[str] = []
     if decision.layout_required and detector is not None:
         try:
             layout_regions = list(detector(image_path) or [])
@@ -307,8 +308,8 @@ def process_ocr_page(
     ):
         try:
             layout_regions.extend(RuledTableDetector()(image_path))
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 - recorded so the gate knows tables may be lost.
+            detector_failures.append("TABLE_DETECTOR_FAILED")
 
     ocr_work = out_dir / "ocr" / f"p{page_id:04d}"
     if precomputed_lines is None:
@@ -321,7 +322,8 @@ def process_ocr_page(
     if config.router.enable_region_recovery:
         try:
             panel_hints = detect_panels_fn(image_path)
-        except Exception:
+        except Exception:  # noqa: BLE001 - recorded as an advisory flag.
+            detector_failures.append("REGION_HINTS_FAILED")
             panel_hints = []
         layout_text = [
             r for r in layout_regions
@@ -336,7 +338,8 @@ def process_ocr_page(
                     and r.get("bbox")
                 ]
                 missed_ink = detect_missed_ink_regions(image_path, lines, excluded_boxes=excluded)
-            except Exception:
+            except Exception:  # noqa: BLE001 - recorded as an advisory flag.
+                detector_failures.append("REGION_HINTS_FAILED")
                 missed_ink = []
         proposed = [*panel_hints, *layout_text, *missed_ink]
         if proposed:
@@ -382,6 +385,8 @@ def process_ocr_page(
         page["region_recovery"] = recovery_report
     if layout_failed:
         add_page_flag(page, "STRUCTURED_LAYOUT_FAILED")
+    for code in dict.fromkeys(detector_failures):
+        add_page_flag(page, code)
     if analysis.get("blurry"):
         add_page_flag(page, "PAGE_BLURRY")
     if analysis.get("low_contrast"):
@@ -566,10 +571,12 @@ def execute_figure_task(
     crop_path = fig_dir / f"{task.region_id}.png"
     render_cache.crop_region(pid, task.bbox, page_size, save_path=crop_path)
     labels = []
+    labels_failed = False
     try:
         labels = ocr_labels(crop_path, fig_dir, lang=lang, timeout=min(15.0, region_timeout_seconds))
-    except Exception:
+    except Exception:  # noqa: BLE001 - flagged on the figure block below.
         labels = []
+        labels_failed = True
     bid = f"p{pid:04d}_{task.region_id}"
     blk = make_block(
         bid,
@@ -584,6 +591,10 @@ def execute_figure_task(
     blk["block_crop_path"] = str(crop_path)
     blk["visual_labels"] = [{"text": l["text"], "bbox": l.get("bbox")} for l in labels if l.get("text")]
     blk["figure_kind"] = "decorative" if DECORATIVE_FIGURE_REASON in task.reasons else "content"
+    if labels_failed:
+        blk.setdefault("review_flags", []).append(
+            {"block_id": bid, "code": "FIGURE_LABELS_OCR_FAILED", "severity": "info"}
+        )
     page["blocks"].append(blk)
 
 

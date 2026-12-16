@@ -447,6 +447,7 @@ async def stream_turn(
                         snapshot=initial,
                         correlation_id=correlation_id,
                         canonical_records=turn_canonical,
+                        cancelled=cancelled,
                     )
                     if reader is not None:
                         gen_kwargs["figure_reader"] = reader

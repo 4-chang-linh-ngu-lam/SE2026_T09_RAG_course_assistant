@@ -21,7 +21,7 @@ from .text_source import MATH_ENVIRONMENTS, TEXT_SOURCE_VERSION, is_display_line
 from .text_units import TEXT_UNITS_VERSION, plan_units
 from .token_budget import MemoCounter, contextualize, memoize_counter
 
-CHUNKING_VERSION = "idp-text-chunking-10"
+CHUNKING_VERSION = "idp-text-chunking-11"
 CONTENT_POLICY = "idp-text-atoms-3"
 VALIDATION_LEVELS = ("fast", "full")
 # A multi-line formula never spans a blank line: a stray `$$` or `\[` must not

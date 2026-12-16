@@ -29,7 +29,7 @@ canonicals the two copies resolve ~8,800 probe spans identically. The default
 location carries page, offsets and section title only (`include_block=True` adds
 `block_id`/`bbox` when available).
 
-## Pipeline (`idp-text-chunking-10`)
+## Pipeline (`idp-text-chunking-11`)
 
 1. `text_source.parse_text` — source blocks. One block-start predicate is used
    at every line, so a table, `$$…$$`, `\[…\]`, `\begin{align}…` or fence that
@@ -76,7 +76,10 @@ location carries page, offsets and section title only (`include_block=True` adds
    the fitting window when a sentence break fits. Boundaries are checked on the
    exact complete input. `cost` remains experimental.
 5. `chunk_relations` / `chunk_views` — table header and shared-passage refs,
-   `search_text` and `index_body` (via `index_parts`).
+   `search_text` and `index_body` (via `index_parts`). Projection markers
+   `⟦Phần tài liệu chưa dùng được: …⟧` stay in the child `text` (the tutor must
+   know a part is missing) but are removed from both index views, so they are
+   never embedded or matched (`idp-text-chunking-11`).
 6. `validator` / `cli` — validation (`validate_chunking`) and offline CLI
    (`python -m chunking.cli` / `python -m chunking.chunking`) live in dedicated
    modules; `token_budget.MemoCounter` is shared with retrieval loading.
@@ -118,7 +121,7 @@ validated when built (`chunk_validation="full"` for audits).
 
 ## Compatibility
 
-Bundles before `idp-text-chunking-10` fail validation and must be rebuilt with
+Bundles before `idp-text-chunking-11` fail validation and must be rebuilt with
 `build_corpus`. The AI index builder rebuilds a READY corpus whose
 manifest has no current `chunking_version`
 (`rag.retrieval.corpus.chunking_is_current`, a manifest-only probe). Until a

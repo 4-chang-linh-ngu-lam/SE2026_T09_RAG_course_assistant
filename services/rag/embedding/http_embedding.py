@@ -203,34 +203,43 @@ class HttpEmbeddingEncoder:
             return json.loads(resp.read().decode("utf-8"))
 
     def _post_json(self, payload: dict) -> dict:
+        """POST with retries; the breaker sees one outcome per request, not per attempt.
+
+        Server errors, 429, 401/403 (a revoked or wrong key is an outage for every
+        caller) and transport errors count as failures; other 4xx mean the service
+        answered, so they count as a success for the breaker.
+        """
         last_err: Exception | None = None
+        self.circuit_breaker.before_call()
         for attempt in range(self.max_retries + 1):
-            self.circuit_breaker.before_call()
             try:
                 result = self._send_once(payload)
-                self.circuit_breaker.record_success()
-                return result
             except urllib.error.HTTPError as err:
                 last_err = err
                 if is_breaker_failure_status(err.code):
-                    self.circuit_breaker.record_failure()
                     if attempt < self.max_retries:
                         time.sleep(min(8.0, 0.5 * (2**attempt)))
                         continue
+                    self.circuit_breaker.record_failure()
                     raise RuntimeError(f"embedding HTTP {err.code}") from err
-                self.circuit_breaker.record_success()
+                if err.code in (401, 403):
+                    self.circuit_breaker.record_failure()
+                else:
+                    self.circuit_breaker.record_success()  # Reachable; this request was bad.
                 raise RuntimeError(f"embedding HTTP {err.code}") from err
             except CircuitOpenError:
                 raise
             except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as err:
                 last_err = err
-                self.circuit_breaker.record_failure()
                 if attempt < self.max_retries:
                     time.sleep(min(8.0, 0.5 * (2**attempt)))
                     continue
+                self.circuit_breaker.record_failure()
                 raise RuntimeError(
                     f"embedding transport error: {type(err).__name__}"
                 ) from err
+            self.circuit_breaker.record_success()
+            return result
         raise RuntimeError(f"embedding failed: {last_err}")
 
     def encode(

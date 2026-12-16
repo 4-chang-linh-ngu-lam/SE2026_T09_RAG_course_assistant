@@ -10,6 +10,11 @@ AI_DB_RUNTIME_PASSWORD="${AI_DB_RUNTIME_PASSWORD:-}"
 exec psql -X -v ON_ERROR_STOP=1 \
     -v ai_user="$AI_DB_USER" -v ai_pass="$AI_DB_PASSWORD" \
     -v ai_runtime_user="$AI_DB_RUNTIME_USER" -v ai_runtime_pass="$AI_DB_RUNTIME_PASSWORD" <<'SQL'
+-- ai-db-init and document-db-init run at the same time and both GRANT/REVOKE on the
+-- database row: serialize them (session lock, released when psql exits), or one fails
+-- with "tuple concurrently updated".
+SELECT pg_advisory_lock(73170016) \gset
+
 BEGIN;
 
 -- A dedicated login must never change the bootstrap role or be able to assume another role.

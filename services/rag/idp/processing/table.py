@@ -5,6 +5,8 @@ from __future__ import annotations
 import html
 import math
 import re
+import shutil
+import tempfile
 import time
 from dataclasses import asdict
 from html.parser import HTMLParser
@@ -714,41 +716,47 @@ class GridTableReader:
             source_hocr_path=str(crop.with_name(crop.stem + "_table").with_suffix(".hocr")),
         )
         disagreements, budget_hit = len(unassigned), False
-        for index, cell in enumerate(cells):
-            selected = assigned[index]
-            cell["text"] = " ".join(
-                word["text"] for word in sorted(selected, key=lambda w: (round(w["bbox"][1] / 8), w["bbox"][0]))
-            )
-            cell["confidence"] = sum(w["confidence"] for w in selected) / (100 * len(selected)) if selected else None
-            if len(cells) <= 32 or (cell["confidence"] or 0) < 0.75:
-                remaining = timeout - (time.monotonic() - started)
-                if remaining <= 0.05:
-                    budget_hit = True
-                    continue
-                left, top, right, bottom = _inset_cell(cell["bbox"])
-                local = original_rgb[top:bottom, left:right]
-                if not local.size:
-                    continue
-                if scale != 1:
-                    local = cv2.resize(local, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-                local = cv2.copyMakeBorder(local, 8, 8, 8, 8, cv2.BORDER_CONSTANT, value=(255, 255, 255))
-                cell_image = crop.with_name(crop.stem + f"_cell{index:03d}.png")
-                if not cv2_imwrite(cell_image, local):
-                    raise ValueError("cannot save cell OCR image")
-                try:
-                    reading = parse_hocr_lines(run_tesseract(cell_image, cell_image.with_suffix(""), self.language, 6, timeout=remaining))
-                    text = " ".join(line["text"] for line in reading).strip()
-                    if text:
-                        score = sum(line["confidence"] for line in reading) / (100 * len(reading))
-                        baseline = cell["text"]
-                        if baseline and text != baseline:
-                            cell["cell_local_reading"] = text
-                            disagreements += 1
-                        elif text == baseline or (score >= 0.75 and any(ch.isalnum() for ch in text)):
-                            cell["text"] = text
-                            cell["confidence"] = max(cell["confidence"] or 0, score)
-                except RuntimeError:
-                    budget_hit = True
+        # Per-cell images and Tesseract output are scratch work: kept out of the
+        # assets folder, which is uploaded with the canonical artifact.
+        cell_dir = Path(tempfile.mkdtemp(prefix="idp-cells-"))
+        try:
+            for index, cell in enumerate(cells):
+                selected = assigned[index]
+                cell["text"] = " ".join(
+                    word["text"] for word in sorted(selected, key=lambda w: (round(w["bbox"][1] / 8), w["bbox"][0]))
+                )
+                cell["confidence"] = sum(w["confidence"] for w in selected) / (100 * len(selected)) if selected else None
+                if len(cells) <= 32 or (cell["confidence"] or 0) < 0.75:
+                    remaining = timeout - (time.monotonic() - started)
+                    if remaining <= 0.05:
+                        budget_hit = True
+                        continue
+                    left, top, right, bottom = _inset_cell(cell["bbox"])
+                    local = original_rgb[top:bottom, left:right]
+                    if not local.size:
+                        continue
+                    if scale != 1:
+                        local = cv2.resize(local, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                    local = cv2.copyMakeBorder(local, 8, 8, 8, 8, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+                    cell_image = cell_dir / f"{crop.stem}_cell{index:03d}.png"
+                    if not cv2_imwrite(cell_image, local):
+                        raise ValueError("cannot save cell OCR image")
+                    try:
+                        reading = parse_hocr_lines(run_tesseract(cell_image, cell_image.with_suffix(""), self.language, 6, timeout=remaining))
+                        text = " ".join(line["text"] for line in reading).strip()
+                        if text:
+                            score = sum(line["confidence"] for line in reading) / (100 * len(reading))
+                            baseline = cell["text"]
+                            if baseline and text != baseline:
+                                cell["cell_local_reading"] = text
+                                disagreements += 1
+                            elif text == baseline or (score >= 0.75 and any(ch.isalnum() for ch in text)):
+                                cell["text"] = text
+                                cell["confidence"] = max(cell["confidence"] or 0, score)
+                    except RuntimeError:
+                        budget_hit = True
+        finally:
+            shutil.rmtree(cell_dir, ignore_errors=True)
         if not any(cell["text"] for cell in cells):
             raise ValueError("table OCR produced no text")
         return {

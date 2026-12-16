@@ -12,6 +12,8 @@ from rag.citations.source_quotes import unavailable_parts
 from rag.embedding.contracts import compatible_encoder_identity
 from rag.indexing.canonical_text import PROJECTION_VERSION, canonical_to_markdown
 from rag.indexing.persistent import PersistentCorpusIndexer
+from rag.indexing.store_errors import QdrantStoreError
+from rag.storage.s3 import StorageError
 from rag.indexing.rag_corpus import TextDocument, build_corpus
 from rag.retrieval.corpus import corpus_is_compatible
 from rag.worker.spans import trace_span
@@ -73,6 +75,63 @@ def _mark_unconfigured(
             overwrite_ready=False,
         )
     runtime.mark_index_needs_rebuild(document_version_id, document_id, reason="INDEX_UNCONFIGURED")
+
+
+def _expand_building_generations(
+    database: Database,
+    runtime: RagRuntime,
+    *,
+    resolved_root: Path,
+    source_id: str,
+    full_text: str,
+    canonical_digest: str,
+    encoder,
+    chunk_max_tokens: int,
+    batch_size: int,
+    correlation_id: str,
+) -> int:
+    """Index the version into every BUILDING generation (blue/green expand phase).
+
+    The served pointer is not touched: activation re-points versions once the
+    target covers them. A failure here leaves the target incomplete, which the
+    activation gate reports; it never fails the build that serves students now.
+    """
+    store = runtime.corpus_store()
+    if store is None:
+        return 0
+    repo = IndexingRunRepository(database.SessionLocal)
+    expanded = 0
+    for target in repo.building_generations():
+        indexer = PersistentCorpusIndexer(
+            store=store,
+            repository=repo,
+            work_root=resolved_root / ".staging",
+            lease_seconds=getattr(runtime.settings, "ai_indexing_lease_seconds", 60),
+            qdrant_index=runtime.qdrant_index(),
+            corpus_timeout_seconds=getattr(
+                runtime.settings, "ai_corpus_isolation_timeout_seconds", None
+            ),
+            trace_id=correlation_id,
+        )
+        try:
+            result = indexer.index(
+                TextDocument(source_id=source_id, text=full_text, format="markdown"),
+                generation_id=UUID(target["id"]),
+                canonical_sha256=canonical_digest,
+                encoder=encoder,
+                max_tokens=chunk_max_tokens,
+                batch_size=batch_size,
+                source_projection=PROJECTION_VERSION,
+                embedding_cache_dir=resolved_root / ".embedding_cache",
+            )
+        except (IndexingAttemptConflict, OSError, RuntimeError, ValueError, StorageError):
+            logger.warning("index_expand_failed")
+            continue
+        directory = result.get("directory")
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
+        expanded += 1
+    return expanded
 
 
 async def request_index_build(
@@ -171,6 +230,37 @@ async def build_and_publish_version(
         source_id = str(document_version_id)
         source_sha256 = sha256(full_text.encode("utf-8")).hexdigest()
         encoder = runtime.encoder()
+        batch_size = getattr(runtime.settings, "ai_embedding_batch_size", 4)
+        enc_max = (getattr(encoder, "identity", None) or {}).get("max_input_tokens")
+        chunk_max_tokens = (
+            min(384, enc_max)
+            if isinstance(enc_max, int) and not isinstance(enc_max, bool) and enc_max >= 8
+            else 384
+        )
+        canonical_digest = (
+            canonical_sha256.lower()
+            if isinstance(canonical_sha256, str)
+            and _SHA256_RE.fullmatch(canonical_sha256.lower())
+            else source_sha256
+        )
+
+        def _expand_after() -> None:
+            try:
+                expand_root = Path(root).resolve(strict=True)
+            except OSError:
+                return
+            _expand_building_generations(
+                database,
+                runtime,
+                resolved_root=expand_root,
+                source_id=source_id,
+                full_text=full_text,
+                canonical_digest=canonical_digest,
+                encoder=encoder,
+                chunk_max_tokens=chunk_max_tokens,
+                batch_size=batch_size,
+                correlation_id=correlation_id,
+            )
         with database.SessionLocal() as session:
             existing = session.get(IndexedDocumentVersion, document_version_id)
             # A corpus from an older chunker or different encoder no longer loads;
@@ -190,6 +280,8 @@ async def build_and_publish_version(
                 )
             ):
                 runtime.clear_index_needs_rebuild(document_version_id)
+                if use_s3:
+                    _expand_after()
                 return "already_ready"
             expected_gen_id = (
                 existing.corpus_generation_id
@@ -204,13 +296,6 @@ async def build_and_publish_version(
         generation_id = uuid4()
         target_dir = resolved_root / str(generation_id)
         try:
-            batch_size = getattr(runtime.settings, "ai_embedding_batch_size", 4)
-            enc_max = (getattr(encoder, "identity", None) or {}).get("max_input_tokens")
-            chunk_max_tokens = (
-                min(384, enc_max)
-                if isinstance(enc_max, int) and not isinstance(enc_max, bool) and enc_max >= 8
-                else 384
-            )
             if use_s3:
                 store = runtime.corpus_store()
                 if store is None:
@@ -223,12 +308,6 @@ async def build_and_publish_version(
                         "chunking_version": CHUNKING_VERSION,
                         "projection_version": PROJECTION_VERSION,
                     },
-                )
-                canonical_digest = (
-                    canonical_sha256.lower()
-                    if isinstance(canonical_sha256, str)
-                    and _SHA256_RE.fullmatch(canonical_sha256.lower())
-                    else source_sha256
                 )
                 indexer = PersistentCorpusIndexer(
                     store=store,
@@ -310,6 +389,16 @@ async def build_and_publish_version(
                     )
         except IndexingAttemptConflict:
             raise AppError(503) from None
+        except (QdrantStoreError, StorageError):
+            # Store state, not the corpus, is wrong: retry with the attempt budget
+            # instead of marking the version permanently INDEX_BUILD_INVALID.
+            shutil.rmtree(target_dir, ignore_errors=True)
+            if record_failure:
+                with database.SessionLocal.begin() as session:
+                    record_failed_build(
+                        session, document_version_id, source_sha256, document_id=document_id
+                    )
+            raise AppError(503) from None
         except AppError:
             shutil.rmtree(target_dir, ignore_errors=True)
             if record_failure:
@@ -335,6 +424,8 @@ async def build_and_publish_version(
                     )
             raise AppError(503) from None
 
+        if use_s3:
+            _expand_after()
         if expected_gen_id is not None and expected_gen_id != generation_id:
             runtime.evict_retriever(expected_gen_id)
         runtime.clear_index_needs_rebuild(document_version_id)

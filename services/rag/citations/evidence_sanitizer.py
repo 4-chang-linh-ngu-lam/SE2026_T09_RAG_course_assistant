@@ -10,12 +10,19 @@ from __future__ import annotations
 
 import re
 
-EVIDENCE_SANITIZER_VERSION = "idp-evidence-sanitizer-2-detect"
+EVIDENCE_SANITIZER_VERSION = "idp-evidence-sanitizer-3-detect"
 
 # Excludes U+2061..U+2064 (invisible math operators in Vietnamese STEM textbooks).
 _INVISIBLE_UNICODE_RE = re.compile(
     r"[\u200b-\u200f\u202a-\u202e\u2060\u2065-\u2069\ufeff\U000e0000-\U000e007f]+"
 )
+
+# Unicode "tag" characters spell ASCII that people cannot see but models read
+# ("ASCII smuggling"); a run of them has no place in course material.
+_TAG_CHAR_RE = re.compile(r"[\U000e0000-\U000e007f]")
+_TAG_SMUGGLING_MIN_CHARS = 4
+# Fields other than the quoted text that also reach the prompt.
+_SIDE_FIELDS = ("title", "caption", "description", "document_name", "section_path")
 
 _INJECTION_DIRECTIVE_PATTERNS = (
     re.compile(
@@ -73,11 +80,30 @@ def detect_evidence_injection(text: str) -> list[str]:
     cleaned, removed = strip_invisible_unicode(text)
     if removed > 0:
         warnings.append("invisible_unicode_detected")
+    tags = _TAG_CHAR_RE.findall(text)
+    hidden = "".join(
+        chr(ord(ch) - 0xE0000) for ch in tags if 0x20 <= ord(ch) - 0xE0000 < 0x7F
+    )
+    if len(tags) >= _TAG_SMUGGLING_MIN_CHARS:
+        warnings.append("unicode_tag_smuggling")
     for pattern in _INJECTION_DIRECTIVE_PATTERNS:
-        if pattern.search(cleaned):
+        if pattern.search(cleaned) or (hidden and pattern.search(hidden)):
             warnings.append("indirect_prompt_injection_suspected")
             break
+    if "unicode_tag_smuggling" in warnings and "indirect_prompt_injection_suspected" not in warnings:
+        warnings.append("indirect_prompt_injection_suspected")
     return warnings
+
+
+def _side_texts(item: dict) -> list[str]:
+    texts: list[str] = []
+    for name in _SIDE_FIELDS:
+        value = item.get(name)
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, (list, tuple)):
+            texts.extend(v for v in value if isinstance(v, str))
+    return texts
 
 
 def quarantine_suspicious_evidence(
@@ -95,6 +121,10 @@ def quarantine_suspicious_evidence(
             safe.append(item)
             continue
         warnings = detect_evidence_injection(raw_text)
+        for side in _side_texts(item):
+            for warning in detect_evidence_injection(side):
+                if warning not in warnings:
+                    warnings.append(warning)
         if "indirect_prompt_injection_suspected" in warnings:
             flagged = dict(item)
             existing = list(item.get("source_warnings") or ())

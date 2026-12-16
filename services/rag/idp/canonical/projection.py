@@ -14,7 +14,7 @@ from typing import Any
 
 # Bump when the projected text can change: AI corpora built from an older
 # projection are stale (their spans no longer match the Document locator).
-PROJECTION_VERSION = "idp-canonical-projection-3"
+PROJECTION_VERSION = "idp-canonical-projection-4"
 
 _SKIPPED_BLOCK_TYPES = frozenset({
     "PageHeader",
@@ -53,6 +53,15 @@ _DEICTIC_FIGURE = re.compile(
     re.IGNORECASE,
 )
 _LABEL_PAGE_WINDOW = 3
+# Printed text inside a figure (axis names, part labels, values) taken from the text
+# layer or from gated OCR lines. It is projected after the caption, under the figure's
+# block id, so a question about "R2" or "điểm cực đại" can reach the figure. Labels from
+# the layout detector's own OCR pass (``source == "layout_figure"``) are ungated and are
+# not projected; machine descriptions (``description``/``visual_facts``) never are (C7).
+_FIGURE_LABEL_SEPARATOR = " · "
+_MAX_FIGURE_LABELS = 40
+_MAX_FIGURE_LABEL_CHARS = 400
+_UNGATED_LABEL_SOURCES = frozenset({"layout_figure"})
 
 
 def _page_number(page: dict[str, Any], fallback: int) -> int:
@@ -498,6 +507,30 @@ def _block_type(block: Any) -> Any:
     return block.get("type") or block.get("block_type") if isinstance(block, dict) else None
 
 
+def _figure_label_text(block: Any) -> str:
+    """Printed labels of a content figure joined for retrieval, or ``""``."""
+    if not isinstance(block, dict) or block.get("source") in _UNGATED_LABEL_SOURCES:
+        return ""
+    seen: set[str] = set()
+    labels: list[str] = []
+    for label in block.get("visual_labels") or ():
+        text = label.get("text") if isinstance(label, dict) else None
+        if not isinstance(text, str):
+            continue
+        text = " ".join(text.split())
+        if not any(ch.isalnum() for ch in text) or text.casefold() in seen:
+            continue
+        seen.add(text.casefold())
+        labels.append(text)
+        if len(labels) >= _MAX_FIGURE_LABELS:
+            break
+    joined = _FIGURE_LABEL_SEPARATOR.join(labels)
+    # One or two bare symbols ("O", "x") carry nothing a query could match.
+    if sum(ch.isalnum() for ch in joined) < 4:
+        return ""
+    return joined[:_MAX_FIGURE_LABEL_CHARS].rstrip()
+
+
 def _is_content_figure(block: Any) -> bool:
     """A figure worth citing: not decorative, not held, with a bbox of real size or a stored image."""
     if (
@@ -784,6 +817,15 @@ def _extract_pages(
                     _block_meta(figure), figure_caption=True, figure_label=labels[0] if labels else None
                 )
                 entries.append((caption, None, meta))
+                if label_text := _figure_label_text(figure):
+                    entries.append((label_text, None, _with_meta(_block_meta(figure), figure_text=True)))
+                continue
+            if _is_content_figure(block) and (label_text := _figure_label_text(block)):
+                # An uncaptioned figure: its printed labels are still source text.
+                if pending:
+                    entries.append((unavailable_marker(pending), None, pending_meta))
+                    pending, pending_meta = [], None
+                entries.append((label_text, None, _with_meta(_block_meta(block), figure_text=True)))
                 continue
             formatted, heading = _format_block(block)
             if not formatted and (context := _context_heading(block)) and _body_follows(blocks, index + 1):

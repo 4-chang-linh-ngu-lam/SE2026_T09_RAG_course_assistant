@@ -19,6 +19,9 @@ RUNTIME_ONLY_IDENTITY_KEYS = frozenset(
         "cpu_mem_arena",
         "memory_pattern",
         "providers",
+        # Where the model is served does not change its vectors (the canary check
+        # still catches a different model); moving the endpoint must not orphan corpora.
+        "endpoint_url",
     }
 )
 CANARY_TEXTS = (

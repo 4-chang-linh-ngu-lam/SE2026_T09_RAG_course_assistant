@@ -42,6 +42,12 @@ def _set_canonical(db_session, storage, version_id: str) -> None:
                         "bbox": [100, 100, 400, 300],
                     },
                     {"block_id": "b-icon", "type": "Picture", "bbox": [10, 10, 20, 20]},
+                    {
+                        "block_id": "b-logo",
+                        "type": "Picture",
+                        "figure_kind": "decorative",
+                        "bbox": [100, 320, 400, 500],
+                    },
                 ],
             }
         ],
@@ -110,7 +116,7 @@ def test_figure_follows_class_grant_and_revocation(client, core, upload, db_sess
 
 def test_only_real_figure_blocks_are_rendered(client, core, upload, db_session, storage):
     document = _pdf_document(upload, db_session, storage)
-    for block_id in ("b-text", "b-icon", "missing", "x" * 300):
+    for block_id in ("b-text", "b-icon", "b-logo", "missing", "x" * 300):
         assert (
             client.get(
                 _figure_path(core.class_id, document, block_id), headers=bearer("primary")

@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from threading import Event
 from types import SimpleNamespace
 from typing import ClassVar
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
@@ -30,7 +30,12 @@ from app.integrations.core_client import AccessDecision, ClassAction, CurrentUse
 from app.integrations.document_client import ActiveGrant, GrantSnapshot
 from app.modules.indexing.corpora import active_corpora
 from app.modules.indexing.generations import IndexingRunRepository
-from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
+from app.modules.indexing.models import (
+    DocumentIndexingRun,
+    IndexedDocumentVersion,
+    IndexingRunStatus,
+    IndexStatus,
+)
 from app.modules.tutor import generation
 from app.modules.tutor.models import Conversation, TutorMode
 from app.modules.tutor.reranking import _rerank_candidates_with_status
@@ -521,11 +526,24 @@ def test_retrieve_quarantines_injection_and_prefetches_qdrant_once(sqlite_db, tm
         qdrant.upload(cdir, generation_id=gen_uuid)
 
         with sqlite_db.SessionLocal.begin() as session:
+            # As on the S3 path: the served version points at the run whose
+            # generation holds its Qdrant points.
+            run = DocumentIndexingRun(
+                generation_id=UUID(gen_uuid),
+                document_version_id=ver_id,
+                canonical_sha256=hashlib.sha256(text.encode()).hexdigest(),
+                indexing_identity={},
+                indexing_identity_hash="0" * 64,
+                status=IndexingRunStatus.VERIFIED.value,
+            )
+            session.add(run)
+            session.flush()
             session.add(
                 IndexedDocumentVersion(
                     document_version_id=ver_id,
                     document_id=doc_id,
                     corpus_generation_id=cgen,
+                    indexing_run_id=run.id,
                     source_sha256=hashlib.sha256(text.encode()).hexdigest(),
                     artifact_path=str(cdir),
                     status=IndexStatus.READY,

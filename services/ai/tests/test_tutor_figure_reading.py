@@ -2,7 +2,11 @@
 
 import asyncio
 import json
+from contextlib import contextmanager
+from types import SimpleNamespace
 from uuid import uuid4
+
+import pytest
 
 from rag.citations.span_mapping import quote_spans
 from rag.generation.contracts.evidence import evidence_items
@@ -12,13 +16,23 @@ from app.integrations.document_client import ActiveGrant, GrantSnapshot
 from app.modules.tutor import generation
 from app.modules.tutor.citations import _locate_figure_cite
 from app.modules.tutor.figure_reading import (
+    FAILURES,
     MACHINE_READ_WARNING,
+    _FailureMemory,
     cache_key,
     collect_figure_readings,
     figure_candidates,
     parse_reading,
+    make_figure_reader,
     reading_record,
 )
+
+
+@pytest.fixture(autouse=True)
+def _fresh_failure_memory():
+    FAILURES.clear()
+    yield
+    FAILURES.clear()
 
 DOC, VER = uuid4(), uuid4()
 SRC = "src_doc"
@@ -250,3 +264,122 @@ def test_candidates_prefer_the_figure_tied_to_the_asked_question():
     assert [figure["block_id"] for _, _, figure in first] == ["g4"]
     both = figure_candidates(evidence, index, {SRC: VER}, "bảng biến thiên câu 1", limit=2)
     assert [figure["block_id"] for _, _, figure in both] == ["t1", "g4"]
+
+
+def test_tied_text_uses_each_spans_own_record_offset():
+    """Record text joins spans with separators; the tie must come from the right span."""
+    first, second = "Câu 1: bảng số liệu.", "Câu 4: Cho đồ thị như hình vẽ."
+    text = first + "\n\n" + second
+    record = {
+        "id": "r",
+        "source_id": SRC,
+        "section_path": ["Đề"],
+        "text": text,
+        "page": 1,
+        "source_spans": [
+            {"start": 0, "end": len(first), "source_start": 0, "source_end": len(first), "page": 1},
+            {
+                "start": len(first) + 2,
+                "end": len(text),
+                "source_start": 500,
+                "source_end": 500 + len(second),
+                "page": 1,
+            },
+        ],
+    }
+    evidence = evidence_items([record])
+    figure = _figure("g4", anchors=[(500, 500 + len(second))])
+    chosen = figure_candidates(evidence, {VER: {"by_page": {1: [figure]}}}, {SRC: VER}, "câu 4", limit=1)
+    assert chosen[0][2]["tied_text"] == second
+
+
+def test_failed_reads_are_remembered_per_figure_and_cool_the_model_down():
+    calls = []
+
+    class _Broken:
+        def generate_with_image(self, *args, **kwargs):
+            calls.append(1)
+            raise OSError("HTTP 400 image input not supported")
+
+    assert _collect(_Broken()) == []
+    assert _collect(_Broken()) == []  # Same figure: not re-sent within the window.
+    assert len(calls) == 1
+
+    clock = [0.0]
+    memory = _FailureMemory(clock=lambda: clock[0])
+    memory.failed("k1", "m")
+    assert memory.figure_blocked("k1") and not memory.model_blocked("m")
+    memory.failed("k2", "m")
+    assert memory.model_blocked("m")
+    clock[0] += 301
+    assert not memory.model_blocked("m") and memory.figure_blocked("k1")
+    clock[0] += 300
+    assert not memory.figure_blocked("k1")
+    memory.failed("k3", "m")
+    memory.succeeded("m")
+    assert not memory.model_blocked("m")
+
+
+def test_figure_read_takes_an_llm_slot_and_passes_the_provider():
+    used = []
+
+    class _Scheduler:
+        @contextmanager
+        def slot(self, priority=0, timeout=None, *, cancelled=None):
+            used.append(timeout)
+            yield
+
+    class _Gen(_Generator):
+        def generate_with_image(self, system, text, image, **kwargs):
+            used.append(kwargs.get("provider"))
+            return super().generate_with_image(system, text, image, **kwargs)
+
+    evidence = [_evidence("Câu 4: Cho hàm số có đồ thị như hình vẽ.", 100)]
+
+    async def indexes():
+        return {VER: {"by_page": {1: [_figure("g", anchors=[(110, 130)])]}}}
+
+    async def fetch_png(grant, block_id):
+        return b"PNG"
+
+    records = asyncio.run(
+        collect_figure_readings(
+            evidence=evidence,
+            question="câu 4",
+            snapshot=SNAP,
+            figure_indexes=indexes,
+            fetch_png=fetch_png,
+            run_sync=_sync,
+            session_factory=None,
+            generator=_Gen({"kind": "graph", "informative": True, "reading": READING}),
+            model="vision-model",
+            limit=1,
+            timeout=10.0,
+            provider="google-vertex",
+            scheduler=_Scheduler(),
+        )
+    )
+    assert records and used[1] == "google-vertex" and 0 < used[0] < 10
+
+
+def test_figure_reading_is_off_unless_an_image_model_is_configured():
+    document = SimpleNamespace(figure_png=lambda *a: b"PNG")
+
+    def reader(model):
+        settings = SimpleNamespace(
+            ai_tutor_figure_reading_max=2,
+            llama_mode="openai_compatible",
+            llm_model="deepseek-chat",
+            ai_figure_reading_model=model,
+        )
+        return make_figure_reader(
+            None,
+            runtime=SimpleNamespace(settings=settings),
+            document=document,
+            database=None,
+            snapshot=SNAP,
+            correlation_id="c",
+        )
+
+    assert reader(None) is None
+    assert reader("qwen/qwen2.5-vl-72b-instruct") is not None

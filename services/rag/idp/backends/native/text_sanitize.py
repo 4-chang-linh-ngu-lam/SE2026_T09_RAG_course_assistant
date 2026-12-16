@@ -43,6 +43,11 @@ def is_hidden_pdf_span(span: dict) -> bool:
         size = 0.0
     if size < _MIN_VISIBLE_PDF_PT:
         return True
+    # Fully transparent text (PyMuPDF reports span opacity as ``alpha`` 0..255). Render
+    # mode 3 is NOT treated as hidden: it is the text layer of every OCR'd scan.
+    alpha = span.get("alpha")
+    if isinstance(alpha, (int, float)) and not isinstance(alpha, bool) and alpha <= 0:
+        return True
     color = span.get("color")
     if isinstance(color, int):
         r = (color >> 16) & 0xFF
@@ -135,7 +140,8 @@ def sanitize_docx_xml_bytes(xml_bytes: bytes) -> tuple[bytes, int]:
 
 
 def create_sanitized_docx_copy(source_path: Path) -> tuple[Path, int]:
-    """Write a temporary DOCX with hidden runs stripped from body/header/footer XML parts."""
+    """Write a temporary DOCX with hidden runs stripped from body, header/footer,
+    footnote/endnote and comment XML parts."""
     removed_total = 0
     with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tmp:
         tmp_path = Path(tmp.name)
@@ -146,7 +152,15 @@ def create_sanitized_docx_copy(source_path: Path) -> tuple[Path, int]:
             for item in zin.infolist():
                 data = zin.read(item.filename)
                 if item.filename == "word/document.xml" or (
-                    item.filename.startswith(("word/header", "word/footer"))
+                    item.filename.startswith(
+                        (
+                            "word/header",
+                            "word/footer",
+                            "word/footnotes",
+                            "word/endnotes",
+                            "word/comments",
+                        )
+                    )
                     and item.filename.endswith(".xml")
                 ):
                     try:

@@ -12,15 +12,18 @@ stops serving its figures.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import re
 import threading
+import unicodedata
 from collections import OrderedDict
 from typing import Any
 from uuid import UUID
 
 from app.common.errors import AppError
-from app.common.storage import StorageBackend, StorageIntegrityError
+from app.common.storage import KEY_PART, WINDOWS_DEVICE, StorageBackend, StorageIntegrityError
 
 FIGURE_BLOCK_TYPES = frozenset({"Picture", "PictureGroup", "Diagram", "Chart"})
 # A figure smaller than this (in page points) is an icon, bullet or logo, not content.
@@ -73,8 +76,11 @@ def iter_figures(artifact: dict[str, Any]):
 
 
 def find_figure(artifact: dict[str, Any], block_id: str):
+    """The servable figure ``block_id``; decorative pictures (logos, banners) are not served."""
     for number, page_size, block in iter_figures(artifact):
         if block["block_id"] == block_id:
+            if block.get("figure_kind") == "decorative":
+                return None
             return number, page_size, block
     return None
 
@@ -132,6 +138,36 @@ def asset_relative_path(value: Any) -> str | None:
     return "/".join(rest)
 
 
+_UNSAFE_KEY_CHARS = re.compile(r"[^a-zA-Z0-9_.-]+")
+
+
+def _safe_key_part(part: str) -> str:
+    if (
+        KEY_PART.fullmatch(part)
+        and not part.endswith(".")
+        and not WINDOWS_DEVICE.fullmatch(part.split(".", 1)[0])
+    ):
+        return part
+    # "ảnh minh họa 1.png" -> "anh_minh_hoa_1-<hash>.png": readable, collision-free.
+    stem, dot, ext = part.rpartition(".")
+    if not dot or not stem or not re.fullmatch(r"[A-Za-z0-9]{1,8}", ext):
+        stem, ext = part, ""
+    folded = unicodedata.normalize("NFKD", stem.replace("đ", "d").replace("Đ", "D"))
+    ascii_stem = _UNSAFE_KEY_CHARS.sub("_", folded.encode("ascii", "ignore").decode()).strip("._-")
+    digest = hashlib.sha256(part.encode("utf-8")).hexdigest()[:10]
+    safe = f"{ascii_stem[:80] or 'asset'}-{digest}"
+    return f"{safe}.{ext.lower()}" if ext else safe
+
+
+def storage_asset_path(relative: str) -> str:
+    """Storage form of an asset path: each part made a valid key part, unchanged if it is.
+
+    Pictures in DOCX/PPTX may be named with spaces or Vietnamese letters; the worker
+    uploads and the figure endpoint reads them under this same normalized path.
+    """
+    return "/".join(_safe_key_part(part) for part in relative.split("/"))
+
+
 def asset_prefix(version: Any) -> str:
     return f"canonical/{version.document_id}/{version.id}/assets"
 
@@ -166,7 +202,7 @@ def render_asset_png(storage: StorageBackend, version: Any, relative: str) -> by
     # Assets live under the prefix of the first Canonical save (processing._save_canonical).
     # A reviewed Canonical is re-saved under a new key (service._save_updated_canonical) but
     # keeps pointing at the same assets, so the key must not be derived from it.
-    key = f"{asset_prefix(version)}/{relative}"
+    key = f"{asset_prefix(version)}/{storage_asset_path(relative)}"
     try:
         with storage.open_stream(key) as stream:
             raw = stream.read(MAX_ASSET_BYTES + 1)
@@ -202,7 +238,8 @@ def figure_png(
     if version.processing_status != "SUCCESS":
         raise AppError(404)
     is_pdf = str(version.mime_type or "").endswith("pdf")
-    key = (version.id, block_id)
+    # A reviewed version gets a new Canonical: cached crops of the old one must not serve.
+    key = (version.id, getattr(version, "canonical_sha256", None), block_id)
     with _cache_lock:
         if key in _cache:
             _cache.move_to_end(key)

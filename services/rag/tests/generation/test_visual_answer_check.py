@@ -541,3 +541,16 @@ def test_chem_visual_answer_check_covers_formula_mass_pi_atoms_and_groups():
             "blocks": [chloro],
         }
     ) is None
+
+
+def test_key_confirmed_only_when_actually_compared_with_the_figure():
+    confirmed = _choice(INC, "$(1; +\\infty)$", ["$(-1; 1)$", "$(-2; 2)$", "$(0; 4)$"])
+    assert visual_check.visual_answer_check(confirmed) == (None, True)
+    # A stem the checker cannot interpret is not rejected, but it is not confirmed either.
+    unreadable = _choice(
+        "Cho hàm số $y=f(x)$ có bảng biến thiên như sau. Phát biểu nào mô tả đúng hình dạng đồ thị?",
+        "Đồ thị có dạng chữ N", ["Đồ thị là đường thẳng", "Đồ thị là parabol"],
+    )
+    assert visual_check.visual_answer_check(unreadable) == (None, False)
+    assert visual_check.has_visual_figure(unreadable)
+    assert not visual_check.has_visual_figure({**unreadable, "blocks": []})

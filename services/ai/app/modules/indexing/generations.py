@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from rag.contracts.indexing import IndexingKey
 from sqlalchemy import func, select, update
@@ -12,7 +12,9 @@ from sqlalchemy.exc import IntegrityError
 from app.modules.indexing.models import (
     DocumentIndexingRun,
     GenerationStatus,
+    IndexedDocumentVersion,
     IndexingRunStatus,
+    IndexStatus,
     RetrievalGeneration,
 )
 
@@ -80,6 +82,51 @@ def _run_row(run: DocumentIndexingRun) -> dict:
         "created_at": run.created_at,
         "updated_at": run.updated_at,
     }
+
+
+def _served_runs(session) -> list[tuple[IndexedDocumentVersion, DocumentIndexingRun]]:
+    """READY versions with the indexing run that currently serves them."""
+    return list(
+        session.execute(
+            select(IndexedDocumentVersion, DocumentIndexingRun).join(
+                DocumentIndexingRun,
+                DocumentIndexingRun.id == IndexedDocumentVersion.indexing_run_id,
+            ).where(IndexedDocumentVersion.status == IndexStatus.READY)
+        ).all()
+    )
+
+
+def _repoint_served_versions(session, generation_id: UUID) -> int:
+    """Point each served version at its VERIFIED run in ``generation_id``.
+
+    Versions the generation has no matching run for (same canonical digest) keep
+    their current run, so they keep reading the collection that holds them.
+    A new corpus_generation_id drops retrievers cached with the old dense backend.
+    """
+    moved = 0
+    for version, current in _served_runs(session):
+        if current.generation_id == generation_id:
+            continue
+        target = session.scalar(
+            select(DocumentIndexingRun)
+            .where(
+                DocumentIndexingRun.generation_id == generation_id,
+                DocumentIndexingRun.document_version_id == version.document_version_id,
+                DocumentIndexingRun.canonical_sha256 == current.canonical_sha256,
+                DocumentIndexingRun.status == IndexingRunStatus.VERIFIED,
+                DocumentIndexingRun.manifest_key.is_not(None),
+            )
+            .order_by(DocumentIndexingRun.updated_at.desc())
+            .limit(1)
+        )
+        if target is None:
+            continue
+        version.indexing_run_id = target.id
+        version.artifact_manifest_key = target.manifest_key
+        version.artifact_manifest_sha256 = target.manifest_sha256
+        version.corpus_generation_id = uuid4()
+        moved += 1
+    return moved
 
 
 def _validate_sha256(value: str) -> str:
@@ -361,6 +408,74 @@ class IndexingRunRepository:
             )
             return _run_row(value) if value is not None else None
 
+    def version_generations(self, document_version_ids) -> dict[str, str]:
+        """Retrieval generation holding each READY version's served points."""
+        ids = [_uuid(v) for v in document_version_ids]
+        if not ids:
+            return {}
+        with self.session_factory() as session:
+            rows = session.execute(
+                select(
+                    IndexedDocumentVersion.document_version_id,
+                    DocumentIndexingRun.generation_id,
+                )
+                .join(
+                    DocumentIndexingRun,
+                    DocumentIndexingRun.id == IndexedDocumentVersion.indexing_run_id,
+                )
+                .where(
+                    IndexedDocumentVersion.document_version_id.in_(ids),
+                    IndexedDocumentVersion.status == IndexStatus.READY,
+                )
+            ).all()
+        return {str(vid): str(gid) for vid, gid in rows}
+
+    def served_generation_ids(self) -> set[str]:
+        """Generations that still hold points of a READY version."""
+        with self.session_factory() as session:
+            return {str(run.generation_id) for _, run in _served_runs(session)}
+
+    def expected_keys_for(self, generation_id: UUID | str) -> list[IndexingKey]:
+        """Coverage gate keys: every served version, at its served canonical digest.
+
+        The key takes the target's identity when the target has a run for that
+        version and digest, else the served run's identity, so a version the target
+        never indexed is always reported missing.
+        """
+        gid = _uuid(generation_id)
+        keys: list[IndexingKey] = []
+        with self.session_factory() as session:
+            for version, current in _served_runs(session):
+                target = session.scalar(
+                    select(DocumentIndexingRun)
+                    .where(
+                        DocumentIndexingRun.generation_id == gid,
+                        DocumentIndexingRun.document_version_id
+                        == version.document_version_id,
+                        DocumentIndexingRun.canonical_sha256 == current.canonical_sha256,
+                        DocumentIndexingRun.status == IndexingRunStatus.VERIFIED,
+                    )
+                    .limit(1)
+                )
+                source = target if target is not None else current
+                keys.append(
+                    IndexingKey(
+                        str(version.document_version_id),
+                        current.canonical_sha256,
+                        dict(source.indexing_identity or {}),
+                    )
+                )
+        return keys
+
+    def building_generations(self) -> list[dict]:
+        with self.session_factory() as session:
+            rows = session.scalars(
+                select(RetrievalGeneration)
+                .where(RetrievalGeneration.status == GenerationStatus.BUILDING)
+                .order_by(RetrievalGeneration.created_at)
+            ).all()
+            return [_generation_row(row) for row in rows]
+
     def activate_generation(
         self,
         generation_id: UUID | str,
@@ -420,6 +535,8 @@ class IndexingRunRepository:
                 source.status = GenerationStatus.RETIRED
             generation.status = GenerationStatus.ACTIVE
             session.flush()
+            _repoint_served_versions(session, gid)
+            session.flush()
             return _generation_row(generation)
 
     def rollback_generation(
@@ -465,6 +582,8 @@ class IndexingRunRepository:
                 .values(status=GenerationStatus.RETIRED)
             )
             target.status = GenerationStatus.ACTIVE
+            session.flush()
+            _repoint_served_versions(session, target.id)
             session.flush()
             return _generation_row(target)
 

@@ -196,7 +196,7 @@ Cần **cả hai** scope.
 { "class_id", "school_id", "document_version_id",
   "source_id": "1..256 ký tự",
   "source_spans": [[start, end], ...],          // 1..32 cặp, 0 ≤ start < end
-  "projection_version": "idp-canonical-projection-3" }  // tùy chọn, 1..64 ký tự
+  "projection_version": "idp-canonical-projection-4" }  // tùy chọn, 1..64 ký tự
 // Response
 { "class_id", "school_id", "document_version_id", "source_id",
   "location": { "document_name": "≤500", "page": 3 | null, "slide": null, "section": "…" | null } }

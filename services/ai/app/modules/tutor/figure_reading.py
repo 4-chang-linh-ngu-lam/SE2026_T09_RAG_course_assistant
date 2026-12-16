@@ -19,11 +19,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import time
 from collections.abc import Callable, Iterable
 from typing import Any
 from uuid import UUID
 
+from rag.generation.runtime.scheduler import SchedulerBusy, SlotCancelled
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -41,6 +43,11 @@ FIGURE_KINDS = frozenset(
 # Without a reference in the text, a page figure is read only when its page holds few.
 _MAX_PAGE_FIGURES_UNANCHORED = 2
 _MAX_IMAGE_BYTES = 8_000_000
+# Failed reads are remembered briefly so a broken figure or a model that cannot read
+# images does not cost every turn the whole reading budget again.
+_FAILED_FIGURE_SECONDS = 600.0
+_MODEL_COOLDOWN_SECONDS = 300.0
+_MODEL_FAILURES_BEFORE_COOLDOWN = 2
 
 _SYSTEM = (
     "Bạn đọc một hình được cắt ra từ tài liệu học tập. Chỉ ghi lại những gì nhìn thấy rõ trong hình: "
@@ -83,10 +90,64 @@ def cache_key(version_id: UUID, canonical_sha256: str | None, block_id: str, mod
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+class _FailureMemory:
+    """In-process memory of failed reads: per figure key, and per model."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._figures: dict[str, float] = {}
+        self._models: dict[str, tuple[int, float]] = {}
+
+    def figure_blocked(self, key: str) -> bool:
+        with self._lock:
+            until = self._figures.get(key)
+            if until is None:
+                return False
+            if until <= self._clock():
+                self._figures.pop(key, None)
+                return False
+            return True
+
+    def model_blocked(self, model: str) -> bool:
+        with self._lock:
+            _, until = self._models.get(model, (0, 0.0))
+            return until > self._clock()
+
+    def failed(self, key: str, model: str) -> None:
+        now = self._clock()
+        with self._lock:
+            if len(self._figures) > 4096:
+                self._figures = {k: v for k, v in self._figures.items() if v > now}
+            self._figures[key] = now + _FAILED_FIGURE_SECONDS
+            count, _ = self._models.get(model, (0, 0.0))
+            count += 1
+            until = now + _MODEL_COOLDOWN_SECONDS if count >= _MODEL_FAILURES_BEFORE_COOLDOWN else 0.0
+            self._models[model] = (count, until)
+
+    def succeeded(self, model: str) -> None:
+        with self._lock:
+            self._models.pop(model, None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._figures.clear()
+            self._models.clear()
+
+
+FAILURES = _FailureMemory()
+
+
 # ---------------------------------------------------------------- candidates
 
 
-def _record_spans(record: dict) -> list[tuple[int, int, int | None]]:
+def _record_spans(record: dict) -> list[tuple[int, int, int | None, int | None]]:
+    """``(source_start, source_end, page, record_start)`` of the record's text spans.
+
+    ``record_start`` is where the span begins in the record text (``None`` when the
+    span does not say); record text may join spans with separators, so it cannot be
+    derived from the span lengths alone.
+    """
     spans = []
     for span in record.get("source_spans") or ():
         if not isinstance(span, dict) or isinstance(span.get("figure"), dict):
@@ -94,7 +155,8 @@ def _record_spans(record: dict) -> list[tuple[int, int, int | None]]:
         start, end = span.get("source_start"), span.get("source_end")
         if type(start) is int and type(end) is int and end > start:
             page = span.get("page") if type(span.get("page")) is int else record.get("page")
-            spans.append((start, end, page if type(page) is int else None))
+            rstart = span.get("start") if type(span.get("start")) is int else None
+            spans.append((start, end, page if type(page) is int else None, rstart))
     return spans
 
 
@@ -141,7 +203,7 @@ def figure_candidates(
     """
     if limit <= 0:
         return []
-    located: list[tuple[str, UUID, dict, list[tuple[int, int, int | None]], str]] = []
+    located: list[tuple[str, UUID, dict, list[tuple[int, int, int | None, int | None]], str]] = []
     for item in evidence:
         record = item.get("record") if isinstance(item, dict) else None
         if not isinstance(record, dict) or record.get("figure_reading"):
@@ -154,20 +216,25 @@ def figure_candidates(
         text = record.get("text") if isinstance(record.get("text"), str) else ""
         located.append((source_id, version_id, index.get("by_page") or {}, _record_spans(record), text))
 
-    def tied_text(record_text: str, spans: list[tuple[int, int, int | None]], anchor: tuple[int, int]) -> str:
-        # Record spans map record text 1:1 onto projection offsets; take the overlap.
+    def tied_text(
+        record_text: str,
+        spans: list[tuple[int, int, int | None, int | None]],
+        anchor: tuple[int, int],
+    ) -> str:
+        # Each span maps its record text 1:1 onto projection offsets; take the overlap.
         parts = []
         offset = 0
-        for start, end, _ in spans:
+        for start, end, _, rstart in spans:
+            base = rstart if rstart is not None else offset
             lo, hi = max(start, anchor[0]), min(end, anchor[1])
             if lo < hi:
-                parts.append(record_text[offset + lo - start : offset + hi - start])
-            offset += end - start
+                parts.append(record_text[base + lo - start : base + hi - start])
+            offset = base + end - start
         return " ".join(parts)
 
     scored: dict[tuple[UUID, str], tuple[int, int, str, UUID, dict]] = {}
     for rank, (source_id, version_id, by_page, spans, text) in enumerate(located):
-        pages = {page for _, _, page in spans if page is not None} or set(by_page)
+        pages = {page for _, _, page, _ in spans if page is not None} or set(by_page)
         for page in sorted(pages):
             for figure in by_page.get(page) or ():
                 block_id = figure.get("block_id")
@@ -176,7 +243,7 @@ def figure_candidates(
                 hits = [
                     (a_start, a_end)
                     for a_start, a_end in figure.get("anchors") or ()
-                    if any(max(a_start, s_start) < min(a_end, s_end) for s_start, s_end, _ in spans)
+                    if any(max(a_start, s_start) < min(a_end, s_end) for s_start, s_end, _, _ in spans)
                 ]
                 if not hits:
                     continue
@@ -197,7 +264,7 @@ def figure_candidates(
     if not chosen and asks_about_figure(question):
         seen: set[tuple[UUID, str]] = set()
         for source_id, version_id, by_page, spans, _ in located[:2]:
-            pages = [page for _, _, page in spans if page is not None]
+            pages = [page for _, _, page, _ in spans if page is not None]
             if not pages:
                 continue
             on_page = [f for f in by_page.get(pages[0]) or () if f.get("paged", True)]
@@ -310,12 +377,29 @@ def read_figure_image(
     figure: dict,
     model: str,
     timeout: float,
+    provider: str | None = None,
+    scheduler: Any = None,
+    cancelled: Any = None,
 ) -> dict | None:
+    """Read one figure; with ``scheduler`` the call takes an interactive LLM slot."""
+    from contextlib import nullcontext
+
     caption = _clean(figure.get("caption"), 200)
     prompt = "Đọc hình này." + (f" Chú thích in kèm hình: {caption}" if caption else "")
-    reply = generator.generate_with_image(
-        _SYSTEM, prompt, image, model=model, max_new_tokens=700, timeout=timeout
+    kwargs: dict[str, Any] = {"model": model, "max_new_tokens": 700}
+    if provider:
+        kwargs["provider"] = provider
+    started = time.monotonic()
+    slot = (
+        scheduler.slot(timeout=max(0.0, timeout - 1.0), cancelled=cancelled)
+        if scheduler is not None and hasattr(scheduler, "slot")
+        else nullcontext()
     )
+    with slot:
+        left = timeout - (time.monotonic() - started)
+        if left <= 1.0:
+            return None
+        reply = generator.generate_with_image(_SYSTEM, prompt, image, timeout=left, **kwargs)
     return parse_reading(reply.get("text") or "")
 
 
@@ -333,6 +417,10 @@ async def collect_figure_readings(
     limit: int,
     timeout: float,
     document_name: Callable[[UUID], str | None] | None = None,
+    provider: str | None = None,
+    scheduler: Any = None,
+    cancelled: Any = None,
+    failures: _FailureMemory | None = None,
 ) -> list[dict]:
     """Readings (as evidence records) for the figures this evidence refers to.
 
@@ -343,6 +431,9 @@ async def collect_figure_readings(
     import asyncio
 
     started = time.monotonic()
+    failures = FAILURES if failures is None else failures
+    if failures.model_blocked(model):
+        return []
     grants_by_source = {grant.source_id: grant for grant in snapshot.grants}
     versions = {source_id: grant.document_version_id for source_id, grant in grants_by_source.items()}
     indexes = await figure_indexes()
@@ -372,17 +463,35 @@ async def collect_figure_readings(
         key = keys[(version_id, figure["block_id"])]
         reading = cached.get(key)
         if reading is None:
+            if failures.figure_blocked(key) or failures.model_blocked(model):
+                return None
             image = await fetch_png(grant, figure["block_id"])
             if not isinstance(image, (bytes, bytearray)) or not image or len(image) > _MAX_IMAGE_BYTES:
                 return None
             left = timeout - (time.monotonic() - started)
             if left <= 1.0:
                 return None
-            reading = await run_sync(
-                read_figure_image, generator, bytes(image), figure=figure, model=model, timeout=left
-            )
+            try:
+                reading = await run_sync(
+                    read_figure_image,
+                    generator,
+                    bytes(image),
+                    figure=figure,
+                    model=model,
+                    timeout=left,
+                    provider=provider,
+                    scheduler=scheduler,
+                    cancelled=cancelled,
+                )
+            except (SchedulerBusy, SlotCancelled):
+                raise  # A busy or stopped turn says nothing about the figure or model.
+            except Exception:
+                failures.failed(key, model)
+                raise
             if reading is None:
+                failures.failed(key, model)
                 return None
+            failures.succeeded(model)
             if session_factory is not None:
                 digest = hashlib.sha256(bytes(image)).hexdigest()
 
@@ -433,6 +542,7 @@ def make_figure_reader(
     snapshot: GrantSnapshot,
     correlation_id: str,
     canonical_records: dict[UUID, list[dict]] | None = None,
+    cancelled: Any = None,
 ) -> Callable[[list[dict], str], list[dict]] | None:
     """A blocking ``(evidence, question) -> reading records`` for the generation thread.
 
@@ -453,9 +563,11 @@ def make_figure_reader(
         return None
     if getattr(settings, "llama_mode", None) == "disabled":
         return None
-    model = getattr(settings, "ai_figure_reading_model", None) or getattr(settings, "llm_model", None)
+    # Only an explicitly configured image model reads figures (never the text model).
+    model = getattr(settings, "ai_figure_reading_model", None)
     if not isinstance(model, str) or not model:
         return None
+    provider = getattr(settings, "ai_figure_reading_openrouter_provider", None)
     session_factory = getattr(database, "SessionLocal", None)
     document_name = getattr(document, "document_name", None)
 
@@ -494,6 +606,9 @@ def make_figure_reader(
             limit=limit,
             timeout=budget,
             document_name=document_name if callable(document_name) else None,
+            provider=provider if isinstance(provider, str) and provider else None,
+            scheduler=getattr(runtime, "scheduler", None),
+            cancelled=cancelled,
         )
         future = asyncio.run_coroutine_threadsafe(coro, loop)
         try:

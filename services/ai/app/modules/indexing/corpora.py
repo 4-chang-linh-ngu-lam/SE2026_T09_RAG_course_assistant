@@ -23,6 +23,13 @@ from app.modules.indexing.service import (
 )
 from app.runtime.rag_runtime import RagRuntime
 
+try:
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    _S3_CLIENT_ERRORS: tuple[type[BaseException], ...] = (BotoCoreError, ClientError)
+except ImportError:  # pragma: no cover - botocore ships with the S3 extra.
+    _S3_CLIENT_ERRORS = ()
+
 _DEFAULT_LOAD_INDEX_BUNDLE = load_index_bundle
 _DEFAULT_CORPUS_IS_COMPATIBLE = corpus_is_compatible
 
@@ -84,7 +91,7 @@ def _published_corpora(
             except (StorageError, ValueError):
                 _mark_incompatible(database, runtime, grant, generation)
                 continue
-            except (AppError, OSError, RuntimeError):
+            except (AppError, OSError, RuntimeError, *_S3_CLIENT_ERRORS):
                 # Transient S3/cache outage: fall back to canonical without causing a rebuild storm.
                 continue
             yield grant, generation, directory
@@ -176,20 +183,17 @@ def active_corpora(
             )
         return
     qdrant = runtime.qdrant_index() if callable(getattr(runtime, "qdrant_index", None)) else None
-    active_gen = (
-        IndexingRunRepository(database.SessionLocal).active_generation()
-        if qdrant is not None and hasattr(database, "SessionLocal")
-        else None
-    )
-    shared_backend = (
-        qdrant.backend(
-            generation_id=active_gen["id"],
-            encoder_profile_id=profile_id({"encoder": dict(encoder.identity)}),
+    # Each version reads the collection of the run that serves it, not only the
+    # ACTIVE generation: after a blue/green switch, versions not re-indexed yet
+    # keep their dense recall until the switch re-points them.
+    version_generations = (
+        IndexingRunRepository(database.SessionLocal).version_generations(
+            [grant.document_version_id for grant, _, _ in published]
         )
-        if qdrant is not None and active_gen is not None
-        else None
+        if qdrant is not None and hasattr(database, "SessionLocal")
+        else {}
     )
-    use_qdrant = shared_backend is not None
+    encoder_profile = profile_id({"encoder": dict(encoder.identity)}) if qdrant is not None else None
     for grant, generation, directory in published:
         if not corpus_is_compatible(
             directory, encoder=encoder, projection_version=PROJECTION_VERSION
@@ -198,14 +202,22 @@ def active_corpora(
             # from Canonical fallback while marking it for rebuild (no 503).
             _mark_incompatible(database, runtime, grant, generation)
             continue
+        served_generation = version_generations.get(str(grant.document_version_id))
+        dense_backend = (
+            qdrant.backend(
+                generation_id=served_generation, encoder_profile_id=encoder_profile
+            )
+            if qdrant is not None and served_generation is not None
+            else None
+        )
         try:
             retriever = _call_runtime_retriever(
                 runtime,
                 generation,
                 directory,
                 encoder=encoder,
-                dense_backend=shared_backend if use_qdrant else None,
-                load_vectors=False if use_qdrant else None,
+                dense_backend=dense_backend,
+                load_vectors=False if dense_backend is not None else None,
             )
             if {child["source_id"] for child in retriever.children.values()} != {grant.source_id}:
                 raise ValueError("Active grant differs from the published source")

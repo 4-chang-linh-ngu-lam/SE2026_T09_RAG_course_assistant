@@ -165,3 +165,29 @@ def test_evidence_sanitizer_quarantines_injections_without_mutating_math_or_safe
     assert len(quarantined) == 2
     assert "indirect_prompt_injection_suspected" in quarantined[0]["source_warnings"]
     assert "indirect_prompt_injection_suspected" in quarantined[1]["source_warnings"]
+
+
+class _DownRedis:
+    """Every call fails like an unreachable Redis."""
+
+    def __getattr__(self, name):
+        from redis.exceptions import ConnectionError as RedisConnectionError
+
+        def fail(*args, **kwargs):
+            raise RedisConnectionError("connection refused")
+
+        if name == "register_script":  # Registering is local; running the script fails.
+            return lambda _script: fail
+        return fail
+
+
+def test_redis_outage_is_a_cache_miss_and_quota_falls_back_in_process():
+    pytest.importorskip("redis")
+    cache = RedisAnswerCache(_DownRedis())
+    assert cache.get("k") is None
+    cache.set("k", {"rendered": {}})  # No exception: a lost write only costs a re-answer.
+
+    limiter = RedisQuotaLimiter(_DownRedis(), user_rpm=1, tenant_rpm=10, tenant_daily=10, clock=lambda: 60.0)
+    limiter.check_and_consume("t", "u")
+    with pytest.raises(QuotaExceededError):
+        limiter.check_and_consume("t", "u")  # Still enforced while Redis is down.

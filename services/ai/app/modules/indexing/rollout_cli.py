@@ -16,7 +16,12 @@ from sqlalchemy import select
 from app.common.db import Database
 from app.config import Settings
 from app.modules.indexing.generations import IndexingGenerationError, IndexingRunRepository
-from app.modules.indexing.models import DocumentIndexingRun, IndexingRunStatus
+from app.modules.indexing.models import (
+    GenerationStatus,
+    IndexedDocumentVersion,
+    IndexStatus,
+)
+from app.modules.indexing.service import request_build
 
 
 def _parse_config(raw: str | None) -> dict:
@@ -49,23 +54,36 @@ def _load_expected_keys(
             for item in raw
         ]
 
-    with database.SessionLocal() as session:
-        runs = session.scalars(
-            select(DocumentIndexingRun).where(
-                DocumentIndexingRun.generation_id == generation_id,
-                DocumentIndexingRun.status != IndexingRunStatus.DELETED.value,
+    # Taken from the versions students are served now, never from the target
+    # itself: a target that misses a served version must fail the gate.
+    keys = IndexingRunRepository(database.SessionLocal).expected_keys_for(generation_id)
+    if not keys:
+        raise ValueError("no served versions to check coverage; supply --expected-file")
+    return keys
+
+
+def _backfill(database: Database, generation_id: UUID) -> dict[str, Any]:
+    """Queue every served version so ai-worker expands it into the BUILDING target."""
+    repo = IndexingRunRepository(database.SessionLocal)
+    target = repo.get_generation(generation_id)
+    if target is None or target["status"] != GenerationStatus.BUILDING.value:
+        raise ValueError("backfill requires a BUILDING generation")
+    queued = 0
+    with database.SessionLocal.begin() as session:
+        rows = session.scalars(
+            select(IndexedDocumentVersion).where(
+                IndexedDocumentVersion.status == IndexStatus.READY,
+                IndexedDocumentVersion.document_id.is_not(None),
             )
         ).all()
-    if not runs:
-        raise ValueError("no expected indexing keys found; supply --expected-file")
-    return [
-        IndexingKey(
-            str(run.document_version_id),
-            run.canonical_sha256,
-            dict(run.indexing_identity or {}),
-        )
-        for run in runs
-    ]
+        for row in rows:
+            request_build(
+                session,
+                row.document_version_id,
+                document_id=row.document_id,
+            )
+            queued += 1
+    return {"phase": "BACKFILL", "generation_id": str(generation_id), "queued": queued}
 
 
 def _check_parity_gate(parity_file: Path | None, min_parity: float | None) -> bool:
@@ -103,6 +121,11 @@ def run_cli(
     act.add_argument("--expected-file", type=Path, default=None)
     act.add_argument("--parity-file", type=Path, default=None)
     act.add_argument("--min-parity", type=float, default=None)
+
+    bf = sub.add_parser(
+        "backfill", help="Queue every served version for indexing into a BUILDING generation."
+    )
+    bf.add_argument("--generation-id", required=True)
 
     rb = sub.add_parser("rollback", help="Atomically roll back to a RETIRED generation.")
     rb.add_argument("--generation-id", default=None)
@@ -151,11 +174,19 @@ def run_cli(
             )
             return 0, result
 
+        if args.command == "backfill":
+            return 0, _backfill(database, UUID(str(args.generation_id)))
+
         if args.command == "rollback":
             result = service.rollback(args.generation_id)
             return 0, result
 
         if args.command == "contract":
+            if str(UUID(str(args.generation_id))) in repo.served_generation_ids():
+                raise ValueError(
+                    "generation still serves document versions; activate a covering "
+                    "generation first"
+                )
             result = service.contract(
                 args.generation_id,
                 grace_seconds=args.grace_seconds,

@@ -1,0 +1,19 @@
+# GPU runtime for the PP-DocLayoutV3 layout server (tools/gpu_layout_server.py).
+#
+# Built as `lumi-rag-paddle:gpu` by compose.layout.yaml and compose.idp-serving.yaml.
+# Code (idp/, tools/) and weights are mounted read-only at run time, so the image only
+# carries Paddle + PaddleOCR; weights are never downloaded (model source check off).
+FROM python:3.12-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python -m pip install --no-cache-dir \
+        paddlepaddle-gpu==3.3.1 --index-url https://www.paddlepaddle.org.cn/packages/stable/cu126/ \
+    && python -m pip install --no-cache-dir paddleocr==3.7.0 pillow
+
+ENV PYTHONPATH=/srv \
+    PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True \
+    FLAGS_allocator_strategy=auto_growth
+WORKDIR /srv

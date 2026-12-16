@@ -28,11 +28,21 @@ if settings.ai_database_url is None:
 url = settings.ai_database_url.get_secret_value()
 
 
+VERSION_NUM_LENGTH = 64  # revision ids such as "0008_data_plane_generations_and_runs" exceed 32
+
+
 def run_offline() -> None:
     context.configure(url=url, literal_binds=True, **options)
+    # The online path widens ai.alembic_version itself; offline SQL must create it wide,
+    # or applying the script fails at the first revision id longer than 32 characters.
+    context.get_context()._version.c.version_num.type.length = VERSION_NUM_LENGTH
     with context.begin_transaction():
         if context.get_starting_revision_argument() in (None, "base"):
             context.execute("CREATE SCHEMA IF NOT EXISTS ai")
+        else:
+            context.execute(
+                f"ALTER TABLE ai.alembic_version ALTER COLUMN version_num TYPE VARCHAR({VERSION_NUM_LENGTH})"
+            )
         context.run_migrations()
 
 
@@ -54,14 +64,14 @@ def run_online() -> None:
                 connection.execute(
                     text(
                         "CREATE TABLE IF NOT EXISTS ai.alembic_version ("
-                        "version_num VARCHAR(64) NOT NULL, "
+                        f"version_num VARCHAR({VERSION_NUM_LENGTH}) NOT NULL, "
                         "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))"
                     )
                 )
                 connection.execute(
                     text(
                         "ALTER TABLE ai.alembic_version "
-                        "ALTER COLUMN version_num TYPE VARCHAR(64)"
+                        f"ALTER COLUMN version_num TYPE VARCHAR({VERSION_NUM_LENGTH})"
                     )
                 )
             context.configure(connection=connection, **options)

@@ -157,6 +157,49 @@ _INDEX_INTEGRITY_ERROR_TOKENS = (
 )
 
 
+def _retrieval_outage_errors() -> tuple[type[BaseException], ...]:
+    """Failures of the services retrieval depends on (embedding, Qdrant, S3, Redis).
+
+    A turn meeting one falls back to searching the canonical text instead of failing.
+    """
+    errors: list[type[BaseException]] = [OSError, RuntimeError]
+    try:
+        import httpx
+
+        errors.append(httpx.HTTPError)
+    except ImportError:  # pragma: no cover
+        pass
+    try:
+        from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
+
+        errors += [ResponseHandlingException, UnexpectedResponse]
+    except ImportError:  # pragma: no cover
+        pass
+    try:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        errors += [BotoCoreError, ClientError]
+    except ImportError:  # pragma: no cover
+        pass
+    try:
+        from redis.exceptions import RedisError
+
+        errors.append(RedisError)
+    except ImportError:  # pragma: no cover
+        pass
+    return tuple(errors)
+
+
+_RETRIEVAL_OUTAGE_ERRORS = _retrieval_outage_errors()
+
+
+def _is_retrieval_outage(exc: BaseException) -> bool:
+    # PermissionError (revoked access) is an OSError but must still stop the turn.
+    return isinstance(exc, _RETRIEVAL_OUTAGE_ERRORS) and not isinstance(
+        exc, (PermissionError, SchedulerBusy)
+    )
+
+
 def _is_index_integrity_error(exc: ValueError) -> bool:
     msg = str(exc).casefold()
     if "reranker" in msg or "configuration" in msg:
@@ -543,10 +586,18 @@ def _prefetch_qdrant_backend(
     qdrant = runtime.qdrant_index() if callable(getattr(runtime, "qdrant_index", None)) else None
     if qdrant is None or not active or not hasattr(database, "SessionLocal"):
         return None
-    active_gen = IndexingRunRepository(database.SessionLocal).active_generation()
-    if active_gen is None:
-        return None
     authorized_vids = [grant.source_id for grant, _ in active]
+    # Versions are read from the generation of the run that serves them (blue/green).
+    version_generations = IndexingRunRepository(database.SessionLocal).version_generations(
+        authorized_vids
+    )
+    vids_by_generation: dict[str, list[str]] = {}
+    for vid in authorized_vids:
+        gen = version_generations.get(str(vid))
+        if gen is not None:
+            vids_by_generation.setdefault(gen, []).append(str(vid))
+    if not vids_by_generation:
+        return None
     chunk_to_version = {
         cid: ch["source_id"]
         for _, ret in active
@@ -586,6 +637,10 @@ def _prefetch_qdrant_backend(
                 )
             except ValueError:
                 break
+            except Exception as exc:
+                if not _is_retrieval_outage(exc):
+                    raise
+                return None  # Embedding outage: no prefetch; retrieval falls back per grant.
             unique_qvecs.setdefault(_vector_cache_key(qvec), qvec)
         pids = group_profiles.get(cid_key, ())
         if len(pids) > 1:
@@ -603,13 +658,22 @@ def _prefetch_qdrant_backend(
     runtime_metrics = getattr(runtime, "metrics", None)
     try:
         for vkey, qvec in unique_qvecs.items():
-            prefetched_map[vkey] = qdrant.search_grouped(
-                generation_id=active_gen["id"],
-                query_vector=qvec,
-                document_version_ids=authorized_vids,
-                limit=max_depth,
-            )
-    except (OSError, RuntimeError, ValueError):
+            merged: dict[str, float] = {}
+            for gen, vids in vids_by_generation.items():
+                # Per-version depth: every granted document keeps its own dense hits.
+                for cid, score in qdrant.search_grouped(
+                    generation_id=gen,
+                    query_vector=qvec,
+                    document_version_ids=vids,
+                    limit=max_depth,
+                    per_version=True,
+                ):
+                    if cid not in merged or score > merged[cid]:
+                        merged[cid] = score
+            prefetched_map[vkey] = sorted(merged.items(), key=lambda item: (-item[1], item[0]))
+    except Exception as exc:
+        if not (isinstance(exc, ValueError) or _is_retrieval_outage(exc)):
+            raise
         if hasattr(runtime_metrics, "record_qdrant_prefetch"):
             runtime_metrics.record_qdrant_prefetch("error")
         return None
@@ -617,11 +681,11 @@ def _prefetch_qdrant_backend(
         runtime_metrics.record_qdrant_prefetch("ok")
     return PrefetchedDenseBackend(
         prefetched_map,
-        generation_id=active_gen["id"],
+        generation_id=next(iter(vids_by_generation)),
         encoder_profile_id="prefetched",
         chunk_to_version=chunk_to_version,
-        fallback=qdrant.backend(
-            generation_id=active_gen["id"], encoder_profile_id="prefetched"
+        fallback=qdrant.multi_backend(
+            version_to_generation=version_generations, encoder_profile_id="prefetched"
         ),
     )
 
@@ -887,8 +951,14 @@ def _retrieve_records(
                 expand_shorthand=expand_shorthand,
                 subject_hint=subject_hint,
             )
-        except ValueError as exc:
-            if _is_index_integrity_error(exc) and hasattr(runtime, "mark_index_needs_rebuild"):
+        except Exception as exc:
+            if not (isinstance(exc, ValueError) or _is_retrieval_outage(exc)):
+                raise
+            if (
+                isinstance(exc, ValueError)
+                and _is_index_integrity_error(exc)
+                and hasattr(runtime, "mark_index_needs_rebuild")
+            ):
                 mark_retriever_error(
                     database,
                     runtime,
@@ -1003,8 +1073,14 @@ def _retrieve_records(
                 break
             try:
                 items, local_cache, truncated = future.result()
-            except ValueError as exc:
-                if _is_index_integrity_error(exc) and hasattr(runtime, "mark_index_needs_rebuild"):
+            except Exception as exc:
+                if not (isinstance(exc, ValueError) or _is_retrieval_outage(exc)):
+                    raise
+                if (
+                    isinstance(exc, ValueError)
+                    and _is_index_integrity_error(exc)
+                    and hasattr(runtime, "mark_index_needs_rebuild")
+                ):
                     mark_retriever_error(
                         database,
                         runtime,
@@ -1321,7 +1397,9 @@ def _retrieve_multidoc_synthesis(
                 break
             try:
                 recs = future.result()
-            except ValueError:
+            except Exception as exc:
+                if not (isinstance(exc, ValueError) or _is_retrieval_outage(exc)):
+                    raise
                 continue
             indexed_sids.add(grant.source_id)
             if recs:
@@ -2299,8 +2377,15 @@ def _generate_turn(
         )
         cfg_payload = config.to_dict()
         if figure_reader is not None:
-            # Answers built with figure readings (C7) must not be served to a turn without them.
-            cfg_payload = {**cfg_payload, "_figure_reading": FIGURE_READING_PROMPT_VERSION}
+            # Answers built with figure readings (C7) must not be served to a turn without
+            # them, nor to a turn whose figures another image model would read.
+            cfg_payload = {
+                **cfg_payload,
+                "_figure_reading": FIGURE_READING_PROMPT_VERSION,
+                "_figure_reading_model": str(
+                    getattr(runtime.settings, "ai_figure_reading_model", None) or ""
+                ),
+            }
         cfg_digest = sha256(
             json.dumps(cfg_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
@@ -2603,6 +2688,8 @@ def _generate_turn(
     if cancelled.is_set():
         raise AppError(409)
     if figure_reader is not None and operation == "ASK" and evidence:
+        # Figure crops go to a model too: re-verify the grants before they leave (C7, B6).
+        gate_before_model(True)
         evidence = _with_figure_readings(
             evidence,
             figure_reader,

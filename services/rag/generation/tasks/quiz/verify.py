@@ -209,8 +209,13 @@ def checks_verifier(item, ctx) -> Verdict:
         return Verdict(item, sorted(set(flags)), reject="latex_unsupported")
     if "equivalent_numeric_options" in flags:
         return Verdict(item, sorted(set(flags)), reject="equivalent_numeric_options")
-    if visual_code := visual_check.check_visual_answer(item):
+    visual_code, confirmed = visual_check.visual_answer_check(item)
+    if visual_code:
         return Verdict(item, sorted(set(flags)), reject=visual_code)
+    if not confirmed and visual_check.has_visual_figure(item):
+        # The checker could not read this figure: not a rejection, but the teacher must
+        # know the key was never compared with it.
+        flags.append("visual_key_unverified")
     return Verdict(item, flags)
 
 

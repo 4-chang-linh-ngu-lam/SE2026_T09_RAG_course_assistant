@@ -12,7 +12,7 @@ from app.common.errors import AppError
 from app.config import Settings
 
 SCHEMA = "ai"
-AI_SCHEMA_REVISION = "0010_figure_readings"
+AI_SCHEMA_REVISION = "0011_provenance_append_only"
 MIGRATION_LOCK = 41_900_281_055
 
 

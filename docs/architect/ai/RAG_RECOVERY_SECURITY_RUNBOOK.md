@@ -76,7 +76,7 @@ When a lecturer deletes a document, Document's outbox relay calls `POST /interna
 
 - **`services/ai/docker/init-ai-db.sh`:**
   - `AI_DB_USER` owns schema `ai` and executes Alembic DDL (`ai-migrate`).
-  - When `AI_DB_RUNTIME_USER` is configured separately, it receives DML-only privileges (`SELECT, INSERT, UPDATE, DELETE`) on `ai.*` tables, `REVOKE CREATE` on database and schema `ai`, **`REVOKE UPDATE, DELETE ON TABLE ai.generation_provenance`**, and zero privileges on `public`, `core`, `document`, and `learning`.
+  - When `AI_DB_RUNTIME_USER` is configured separately, it receives DML-only privileges (`SELECT, INSERT, UPDATE, DELETE`) on `ai.*` tables, `REVOKE CREATE` on database and schema `ai`, **`REVOKE UPDATE, DELETE ON TABLE ai.generation_provenance`** (the init script can only do this when the table exists; migration `0011_provenance_append_only` revokes UPDATE/DELETE/TRUNCATE from every non-owner grantee after the table is created, so a fresh database ends up append-only too), and zero privileges on `public`, `core`, `document`, and `learning`.
 - **`services/document/docker/init-document-db.sh`:**
   - `DOCUMENT_DB_USER` owns schema `document` and executes Alembic DDL (`document-migrate`).
   - When `DOCUMENT_DB_RUNTIME_USER` is configured separately, it receives DML-only privileges on `document.*`, `REVOKE CREATE` on database and schema `document`, **`REVOKE UPDATE, DELETE ON TABLE document.audit_events`**, and zero privileges on `public`, `core`, `ai`, and `learning`.

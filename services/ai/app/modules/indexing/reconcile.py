@@ -71,6 +71,9 @@ class AiArtifactReconciler:
         in_flight_prefixes: set[str] = set()
         required_manifests: set[str] = set()
         generations_by_collection: dict[str, dict[str, Any]] = {}
+        served_collections: set[str] = set()
+        deleted_versions: dict[str, set[str]] = {}
+        ready_versions: set[str] = set()
 
         with self.database.SessionLocal() as session:
             generations = session.scalars(select(RetrievalGeneration)).all()
@@ -95,6 +98,9 @@ class AiArtifactReconciler:
                     else str(run.status)
                 )
                 if status == IndexingRunStatus.DELETED.value:
+                    deleted_versions.setdefault(str(run.generation_id), set()).add(
+                        str(run.document_version_id)
+                    )
                     continue
                 if run.artifact_prefix:
                     active_prefixes.add(run.artifact_prefix.strip("/"))
@@ -112,7 +118,14 @@ class AiArtifactReconciler:
                         )
 
             versions = session.scalars(select(IndexedDocumentVersion)).all()
+            run_generation = {run.id: run.generation_id for run in runs}
             for ver in versions:
+                if ver.status == IndexStatus.READY:
+                    ready_versions.add(str(ver.document_version_id))
+                    served_gen = run_generation.get(ver.indexing_run_id)
+                    if served_gen is not None:
+                        # A RETIRED generation still serving a version keeps its collection.
+                        served_collections.add(collection_name(served_gen))
                 if (
                     ver.status == IndexStatus.READY
                     and ver.storage_backend == "s3"
@@ -128,6 +141,10 @@ class AiArtifactReconciler:
             "in_flight_prefixes": in_flight_prefixes,
             "required_manifests": required_manifests,
             "generations_by_collection": generations_by_collection,
+            "served_collections": served_collections,
+            "deleted_versions": {
+                gid: vids - ready_versions for gid, vids in deleted_versions.items()
+            },
         }
 
     def _is_referenced_s3_key(self, key: str, state: dict[str, Any]) -> bool:
@@ -188,7 +205,10 @@ class AiArtifactReconciler:
                         "retired_at": None,
                     }
                 )
-            elif gen_info["status"] == GenerationStatus.RETIRED.value:
+            elif (
+                gen_info["status"] == GenerationStatus.RETIRED.value
+                and col_name not in state["served_collections"]
+            ):
                 orphan_qdrant.append(
                     {
                         "collection": col_name,
@@ -198,9 +218,19 @@ class AiArtifactReconciler:
                     }
                 )
 
+        # Points of deleted versions (e.g. a version deleted while its build was
+        # upserting) are found per generation and dropped on reconcile.
+        present = set(self._qdrant_collections())
+        orphan_points = sorted(
+            (gid, vid)
+            for gid, vids in state["deleted_versions"].items()
+            if collection_name(gid) in present
+            for vid in vids
+        )
         orphan_s3_items.sort(key=lambda item: item["key"])
         orphan_qdrant.sort(key=lambda item: item["collection"])
         return {
+            "orphan_version_points": orphan_points,
             "scanned_at": now,
             "missing_artifacts": missing_artifacts,
             "orphan_s3_items": orphan_s3_items,
@@ -269,7 +299,10 @@ class AiArtifactReconciler:
             if self.qdrant_index is not None:
                 for col_name in eligible_qdrant:
                     gen_info = fresh_state["generations_by_collection"].get(col_name)
-                    if gen_info is not None and gen_info["status"] != GenerationStatus.RETIRED.value:
+                    if (
+                        gen_info is not None
+                        and gen_info["status"] != GenerationStatus.RETIRED.value
+                    ) or col_name in fresh_state["served_collections"]:
                         seen.pop(f"qdrant:{col_name}", None)
                         continue
                     retired_at = gen_info.get("retired_at") if gen_info is not None else None
@@ -279,8 +312,23 @@ class AiArtifactReconciler:
                     seen.pop(f"qdrant:{col_name}", None)
                     deleted_qdrant.append(col_name)
 
+        deleted_version_points = 0
+        if not dry_run and self.qdrant_index is not None and report["orphan_version_points"]:
+            fresh_state = self._collect_db_state(float(self._now()))
+            for gid, vid in report["orphan_version_points"]:
+                if vid not in fresh_state["deleted_versions"].get(gid, set()):
+                    continue
+                deleted_version_points += int(
+                    self.qdrant_index.delete_version(
+                        generation_id=gid, document_version_id=vid
+                    )
+                    or 0
+                )
+
         return {
             "dry_run": bool(dry_run),
+            "orphan_version_points": len(report["orphan_version_points"]),
+            "deleted_version_points": deleted_version_points,
             "grace_seconds": self.grace_seconds,
             "missing_artifacts": report["missing_artifacts"],
             "orphan_s3_keys": [item["key"] for item in report["orphan_s3_items"]],

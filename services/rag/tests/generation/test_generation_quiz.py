@@ -372,6 +372,18 @@ def test_registry_and_metrics():
     assert gate["release_gate_ok"] is True   # ACCEPTED (not PASSED) -> not counted as unflagged PASSED
 
 
+_TIMING_KEYS = {"seconds", "queue_wait_seconds"}
+
+
+def _without_timing(value):
+    """Wall-clock fields differ between runs; everything else must match exactly."""
+    if isinstance(value, dict):
+        return {k: _without_timing(v) for k, v in value.items() if k not in _TIMING_KEYS}
+    if isinstance(value, list):
+        return [_without_timing(v) for v in value]
+    return value
+
+
 @pytest.mark.unit
 def test_run_job_parallel_slots_match_sequential_and_execute_concurrently(record):
     import threading
@@ -431,7 +443,9 @@ def test_run_job_parallel_slots_match_sequential_and_execute_concurrently(record
 
     assert max_active >= 2
     assert [d["slot_id"] for d in par["drafts"]] == [d["slot_id"] for d in seq["drafts"]]
-    assert [d["item"] for d in par["drafts"]] == [d["item"] for d in seq["drafts"]]
+    assert _without_timing([d["item"] for d in par["drafts"]]) == _without_timing(
+        [d["item"] for d in seq["drafts"]]
+    )
     assert par["layouts"] == seq["layouts"]
     assert par["status_counts"] == seq["status_counts"]
     assert par["key_positions"] == seq["key_positions"]
@@ -463,7 +477,7 @@ def test_run_job_parallel_slots_match_sequential_and_execute_concurrently(record
     )
     assert [e["done"] for e in seq_resume_events if e["kind"] == "item_done"] == [len(seq["drafts"])]
     assert [e["done"] for e in par_resume_events if e["kind"] == "item_done"] == [len(seq["drafts"])]
-    assert seq_resume["drafts"] == par_resume["drafts"]
+    assert _without_timing(seq_resume["drafts"]) == _without_timing(par_resume["drafts"])
 
 
 @pytest.mark.unit

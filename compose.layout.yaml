@@ -14,6 +14,9 @@
 services:
   layout-server:
     image: ${IDP_LAYOUT_IMAGE:-lumi-rag-paddle:gpu}
+    build:
+      context: ./services/rag
+      dockerfile: Dockerfile.paddle-gpu
     working_dir: /srv
     entrypoint:
       - python

@@ -18,12 +18,22 @@ import math
 import re
 import unicodedata
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
 
 from ....visual import chem_facts, describe_chem_facts, normalize_formula
 from ...grounding.safe_math import MathError, evaluate, normalize_latex_numeric
 
 _MATH_KINDS = ("variation_table", "function_plot")
+# Set while ``visual_answer_check`` runs: flipped to True when the key was actually
+# confirmed against the figure (not merely "nothing contradicted it").
+_CONFIRMED: ContextVar[list[bool] | None] = ContextVar("visual_key_confirmed", default=None)
+
+
+def _confirm(ok: bool = True) -> None:
+    box = _CONFIRMED.get()
+    if box is not None and ok:
+        box[0] = True
 _TOL = 1e-6
 
 # Questions whose answer is not a direct property of the drawn math figure.
@@ -780,19 +790,23 @@ def _choice_keys(item: dict) -> list[str]:
 
 
 def _choice_verdict(item: dict, truth: Callable[[str], bool | None]) -> str | None:
-    if any(truth(k) is False for k in _choice_keys(item)):
+    key_truths = [truth(k) for k in _choice_keys(item)]
+    if any(t is False for t in key_truths):
         return "visual_key_mismatch"
     if any(truth(d["text"]) is True for d in item.get("distractors") or []):
         return "visual_distractor_true"
+    _confirm(bool(key_truths) and all(t is True for t in key_truths))
     return None
 
 
 def _negated_choice_verdict(item: dict, truth: Callable[[str], bool | None]) -> str | None:
     """Inverted check for negative ``single_choice`` stems (key must be FALSE, distractors TRUE)."""
-    if any(truth(k) is True for k in _choice_keys(item)):
+    key_truths = [truth(k) for k in _choice_keys(item)]
+    if any(t is True for t in key_truths):
         return "visual_key_mismatch"
     if any(truth(d["text"]) is False for d in item.get("distractors") or []):
         return "visual_distractor_true"
+    _confirm(bool(key_truths) and all(t is False for t in key_truths))
     return None
 
 
@@ -802,10 +816,13 @@ def _check_chem_visual(item: dict, block: dict) -> str | None:
         return None
     facts = chem_facts(block)
     if kind == "true_false_4":
+        decided = []
         for statement in item.get("statements") or []:
             truth = _chem_claim_truth(statement.get("text") or "", facts)
             if truth is not None and truth != bool(statement.get("truth")):
                 return "visual_statement_mismatch"
+            decided.append(truth is not None)
+        _confirm(bool(decided) and all(decided))
         return None
 
     stem = item.get("stem") or ""
@@ -834,11 +851,31 @@ def _check_chem_visual(item: dict, block: dict) -> str | None:
             if answer.get("kind") != "number":
                 return None
             val = float(answer["value_number"])
-        return "visual_key_mismatch" if _chem_truth(intent, val, facts, raw_text=stem) is False else None
+        verdict = _chem_truth(intent, val, facts, raw_text=stem)
+        if verdict is False:
+            return "visual_key_mismatch"
+        _confirm(verdict is True)
+        return None
 
     if is_negated:
         return _negated_choice_verdict(item, lambda text: _chem_truth(intent, reader(text), facts, raw_text=stem))
     return _choice_verdict(item, lambda text: _chem_truth(intent, reader(text), facts, raw_text=stem))
+
+
+def has_visual_figure(item: dict) -> bool:
+    """True when the item carries a math or chemistry figure its key could depend on."""
+    return math_visual(item) is not None or _chem_visual(item) is not None
+
+
+def visual_answer_check(item: dict) -> tuple[str | None, bool]:
+    """``(reject_code, key_confirmed)``: a figure the checker cannot read gives ``(None, False)``."""
+    box = [False]
+    token = _CONFIRMED.set(box)
+    try:
+        code = check_visual_answer(item)
+    finally:
+        _CONFIRMED.reset(token)
+    return code, bool(box[0]) and code is None
 
 
 def check_visual_answer(item: dict) -> str | None:
@@ -856,6 +893,7 @@ def check_visual_answer(item: dict) -> str | None:
         if _TRANSFORM_OR_PARAM_RE.search(_fold(item.get("context") or "")):
             return None
         facts: dict[str, Any] | None = None
+        decided = []
         for statement in item.get("statements") or []:
             stmt_text = statement.get("text") or ""
             if facts is None and (_intent(stmt_text) or _EXTENDED_MATH_CUE_RE.search(_fold(stmt_text))):
@@ -863,6 +901,8 @@ def check_visual_answer(item: dict) -> str | None:
             truth = _claim_truth(stmt_text, facts or {}, block=block)
             if truth is not None and truth != bool(statement.get("truth")):
                 return "visual_statement_mismatch"
+            decided.append(truth is not None)
+        _confirm(bool(decided) and all(decided))
         return None
 
     stem = item.get("stem") or ""
@@ -883,7 +923,10 @@ def check_visual_answer(item: dict) -> str | None:
             ans = item.get("answer") or {}
             if ans.get("kind") != "number":
                 return None
-            return "visual_key_mismatch" if not _close(float(ans["value_number"]), float(actual)) else None
+            if not _close(float(ans["value_number"]), float(actual)):
+                return "visual_key_mismatch"
+            _confirm()
+            return None
         return _choice_verdict(item, lambda text: None if (v := _number(text)) is None else _close(v, float(actual)))
 
     if (seg := _extract_segment_extremum_query(stem)) is not None and not is_negated:
@@ -895,7 +938,10 @@ def check_visual_answer(item: dict) -> str | None:
             ans = item.get("answer") or {}
             if ans.get("kind") != "number":
                 return None
-            return "visual_key_mismatch" if not _close(float(ans["value_number"]), expected) else None
+            if not _close(float(ans["value_number"]), expected):
+                return "visual_key_mismatch"
+            _confirm()
+            return None
         return _choice_verdict(item, lambda text: None if (v := _number(text)) is None else _close(v, expected))
 
     if _EXTENDED_MATH_CUE_RE.search(folded):

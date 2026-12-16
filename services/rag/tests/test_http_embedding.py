@@ -226,3 +226,71 @@ def test_http_encoder_normalization_cache_canary_and_corpus_compat(
     assert corpus_is_compatible(
         corpus_dir, encoder=nim_enc, projection_version=PROJECTION_VERSION
     )
+
+
+def _vec_response(payload):
+    return {
+        "data": [
+            {"index": i, "embedding": _deterministic_vec(t, 32)}
+            for i, t in enumerate(payload["input"])
+        ]
+    }
+
+
+def test_breaker_counts_one_outcome_per_request_and_auth_errors_as_failures(monkeypatch):
+    monkeypatch.setattr("rag.embedding.http_embedding.time.sleep", lambda _s: None)
+    breaker = ServingCircuitBreaker(failure_threshold=2, recovery_timeout_seconds=10.0)
+    attempts = {"n": 0}
+
+    def flaky(url, payload):
+        attempts["n"] += 1
+        if attempts["n"] % 3:  # two 503s, then success, per request
+            raise urllib.error.HTTPError(url, 503, "Unavailable", {}, io.BytesIO(b""))
+        return _vec_response(payload)
+
+    enc = HttpEmbeddingEncoder(
+        endpoint_url="http://localhost:8080/v1/embeddings",
+        dimension=32,
+        max_retries=2,
+        circuit_breaker=breaker,
+        transport=flaky,
+    )
+    # Retries that end in success never trip the breaker (they used to count each 503).
+    for text in ("a", "b", "c"):
+        enc.encode([text], role="query", batch_size=1)
+    assert breaker.state == "closed" and breaker.failure_count == 0
+
+    def unauthorized(url, payload):
+        raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, io.BytesIO(b""))
+
+    bad_key = HttpEmbeddingEncoder(
+        endpoint_url="http://localhost:8080/v1/embeddings",
+        dimension=32,
+        max_retries=2,
+        circuit_breaker=breaker,
+        transport=unauthorized,
+    )
+    for text in ("x", "y"):
+        with pytest.raises(RuntimeError, match="401"):
+            bad_key.encode([text], role="query", batch_size=1)
+    assert breaker.state == "open"
+
+
+def test_moving_the_embedding_endpoint_keeps_corpora_compatible(tmp_path):
+    def transport(_url, payload):
+        return _vec_response(payload)
+
+    first = HttpEmbeddingEncoder(
+        endpoint_url="http://localhost:8080/v1/embeddings", dimension=32, transport=transport
+    )
+    moved = HttpEmbeddingEncoder(
+        endpoint_url="http://localhost:9090/v1/embeddings", dimension=32, transport=transport
+    )
+    build_corpus(
+        [TextDocument(source_id="s", text="# H\n\nhello world", format="markdown")],
+        tmp_path / "c",
+        encoder=first,
+        max_tokens=32,
+        source_projection=PROJECTION_VERSION,
+    )
+    assert corpus_is_compatible(tmp_path / "c", encoder=moved, projection_version=PROJECTION_VERSION)

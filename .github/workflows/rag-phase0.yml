@@ -28,3 +28,22 @@ jobs:
           $binary.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append
       - name: Run regression
         run: python -m pytest -c services/rag/pytest.ini services/rag/tests -q
+
+  linux-tesseract:
+    # The worker image runs Linux with Tesseract: OCR-path tests must pass there too,
+    # not only on the Windows runner (where Tesseract is absent and those tests skip).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Tesseract (vie, eng) and Poppler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-vie tesseract-ocr-eng poppler-utils
+          tesseract --version
+      - name: Install pinned test environment
+        run: python -m pip install -r services/rag/requirements-phase0.lock.txt
+      - name: Run regression
+        run: python -m pytest -c services/rag/pytest.ini services/rag/tests -q

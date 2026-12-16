@@ -25,7 +25,7 @@ def _locate(artifact, needle):
 
 
 def test_projection_version_marks_the_figure_caption_change():
-    assert PROJECTION_VERSION == "idp-canonical-projection-3"
+    assert PROJECTION_VERSION == "idp-canonical-projection-4"
 
 
 def test_caption_below_the_figure_is_cited_as_the_figure():
@@ -246,3 +246,36 @@ def test_deictic_reference_takes_the_figure_beside_the_text_when_positions_are_k
         _figure("beside", bbox=(300, 90, 550, 260)),
     ))
     assert blocks["q"]["figure_refs"] == ["beside"]
+
+
+def _labels(*texts):
+    return [{"text": t, "bbox": [60, 110, 80, 120]} for t in texts]
+
+
+def test_printed_figure_labels_are_projected_under_the_figure_after_its_caption():
+    artifact = _canonical(
+        _figure("fig-1", visual_labels=_labels("R1", "R2", "U = 12 V", "R2"), source="pymupdf"),
+        _text("cap-1", "Hình 3. Mạch điện nối tiếp", "Caption"),
+    )
+    markdown, location = _locate(artifact, "R1 · R2 · U = 12 V")
+    assert markdown.index("Hình 3.") < markdown.index("R1 · R2")
+    assert location["block_id"] == "fig-1"
+    _, ranges = canonical_to_markdown(artifact)
+    entries = [b for r in ranges for b in r.get("blocks") or [] if b.get("figure_text")]
+    assert entries and entries[0]["block_id"] == "fig-1"
+
+
+def test_uncaptioned_figure_labels_are_projected_but_noise_and_ungated_ocr_are_not():
+    markdown, location = _locate(_canonical(_figure("fig-2", visual_labels=_labels("Lực F", "P"))), "Lực F")
+    assert location["block_id"] == "fig-2"
+    # Bare symbols only: nothing a query could match.
+    assert canonical_to_markdown(_canonical(_figure("fig-3", visual_labels=_labels("O", "x"))))[0] == ""
+    # The layout detector's own OCR labels have passed no gate.
+    ungated = _figure("fig-4", visual_labels=_labels("Lực F", "Pháp tuyến"), source="layout_figure")
+    assert canonical_to_markdown(_canonical(ungated))[0] == ""
+    # Machine descriptions are never source text (C7).
+    described = _figure("fig-5", description="Đồ thị parabol", visual_facts={"kind": "plot"})
+    assert canonical_to_markdown(_canonical(described))[0] == ""
+    # Decorative pictures stay silent.
+    logo = _figure("fig-6", visual_labels=_labels("Nhà xuất bản"), figure_kind="decorative")
+    assert canonical_to_markdown(_canonical(logo))[0] == ""
