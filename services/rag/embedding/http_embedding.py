@@ -4,6 +4,7 @@ Eliminates local ONNX BGE-M3 model files so the RAG stack can run 100% API-drive
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import ipaddress
 import json
@@ -13,6 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 from ..serving.circuit_breaker import (
@@ -32,6 +34,38 @@ DEFAULT_EMBEDDING_URL = "https://integrate.api.nvidia.com/v1/embeddings"
 DEFAULT_EMBEDDING_MODEL = "baai/bge-m3"
 _SINGLE_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _BLOCKED_METADATA_HOSTS = frozenset({"metadata", "metadata.google.internal"})
+_CALL_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "embedding_call_deadline", default=None
+)
+
+
+class EmbeddingDeadlineExceeded(TimeoutError):
+    """The caller's deadline ran out before the embedding service answered."""
+
+
+@contextmanager
+def embedding_deadline(deadline: float | None):
+    """Bound embedding requests made in this context by ``deadline`` (``time.monotonic()``).
+
+    Nested blocks keep the earlier deadline. Context variables do not cross into
+    thread-pool workers, so a worker must open its own block.
+    """
+    current = _CALL_DEADLINE.get()
+    if deadline is None or (current is not None and current <= deadline):
+        effective = current
+    else:
+        effective = deadline
+    token = _CALL_DEADLINE.set(effective)
+    try:
+        yield
+    finally:
+        _CALL_DEADLINE.reset(token)
+
+
+def _is_timeout(err: BaseException) -> bool:
+    return isinstance(err, TimeoutError) or isinstance(
+        getattr(err, "reason", None), TimeoutError
+    )
 
 
 class _ApproximateTokenCounter:
@@ -186,7 +220,7 @@ class HttpEmbeddingEncoder:
     def canary_vector(self) -> list[float]:
         return list(self.canary_vectors()[0])
 
-    def _send_once(self, payload: dict) -> dict:
+    def _send_once(self, payload: dict, timeout_s: float | None = None) -> dict:
         if self._transport is not None:
             return self._transport(self.endpoint_url, payload)
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -199,7 +233,8 @@ class HttpEmbeddingEncoder:
         req = urllib.request.Request(
             self.endpoint_url, data=body, headers=headers, method="POST"
         )
-        with self._opener.open(req, timeout=self.timeout_s) as resp:
+        timeout = self.timeout_s if timeout_s is None else timeout_s
+        with self._opener.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
     def _post_json(self, payload: dict) -> dict:
@@ -208,17 +243,28 @@ class HttpEmbeddingEncoder:
         Server errors, 429, 401/403 (a revoked or wrong key is an outage for every
         caller) and transport errors count as failures; other 4xx mean the service
         answered, so they count as a success for the breaker.
+
+        Inside ``embedding_deadline`` each attempt's timeout and every retry wait fit
+        in the time left; running out raises ``EmbeddingDeadlineExceeded`` and records
+        nothing on the breaker, since the caller's budget ended, not the service.
         """
         last_err: Exception | None = None
+        deadline = _CALL_DEADLINE.get()
         self.circuit_breaker.before_call()
         for attempt in range(self.max_retries + 1):
+            timeout = self.timeout_s
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise EmbeddingDeadlineExceeded("embedding deadline exceeded") from last_err
+                timeout = min(timeout, remaining)
+            cut_short = timeout < self.timeout_s
             try:
-                result = self._send_once(payload)
+                result = self._send_once(payload, timeout)
             except urllib.error.HTTPError as err:
                 last_err = err
                 if is_breaker_failure_status(err.code):
-                    if attempt < self.max_retries:
-                        time.sleep(min(8.0, 0.5 * (2**attempt)))
+                    if attempt < self.max_retries and self._wait_before_retry(attempt, deadline):
                         continue
                     self.circuit_breaker.record_failure()
                     raise RuntimeError(f"embedding HTTP {err.code}") from err
@@ -231,9 +277,10 @@ class HttpEmbeddingEncoder:
                 raise
             except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as err:
                 last_err = err
-                if attempt < self.max_retries:
-                    time.sleep(min(8.0, 0.5 * (2**attempt)))
+                if attempt < self.max_retries and self._wait_before_retry(attempt, deadline):
                     continue
+                if cut_short and _is_timeout(err):
+                    raise EmbeddingDeadlineExceeded("embedding deadline exceeded") from err
                 self.circuit_breaker.record_failure()
                 raise RuntimeError(
                     f"embedding transport error: {type(err).__name__}"
@@ -241,6 +288,15 @@ class HttpEmbeddingEncoder:
             self.circuit_breaker.record_success()
             return result
         raise RuntimeError(f"embedding failed: {last_err}")
+
+    @staticmethod
+    def _wait_before_retry(attempt: int, deadline: float | None) -> bool:
+        """Sleep the backoff and return True, or return False if it would pass the deadline."""
+        delay = min(8.0, 0.5 * (2**attempt))
+        if deadline is not None and time.monotonic() + delay >= deadline:
+            return False
+        time.sleep(delay)
+        return True
 
     def encode(
         self,

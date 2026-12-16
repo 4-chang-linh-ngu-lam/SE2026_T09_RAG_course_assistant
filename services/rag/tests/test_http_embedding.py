@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 import urllib.error
 
 import numpy as np
@@ -11,9 +12,11 @@ import pytest
 
 from rag.embedding.contracts import CANARY_TEXTS
 from rag.embedding.http_embedding import (
+    EmbeddingDeadlineExceeded,
     HttpEmbeddingEncoder,
     _NoRedirect,
     _validate_endpoint_url,
+    embedding_deadline,
 )
 from rag.indexing.canonical_text import PROJECTION_VERSION
 from rag.indexing.rag_corpus import TextDocument, build_corpus
@@ -294,3 +297,57 @@ def test_moving_the_embedding_endpoint_keeps_corpora_compatible(tmp_path):
         source_projection=PROJECTION_VERSION,
     )
     assert corpus_is_compatible(tmp_path / "c", encoder=moved, projection_version=PROJECTION_VERSION)
+
+
+def _timing_out_encoder(**kwargs):
+    enc = HttpEmbeddingEncoder(
+        endpoint_url="http://localhost:8080/v1/embeddings",
+        dimension=32,
+        timeout_s=30.0,
+        max_retries=3,
+        **kwargs,
+    )
+    seen: list[float] = []
+
+    def slow_send(payload, timeout_s=None):
+        seen.append(timeout_s)
+        time.sleep(min(timeout_s, 0.2))
+        raise TimeoutError("timed out")
+
+    enc._send_once = slow_send
+    return enc, seen
+
+
+def test_embedding_deadline_caps_attempt_timeouts_and_retries():
+    enc, seen = _timing_out_encoder()
+    started = time.monotonic()
+    with embedding_deadline(started + 0.5):
+        with pytest.raises(TimeoutError):
+            enc._post_json({"input": ["q"]})
+    elapsed = time.monotonic() - started
+    assert elapsed < 1.5  # was 4 attempts x 30 s plus backoff before the deadline applied
+    assert seen and all(t <= 0.5 for t in seen)
+    assert enc.circuit_breaker.failure_count == 0  # caller budget, not a backend failure
+
+
+def test_embedding_deadline_already_passed_sends_nothing():
+    enc, seen = _timing_out_encoder()
+    with embedding_deadline(time.monotonic() - 1):
+        with pytest.raises(EmbeddingDeadlineExceeded):
+            enc._post_json({"input": ["q"]})
+    assert seen == []
+
+
+def test_embedding_deadline_nested_keeps_earliest_and_resets():
+    enc, seen = _timing_out_encoder(circuit_breaker=ServingCircuitBreaker(failure_threshold=99))
+    now = time.monotonic()
+    with embedding_deadline(now + 0.3):
+        with embedding_deadline(now + 60):
+            with pytest.raises(TimeoutError):
+                enc._post_json({"input": ["q"]})
+    assert all(t <= 0.3 for t in seen)
+    seen.clear()
+    enc.max_retries = 0
+    with pytest.raises(RuntimeError):
+        enc._post_json({"input": ["q"]})
+    assert seen == [30.0]  # outside any block the configured timeout applies again

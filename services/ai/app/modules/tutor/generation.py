@@ -1,4 +1,5 @@
 import copy
+import functools
 import inspect
 import json
 import math
@@ -12,6 +13,7 @@ from uuid import UUID
 
 from rag.chunking.chunk_views import eligible_with_context, materialize
 from rag.citations.evidence_sanitizer import quarantine_suspicious_evidence
+from rag.embedding.http_embedding import embedding_deadline
 from rag.generation.pipeline import GenerationCancelled, GenerationUnavailable
 from rag.generation.policy.config import TutorConfig, sanitize_class_context, tutor_pronouns
 from rag.generation.runtime.deadline import DeadlineExceeded, deadline_scope
@@ -816,6 +818,18 @@ def _attach_global_bm25_hits(
     return out
 
 
+def _embedding_bounded_by_deadline(fn):
+    """Run ``fn`` with every embedding request capped by its ``deadline`` argument."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, deadline: float | None = None, **kwargs):
+        with embedding_deadline(deadline):
+            return fn(*args, deadline=deadline, **kwargs)
+
+    return wrapper
+
+
+@_embedding_bounded_by_deadline
 def _retrieve_records(
     database: Database,
     runtime: RagRuntime,
@@ -1043,18 +1057,19 @@ def _retrieve_records(
                 configured_soft = getattr(getattr(retriever, "config", None), "soft_deadline_ms", 10000.0)
                 rem_ms = (deadline - time.monotonic()) * 1000.0 * 0.45
                 doc_soft_ms = max(500.0, min(float(configured_soft), rem_ms))
-            resp = _call_retrieve(
-                retriever,
-                request,
-                authorize=lambda ids=allowed: ids,
-                query_vector_cache=local_cache,
-                skip_rerank=reranker is not None,
-                include_trace=bool(getattr(runtime.settings, "ai_soft_landing_enabled", True)),
-                soft_deadline_ms=doc_soft_ms,
-                dense_backend=prefetched_backend,
-                expand_shorthand=expand_shorthand,
-                subject_hint=subject_hint,
-            )
+            with embedding_deadline(deadline):  # pool threads do not inherit the caller's
+                resp = _call_retrieve(
+                    retriever,
+                    request,
+                    authorize=lambda ids=allowed: ids,
+                    query_vector_cache=local_cache,
+                    skip_rerank=reranker is not None,
+                    include_trace=bool(getattr(runtime.settings, "ai_soft_landing_enabled", True)),
+                    soft_deadline_ms=doc_soft_ms,
+                    dense_backend=prefetched_backend,
+                    expand_shorthand=expand_shorthand,
+                    subject_hint=subject_hint,
+                )
             items = _attach_trace_arms(resp["context"]["items"], resp, retriever=retriever)
             truncated = int((resp.get("trace") or {}).get("query_embeddings_truncated", 0) or 0)
             return [
@@ -1070,7 +1085,9 @@ def _retrieve_records(
             if ranked and deadline is not None and (deadline - time.monotonic()) <= 2.5:
                 break
             try:
-                items, local_cache, truncated = future.result()
+                wait_s = None if deadline is None else max(0.0, deadline - time.monotonic())
+                # A timeout here is a TimeoutError, so it falls back like an outage.
+                items, local_cache, truncated = future.result(timeout=wait_s)
             except Exception as exc:
                 if not (isinstance(exc, ValueError) or _is_retrieval_outage(exc)):
                     raise
@@ -1096,6 +1113,8 @@ def _retrieve_records(
             g_cache = group_caches[cid_key]
             for key, vec in local_cache.items():
                 g_cache.setdefault(key, vec)
+        for future in futures:
+            future.cancel()  # Frees pool slots still queued after a break or timeout.
     new_vectors: dict = {}
     for cid_key, g_cache in group_caches.items():
         before = group_before[cid_key]
