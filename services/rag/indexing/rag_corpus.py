@@ -10,6 +10,7 @@ import time
 
 from ..chunking.atomic_io import atomic_write_bytes
 from ..chunking.chunking import CHUNKING_VERSION, chunk_text
+from ..chunking.text_source import FORMATS
 from .source_ranges import merge_ranges, nonspace_prefix
 from .embedding_store import load_generation, profile_id, save_generation
 from ..chunking.token_budget import PrefixCounter
@@ -85,8 +86,8 @@ def build_corpus(documents, directory, *, encoder, max_tokens=384, batch_size=4,
         raise ValueError("nonempty list of TextDocument required")
     if (len({d.source_id for d in documents}) != len(documents) or any(
             not isinstance(d.source_id, str) or not d.source_id.strip() or not isinstance(d.text, str)
-            or not d.text.strip() or d.format not in {"markdown", "text"} for d in documents)):
-        raise ValueError("unique IDs and nonempty Markdown/TXT sources required")
+            or not d.text.strip() or d.format not in FORMATS for d in documents)):
+        raise ValueError("unique IDs and nonempty Markdown/Canonical/TXT sources required")
     if directory.exists() and (not directory.is_dir() or any(directory.iterdir())):
         raise ValueError("corpus output directory must be new or empty")
     directory.mkdir(parents=True, exist_ok=True)

@@ -115,7 +115,7 @@ def _expand_building_generations(
         )
         try:
             result = indexer.index(
-                TextDocument(source_id=source_id, text=full_text, format="markdown"),
+                TextDocument(source_id=source_id, text=full_text, format="canonical"),
                 generation_id=UUID(target["id"]),
                 canonical_sha256=canonical_digest,
                 encoder=encoder,
@@ -326,7 +326,7 @@ async def build_and_publish_version(
                     else (None, None)
                 )
                 result = indexer.index(
-                    TextDocument(source_id=source_id, text=full_text, format="markdown"),
+                    TextDocument(source_id=source_id, text=full_text, format="canonical"),
                     generation_id=UUID(active_gen["id"]),
                     canonical_sha256=canonical_digest,
                     encoder=encoder,
@@ -367,7 +367,7 @@ async def build_and_publish_version(
                     )
             else:
                 build_corpus(
-                    [TextDocument(source_id=source_id, text=full_text, format="markdown")],
+                    [TextDocument(source_id=source_id, text=full_text, format="canonical")],
                     target_dir,
                     encoder=encoder,
                     max_tokens=chunk_max_tokens,

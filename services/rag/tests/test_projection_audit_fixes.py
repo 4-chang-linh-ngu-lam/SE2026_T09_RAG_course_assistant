@@ -142,7 +142,7 @@ def test_math_bracket_notation_is_not_masked_as_unavailable():
 
 
 def test_chunking_protects_markers_and_handles_backslash_parity_and_eligibility():
-    assert CHUNKING_VERSION == "idp-text-chunking-11"
+    assert CHUNKING_VERSION == "idp-text-chunking-12"
     sample = r"C:\\$x + 1$ là công thức $y = 2$ và \$5 không phải công thức."
     spans = protected_spans(sample)
     assert [sample[a:b] for a, b in spans] == ["$x + 1$", "$y = 2$"]

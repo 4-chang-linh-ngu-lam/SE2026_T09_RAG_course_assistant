@@ -29,9 +29,13 @@ canonicals the two copies resolve ~8,800 probe spans identically. The default
 location carries page, offsets and section title only (`include_block=True` adds
 `block_id`/`bbox` when available).
 
-## Pipeline (`idp-text-chunking-11`)
+## Pipeline (`idp-text-chunking-12`)
 
-1. `text_source.parse_text` — source blocks. One block-start predicate is used
+1. `text_source.parse_text` — source blocks. Projected Canonical text uses
+   `format="canonical"`: a heading is only a one-line ATX paragraph (the
+   projection writes no other kind), with no setext headings, and neither a heading
+   nor `>` interrupts a paragraph, so OCR body lines such as a lone `-` bullet
+   or `# 5` stay body text. `markdown` keeps CommonMark headings. One block-start predicate is used
    at every line, so a table, `$$…$$`, `\[…\]`, `\begin{align}…` or fence that
    directly follows a prose line is its own block. A paragraph made only of
    one-line display formulas is `math`. A display line inside prose stays prose.
@@ -121,7 +125,7 @@ validated when built (`chunk_validation="full"` for audits).
 
 ## Compatibility
 
-Bundles before `idp-text-chunking-11` fail validation and must be rebuilt with
+Bundles before `idp-text-chunking-12` fail validation and must be rebuilt with
 `build_corpus`. The AI index builder rebuilds a READY corpus whose
 manifest has no current `chunking_version`
 (`rag.retrieval.corpus.chunking_is_current`, a manifest-only probe). Until a
