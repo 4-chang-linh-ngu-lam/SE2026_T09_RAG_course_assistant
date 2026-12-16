@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import sys
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -255,7 +256,8 @@ async def build_and_publish_version(
                 )
                 if ingestion_fence is not None:
                     _complete_ingestion_fence(session, ingestion_fence, str(generation_id))
-        except AppError:
+        except AppError as exc:
+            print(f"BUILDER_APP_ERR status={exc.status_code} type={type(exc).__name__} msg={str(exc)[:250]}", file=sys.stderr, flush=True)
             shutil.rmtree(target_dir, ignore_errors=True)
             if record_failure:
                 with database.SessionLocal.begin() as session:
@@ -263,7 +265,8 @@ async def build_and_publish_version(
                         session, document_version_id, source_sha256, document_id=document_id
                     )
             raise
-        except ValueError:
+        except ValueError as exc:
+            print(f"BUILDER_VAL_ERR msg={str(exc)[:250]}", file=sys.stderr, flush=True)
             shutil.rmtree(target_dir, ignore_errors=True)
             if record_failure:
                 with database.SessionLocal.begin() as session:
@@ -271,7 +274,8 @@ async def build_and_publish_version(
                         session, document_version_id, source_sha256, document_id=document_id
                     )
             raise _DeterministicBuildError() from None
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as exc:
+            print(f"BUILDER_RT_ERR type={type(exc).__name__} msg={str(exc)[:250]}", file=sys.stderr, flush=True)
             shutil.rmtree(target_dir, ignore_errors=True)
             if record_failure:
                 with database.SessionLocal.begin() as session:

@@ -362,7 +362,7 @@ async def _download_and_parse(
             ParseConfig(
                 router=RouterConfig(
                     vlm_mode="off",
-                    enable_region_recovery=True,
+                    enable_region_recovery=False,
                     ocr_visual_pages=True,
                 )
             )
