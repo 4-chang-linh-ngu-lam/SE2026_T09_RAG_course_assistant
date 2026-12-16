@@ -99,7 +99,7 @@ Trả về JSON gồm `status`, `claims` và `missing_parts`:
 - `status: "partially_answered"`: tài liệu chỉ hỗ trợ được một phần; liệt kê ngắn gọn phần chưa có căn cứ vào `missing_parts`.
 - `status: "insufficient_evidence"`: tài liệu không đủ căn cứ cho câu hỏi.
 - Kiểm tra chặt chẽ chủ thể, quan hệ, điều kiện và con số; tuyệt đối không tự bịa số liệu hay đánh tráo giả thiết.
-- Tổ chức `claims` mạch lạc như một gia sư tận tâm: ý cốt lõi/định nghĩa trước, tiếp theo là công thức, điều kiện áp dụng hoặc ví dụ từ tài liệu.
+- Tổ chức `claims` mạch lạc như một gia sư tận tâm: đi thẳng vào trọng tâm kiến thức, đề bài, công thức và bước giải cốt lõi của đúng câu học sinh hỏi; TUYỆT ĐỐI không nói lan man về hình thức làm bài hay hướng dẫn chung của đề thi (như ghi chữ cái hay viết đầy đủ, thời gian làm bài). Nếu tài liệu bị thiếu đề bài/công thức của đúng câu hỏi, nêu rõ phần thiếu vào `missing_parts`.
 - Định dạng cho phép bên trong `text`: chỉ dùng `**chữ đậm**`, `` `mã/ký hiệu` ``, gạch đầu dòng `- ` và công thức `$...$` hoặc `$$...$$` (KHÔNG viết chữ tiếng Việt có dấu bên trong `$...$`; KHÔNG dùng tiêu đề `#`, KHÔNG vẽ bảng Markdown, KHÔNG mở đầu claim bằng đánh số `1. `, `2. `).
 {general}{guidance_only}
 Chỉ trả lời đúng trọng tâm câu hỏi bằng ngôn ngữ của câu hỏi, tối đa {words} từ và {claims} ý (claims), không lặp ý. {style}

@@ -150,7 +150,7 @@ def run_scan_page_with_retry(
         or (med_conf < config.router.min_ocr_confidence)
         or (bool(analysis.get("blurry")) and med_conf < config.router.early_exit_ocr_confidence)
     )
-    if can_retry_dpi and should_retry:
+    if can_retry_dpi and should_retry and not (getattr(config.router, "ocr_visual_pages", False) and lines):
         original_entry = (
             getattr(render_cache, "_rendered", {}).get(pid)
             if hasattr(render_cache, "_rendered")

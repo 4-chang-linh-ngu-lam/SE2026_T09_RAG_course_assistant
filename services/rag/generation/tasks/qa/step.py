@@ -72,7 +72,8 @@ Write in natural, idiomatic, encouraging Vietnamese (or the student's language),
 _META_STEP_RE = re.compile(
     r"(?:\b(?:chương|mục|phần|bài|trang)\s+nào\b|\b(?:tìm|xem|tra)\s+(?:xem\s+)?(?:chương|mục|phần|trang)\s+nào\b|"
     r"\b(?:xem|tra|tìm)\s+(?:trong\s+)?mục\s+lục\b|\bmục\s+lục\s+(?:cho\s+biết|trình\s+bày|nói)\b|"
-    r"\b(?:trình\s+bày|nằm)\s+(?:trong|ở)\s+mục\s+lục\b)",
+    r"\b(?:trình\s+bày|nằm)\s+(?:trong|ở)\s+mục\s+lục\b|"
+    r"\b(?:ghi\s+dạng\s+gì|hình\s+thức\s+(?:nào|ghi\s+bài)|chỉ\s+ghi\s+(?:chữ\s+cái|ký\s+hiệu)|viết\s+cả\s+đáp\s+án)\b)",
     re.IGNORECASE,
 )
 
@@ -520,7 +521,7 @@ Chia bài giải thành 2–4 bước sư phạm mạch lạc (tối đa 6 bư�
 - computation: CHỈ khi `expected` chứa đúng MỘT giá trị số tính ra được, ghi biểu thức số học thuần cho ra đúng giá trị đó (chỉ gồm số, + - * / ** ( ) và sqrt, sin, cos, tan, log, pi; ví dụ `(12 - 4) / 2`); bỏ trường này nếu bước không tính ra một số.
 - {cite_rule}
 Và `final_answer`: đáp số cuối cùng ngắn gọn của cả bài (không mở đầu bằng "Có." / "Không.").
-Cấm đặt bước chung chung như tìm chương/mục lục; nếu tài liệu chỉ có mục lục/tiêu đề mà thiếu kiến thức giải bài thì trả `status: "insufficient_evidence"`.
+Cấm đặt bước chung chung hoặc hỏi về hình thức làm bài/hướng dẫn chung của đề thi (ví dụ: tìm chương/mục lục, hỏi "ghi chữ cái hay viết đầy đủ", "thời gian làm bài", "đề gồm mấy trang", "câu mấy điểm"). Mọi bước BẮT BUỘC phải đi thẳng vào nội dung kiến thức, biểu thức, công thức, điều kiện toán học hoặc lập luận giải đúng câu hỏi học sinh đang hỏi. Nếu phần trích dẫn tài liệu bị thiếu đề bài, công thức hoặc dữ kiện cốt lõi của câu hỏi (ví dụ chỉ có lời dẫn trắc nghiệm mà thiếu công thức/đáp án), BẮT BUỘC trả `status: "insufficient_evidence"` thay vì hỏi sang hình thức ghi bài.
 Nếu có `context_hint`, chỉ dùng để biết phần đã trao đổi trước đó tránh lặp lại, không coi làm evidence.
 {general}Viết bằng tiếng Việt sư phạm tự nhiên, rõ ràng; có thể dùng công thức `$...$` (KHÔNG đặt chữ tiếng Việt có dấu bên trong `$...$`). {style} Chỉ trả về JSON."""
 
@@ -529,6 +530,7 @@ Rubric ẩn (TUYỆT ĐỐI KHÔNG tiết lộ hay diễn đạt lại `expected
 - `problem`, `goal`, `expected`, `guidance_level`, `hint_level` (1 = gợi mở nhẹ, 2 = gợi ý cụ thể hơn).
 - `prior_hints` và `recent_turns` là lịch sử các lượt trước; KHÔNG lặp lại nguyên văn hay hỏi lại cùng một câu y hệt.
 - `evidence_quotes` là trích dẫn chuẩn của bước; bám sát công thức/dữ kiện trong đó, không tự bịa số liệu.
+- Luôn đi thẳng vào trọng tâm kiến thức và bước giải của câu hỏi (nhắc đúng dữ kiện/công thức trong đề và gợi ý thao tác tư duy tiếp theo); tuyệt đối KHÔNG hỏi lan man về hình thức ghi đáp án (như ghi chữ cái hay ghi đầy đủ) hay hướng dẫn chung của đề thi.
 - Định dạng cho phép trong `reply`: tiếng Việt tự nhiên, súc tích; có thể dùng `**chữ đậm**`, `` `công thức` ``, `- ` và `$...$` (không đặt chữ tiếng Việt có dấu bên trong `$...$`). Không dùng `#` tiêu đề hay bảng Markdown.
 
 Hành vi theo `op`:
