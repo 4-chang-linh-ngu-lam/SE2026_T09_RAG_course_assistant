@@ -4,16 +4,13 @@ import pytest
 from PIL import Image, ImageDraw
 
 from idp.backends import vision_ocr as local_region
-from idp.backends.native.pdf import (
-    _encoding_issues,
-    _pdf_span_gap,
-    _pdf_span_text,
-)
+from idp.backends.native.pdf import _pdf_span_gap, _pdf_span_text
 from idp.backends.text_ocr import parse_hocr_lines
 from idp.canonical import audit_canonical
 from idp.processing.figure import prepare_page_figures
 from idp.processing.formula import validate_latex
-from idp.processing.reading_order import _native_reading_order
+from idp.input.validation import encoding_issues
+from idp.processing.reading_order import native_reading_order
 from idp.processing.table import RuledTableDetector
 
 
@@ -39,18 +36,18 @@ def test_figure_caption_and_markdown_survive_export_relocation(tmp_path):
     assert not audit["checks"]["assets_present"]["pass"]
 
 
-def test_structured_regions_use_loopback_gguf_for_formulas(monkeypatch):
-    read = Mock(return_value={"latex": "x^2"})
+def test_structured_regions_use_loopback_gguf_for_text(monkeypatch):
+    read = Mock(return_value={"text": "x^2"})
     monkeypatch.setattr(local_region, "read_region", read)
-    reader = local_region.PaddleGGUFFormulaReader("http://127.0.0.1:8111")
-    assert reader("crop.png", 3) == {"latex": "x^2"}
+    reader = local_region.PaddleGGUFTextReader("http://127.0.0.1:8111", timeout=3)
+    assert reader("crop.png") == "x^2"
     assert not reader.cacheable
     read.assert_called_once_with(
-        "crop.png", "Equation", base_url="http://127.0.0.1:8111", timeout=3,
-        max_tokens=512, model="paddleocr-vl-1.6", prompt_profile="paddleocr",
+        "crop.png", "Text", base_url="http://127.0.0.1:8111", timeout=3,
+        max_tokens=256, model="paddleocr-vl-1.6", prompt_profile="paddleocr",
     )
     with pytest.raises(local_region.LocalRegionError, match="loopback"):
-        local_region.PaddleGGUFFormulaReader("https://example.com")
+        local_region.PaddleGGUFTextReader("https://example.com")
 
 
 def test_latex_checks_delimiter_commands_without_matching_arrows():
@@ -65,9 +62,9 @@ def test_native_formula_fragments_on_the_same_row_read_left_to_right():
     lead = {"kind": "text", "bbox": [141.7, 509.0, 283.9, 519.9], "size": 11}
     matrix = {"kind": "text", "bbox": [294.8, 502.2, 316.3, 526.7], "size": 11}
     right = {"kind": "text", "bbox": [326.0, 509.0, 495.9, 521.6], "size": 11}
-    assert _native_reading_order([matrix, right, lead]) == [lead, matrix, right]
-    assert _encoding_issues("a + · · · + z") == []
-    assert _encoding_issues("a ·b ·c ·d") == ["middle_dot_substitution"]
+    assert native_reading_order([matrix, right, lead]) == [lead, matrix, right]
+    assert encoding_issues("a + · · · + z") == []
+    assert encoding_issues("a ·b ·c ·d") == ["middle_dot_substitution"]
 
 
 def test_native_spacing_respects_math_glyph_gap_between_spans():
@@ -148,5 +145,5 @@ def test_pdf_span_text_decodes_omx_control_glyphs():
         horizontal=True,
     )
     assert decoded == "(x)[a]"
-    assert _encoding_issues(decoded) == []
+    assert encoding_issues(decoded) == []
 

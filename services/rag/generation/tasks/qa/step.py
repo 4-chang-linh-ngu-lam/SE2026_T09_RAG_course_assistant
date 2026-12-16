@@ -706,23 +706,6 @@ def _confirm_correct_status(
     return "rejected"
 
 
-def _confirm_correct(pipeline: GroundedTaskPipeline, step: dict, problem: str, student_answer: str,
-                     run_kwargs: dict, provenance: list, *, current_hint: str = "") -> bool:
-    """Boolean wrapper kept for direct callers/tests."""
-    return (
-        _confirm_correct_status(
-            pipeline,
-            step,
-            problem,
-            student_answer,
-            run_kwargs,
-            provenance,
-            current_hint=current_hint,
-        )
-        == "confirmed"
-    )
-
-
 def _token_overlap(a: str, b: str) -> float:
     ta = set(norm_key(a).split())
     tb = set(norm_key(b).split())

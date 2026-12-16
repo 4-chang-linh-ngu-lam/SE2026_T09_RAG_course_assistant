@@ -8,7 +8,6 @@ import type {
   SingleChoiceQuestion,
   MultipleChoiceQuestion,
   TrueFalseQuestion,
-  ShortAnswerQuestion,
 } from '@/lib/domain';
 import { Icon } from '@/components/ui';
 import { MathText } from '@/components/math-text';

@@ -425,5 +425,3 @@ def render_visual_block(block: object) -> RenderedVisual:
         return RenderedVisual(visual_fallback_tex(block), fallback=True)
 
 
-def render_visual_block_tex(block: object) -> str:
-    return render_visual_block(block).tex

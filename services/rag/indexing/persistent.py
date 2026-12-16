@@ -15,7 +15,7 @@ from ..embedding.contracts import compute_canary_vectors
 from ..ingestion.leases import LeaseHeartbeat, default_worker_id
 from ..worker.isolation import run_isolated
 from ..worker.spans import trace_span
-from .artifact_store import ArtifactReference, S3CorpusStore
+from .artifact_store import S3CorpusStore
 from .rag_corpus import TextDocument, build_corpus
 
 logger = logging.getLogger("services.rag.indexing")
@@ -295,32 +295,3 @@ class PersistentCorpusIndexer:
             shutil.rmtree(directory, ignore_errors=True)
             raise
 
-    def load_verified(
-        self,
-        document: TextDocument,
-        *,
-        generation_id: uuid.UUID | str,
-        canonical_sha256: str,
-        encoder,
-        destination: str | Path,
-        max_tokens: int = 384,
-        batch_size: int = 4,
-        source_projection: str | None = None,
-    ) -> dict:
-        identity = _identity(
-            document,
-            encoder,
-            max_tokens,
-            batch_size,
-            source_projection=source_projection,
-        )
-        key = _key(document, canonical_sha256, identity)
-        run = self.repository.verified_run(generation_id, key)
-        if run is None:
-            raise ValueError("verified indexing run not found")
-        reference = ArtifactReference(
-            prefix=run["artifact_manifest_key"].rsplit("/", 1)[0],
-            manifest_key=run["artifact_manifest_key"],
-            manifest_sha256=run["artifact_manifest_sha256"],
-        )
-        return self.store.download(reference, destination)

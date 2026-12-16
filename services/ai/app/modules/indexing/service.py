@@ -67,15 +67,6 @@ def validate_and_load_generation(
     return directory, retriever
 
 
-def validate_generation(
-    artifact_root: Path, generation_id: UUID, source_id: str, source_sha256: str, *, encoder
-) -> Path:
-    directory, _ = validate_and_load_generation(
-        artifact_root, generation_id, source_id, source_sha256, encoder=encoder
-    )
-    return directory
-
-
 def publish_generation(
     session: Session,
     *,

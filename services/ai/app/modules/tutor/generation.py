@@ -68,10 +68,8 @@ from app.modules.tutor.compaction import memory_is_valid
 from app.modules.tutor.figure_reading import PROMPT_VERSION as FIGURE_READING_PROMPT_VERSION
 from app.modules.tutor.models import TutorMode
 from app.modules.tutor.reranking import (
-    _rerank_candidates,  # noqa: F401
     _rerank_candidates_with_status,
     _rerank_texts,  # noqa: F401
-    _score_groups,  # noqa: F401
     _score_groups_with_status,
 )
 from app.modules.tutor.routing import (

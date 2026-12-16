@@ -201,22 +201,3 @@ def load_index_bundle(directory):
             "bundles": bundles, "sources": sources, "manifest": manifest}
 
 
-def load_corpus(directory, *, encoder, context_counter=None, config=None, reranker=None):
-    """Compatibility composition for callers that still want a retriever.
-
-    New query-serving code should use ``services.rag.retrieval.corpus`` so the
-    indexing package only validates and returns artifacts.
-    """
-    from ..retrieval.retrieval import TextRetriever
-
-    loaded = load_index_bundle(directory)
-    retriever = TextRetriever(loaded["bundles"], sources=loaded["sources"],
-        generation_dir=loaded["generation_dir"], encoder=encoder,
-        chunk_counter=input_counter(encoder), context_counter=context_counter,
-        config=config, reranker=reranker, _copy_bundles=False)
-    manifest = loaded["manifest"]
-    if (retriever.identity["profile_id"] != manifest["profile_id"]
-            or len(retriever.row_ids) != manifest["eligible_children"]
-            or len(retriever.children) != manifest["children"]):
-        raise ValueError("corpus manifest differs from current index")
-    return retriever, loaded["sources"], manifest

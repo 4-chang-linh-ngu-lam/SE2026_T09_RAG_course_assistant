@@ -16,7 +16,7 @@ from rag.serving.circuit_breaker import CircuitOpenError, ServingCircuitBreaker
 from app.common.errors import AppError
 from app.config import Settings
 from app.integrations.document_client import ActiveGrant, GrantSnapshot
-from app.modules.tutor.canonical_fallback import parse_canonical_records, rank_canonical_records
+from app.modules.tutor.canonical_fallback import parse_canonical_records, rank_canonical_scope
 from app.modules.tutor.models import Conversation, Message, MessageRole, TutorMode
 from app.modules.tutor.streaming import stream_turn
 from app.runtime.rag_runtime import RagRuntime
@@ -186,9 +186,10 @@ def test_canonical_fallback_parses_and_prioritizes_requested_page():
     }
     records = parse_canonical_records(grant, artifact, document_name="phương trình vi phân")
     assert len(records) == 2
-    ranked = rank_canonical_records(
-        records,
+    ranked = rank_canonical_scope(
+        [records],
         "Mình đang đọc phương trình vi phân, trang 141. Hãy hướng dẫn mình hiểu trang này.",
+        per_source=1,
         limit=1,
     )
     assert ranked[0]["page"] == 141

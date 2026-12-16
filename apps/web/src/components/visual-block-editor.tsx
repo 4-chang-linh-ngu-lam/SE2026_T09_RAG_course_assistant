@@ -22,7 +22,6 @@ import {
   DEFAULT_PLOT_VIEW,
   readManualTable,
   readPlotView,
-  resizeManualTable,
   type ManualTableDraft,
   type OptionRef,
   type PlotViewOptions,

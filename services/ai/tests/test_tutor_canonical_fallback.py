@@ -6,7 +6,6 @@ from app.integrations.document_client import ActiveGrant
 from app.modules.tutor.canonical_fallback import (
     fit_quotable_evidence,
     parse_canonical_records,
-    rank_canonical_records,
     rank_canonical_scope,
 )
 
@@ -76,7 +75,12 @@ def test_ranking_matches_whole_terms_not_substrings():
         [{"type": "Text", "text": "Tam giác có ba cạnh bằng nhau gọi là tam giác đều."}],
     )
     records = parse_canonical_records(_grant("s"), artifact)
-    ranked = rank_canonical_records(records, "Tam giác có ba cạnh bằng nhau gọi là gì?", limit=1)
+    ranked = rank_canonical_scope(
+        [records],
+        "Tam giác có ba cạnh bằng nhau gọi là gì?",
+        per_source=1,
+        limit=1,
+    )
     assert ranked[0]["page"] == 2
 
 
@@ -136,8 +140,11 @@ def test_requested_page_is_offered_first():
         [{"type": "Text", "text": "Bài tập cuối chương."}],
     )
     records = parse_canonical_records(_grant("s"), artifact)
-    ranked = rank_canonical_records(
-        records, "Giải thích giúp mình trang 2 về phương trình vi phân", limit=2
+    ranked = rank_canonical_scope(
+        [records],
+        "Giải thích giúp mình trang 2 về phương trình vi phân",
+        per_source=2,
+        limit=2,
     )
     assert ranked[0]["page"] == 2
 

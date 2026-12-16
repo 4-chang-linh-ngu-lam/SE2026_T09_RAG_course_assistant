@@ -118,7 +118,6 @@ test('live notification workspace consumes all Core pages and retains the total 
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'https://web.example');
     const method = String(init?.method ?? 'GET');
-    const headers = new Headers(init?.headers);
     if (url.pathname === '/api/v1/auth/login') return Response.json({ token_type: 'bearer', access_token: 'access-test', expires_in: 900 });
     if (url.pathname === '/api/v1/users/me') return Response.json({ id: actorId, email: 'student@example.com', username: null, school_id: '00000000-0000-4000-8000-000000000004', display_name: 'Học sinh', roles: ['STUDENT'], status: 'ACTIVE' });
     if (url.pathname === '/api/v1/classes') return Response.json({ items: [], next_cursor: null });

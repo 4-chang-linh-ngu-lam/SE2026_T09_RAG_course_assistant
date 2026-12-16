@@ -188,24 +188,3 @@ class DocumentRegistry:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def mark_failed(
-        self,
-        doc_id: str,
-        source_path: str,
-        source_sha256: str,
-        parser_name: str,
-        parser_version: str,
-        pipeline_version: str,
-        scope: str,
-        error: str | None = None,
-    ) -> dict:
-        return self.record(
-            doc_id=doc_id,
-            source_path=source_path,
-            source_sha256=source_sha256,
-            parser_name=parser_name,
-            parser_version=parser_version,
-            pipeline_version=pipeline_version,
-            scope=scope,
-            status="failed" if not error else f"failed: {error[:200]}",
-        )

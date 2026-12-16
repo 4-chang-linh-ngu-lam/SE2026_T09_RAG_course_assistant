@@ -166,19 +166,6 @@ _CONTEXT_REFERENCE = re.compile(
     r"it|this|that|they|he|she|then|there)\b",
     re.IGNORECASE,
 )
-_AMBIGUOUS_QUERY = re.compile(
-    r"\b(?:điều gì|những gì|lý do|các loại|loại nào|what|which|who|where|when)\b",
-    re.IGNORECASE,
-)
-_GENERIC_REFERENCE = re.compile(
-    r"\b(?:bài viết|một sản phẩm|sản phẩm|trang này|điều này|"
-    r"các chế độ|các dịch vụ|cách tiếp cận|phương pháp|khu vực pháp lý)\b"
-    r"|^(?:còn|thế còn|vậy còn|ngoài ra|bạn)\b"
-    r"|\b(?:ai|gì|nào|người|cơ sở|loại)\s+khác\b"
-    r"|\b(?:ý em là|ý tôi là|ý mình là|không phải|bước\s+\d+|mục\s+thứ|"
-    r"phần\s+thứ|ví dụ trên|công thức trên|giải thích kỹ hơn|nói rõ hơn)\b",
-    re.IGNORECASE,
-)
 _VN_SHORTHAND_SAFE = {
     "ct": "công thức",
     "cthuc": "công thức",
@@ -237,10 +224,6 @@ _VN_SHORTHAND_BY_SUBJECT = {
         "dd": "dung dịch",
         "pu": "phản ứng",
     },
-}
-_VN_SHORTHAND = {
-    **_VN_SHORTHAND_SAFE,
-    **{k: v for mapping in _VN_SHORTHAND_BY_SUBJECT.values() for k, v in mapping.items()},
 }
 
 
@@ -333,23 +316,6 @@ def has_anaphoric_reference(query: str) -> bool:
         return False
     cleaned = re.sub(r"\b(?:gần|tại|ở)\s+đây\b|\bdo\s+đó\b", " ", normalized(query).strip())
     return bool(_CONTEXT_REFERENCE.search(cleaned))
-
-
-def should_use_context_hint(query: str, context_hint: str) -> bool:
-    """Keep conversation context only when it can resolve the current query."""
-    if not isinstance(query, str) or not isinstance(context_hint, str):
-        return False
-    hint = context_hint.strip()
-    if not hint:
-        return False
-    norm_q = normalized(query).strip()
-    if has_anaphoric_reference(norm_q) or _GENERIC_REFERENCE.search(norm_q):
-        return True
-    query_topics = topic_terms(norm_q)
-    shared = query_topics & topic_terms(hint)
-    if len(query_topics) <= 2:
-        return bool(shared)
-    return len(shared) >= 2 or bool(shared and _AMBIGUOUS_QUERY.search(norm_q))
 
 
 _EXERCISE_ALIASES = {"bài", "bài tập", "câu", "câu hỏi", "exercise", "problem", "question"}

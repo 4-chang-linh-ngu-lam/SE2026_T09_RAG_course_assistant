@@ -36,7 +36,6 @@ from app.modules.exam_export.visual_tex import (
     FALLBACK_ALT,
     VisualTexError,
     render_visual_block,
-    render_visual_block_tex,
     visual_block_tex,
 )
 
@@ -597,7 +596,7 @@ def test_render_never_raises_and_always_returns_something_printable():
         assert rendered.fallback and rendered.tex
     assert render_visual_block({"alt": ""}).tex == render_visual_block(None).tex
     assert FALLBACK_ALT.startswith("[Hình")
-    assert render_visual_block_tex(visual("chem_structure", CHEM)).startswith(r"\begin{tikzpicture}")
+    assert render_visual_block(visual("chem_structure", CHEM)).tex.startswith(r"\begin{tikzpicture}")
 
 
 def test_tex_uses_computed_only_and_revalidates_the_spec_hash():

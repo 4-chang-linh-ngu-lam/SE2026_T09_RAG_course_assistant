@@ -154,12 +154,6 @@ def _score_groups_with_status(
     return out, deadline_hit
 
 
-def _score_groups(reranker, question: str, groups: list[list[str]]) -> list[float | None]:
-    """Max cross-encoder score per group; ``None`` for a group that cannot be scored."""
-    scores, _ = _score_groups_with_status(reranker, question, groups)
-    return scores
-
-
 def _rerank_candidates_with_status(
     reranker,
     question: str,
@@ -189,7 +183,3 @@ def _rerank_candidates_with_status(
     return scored_rows + unscored_rows, status
 
 
-def _rerank_candidates(reranker, question: str, candidates: list[dict], retrievers: dict):
-    """Order fused candidates by cross-encoder score; unscorable ones follow in RRF order."""
-    reranked, _ = _rerank_candidates_with_status(reranker, question, candidates, retrievers)
-    return reranked

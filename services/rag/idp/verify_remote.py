@@ -5,7 +5,7 @@ Run inside `document-worker` (or locally when tunnel ports are open):
 
 Checks:
 1. Loopback `/health` on `IDP_VL_OCR_URL` (and `IDP_LAYOUT_URL` when configured).
-2. `PaddleVLPrimaryReader.read_with_logprobs` returns non-empty tokens with finite
+2. `PaddleVisionBackend.read_with_logprobs` returns non-empty tokens with finite
    probabilities in (0, 1] (proving `llama-server` logprobs work).
 3. `RemoteLayoutDetector` returns bounding boxes (when `IDP_LAYOUT_URL` is set).
 4. Full `ingest_file()` on a scanned PDF confirms `telemetry["vlm_calls"] >= 1`
@@ -29,7 +29,7 @@ from PIL import Image, ImageDraw
 from idp.backends.layout import RemoteLayoutDetector
 from idp.backends.vision_ocr import (
     SOURCE as VL_SOURCE,
-    PaddleVLPrimaryReader,
+    PaddleVisionBackend,
     _NoRedirect,
     _require_loopback,
 )
@@ -106,7 +106,7 @@ def verify_remote_stack(
         probe_img.save(probe_png, format="PNG")
 
         # 3) Direct token + logprobs check on PaddleOCR-VL
-        vl_reader = PaddleVLPrimaryReader(
+        vl_reader = PaddleVisionBackend(
             vl_url, revision=vl_revision, parallel=vl_parallel
         )
         crop = probe_img.crop((60, 170, 650, 260))

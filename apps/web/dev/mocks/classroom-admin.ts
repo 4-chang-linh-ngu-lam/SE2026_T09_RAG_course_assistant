@@ -1,5 +1,5 @@
 import type { AdminReason, CatalogEntry, CatalogKind, ClassMember, ClassroomAdminPort, ClassroomAdminWorkspace, ClassroomAudit, ClassroomChangePreview, Homeroom, ManagedClass } from '../../src/lib/classroom-admin';
-import type { ClassSummary, User } from '../../src/lib/domain';
+import type { ClassSummary } from '../../src/lib/domain';
 import type { PreviewIdentityStore } from '../../src/lib/accounts';
 import { ApiError } from '../../src/lib/api/errors';
 import type { PreviewContext } from './context';

@@ -17,7 +17,6 @@ const CLASS_104_ID = '00000000-0000-4000-8000-000000000104'; // ANH10
 const CLASS_199_ID = '00000000-0000-4000-8000-000000000199'; // TOAN9-9A1 (archived)
 
 const DOC_1_ID = 'doc-1-ham-so-bac-hai';
-const DOC_2_ID = 'doc-2-do-thi-parabol';
 
 test('1. live adapter requires file bytes for Document uploads', { timeout: 10000 }, async () => {
   await assert.rejects(

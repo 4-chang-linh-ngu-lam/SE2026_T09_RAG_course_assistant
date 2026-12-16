@@ -19,14 +19,6 @@ except Exception:  # pragma: no cover - optional dependency
 # Text & LaTeX normalization
 # ---------------------------------------------------------------------------
 
-MATH_TERMS = {
-    "tập hợp", "phần tử", "tính chất", "giao hoán", "kết hợp", "phân phối",
-    "số tự nhiên", "chẵn", "lẻ", "ước", "bội", "nguyên tố", "hợp số",
-    "phân tích", "thừa số", "chia hết", "phép chia", "thương", "dư",
-    "trục đối xứng", "đối xứng", "hình thang cân", "lục giác đều",
-    "ví dụ", "luyện tập", "bài tập", "giải", "tính", "cần", "hãy",
-    "số bị chia", "số chia", "tích", "hiệu", "tổng",
-}
 
 TEXT_FIXES = [
     (r"thờa\s+số", "thừa số", "ocr:thua-so"),
@@ -104,8 +96,6 @@ TEXT_FIXES = [
     (r"10ngày", "10 ngày", "ocr:space"),
 ]
 
-MATH_RE = re.compile(r"<math[^>]*>(.*?)</math>", re.S | re.I)
-TAG_RE = re.compile(r"<[^>]+>")
 SPACE_RE = re.compile(r"\s+")
 
 _NUMBER_WORD = (
@@ -173,24 +163,6 @@ def normalize_text(
     return text, changes
 
 
-def raw_html_text(html_fragment: str) -> str:
-    if not html_fragment:
-        return ""
-    without_math = MATH_RE.sub(" ", html_fragment)
-    return html.unescape(TAG_RE.sub(" ", without_math))
-
-
-def html_text(
-    html_fragment: str,
-    profile: str | object | None = "general",
-) -> tuple[str, list[str]]:
-    if not html_fragment:
-        return "", []
-    maths = [m.group(1).strip() for m in MATH_RE.finditer(html_fragment)]
-    text, _ = normalize_text(raw_html_text(html_fragment), profile)
-    return text, maths
-
-
 def normalize_latex(
     latex: str,
     profile: str | object | None = "general",
@@ -228,60 +200,6 @@ def normalize_text_lines(
         fixed, _ = normalize_text(body, profile)
         lines.append(prefix + fixed)
     return "\n".join(lines)
-
-
-def html_to_markdown(
-    html_fragment: str,
-    profile: str | object | None = "general",
-) -> str:
-    if not html_fragment:
-        return ""
-    out = []
-    pos = 0
-    for match in MATH_RE.finditer(html_fragment):
-        before = html_fragment[pos:match.start()]
-        before = re.sub(r"<br\s*/?>", "\n", before, flags=re.I)
-        before = re.sub(r"</p\s*>", "\n\n", before, flags=re.I)
-        before = re.sub(r"<p[^>]*>", "", before, flags=re.I)
-        before = re.sub(r"<li[^>]*>", "\n- ", before, flags=re.I)
-        before = re.sub(r"</li\s*>", "\n", before, flags=re.I)
-        before = TAG_RE.sub(" ", before)
-        before = html.unescape(before)
-        out.append(normalize_text_lines(before, profile))
-        latex = normalize_latex(match.group(1), profile)
-        display = 'display="block"' in match.group(0) or 'block-type="Equation"' in match.group(0)
-        out.append(f"\n\n$${latex}$$\n\n" if display else f" ${latex}$ ")
-        pos = match.end()
-    tail = html_fragment[pos:]
-    tail = re.sub(r"<br\s*/?>", "\n", tail, flags=re.I)
-    tail = re.sub(r"</p\s*>", "\n\n", tail, flags=re.I)
-    tail = re.sub(r"<p[^>]*>", "", tail, flags=re.I)
-    tail = re.sub(r"<li[^>]*>", "\n- ", tail, flags=re.I)
-    tail = re.sub(r"</li\s*>", "\n", tail, flags=re.I)
-    tail = TAG_RE.sub(" ", tail)
-    tail = html.unescape(tail)
-    out.append(normalize_text_lines(tail, profile))
-    result = "".join(out)
-    result = re.sub(r"[ \t]+", " ", result)
-    result = re.sub(r" *\n *", "\n", result)
-    result = re.sub(r"\n{3,}", "\n\n", result)
-    result = re.sub(r"(?m)^-\s*•\s*", "- ", result)
-    result = re.sub(r"\s+([,.;:])", r"\1", result)
-    return result.strip()
-
-
-def latex_exact_key(latex: str) -> str:
-    s = normalize_latex(latex)
-    s = s.replace("\\ ", "").rstrip(";.")
-    s = s.replace(" ", "")
-    s = s.replace(".", "*").replace("\\cdot", "*").replace("\\times", "*")
-    s = s.replace("{", "").replace("}", "")
-    return s.lower()
-
-
-def math_to_inline(latex: str) -> str:
-    s = (latex or "").strip()
-    return f"${s}$" if s else ""
 
 
 # ---------------------------------------------------------------------------
@@ -380,13 +298,6 @@ def validate_latex(latex: str) -> ValidationResult:
         except Exception as exc:
             return ValidationResult(True, "structural", str(exc)[:160])
     return ValidationResult(True, "structural")
-
-
-def bbox_valid(bbox, width: float, height: float) -> bool:
-    if not bbox or len(bbox) != 4:
-        return False
-    x1, y1, x2, y2 = [float(v) for v in bbox]
-    return 0 <= x1 < x2 <= width + 1 and 0 <= y1 < y2 <= height + 1
 
 
 def looks_like_caption(text: str) -> bool:

@@ -34,7 +34,6 @@ from app.modules.tutor.figure_reading import make_figure_reader
 from app.modules.tutor.models import Conversation, Message, MessageRole, MessageStatus, TutorMode
 from app.modules.tutor.service import (
     authorize_new_turn,
-    build_condense_history,  # noqa: F401
     build_condense_history_with_sources,
     extract_message_metadata,
     find_pinned_problem,

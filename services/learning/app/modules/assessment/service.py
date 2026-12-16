@@ -690,10 +690,6 @@ def active_lock_info(session: Session, student_id: UUID, school_id: UUID) -> dic
         }
 
 
-def active_lock(session: Session, student_id: UUID, school_id: UUID) -> bool:
-    return active_lock_info(session, student_id, school_id) is not None
-
-
 def _public_question(question: dict, grants: GrantSnapshot | None) -> dict:
     public = with_visible_blocks(
         strip_answer_keys(question, audience="student"), grants, audience="student"

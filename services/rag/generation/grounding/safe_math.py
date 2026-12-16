@@ -75,7 +75,6 @@ _TWO_ARG_REQUIRED = frozenset({"gcd", "lcm", "pct_change", "min", "max"})
 _MULTI_ARG_FUNCTIONS = _TWO_ARG_REQUIRED | {"log", "round"}
 _CONSTANTS = {"pi": math.pi, "e": math.e}
 _BINARY = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)
-_DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d)")
 MAX_LATEX_CHARS = 300
 
 _PLAIN_NUM_RE = re.compile(r"(?<![\w.,])[-−]?\d+(?:[.,]\d+)*(?:\s?\\?%)?")
@@ -110,7 +109,6 @@ _STANDALONE_LATEX_EXPR_RE = re.compile(
 _SIMPLE_SLASH_FRAC_RE = re.compile(
     r"(?<![A-Za-z0-9_./])([-−]?\d+(?:[.,]\d+)?)\s*/\s*(\d+(?:[.,]\d+)?)(?![A-Za-z0-9_./])"
 )
-
 
 
 class MathError(ValueError):
@@ -285,44 +283,6 @@ def close(a: float, b: float, tolerance: float = 0.0) -> bool:
     if tolerance > 0:
         return abs(a - b) <= tolerance + 1e-12
     return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
-
-
-def solve_quadratic(a: float, b: float, c: float) -> tuple[float, ...]:
-    """Solve a*x^2 + b*x + c = 0 deterministically for real roots sorted ascending."""
-    ca, cb, cc = _check(a), _check(b), _check(c)
-    if ca == 0.0:
-        raise MathError("a cannot be zero")
-    disc = cb * cb - 4.0 * ca * cc
-    if disc < -1e-12:
-        return ()
-    if disc <= 1e-12:
-        return (_check(-cb / (2.0 * ca)),)
-    sq = math.sqrt(disc)
-    r1 = _check((-cb - sq) / (2.0 * ca))
-    r2 = _check((-cb + sq) / (2.0 * ca))
-    return tuple(sorted((r1, r2)))
-
-
-def verify_computation_claim(
-    expression: str,
-    claimed_value: str | float,
-    *,
-    rel_tol: float = 1e-6,
-) -> dict[str, object]:
-    """Verify a claimed numerical value against AST-only evaluation (fail-closed on MathError)."""
-    try:
-        computed = evaluate(expression)
-        claimed = parse_number(claimed_value)
-    except MathError as exc:
-        return {"ok": False, "computed": None, "claimed": None, "error": str(exc)}
-    tol = max(abs(computed) * rel_tol, 1e-9)
-    matched = close(computed, claimed, tol)
-    return {
-        "ok": matched,
-        "computed": computed,
-        "claimed": claimed,
-        "error": None if matched else "mismatch",
-    }
 
 
 def _extract_brace_group(text: str, pos: int) -> tuple[str, int] | None:

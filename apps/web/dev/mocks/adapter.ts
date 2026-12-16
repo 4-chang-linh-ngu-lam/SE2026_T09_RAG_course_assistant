@@ -22,7 +22,6 @@ import type {
   ClassOverviewData,
   ClassSummary,
   DataRequest,
-  DocumentCapabilityPolicy,
   DocumentFormat,
   DocumentItem,
   DocumentReaderModel,
@@ -44,7 +43,6 @@ import type {
   PracticeResultQuestionItem,
   PublishedPracticeVersion,
   TeacherActivityItem,
-  TeacherActivityListModel,
   TeacherPracticeEditorModel,
 } from '../../src/lib/domain';
 import { ApiError } from '../../src/lib/api/errors';
@@ -56,7 +54,6 @@ import {
 } from './assessment-lock';
 export { setMockAssessmentLock, isMockAssessmentLocked, clearMockAssessmentLocks };
 import {
-  classOverviewData,
   classes,
   documentCapabilityPolicy,
   fixtureCanary,
@@ -80,7 +77,6 @@ import {
   mockDocuments,
   mockReaderModels,
   previewDisplayDate,
-  rows,
   schoolId,
   studentHomeOverview,
   teacherHomeOverview,
@@ -2643,7 +2639,6 @@ export const adapter: DataAdapter = {
             }));
             return act;
           });
-        const completedCount = classActs.filter(a => a.status === 'COMPLETED').length;
         const allUserHistory = classActs.flatMap(a => a.history ?? []);
         return {
           kind: 'ready',

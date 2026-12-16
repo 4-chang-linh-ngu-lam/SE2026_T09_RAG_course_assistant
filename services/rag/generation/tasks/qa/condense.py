@@ -60,7 +60,6 @@ _ELLIPTIC_CUES = re.compile(
     r"c_1|c_2|λ|lambda|nghiệm|hằng\s+số|again|more|why|how|simpler|easier)\b",
     re.IGNORECASE,
 )
-_DEICTIC = _STRONG_DEICTIC
 
 _SYSTEM = """Rewrite the student's latest message as one standalone question that can be understood without the conversation, keeping its language and meaning; resolve pronouns and ellipsis from the history only. Do not answer it.
 If the history already solved a problem and the student asks a follow-up (e.g. "tiếp theo làm thế nào?", "C_1 C_2 tính như nào?"), reflect what was already solved/asked so the next step builds on it instead of restarting from scratch.

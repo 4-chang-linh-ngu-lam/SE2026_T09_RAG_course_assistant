@@ -317,5 +317,3 @@ def lines_to_blocks(
             page_img.close()
 
 
-# Compatibility aliases
-_run_tesseract = run_tesseract

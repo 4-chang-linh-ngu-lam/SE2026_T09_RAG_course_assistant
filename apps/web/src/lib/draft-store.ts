@@ -94,23 +94,6 @@ export const draftStore = {
   },
 };
 
-// Backward-compatible string-key helpers:
-export function getVolatileDraft(scopeKey: string): string | null {
-  return draftStore.get<string>(scopeKey);
-}
-
-export function setVolatileDraft(scopeKey: string, content: string): void {
-  draftStore.set<string>(scopeKey, content);
-}
-
-export function clearVolatileDraft(scopeKey: string): void {
-  draftStore.remove(scopeKey);
-}
-
-export function clearAllVolatileDrafts(): void {
-  draftStore.clearAll();
-}
-
 // Typed helpers for Tutor and Learning features
 export function formatTutorDraftKey(userId: string, classId: string, convId?: string): string {
   return `tutor:${userId}:${classId}:${convId ?? 'new'}`;

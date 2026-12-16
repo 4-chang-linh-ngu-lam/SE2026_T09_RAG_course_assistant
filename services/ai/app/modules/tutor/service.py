@@ -561,26 +561,6 @@ def build_condense_history_with_sources(
     return turns, frozenset(used_sources)
 
 
-def build_condense_history(
-    session: Session,
-    conversation_id: UUID,
-    source_ids: frozenset[str],
-    *,
-    limit: int = 6,
-    exclude_message_id: UUID | None = None,
-    before_created_at: datetime | None = None,
-) -> list[dict[str, str]]:
-    turns, _ = build_condense_history_with_sources(
-        session,
-        conversation_id,
-        source_ids,
-        limit=limit,
-        exclude_message_id=exclude_message_id,
-        before_created_at=before_created_at,
-    )
-    return turns
-
-
 _PINNED_MULTI_PART_RE = re.compile(r"(?:^|\s)[a-d]\)\s+", re.IGNORECASE)
 _PINNED_NUM_PROBLEM_RE = re.compile(r"\b(?:bài|câu)\s+\d+", re.IGNORECASE)
 

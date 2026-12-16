@@ -242,7 +242,7 @@ def test_blue_green_generation_invariants_fencing_coverage_and_rollback(sqlite_d
     assert rolled["id"] == gen_blue["id"]
     assert rolled["status"] == "ACTIVE"
     assert repo.get_generation(gen_green["id"])["status"] == "RETIRED"
-    assert repo.verified_run(gen_green["id"], key1) is not None
+    assert repo.status_counts(gen_green["id"]).get("VERIFIED", 0) >= 1
 
     # Refuses rollback to a retired empty generation.
     empty_retired = repo.create_generation("empty-retired", status=GenerationStatus.RETIRED)

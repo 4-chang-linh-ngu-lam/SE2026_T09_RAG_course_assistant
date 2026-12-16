@@ -30,7 +30,7 @@ from app.modules.tutor.models import (
     MessageStatus,
     TutorMode,
 )
-from app.modules.tutor.service import build_condense_history
+from app.modules.tutor.service import build_condense_history_with_sources
 from app.modules.tutor.streaming import TurnResult, stream_turn
 from app.modules.tutor.telemetry import TutorTelemetry
 from app.runtime.executor import RagExecutor
@@ -211,7 +211,7 @@ def test_build_condense_history_skips_transient_refusals_and_paired_user_turn(sq
         session.add_all(rows)
 
     with sqlite_db.SessionLocal() as session:
-        turns = build_condense_history(session, conv_id, frozenset({"src-ok"}))
+        turns, _ = build_condense_history_with_sources(session, conv_id, frozenset({"src-ok"}))
 
     assert turns == [
         {"role": "user", "content": "Sóng cơ là gì?"},

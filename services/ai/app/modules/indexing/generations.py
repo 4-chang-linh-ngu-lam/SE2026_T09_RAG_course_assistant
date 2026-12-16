@@ -195,16 +195,6 @@ class IndexingRunRepository:
                 return winner
             raise
 
-    def retire_generation(self, generation_id: UUID | str) -> dict:
-        gid = _uuid(generation_id)
-        with self.session_factory.begin() as session:
-            generation = session.get(RetrievalGeneration, gid, with_for_update=True)
-            if generation is None:
-                raise IndexingGenerationError("generation not found")
-            generation.status = GenerationStatus.RETIRED
-            session.flush()
-            return _generation_row(generation)
-
     def start_indexing(
         self,
         generation_id: UUID | str,
@@ -392,21 +382,6 @@ class IndexingRunRepository:
             )
             if result.rowcount != 1:
                 raise IndexingFencingError("stale attempt cannot fail indexing run")
-
-    def verified_run(
-        self, generation_id: UUID | str, key: IndexingKey
-    ) -> dict | None:
-        with self.session_factory() as session:
-            value = session.scalar(
-                select(DocumentIndexingRun).where(
-                    DocumentIndexingRun.generation_id == _uuid(generation_id),
-                    DocumentIndexingRun.document_version_id == _uuid(key.document_version_id),
-                    DocumentIndexingRun.canonical_sha256 == key.canonical_sha256,
-                    DocumentIndexingRun.indexing_identity_hash == key.identity_hash,
-                    DocumentIndexingRun.status == IndexingRunStatus.VERIFIED,
-                )
-            )
-            return _run_row(value) if value is not None else None
 
     def version_generations(self, document_version_ids) -> dict[str, str]:
         """Retrieval generation holding each READY version's served points."""

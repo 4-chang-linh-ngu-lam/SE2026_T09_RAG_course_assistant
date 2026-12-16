@@ -41,7 +41,6 @@ from ..search.retrieval_fusion import fuse_rankings
 from ..search.retrieval_lexical import (
     FieldedBM25,
     _accent_fallback_probe_tokens,
-    accent_fold,
     normalize_vi_orthography,
 )
 from ..search.retrieval_plan import (
@@ -53,7 +52,6 @@ from ..search.retrieval_plan import (
     explicit_exercise_query_anchors,
     facet_supported,
     make_plan,
-    terms,
     topic_terms,
 )
 from ..search.retrieval_probes import augment_fused, probe_candidates
@@ -117,13 +115,6 @@ class _LexicalIndexCache:
             self._cache.clear()
             self._hits = 0
             self._misses = 0
-
-
-def _unaccented_tokens(text: str) -> list[str]:
-    return [
-        tok for tok in terms(text)
-        if any(ch.isalpha() for ch in tok) and accent_fold(tok) == tok.casefold()
-    ]
 
 
 class AccessChangedError(PermissionError):

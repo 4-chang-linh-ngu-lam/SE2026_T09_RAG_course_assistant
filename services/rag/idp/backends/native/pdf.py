@@ -660,8 +660,3 @@ def extract_pdf_native_pages(
             plumber.close()
 
 
-# Compatibility aliases
-_block = make_block
-_page = make_page
-_encoding_issues = encoding_issues
-_markdown_for_page = markdown_for_page

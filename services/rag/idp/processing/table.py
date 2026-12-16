@@ -18,7 +18,6 @@ from PIL import Image
 
 from idp.processing.preprocess import cv2_imread, cv2_imwrite
 
-TABLE_ENGINES = ("auto", "pymupdf", "pdfplumber")
 TABLE_ALIGNMENT_VERSION = "idp-table-word-alignment-1"
 OTSL_TOKENS = re.compile(r"(<fcel>|<ecel>|<lcel>|<ucel>|<xcel>|<nl>)")
 
@@ -334,30 +333,6 @@ def table_html(cells: list[dict]) -> str:
             output.append(f"<{tag}{attrs}>{html.escape(cell.get('text') or '')}</{tag}>")
         output.append("</tr>")
     return "".join(output) + "</table>"
-
-
-def table_parts(block: dict, max_chars: int) -> list[str]:
-    value = block.get("table_html") or block.get("markdown") or ""
-    if len(value) <= max_chars:
-        return [value]
-    try:
-        data = parse_table_html(value)
-    except ValueError:
-        return [value]
-    cells, headers = data["cells"], data["header_rows"]
-    if not headers or not data["rectangular"] or any(c["rowspan"] > 1 for c in cells):
-        return [value]
-    head = [c for c in cells if c["row"] in headers]
-    parts, current = [], []
-    for row in sorted({c["row"] for c in cells if c["row"] not in headers}):
-        items = [c for c in cells if c["row"] == row]
-        if current and len(table_html(head + current + items)) > max_chars:
-            parts.append(table_html(head + current))
-            current = []
-        current.extend(items)
-    if current:
-        parts.append(table_html(head + current))
-    return parts or [value]
 
 
 def otsl_to_html(value: str) -> str:

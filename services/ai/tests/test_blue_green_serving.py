@@ -108,6 +108,7 @@ def test_contract_refuses_generation_that_still_serves_a_version(sqlite_db):
     # G2 made ACTIVE without covering v1 (as an operator --expected-file allows).
     with sqlite_db.SessionLocal.begin() as session:
         session.get(RetrievalGeneration, UUID(g1)).status = GenerationStatus.RETIRED
+        session.flush()  # one ACTIVE at a time: retire G1 before activating G2
         session.get(RetrievalGeneration, UUID(g2)).status = GenerationStatus.ACTIVE
     code, res = run_rollout_cli(
         ["contract", "--generation-id", g1, "--grace-seconds", "0", "--apply"],

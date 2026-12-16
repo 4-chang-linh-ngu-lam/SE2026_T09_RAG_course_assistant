@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createAssessmentPort,type AssessmentSimulation} from '../dev/mocks/assessment';
 import type {PreviewContext} from '../dev/mocks/context';
-import type {AssessmentAttempt,AssessmentDraft,AssessmentGrading,AssessmentPort,AssessmentResult,AssessmentAnswers} from '../src/lib/assessment';
+import type { AssessmentAttempt, AssessmentPort, AssessmentAnswers } from '../src/lib/assessment';
 import type {User} from '../src/lib/domain';
 import {ApiError} from '../src/lib/api/errors';
 import {clearMockAssessmentLocks,isMockAssessmentLocked} from '../dev/mocks/assessment-lock';

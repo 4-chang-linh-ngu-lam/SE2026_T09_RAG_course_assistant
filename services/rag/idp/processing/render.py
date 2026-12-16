@@ -41,27 +41,6 @@ class RenderedPage:
     sha256: str
 
 
-def render_pdf_page(
-    pdf_path: str | Path,
-    page_id: int,
-    target: str | Path,
-    dpi: int = 220,
-    *,
-    max_pixels: int = 4_000_000,
-    max_longest_dim: int | None = None,
-) -> Path:
-    """Standalone single-page PyMuPDF render bounded by pixel and dimension caps."""
-    import pymupdf as fitz
-
-    target = Path(target)
-    with open_fitz_doc(pdf_path) as doc:
-        page = doc[page_id - 1]
-        return _render_fitz_page(
-            page, target, dpi, fitz=fitz,
-            max_pixels=max_pixels, max_longest_dim=max_longest_dim,
-        )
-
-
 def _render_fitz_page(
     page,
     target: Path,

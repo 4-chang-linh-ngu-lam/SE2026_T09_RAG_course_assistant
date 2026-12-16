@@ -2,89 +2,18 @@
 
 from __future__ import annotations
 
-import base64
-import html as html_lib
-import io
-import json
 import re
 from pathlib import Path
 from urllib.parse import quote
 
 from PIL import Image
 
-from idp.processing.formula import html_text, looks_like_caption, normalize_text
+from idp.processing.formula import looks_like_caption
 
 
 def is_reading_alternative(block: dict) -> bool:
     evidence = block.get("source_evidence") or {}
     return evidence.get("reading_role") == "contextual_alternative" or bool(evidence.get("inline_formula_supplement"))
-
-
-def load_blocks(marker_json_path: str | Path) -> list[dict]:
-    data = json.loads(Path(marker_json_path).read_text(encoding="utf-8"))
-    page = data["children"][0]
-    blocks = []
-
-    def add(block: dict) -> None:
-        text, maths = html_text(block.get("html") or "")
-        confidence = block.get("confidence")
-        if confidence is None:
-            confidence = block.get("_idp_confidence")
-            if confidence is not None:
-                confidence = float(confidence) / 100.0
-        elif float(confidence) > 1:
-            confidence = float(confidence) / 100.0
-        blocks.append({
-            "order": len(blocks),
-            "block_type": block.get("block_type") or "Unknown",
-            "bbox": block.get("bbox"),
-            "html": block.get("html") or "",
-            "text": text,
-            "latex": maths,
-            "images": block.get("images") or {},
-            "section_hierarchy": block.get("section_hierarchy") or {},
-            "layout_score": block.get("layout_score") or block.get("score"),
-            "confidence": confidence,
-            "recovery_region_id": block.get("recovery_region_id"),
-            "chart": bool(block.get("chart")),
-            "engine": block.get("engine"),
-            "provider_review_flags": block.get("provider_review_flags") or [],
-            "source_evidence": block.get("source_evidence"),
-            "excluded_from_content": bool(block.get("excluded_from_content")),
-        })
-
-    def walk(block: dict) -> None:
-        btype = block.get("block_type")
-        children = block.get("children") or []
-        if btype == "PictureGroup" and children:
-            for child in children:
-                walk(child)
-            return
-        if btype in {"Document", "Page"}:
-            for child in children:
-                walk(child)
-            return
-        add(block)
-
-    for child in page.get("children") or []:
-        walk(child)
-    return blocks
-
-
-def decode_images(images: dict, out_dir: Path, prefix: str) -> list[str]:
-    saved = []
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for name, encoded in images.items():
-        try:
-            raw = base64.b64decode(encoded)
-            image = Image.open(io.BytesIO(raw)).convert("RGB")
-            safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(name).split("/")[-1])
-            path = out_dir / f"{prefix}_{safe}.jpg"
-            image.save(path, "JPEG", quality=95)
-            saved.append(str(path))
-        except Exception:
-            continue
-    return saved
 
 
 def crop_bbox(page_image: Image.Image, bbox, out_path: Path, padding: int = 8) -> str | None:
@@ -233,32 +162,6 @@ def merge_adjacent_section_headers(blocks: list[dict]) -> list[dict]:
     return merged
 
 
-def build_sections(blocks: list[dict]) -> list[dict]:
-    sections = []
-    stack: list[tuple[int, str]] = []
-    current_page = None
-    for block in blocks:
-        if block.get("page") != current_page:
-            stack.clear()
-            current_page = block.get("page")
-        if block.get("block_type") != "SectionHeader":
-            continue
-        title = block.get("text") or ""
-        level = section_level(title)
-        while stack and stack[-1][0] >= level:
-            stack.pop()
-        stack.append((level, title))
-        sections.append({
-            "page": block.get("page"),
-            "order": block["order"],
-            "level": level,
-            "title": title,
-            "path": [s[1] for s in stack],
-            "bbox": block["bbox"],
-        })
-    return sections
-
-
 def assign_section_paths(blocks: list[dict]) -> None:
     stack: list[tuple[int, str]] = []
     current_page = None
@@ -386,20 +289,6 @@ def figure_kind(block: dict, page_width: float, page_height: float) -> str:
     return "decorative"
 
 
-def parse_toc_entries(html_fragment: str, profile: str | object | None = "general") -> list[dict]:
-    entries = []
-    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", html_fragment or "", re.S | re.I):
-        cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)
-        if len(cells) < 2:
-            continue
-        title = html_lib.unescape(re.sub(r"<[^>]+>", " ", cells[0]))
-        title, _ = normalize_text(title, profile)
-        page_match = re.search(r"\d+", html_lib.unescape(re.sub(r"<[^>]+>", " ", cells[1])))
-        if title and page_match:
-            entries.append({"title": title, "page": int(page_match.group(0))})
-    return entries
-
-
 def visual_evidence(page: dict, block: dict) -> dict | None:
     if block.get("block_type", block.get("type")) not in {"Table", "Equation", "Picture", "Diagram", "Chart", "PictureGroup"} and not block.get("latex"):
         return None
@@ -430,26 +319,3 @@ def visual_evidence(page: dict, block: dict) -> dict | None:
     }
 
 
-def intersection_ratio(a, b) -> float:
-    inter = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
-    return inter / max(1, max((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])))
-
-
-def nested_figure(a, b) -> bool:
-    smaller, larger = sorted([(a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])])
-    ratio = smaller / max(1.0, larger)
-    return ratio >= 0.5 and intersection_ratio(a, b) >= 0.97 * ratio
-
-
-def related_blocks(page: dict, target: dict) -> list[str]:
-    box = target["bbox"]
-    candidates = []
-    for block in page["blocks"]:
-        if block["block_id"] == target["block_id"] or not block.get("bbox"):
-            continue
-        b = block["bbox"]
-        if block["block_type"] in {"Text", "Caption", "SectionHeader"} and min(b[2], box[2]) > max(b[0], box[0]):
-            distance = max(0, box[1] - b[3], b[1] - box[3])
-            if distance <= max(30, 0.12 * (page.get("page_size") or [0, 500])[1]):
-                candidates.append((distance, block["block_id"]))
-    return [bid for _, bid in sorted(candidates)[:6]]

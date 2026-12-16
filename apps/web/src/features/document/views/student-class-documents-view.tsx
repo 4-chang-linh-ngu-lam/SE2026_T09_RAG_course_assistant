@@ -67,7 +67,6 @@ export function StudentClassDocumentsView({ data, params, reload }: Props) {
     return <StatePanel title="Chưa có tài liệu nào" message={data.message} />;
   }
 
-  const classSummary = data.classSummary;
   const canShowTutor = Boolean(params.classId && isRouteAvailable('s.tutor', adapter.source));
   const tutorHref =
     routeHref('s.tutor', { classId: params.classId }) ??

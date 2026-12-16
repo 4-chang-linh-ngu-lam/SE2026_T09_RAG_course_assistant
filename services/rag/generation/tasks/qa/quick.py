@@ -53,7 +53,6 @@ from ...runtime.scheduler import P0_INTERACTIVE, SchedulerBusy
 VERSION = "qa-quick-1"
 VERSION_V2 = "qa-quick-2"
 PROMPT_V2_VERSION = "qa-quick-2.vi1"
-STATUSES = ("answered", "partially_answered", "insufficient_evidence")
 MAX_CLAIMS = 4
 MAX_CLAIMS_V2 = 6
 MAX_GENERAL_CLAIMS = 2

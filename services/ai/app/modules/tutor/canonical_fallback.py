@@ -1199,11 +1199,6 @@ def interleave_multi_query_records(
     )
 
 
-def rank_canonical_records(records: list[dict], question: str, limit: int = 4) -> list[dict]:
-    """Rank one document's canonical windows (see ``rank_canonical_scope``)."""
-    return rank_canonical_scope([records], question, per_source=limit, limit=limit)
-
-
 def resolve_canonical_page(
     records: list[dict], quote: str | None = None, spans: list[dict] | tuple = ()
 ) -> int | None:

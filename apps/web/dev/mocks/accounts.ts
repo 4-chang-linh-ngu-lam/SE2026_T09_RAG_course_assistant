@@ -1,5 +1,5 @@
 import type { AccountsPort, AccountsWorkspace, ImportJob, ImportRow, ManagedAccount, PreviewIdentityStore, StaffInvitation } from '../../src/lib/accounts';
-import type { IssuedCode, Login, Role, User } from '../../src/lib/domain';
+import type { Login, User } from '../../src/lib/domain';
 import { ApiError } from '../../src/lib/api/errors';
 import type { PreviewContext } from './context';
 import { users } from './fixtures';

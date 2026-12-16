@@ -1,9 +1,9 @@
 'use client';
 import { useEffect, useState } from 'react';
-import type { FeedComment, FeedPost, Role, RouteParams, User, WorkspaceData } from '@/lib/domain';
+import type { FeedPost, Role, RouteParams, User, WorkspaceData } from '@/lib/domain';
 import { mergeFeedComments } from '@/lib/feed-comments';
 import { canParticipateInFeed, updateFeedPosts } from '@/lib/feed-post-state';
-import { adapter, dataMode } from '@/lib/data';
+import { adapter } from '@/lib/data';
 import { Dialog, ErrorNotice, Icon, StatePanel, useUnsavedChanges } from '@/components/ui';
 import { actorInitials } from '@/lib/format';
 

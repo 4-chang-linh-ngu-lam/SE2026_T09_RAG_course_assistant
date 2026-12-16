@@ -20,7 +20,6 @@ from rag.search.retrieval_plan import (
     expand_vietnamese_shorthand,
     has_anaphoric_reference,
     make_plan,
-    should_use_context_hint,
 )
 
 
@@ -218,8 +217,6 @@ def test_shorthand_and_anaphoric_helpers_opt_in():
     assert expand_vietnamese_shorthand("Tìm ct và pthh ntn?") == "Tìm công thức và phương trình hóa học như thế nào?"
     assert has_anaphoric_reference("Giải thích điều đó đi") is True
     assert has_anaphoric_reference("Ở đây có những công thức nào") is False
-    assert should_use_context_hint("Nó tính thế nào?", "Hàm số bậc hai") is True
-    assert should_use_context_hint("Quang hợp là gì?", "Lịch sử nhà Trần và chiến thắng Bạch Đằng") is False
 
     req = SearchRequest("Tìm ct tính thể tích")
     assert make_plan(req)["raw_queries"] == ["Tìm ct tính thể tích"]

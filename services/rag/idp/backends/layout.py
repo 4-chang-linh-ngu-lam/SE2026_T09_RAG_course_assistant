@@ -13,7 +13,6 @@ import threading
 import urllib.request
 from collections import OrderedDict
 from collections.abc import Iterable
-from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -78,14 +77,6 @@ def _layout_order(value) -> int | None:
 
 def normalize_layout_kind(raw_kind: str) -> str | None:
     return LAYOUT_KINDS.get(str(raw_kind or "").strip().lower())
-
-
-@dataclass(frozen=True)
-class LayoutRegion:
-    bbox: list[float]
-    kind: str
-    kind_original: str
-    layout_score: float | None = None
 
 
 def detect_panels(image_path: str | Path) -> list[dict]:
@@ -467,4 +458,3 @@ class RemoteLayoutDetector:
         self.close()
 
 
-HttpLayoutDetector = RemoteLayoutDetector

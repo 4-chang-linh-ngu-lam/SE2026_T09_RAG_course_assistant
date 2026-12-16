@@ -197,7 +197,7 @@ def test_rerank_scores_children_and_one_long_candidate_does_not_cancel_rerank():
         {"source_id": "s1", "child_ids": ["c1", "c2"], "text": "packed " + "y" * 900},
         {"source_id": "canon", "text": "đúng"},
     ]
-    ordered = generation._rerank_candidates(
+    ordered, _ = generation._rerank_candidates_with_status(
         _BudgetReranker(100), "q", candidates, {"s1": retriever}
     )
     # Scored candidates are ordered by score first; unscorable ones follow in RRF order.
@@ -212,7 +212,8 @@ def test_rerank_runtime_failure_keeps_rrf_order():
         def score(self, *_args):
             raise RuntimeError("onnx failed")
 
-    assert generation._rerank_candidates(Broken(), "q", [{"text": "a"}, {"text": "b"}], {}) is None
+    ordered, _ = generation._rerank_candidates_with_status(Broken(), "q", [{"text": "a"}, {"text": "b"}], {})
+    assert ordered is None
 
 
 # --- ISS-10: atom-safe evidence windows -----------------------------------------

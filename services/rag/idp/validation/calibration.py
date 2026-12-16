@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import math
-from pathlib import Path
 from typing import Any, Sequence
 
 CONFIDENCE_SCHEMA_VERSION = "idp-confidence-1"
@@ -512,9 +510,3 @@ class CalibrationRegistry:
             )
         return reg
 
-    @classmethod
-    def from_json_file(cls, path: str | Path) -> "CalibrationRegistry":
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
-        if not isinstance(payload, dict):
-            raise ValueError("calibration registry JSON must be an object")
-        return cls.from_dict(payload)
