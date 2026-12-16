@@ -117,8 +117,8 @@ class OpenRouterMistralOCRBackend:
                     raise ValueError("OCR input must be a nonempty PNG or JPEG")
                 orig_width, orig_height = opened.size
                 mime = "image/png" if opened.format == "PNG" else "image/jpeg"
-                if max(orig_width, orig_height) > 1600:
-                    scale = 1600.0 / max(orig_width, orig_height)
+                if max(orig_width, orig_height) > 1280:
+                    scale = 1280.0 / max(orig_width, orig_height)
                     resized = opened.convert("RGB").resize(
                         (max(1, int(orig_width * scale)), max(1, int(orig_height * scale))),
                         Image.Resampling.LANCZOS,
@@ -205,7 +205,7 @@ class OpenRouterMistralOCRBackend:
                     "POST", self.endpoint,
                     headers={"Authorization": f"Bearer {self.api_key}"},
                     json=request,
-                    timeout=min(max(float(timeout), 0.1), 300.0),
+                    timeout=min(max(float(timeout), 120.0), 300.0),
                     follow_redirects=False,
                 ) as response:
                     generation_id = response.headers.get("x-generation-id")
