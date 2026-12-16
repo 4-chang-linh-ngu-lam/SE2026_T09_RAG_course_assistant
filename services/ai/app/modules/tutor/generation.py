@@ -1468,6 +1468,7 @@ def _generate_turn(
     )
     step_ctx = ""
     if preserved_session is not None:
+        force_guidance_only = True
         if _metrics is not None:
             _metrics["side_question_kept"] = True
         effective_mode = TutorMode.QUICK_QA

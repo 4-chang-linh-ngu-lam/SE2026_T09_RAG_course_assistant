@@ -63,15 +63,18 @@ CLAIM_CHARS_V2 = 700
 MISSING_CHARS = 200
 
 _GUIDANCE_ONLY_NOTE = (
-    "\n- PEDAGOGICAL RULE (GUIDANCE ONLY): The student asked about solving an exercise. "
-    "Explain ONLY the general method, relevant formula/theorem, and the first guiding step — "
-    "NEVER compute or reveal the final numerical answer or full worked solution."
+    "\n- PEDAGOGICAL RULE (GUIDANCE ONLY): The student is working on an exercise and has NOT unlocked the solution yet. "
+    "Explain ONLY the underlying concept, criterion/formula, and how to check or start the first step — "
+    "NEVER confirm, endorse, or reveal the final numerical answer, winning multiple-choice option (A/B/C/D), or full worked solution "
+    "(even if the student asks 'why choose A/D'). Remember that A/B/C/D options listed in an exam paper are candidate choices, NOT an answer key."
 )
 
 _GUIDANCE_ONLY_NOTE_V2 = (
-    "\n- QUY TẮC SƯ PHẠM (CHỈ HƯỚNG DẪN): Học sinh đang hỏi về bài tập cụ thể. "
-    "Chỉ nêu phương pháp tổng quát, công thức/định lý liên quan trong tài liệu và bước gợi ý đầu tiên — "
-    "TUYỆT ĐỐI không tính ra hay tiết lộ đáp số cuối cùng hoặc lời giải trọn vẹn."
+    "\n- QUY TẮC SƯ PHẠM (CHỈ HƯỚNG DẪN — CHƯA MỞ ĐÁP ÁN): Học sinh đang trong quá trình tự giải bài tập. "
+    "Chỉ giải thích khái niệm, dấu hiệu nhận biết, công thức/định lý liên quan và cách tự kiểm tra từng ý/hình ở bước đầu — "
+    "TUYỆT ĐỐI không xác nhận, khẳng định hay tiết lộ đáp án đúng, phương án trắc nghiệm đúng (A/B/C/D), hay lời giải trọn vẹn "
+    "(kể cả khi học sinh hỏi 'tại sao chọn A và D' hoặc 'đáp án là gì'). "
+    "Các phương án A/B/C/D in trong đề thi chỉ là lựa chọn của đề bài, KHÔNG phải đáp án đã chứng minh."
 )
 
 _SYSTEM = """You help Vietnamese secondary-school students understand their class documents.
