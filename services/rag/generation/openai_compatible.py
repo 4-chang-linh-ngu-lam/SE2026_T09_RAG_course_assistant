@@ -623,8 +623,9 @@ class OpenAICompatibleGenerator:
             "response_format": {"type": "json_object"},
             "stream": False,
         }
-        if self.openrouter_provider is not None:
-            payload["provider"] = {"only": [self.openrouter_provider], "allow_fallbacks": False}
+        preferences = self._provider_preferences(self.openrouter_provider)
+        if preferences is not None:
+            payload["provider"] = preferences
         if self.disable_reasoning:
             payload["reasoning"] = {"enabled": False}
         if top_p is not None and 0 < top_p <= 1:
@@ -683,11 +684,9 @@ class OpenAICompatibleGenerator:
                 raise
             fb_payload = dict(payload)
             fb_payload["model"] = self.fallback_model or self.model
-            if self.fallback_openrouter_provider is not None:
-                fb_payload["provider"] = {
-                    "only": [self.fallback_openrouter_provider],
-                    "allow_fallbacks": False,
-                }
+            fb_preferences = self._provider_preferences(self.fallback_openrouter_provider)
+            if fb_preferences is not None:
+                fb_payload["provider"] = fb_preferences
             else:
                 fb_payload.pop("provider", None)
             raw = self._execute_http(
@@ -723,6 +722,20 @@ class OpenAICompatibleGenerator:
             "seconds": seconds,
             "max_new_tokens": effective_budget,
         }
+
+    def _provider_preferences(self, pinned: str | None) -> dict[str, Any] | None:
+        """OpenRouter routing for one request; None when the endpoint is not OpenRouter.
+
+        Prompts carry students' questions and chat history, so every request,
+        fallback included, refuses providers that keep prompts
+        (``data_collection: deny``) and goes only to ``pinned`` when one is set.
+        """
+        if not getattr(self, "is_openrouter", False):
+            return None
+        preferences: dict[str, Any] = {"data_collection": "deny"}
+        if pinned is not None:
+            preferences.update({"only": [pinned], "allow_fallbacks": False})
+        return preferences
 
     def generate_with_image(
         self,
@@ -788,10 +801,7 @@ class OpenAICompatibleGenerator:
             pinned = _validate_openrouter_provider(
                 provider, is_openrouter=True, label="provider"
             ) or (self.openrouter_provider if model in (None, self.model) else None)
-            preferences: dict[str, Any] = {"data_collection": "deny"}
-            if pinned is not None:
-                preferences.update({"only": [pinned], "allow_fallbacks": False})
-            payload["provider"] = preferences
+            payload["provider"] = self._provider_preferences(pinned)
         if self.disable_reasoning:
             payload["reasoning"] = {"enabled": False}
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._api_key}"}

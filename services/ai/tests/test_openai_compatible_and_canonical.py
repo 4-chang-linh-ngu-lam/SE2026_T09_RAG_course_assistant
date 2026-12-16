@@ -54,6 +54,7 @@ def test_openai_compatible_settings_require_base_and_key():
     [
         ("https://api.deepseek.com", "deepseek-chat", None),
         ("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash-1017", "deepinfra"),
+        ("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash-1017", None),
     ],
 )
 def test_openai_compatible_generator_pipeline_roundtrip(base, model, provider):
@@ -115,10 +116,17 @@ def test_openai_compatible_generator_pipeline_roundtrip(base, model, provider):
     assert captured["url"] == f"{base}/chat/completions"
     assert captured["auth"] == "Bearer sk-test-123"
     assert captured["body"]["response_format"] == {"type": "json_object"}
-    if provider is None:
+    if "openrouter.ai" not in base:
         assert "provider" not in captured["body"]
+    elif provider is None:
+        # Student prompts never go to a provider that keeps them.
+        assert captured["body"]["provider"] == {"data_collection": "deny"}
     else:
-        assert captured["body"]["provider"] == {"only": [provider], "allow_fallbacks": False}
+        assert captured["body"]["provider"] == {
+            "data_collection": "deny",
+            "only": [provider],
+            "allow_fallbacks": False,
+        }
     assert "JSON Schema" in captured["body"]["messages"][0]["content"]
 
 
@@ -530,8 +538,13 @@ def test_openai_compatible_fallback_model_and_independent_circuit_breaker():
         assert json.loads(res1["text"]) == {"answer": "fb"}
         assert json.loads(res2["text"]) == {"answer": "fb"}
         assert len(requests_seen) == 4
-        assert requests_seen[0]["provider"] == {"only": ["deepinfra/fp8"], "allow_fallbacks": False}
-        assert "provider" not in requests_seen[1]
+        assert requests_seen[0]["provider"] == {
+            "data_collection": "deny",
+            "only": ["deepinfra/fp8"],
+            "allow_fallbacks": False,
+        }
+        # The fallback drops the primary's pin but keeps refusing prompt-keeping providers.
+        assert requests_seen[1]["provider"] == {"data_collection": "deny"}
         assert primary_cb.state == "open"
         assert fallback_cb.state == "closed"
 
