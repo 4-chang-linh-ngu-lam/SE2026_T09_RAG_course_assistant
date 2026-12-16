@@ -117,8 +117,8 @@ class OpenRouterMistralOCRBackend:
                     raise ValueError("OCR input must be a nonempty PNG or JPEG")
                 orig_width, orig_height = opened.size
                 mime = "image/png" if opened.format == "PNG" else "image/jpeg"
-                if max(orig_width, orig_height) > 1280:
-                    scale = 1280.0 / max(orig_width, orig_height)
+                if max(orig_width, orig_height) > 1600:
+                    scale = 1600.0 / max(orig_width, orig_height)
                     resized = opened.convert("RGB").resize(
                         (max(1, int(orig_width * scale)), max(1, int(orig_height * scale))),
                         Image.Resampling.LANCZOS,
@@ -184,13 +184,15 @@ class OpenRouterMistralOCRBackend:
             "usage": {"include": True},
             "response_format": {"type": "json_schema", "json_schema": schema},
             "messages": [
-                {"role": "system", "content": "Transcribe all visible text and mathematical expressions line-by-line in reading order. Preserve Vietnamese diacritics, math symbols, fractions, exponents, sets, and inequalities accurately. For any geometric figure, diagram, or labeled illustration (e.g., Hình 1, Hình 2, or A, B, C, D underneath each image), always bind the figure's visible label directly inside a concise bracketed Vietnamese description on its own line (e.g., '[Hình 1: hình chữ nhật MNPQ]' or '[Hình A: biển báo cấm đi ngược chiều, hình tròn có vạch ngang ở giữa]'). Return strict JSON: {\"lines\": [{\"text\": \"...\", \"bbox\": [left, top, right, bottom], \"confidence\": 98}]} with pixel coordinates within the image dimensions. Do not solve exercises or invent unseen text."},
+                {"role": "system", "content": "Transcribe all visible text and mathematical expressions line-by-line in reading order. Preserve Vietnamese diacritics, math symbols, fractions, exponents, sets, and inequalities accurately. For any geometric figure, diagram, or labeled illustration (e.g., Hình 1, Hình 2, or A, B, C, D underneath each image), carefully inspect the shape geometry (right angles, equal sides, parallel bases, grid alignment — accurately distinguishing hình chữ nhật, hình vuông, hình thoi, hình thang cân, hình bình hành, tam giác, hình tròn) and always bind the figure's visible label directly inside a concise bracketed Vietnamese description on its own line (e.g., '[Hình 1: hình chữ nhật MNPQ]', '[Hình 3: hình thoi TIRS]', '[Hình 4: hình thang cân EFGH]', or '[Hình A: biển báo cấm đi ngược chiều, hình tròn có vạch ngang ở giữa]'). Return strict JSON: {\"lines\": [{\"text\": \"...\", \"bbox\": [left, top, right, bottom], \"confidence\": 98}]} with pixel coordinates within the image dimensions. Do not solve exercises or invent unseen text."},
                 {"role": "user", "content": [
                     {"type": "text", "text": f"OCR this single page line-by-line. Languages: {language}. Image dimensions: {width}x{height}."},
                     {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"}},
                 ]},
             ],
         }
+        if self.model.startswith("google/"):
+            request["reasoning"] = {"effort": "low"}
         generation_id: str | None = None
         self.last_generation_id = None
         try:

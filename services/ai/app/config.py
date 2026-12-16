@@ -336,12 +336,16 @@ class Settings(BaseSettings):
                 "mistralai/mistral-large-2512",
                 "mistralai/mistral-large-4-0",
                 "mistralai/mistral-medium-3-5",
+                "google/gemini-3.8-flash",
+                "google/gemini-3.7-flash",
             }:
-                raise ValueError("External OCR model must match an approved Mistral model")
+                raise ValueError("External OCR model must match an approved OCR model")
             if self.ai_ocr_external_openrouter_provider not in {
                 "DeepInfra",
                 "Mistral",
                 "Amazon Bedrock",
+                "Google",
+                "Google AI Studio",
             }:
                 raise ValueError("External OCR route must use an approved OpenRouter provider")
             if not self.ai_ocr_external_languages or (
