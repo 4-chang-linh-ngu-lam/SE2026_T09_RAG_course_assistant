@@ -15,6 +15,7 @@ __pycache__/
 # Next.js
 node_modules/
 .next/
+.next-*/
 out/
 # Secrets
 .env
@@ -39,3 +40,5 @@ Thumbs.db
 # Local agent scratch and SSH tunnels stay out of version control.
 .local/
 tmp/
+# Google Drive upload staging copies.
+.tmp.driveupload/

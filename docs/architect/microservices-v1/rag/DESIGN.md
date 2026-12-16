@@ -1,6 +1,6 @@
 # RAG Engine — Thiết kế kiến trúc chi tiết (DESIGN)
 
-**Mã tài liệu:** `LUMI-LLD-RAG-001` · **Trạng thái:** `IMPLEMENTED — CODE GROUNDED (QAS-06 trên GGUF thật còn mở; đã đồng bộ code quyết định 2026-12-13)` · **Cập nhật:** `2026-12-13` (đồng bộ quyết định nghiệp vụ `GD-02`, `GD-06`, `D2`, luật hình ảnh `B7`)
+**Mã tài liệu:** `LUMI-LLD-RAG-001` · **Trạng thái:** `IMPLEMENTED — CODE GROUNDED (QAS-06 trên GGUF thật còn mở; đã đồng bộ code quyết định 2026-12-13)` · **Cập nhật:** `2026-12-16` (đồng bộ encoder/reranker/adapter HTTP với code, deadline embedding, OpenRouter `data_collection: deny`; trước đó `2026-12-13`: `GD-02`, `GD-06`, `D2`, `B7`)
 **Phạm vi code:** `services/rag/` (engine dùng chung) và điểm tích hợp trong `services/ai/app/` (Tutor, Indexing, Quiz).
 **Nguồn chuẩn:** [BUSINESS_RULES.md](../../BUSINESS_RULES.md) (`B6`, `B7`, `C1–C6`, `D1`, `D2`, `D5`, `D6`, `E5`, `F3`, `H4`, `H5`), [ADR-001](../ADR-001.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [QUALITY_ATTRIBUTES.md](../QUALITY_ATTRIBUTES.md) (`QAS-01`, `QAS-06`, `QAS-10`), [AI DESIGN](../ai/DESIGN.md).
 
@@ -91,14 +91,14 @@ flowchart TB
   B --> C[Canonical v1<br/>idp-canonical-1 + publish_decision]
   C --> D[canonical_to_markdown<br/>Equation/Table/Heading projection]
   D --> E[chunk_text<br/>idp-text-chunking-11<br/>parents + children ≤ 384 tok]
-  E --> F[OnnxBgeM3.encode<br/>search_text → 1024-d CLS+L2]
+  E --> F[HttpEmbeddingEncoder.encode<br/>bge-m3 qua /v1/embeddings → 1024-d L2]
   F --> G[(Corpus bundle<br/>idp-text-rag-corpus-1<br/>manifest + SHA-256)]
   G --> H[load_retriever → TextRetriever]
   Q[Câu hỏi học sinh] --> R[condense / route / expand]
   R --> S[make_plan<br/>idp-text-search-plan-5]
   H --> T
   S --> T[4 arms: dense, lexical, structure, section<br/>RRF k=60]
-  T --> U[OnnxCrossEncoder rerank top-20<br/>khi đã cấu hình reranker]
+  T --> U[HttpCrossEncoderReranker top-20<br/>chỉ khi AI_RERANKER_MODE=http]
   U --> V[seeds ≤ 8 + related unit<br/>expand_context neighbors ≤ 2048 tok]
   V --> W[fit_quotable_evidence]
   W --> X[GroundedTaskPipeline<br/>pack → grammar → generate → validate → verify]
@@ -157,7 +157,6 @@ Có hai đường phục vụ:
 - Cờ xuất bản `held` và `hold_reasons`. Mức xác minh lấy từ `VERIFICATION_TIERS = ("none", "scored", "verified", "trusted")`.
 - Ở mức tài liệu: `source_sha256` và `publish_decision` (`idp-publish-decision-1`).
 
-`contracts/canonical.py` là lớp tương thích nhỏ cho các bên tiêu thụ ngoài IDP.
 
 ### 3.6 Cổng xuất bản (Quality Gate)
 
@@ -233,9 +232,9 @@ flowchart LR
 
 ## 6. Tầng 4 — Embedding và corpus bất biến
 
-### 6.1 Encoder (`embedding/bge_embedding.py`)
+### 6.1 Encoder (`embedding/http_embedding.py`)
 
-`OnnxBgeM3`: BAAI/bge-m3 chạy ONNX Runtime trên CPU, pooling `cls_l2`, **1024 chiều**, `max_input_tokens` mặc định 512, không prefix query/passage. Có vector cache trên đĩa cho passage (và cho query nếu bật). `identity` của encoder (model SHA, tokenizer, pooling, …) được ghi vào profile của corpus. Encoder khác thì corpus bị coi là không tương thích.
+`HttpEmbeddingEncoder`: gọi API `/v1/embeddings` (NVIDIA NIM, OpenAI, OpenRouter hoặc TEI; mặc định `baai/bge-m3`), pooling `api_l2`, **1024 chiều**, `max_input_tokens` mặc định 512, không có file model cục bộ. Endpoint qua kiểm SSRF (HTTPS trừ host nội bộ một nhãn/localhost, chặn metadata, không theo redirect). Mỗi request thử lại tối đa `max_retries` lần với backoff; circuit breaker thấy một kết quả cho mỗi request. Trong `embedding_deadline(at)`, timeout từng lần thử và mọi lần chờ backoff đều nằm trong thời gian còn lại; hết hạn thì ném `EmbeddingDeadlineExceeded` (một `TimeoutError`) và không tính lỗi cho breaker. Có vector cache trên đĩa cho passage (và cho query nếu bật). `identity` của encoder (adapter, model, endpoint, chiều, pooling, prefix) được ghi vào profile của corpus. Encoder khác thì corpus bị coi là không tương thích.
 
 ### 6.2 Dựng corpus (`indexing/rag_corpus.build_corpus`)
 
@@ -311,7 +310,7 @@ Các arm tùy chọn (mặc định tắt): `lexical_bridge` (câu hỏi hai bư
 ### 7.3 Hợp nhất, rerank, chọn seed
 
 1. **Fusion** (`search/retrieval_fusion.py`): RRF với `k = 60`, có trọng số theo arm. Lấy `fusion_limit = 40`.
-2. **Rerank** (`search/text_reranking.py`): `OnnxCrossEncoder` (cross-encoder ONNX, model/tokenizer cấu hình qua `AI_RERANKER_MODEL_PATH`, `AI_RERANKER_TOKENIZER_PATH`, `AI_RERANKER_MAX_TOKENS=512`) chấm `search_text` của top `rerank_limit = 20`. Nếu cặp quá ngân sách token thì thử lại bằng câu hỏi gốc. Nếu lỗi hoặc output không hợp lệ thì giữ thứ tự RRF và gắn cờ `reranker_fallback_rrf`. Quá `soft_deadline_ms = 10000` thì bỏ rerank (`reranker_skipped_soft_deadline`).
+2. **Rerank** (`search/http_reranking.py`): **mặc định tắt** (`AI_RERANKER_MODE=disabled`), khi đó giữ thứ tự RRF. Khi `AI_RERANKER_MODE=http`, `HttpCrossEncoderReranker` (API NIM hoặc chuẩn Jina/Cohere/TEI, cấu hình qua `AI_RERANKER_API_URL`, `AI_RERANKER_MODEL`, `AI_RERANKER_API_FORMAT`, `AI_RERANKER_MAX_TOKENS=512`, `AI_RERANKER_TIMEOUT_SECONDS=8`) chấm `search_text` của top `rerank_limit = 20`. Nếu cặp quá ngân sách token thì thử lại bằng câu hỏi gốc. Nếu lỗi hoặc output không hợp lệ thì giữ thứ tự RRF và gắn cờ `reranker_fallback_rrf`. Quá `soft_deadline_ms = 10000` thì bỏ rerank (`reranker_skipped_soft_deadline`).
 3. **Seed**: top `seed_limit = 8`. Có thể dùng MMR (`search/retrieval_diversity.py`). Khi `balance_facets` bật, mỗi facet được bảo đảm có ít nhất một seed hỗ trợ.
 4. **Related unit**: các child cùng `unit_id` với seed (ví dụ đề và lời giải của cùng một bài) được thêm làm seed phụ, tối đa `linked_unit_limit = 4`. Không bao giờ đẩy seed chính ra.
 5. **Vòng phục hồi** (`enable_recovery`): nếu thiếu facet, không khớp anchor hoặc không có kết quả, mà còn có thể mở rộng, thì chạy lại với độ sâu gấp đôi (tối đa 200 mỗi arm).
@@ -395,7 +394,7 @@ flowchart LR
 | Deadline | `runtime/deadline.py` | `deadline_scope(at)` gắn deadline tuyệt đối cho mọi `pipeline.run` trên thread (kể cả judge qua `RunContext.run` và retry). Pipeline giới hạn chờ slot bằng thời gian còn lại, truyền `timeout` còn lại cho adapter, không bắt đầu lời gọi khi còn < 1 s và ném `DeadlineExceeded` (`GenerationUnavailable`). Adapter OpenAI-compatible không retry/backoff vượt deadline. |
 | Ngân sách | `runtime/budget.py` | `BudgetPlanner(count_messages, context_tokens, margin=64)`. |
 | Provenance | `runtime/provenance.py` | Hash schema/prompt/evidence/raw response, model SHA, sampling, seed, token, thời gian, mã lỗi. **Không lưu nguyên văn.** |
-| Adapter | `rag_generation.py` (`LlamaGenerator`: llama.cpp loopback, khớp SHA model, `output_ceiling`) và `openai_compatible.py` (DeepSeek/OpenRouter/OpenAI-compatible, retry 429/502/503/504 với backoff 1–2.5–5 s, schema rút gọn) | Chọn bằng `LLAMA_MODE`. |
+| Adapter | `openai_compatible.py` (DeepSeek/OpenRouter/OpenAI-compatible, retry 429/502/503/504 với backoff 1–2.5–5 s, schema rút gọn, model dự phòng tùy chọn có breaker riêng). Trên OpenRouter **mọi** request (văn bản, model dự phòng, đọc hình) gửi `provider.data_collection = "deny"` vì prompt mang câu hỏi và lịch sử chat của học sinh; khi cấu hình `LLM_OPENROUTER_PROVIDER` / `LLM_FALLBACK_OPENROUTER_PROVIDER` thì thêm `only` + `allow_fallbacks: false`. | Bật bằng `LLAMA_MODE=openai_compatible`. |
 
 ### 9.3 Grounding
 
@@ -620,11 +619,11 @@ sequenceDiagram
 
 Các quy tắc chính trong `generate_turn`:
 
-- **Deadline mỗi lượt** `AI_TURN_DEADLINE_SECONDS` (mặc định 25 s) là deadline tuyệt đối (`deadline_scope`): chờ slot, inference, judge và retry đều dừng khi hết. Lời gọi bắt buộc dùng `_wait_timeout` (luôn hữu hạn); bước tùy chọn (condense, expand, retry) chỉ chạy khi `_budget_timeout` còn ngân sách. Hết hạn → `DeadlineExceeded` → message `FAILED`.
+- **Deadline mỗi lượt** `AI_TURN_DEADLINE_SECONDS` (mặc định 25 s) là deadline tuyệt đối (`deadline_scope`): chờ slot, inference, judge và retry đều dừng khi hết. Truy hồi cũng vậy: `_retrieve_records` và từng worker của `retrieval_pool` chạy trong `embedding_deadline`, và chờ kết quả worker có timeout bằng thời gian còn lại; quá hạn thì tài liệu đó rơi về canonical fallback và các việc còn xếp hàng bị hủy. Lời gọi bắt buộc dùng `_wait_timeout` (luôn hữu hạn); bước tùy chọn (condense, expand, retry) chỉ chạy khi `_budget_timeout` còn ngân sách. Hết hạn → `DeadlineExceeded` → message `FAILED`.
 - **Kiểm quyền trước model:** `reauthorize()` trước mỗi lời gọi mang evidence (quick, step plan, step check/hint).
 - **Lỗi không lường trước** (encoder, reranker, `AccessChangedError`…) kết thúc lượt là `FAILED` với event SSE terminal, không phải `STOPPED`.
 - **Corpora:** `active_corpora` được tra một lần mỗi lượt và dùng lại cho mọi lần truy hồi (kể cả expand/rescue).
-- **Ép chế độ:** câu hỏi lý thuyết/phương pháp ("là gì", "vì sao", "cách giải…") ở chế độ STEP được chuyển sang QUICK_QA. Hiện tại trong code, bài tập cụ thể (`_is_concrete_exercise`) chỉ đặt `guidance_only=True` khi `allow_solution_reveal=False`; theo quyết định `GD-06` (chốt 2026-12-13), cần tách độc lập để `QUICK_QA` luôn đặt `guidance_only=True` với bài tập cụ thể.
+- **Ép chế độ:** câu hỏi lý thuyết/phương pháp ("là gì", "vì sao", "cách giải…") ở chế độ STEP được chuyển sang QUICK_QA. Theo `GD-06`, bài tập cụ thể (`_is_concrete_exercise`), intent `EXERCISE_HELP` hoặc router chọn `guidance_only` luôn chạy `guidance_only=True` ở `QUICK_QA`, không phụ thuộc `allow_solution_reveal` (trừ câu hỏi lý thuyết được ghi đè).
 - **Hỏi làm rõ trong lúc giải từng bước:** giữ `StepSession`, trả lời bằng QUICK_QA và thêm `context_hint` "Đang hướng dẫn bài … Bước k: goal" vào truy hồi.
 - **Không có evidence và tắt kiến thức chung** thì trả `refusal("no_evidence")`, **không gọi model**.
 - **Nguồn của StepSession** được kiểm lại mỗi lượt (`step_session_sources_allowed`). Nguồn đã lập kế hoạch bị thu hồi thì không tiếp tục phiên.
@@ -640,7 +639,11 @@ Các quy tắc chính trong `generate_turn`:
 | Biến môi trường | Mặc định | Tác dụng |
 |---|---|---|
 | `AI_INDEX_ROOT` | — | Thư mục chứa các generation corpus. Thiếu thì dùng canonical fallback. |
-| `LLAMA_MODE` | — | `disabled` / `local` / `openai_compatible`. |
+| `LLAMA_MODE` | `disabled` | `disabled` / `openai_compatible`. |
+| `LLM_OPENROUTER_PROVIDER` / `LLM_FALLBACK_MODEL` / `LLM_FALLBACK_OPENROUTER_PROVIDER` | — | Ghim provider OpenRouter và model dự phòng. `data_collection: deny` luôn được gửi trên OpenRouter. |
+| `AI_EMBEDDING_API_URL` / `AI_EMBEDDING_MODEL` | — / `baai/bge-m3` | Endpoint `/v1/embeddings`. Thiếu thì dùng canonical fallback. |
+| `AI_RERANKER_MODE` | `disabled` | `http` để bật `HttpCrossEncoderReranker`. |
+| `AI_QDRANT_MAX_GROUPS` / `AI_QDRANT_OVERFETCH_FACTOR` / `AI_QDRANT_EXACT_THRESHOLD` | 256 / 2 / 10000 | Theo ADR-002 §2.4. Lớp có nhiều tài liệu hơn `max_groups` được tìm theo từng lô. |
 | `LLAMA_CONTEXT_TOKENS` / `LLM_CONTEXT_TOKENS` | 4096 / ≥ 16384 | Ngân sách context cho `BudgetPlanner`. |
 | `LLAMA_OUTPUT_CEILING` | 768 | Phải ≥ `max_new_tokens` lớn nhất của các spec. |
 | `AI_LLM_SLOTS` | 1 (local) | Số slot của `SlotScheduler`. |
