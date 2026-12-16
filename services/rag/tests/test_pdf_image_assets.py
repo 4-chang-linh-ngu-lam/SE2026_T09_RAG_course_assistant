@@ -42,3 +42,15 @@ def test_logo_on_every_page_is_written_once_and_marked_decorative(tmp_path):
     assert len(pictures) == 4
     assert {b["asset_paths"][0] for b in pictures} == {str(assets / files[0])}
     assert all(b.get("figure_kind") == "decorative" for b in pictures)
+
+
+def test_image_asset_index_scans_once_and_keeps_first_page_file(tmp_path):
+    from idp.backends.native.pdf import _image_asset_index
+
+    assets = tmp_path / "assets"
+    assert _image_asset_index(assets) == {}
+    assets.mkdir()
+    for name in ("p0003_img12.png", "p0001_img12.png", "p0002_img123.jpeg", "page.json"):
+        (assets / name).write_bytes(b"x")
+    index = _image_asset_index(assets)
+    assert index == {12: assets / "p0001_img12.png", 123: assets / "p0002_img123.jpeg"}

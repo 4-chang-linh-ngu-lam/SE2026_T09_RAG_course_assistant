@@ -195,8 +195,15 @@ def extract_pdf_page_raw(
     tables: str = "auto",
     table_engine: str = "auto",
     plumber_page=None,
+    image_assets: dict[int, Path] | None = None,
 ) -> tuple[dict, list[float]]:
-    """Extract raw PyMuPDF text spans, native tables, and embedded images for one page."""
+    """Extract raw PyMuPDF text spans, native tables, and embedded images for one page.
+
+    ``image_assets`` maps image xrefs to files already written for this document;
+    pass the same dict for every page so the assets folder is scanned only once.
+    """
+    if image_assets is None:
+        image_assets = _image_asset_index(assets)
     entries: list[dict] = []
     table_rects: list = []
     attempts: list[dict] = []
@@ -367,7 +374,7 @@ def extract_pdf_page_raw(
             rects = []
         if not rects:
             continue
-        target = _existing_image_asset(assets, xref)
+        target = image_assets.get(xref)
         if target is None:
             try:
                 info = doc.extract_image(xref)
@@ -384,6 +391,7 @@ def extract_pdf_page_raw(
             target = assets / f"p{page_index + 1:04d}_img{xref}.{ext}"
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
+            image_assets[xref] = target
         for rect in rects:
             entries.append({
                 "kind": "image",
@@ -427,11 +435,18 @@ def extract_pdf_page_raw(
 _MAX_IMAGE_BYTES = 32 * 1024 * 1024
 
 
-def _existing_image_asset(assets: Path, xref: int) -> Path | None:
-    """The file an earlier page already wrote for this image xref, if any."""
-    if not assets.is_dir():
-        return None
-    return next(iter(sorted(assets.glob(f"p*_img{xref}.*"))), None)
+_IMAGE_ASSET_NAME = re.compile(r"p.*_img(\d+)\..+")
+
+
+def _image_asset_index(assets: Path) -> dict[int, Path]:
+    """xref -> the file an earlier page (or an earlier run) wrote for that image."""
+    index: dict[int, Path] = {}
+    if assets.is_dir():
+        for path in sorted(assets.iterdir()):
+            match = _IMAGE_ASSET_NAME.fullmatch(path.name)
+            if match:
+                index.setdefault(int(match.group(1)), path)
+    return index
 
 
 _REPEATED_IMAGE_MIN_PAGES = 3
@@ -633,6 +648,7 @@ def extract_pdf_native_pages(
         with open_fitz_doc(path) as doc:
             all_sizes: list[float] = []
             pages_raw: list[dict] = []
+            image_assets = _image_asset_index(assets)
             for page_index in range(doc.page_count):
                 if page_indices is not None and page_index not in page_indices:
                     continue
@@ -647,6 +663,7 @@ def extract_pdf_native_pages(
                     tables=tables,
                     table_engine=table_engine,
                     plumber_page=plumber_page,
+                    image_assets=image_assets,
                 )
                 all_sizes.extend(sizes)
                 pages_raw.append(raw_page)

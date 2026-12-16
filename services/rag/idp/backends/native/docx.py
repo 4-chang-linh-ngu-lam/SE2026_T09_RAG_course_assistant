@@ -30,6 +30,26 @@ INLINE_PICTURE_CODE = "INLINE_PICTURE_NOT_READ"
 _FORMULA_MEDIA: ContextVar[frozenset[str]] = ContextVar("docx_formula_media", default=frozenset())
 
 
+def _ole_objects(xml: str):
+    """Each ``<w:object ...>...</w:object>`` element, in one linear pass.
+
+    A lazy ``<w:object\\b.*?</w:object>`` regex rescans to the end of the part for
+    every unclosed opening tag, which a crafted document can make quadratic.
+    """
+    open_tag, close_tag = "<w:object", "</w:object>"
+    pos = 0
+    while (start := xml.find(open_tag, pos)) >= 0:
+        after = xml[start + len(open_tag) : start + len(open_tag) + 1]
+        if after and (after.isalnum() or after in "_-.:"):
+            pos = start + 1  # another tag, e.g. <w:objectEmbed>
+            continue
+        end = xml.find(close_tag, start)
+        if end < 0:
+            return
+        pos = end + len(close_tag)
+        yield xml[start:pos]
+
+
 def ole_formula_media(path: Path) -> frozenset[str]:
     """File names (``image3.wmf``) of the preview pictures of OLE equation objects."""
     try:
@@ -47,8 +67,7 @@ def ole_formula_media(path: Path) -> frozenset[str]:
                     m.group("id"): m.group("target")
                     for m in _RELATIONSHIP.finditer(rels_xml)
                 }
-                for obj in re.finditer(r"<w:object\b.*?</w:object>", xml, flags=re.S):
-                    body = obj.group(0)
+                for body in _ole_objects(xml):
                     progid = re.search(r'\bProgID="([^"]*)"', body)
                     if not progid or not _OLE_FORMULA_PROGID.match(progid.group(1)):
                         continue

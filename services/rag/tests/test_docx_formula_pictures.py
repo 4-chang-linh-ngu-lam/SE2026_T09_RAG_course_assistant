@@ -140,3 +140,20 @@ def test_formula_pictures_are_never_offered_as_figures_by_the_projection(tmp_pat
     ]}]}
     text, _ = canonical_to_markdown(artifact)
     assert text.count("công thức") == 2
+
+
+def test_ole_object_scan_matches_elements_and_stays_linear():
+    import time
+
+    xml = (
+        '<w:p><w:object w:dxaOrig="1"><v:imagedata r:id="rId5"/></w:object>'
+        "<w:objectEmbed/><w:object>x</w:object><w:object>unclosed"
+    )
+    assert list(docx_backend._ole_objects(xml)) == [
+        '<w:object w:dxaOrig="1"><v:imagedata r:id="rId5"/></w:object>',
+        "<w:object>x</w:object>",
+    ]
+    crafted = "<w:object>" * 200_000  # 2 MB of unclosed tags; the old regex took minutes
+    started = time.monotonic()
+    assert list(docx_backend._ole_objects(crafted)) == []
+    assert time.monotonic() - started < 1.0
