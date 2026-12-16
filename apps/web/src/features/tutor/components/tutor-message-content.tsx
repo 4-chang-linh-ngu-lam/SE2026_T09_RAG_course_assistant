@@ -5,7 +5,7 @@ import { MathFormula } from '@/features/document/reader-content';
 const VIETNAMESE_DIACRITICS_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
 
 const INLINE_TOKEN_RE =
-  /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\$(?!\d+(?:[.,]\d+)?\$)([^\s$][^$\n]*?[^\s$]|[^\s$])\$|\\\(([^\n]+?)\\\)|\\frac\{[^{}]+\}\{[^{}]+\}|\\sqrt\{[^{}]+\}|\\mathbb\{[^{}]+\}|\\text\{[^{}]+\}|\\[A-Za-z]+|\([A-Za-z0-9+\-*/\s]+\)\^\{[^{}]+\}|[A-Za-z0-9)\]}]+(?:\^\{[^{}]+\}|_\{[^{}]+\})+)/g;
+  /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\$([^\s$][^$\n]*?[^\s$]|[^\s$])\$|\\\(([^\n]+?)\\\)|\\frac\{[^{}]+\}\{[^{}]+\}|\\sqrt\{[^{}]+\}|\\mathbb\{[^{}]+\}|\\text\{[^{}]+\}|\\[A-Za-z]+|\([A-Za-z0-9+\-*/\s]+\)\^\{[^{}]+\}|[A-Za-z0-9)\]}]+(?:\^\{[^{}]+\}|_\{[^{}]+\})+)/g;
 
 function renderInlineSegment(segment: string, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];

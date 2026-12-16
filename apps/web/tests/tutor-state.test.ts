@@ -235,3 +235,14 @@ test('TutorMessageContent renders bold text and nested inline math without infin
   assert.match(html, /<strong>Ý 1:<\/strong>/);
   assert.match(html, /<strong>Ý 2:<\/strong>/);
 });
+
+test('TutorMessageContent renders standalone numeric inline math like $1$ and $0,25$', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(TutorMessageContent, {
+      content: 'Số nguyên nằm từ $-3$ đến trước $1$ (mỗi câu $0,25$ điểm).',
+    }),
+  );
+  assert.doesNotMatch(html, /\$1\$/);
+  assert.doesNotMatch(html, /\$0,25\$/);
+  assert.match(html, /<math/);
+});
