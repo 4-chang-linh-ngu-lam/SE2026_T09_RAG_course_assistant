@@ -363,6 +363,7 @@ async def _download_and_parse(
                 router=RouterConfig(
                     vlm_mode="off",
                     enable_region_recovery=False,
+                    enable_ruled_tables=False,
                     ocr_visual_pages=True,
                 )
             )
