@@ -68,12 +68,27 @@ def _is_timeout(err: BaseException) -> bool:
     )
 
 
+class EmbeddingResponseError(RuntimeError):
+    """The embedding service answered with an unusable payload.
+
+    A provider fault (short batch, wrong dimension, NaN, zero vector, bad body),
+    not a property of the input: callers retry it like a transport error.
+    """
+
+
 class _ApproximateTokenCounter:
-    """Zero-file token counter for API-only deployments (no local tokenizer.json needed)."""
+    """Zero-file token counter, used only when no tokenizer.json is configured.
+
+    Calibrated on 2,659 real chunks (Vietnamese textbooks with LaTeX, English
+    scans) against the BGE-M3 tokenizer: each symbol and every second digit is
+    about one token, so LaTeX is not undercounted. It overcounts by ~15% at the
+    median; 5% of inputs are undercounted by more than 10% (worst 1.75x).
+    Configure ``tokenizer_path`` for an exact budget.
+    """
 
     def __init__(self, model: str):
         self.identity = {
-            "adapter": "http-embedding-token-counter-1",
+            "adapter": "http-embedding-token-counter-2",
             "model": model,
             "unit": "tokens",
         }
@@ -81,10 +96,15 @@ class _ApproximateTokenCounter:
     def count(self, text: str) -> int:
         if not isinstance(text, str) or not text:
             return 0
-        # Conservative Vietnamese/UTF-8 BPE approximation (~1.35 tokens/word, >= len/3.5).
         words = len(text.split())
-        by_chars = math.ceil(len(text) / 3.5)
-        return max(1, math.ceil(words * 1.35), by_chars)
+        symbols = digits = 0
+        for ch in text:
+            if ch.isdigit():
+                digits += 1
+            elif not ch.isalnum() and not ch.isspace():
+                symbols += 1
+        by_words = math.ceil(words * 1.4 + symbols * 1.1 + digits / 2)
+        return max(1, by_words, math.ceil(len(text) / 3.0))
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -155,6 +175,7 @@ class HttpEmbeddingEncoder:
         passage_prefix: str = "",
         circuit_breaker: ServingCircuitBreaker | None = None,
         transport=None,
+        tokenizer_path: str | Path | None = None,
     ):
         import numpy as np
 
@@ -186,7 +207,15 @@ class HttpEmbeddingEncoder:
         self._opener = urllib.request.build_opener(_NoRedirect())
         self._canary_vectors: list[list[float]] | None = None
         self._canary_vector: list[float] | None = None
-        self.counter = _ApproximateTokenCounter(self.model)
+        if tokenizer_path is not None and str(tokenizer_path).strip():
+            # The served model's own tokenizer: chunk budgets are exact token
+            # counts. A configured path that does not load fails construction
+            # instead of silently changing every chunk boundary.
+            from ..chunking.token_budget import LocalTokenizer
+
+            self.counter = LocalTokenizer(tokenizer_path)
+        else:
+            self.counter = _ApproximateTokenCounter(self.model)
         self.identity = {
             "adapter": HTTP_EMBEDDING_VERSION,
             "model": self.model,
@@ -196,6 +225,9 @@ class HttpEmbeddingEncoder:
             "max_input_tokens": self.max_tokens,
             "query_prefix": self.query_prefix,
             "passage_prefix": self.passage_prefix,
+            # Chunk boundaries depend on it: a corpus built with another counter
+            # is stale, not compatible.
+            "token_counter": dict(self.counter.identity),
         }
 
     def _validate(self, value) -> bool:
@@ -275,7 +307,7 @@ class HttpEmbeddingEncoder:
                 raise RuntimeError(f"embedding HTTP {err.code}") from err
             except CircuitOpenError:
                 raise
-            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as err:
+            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError) as err:
                 last_err = err
                 if attempt < self.max_retries and self._wait_before_retry(attempt, deadline):
                     continue
@@ -367,10 +399,10 @@ class HttpEmbeddingEncoder:
                 payload["input_type"] = role
             resp = self._post_json(payload)
             if not isinstance(resp, dict):
-                raise TypeError("embedding API returned invalid payload")
+                raise EmbeddingResponseError("embedding API returned invalid payload")
             data = resp.get("data")
             if not isinstance(data, list) or len(data) != len(batch):
-                raise ValueError("embedding API returned mismatched batch size")
+                raise EmbeddingResponseError("embedding API returned mismatched batch size")
             if all(isinstance(item, dict) and isinstance(item.get("index"), int) for item in data):
                 data = sorted(data, key=lambda item: item["index"])
 
@@ -378,7 +410,7 @@ class HttpEmbeddingEncoder:
             for item in data:
                 emb = item.get("embedding") if isinstance(item, dict) else None
                 if not isinstance(emb, list) or len(emb) != self.dimension:
-                    raise ValueError(
+                    raise EmbeddingResponseError(
                         f"embedding dimension mismatch: expected {self.dimension}, "
                         f"got {len(emb) if isinstance(emb, list) else type(emb).__name__}"
                     )
@@ -386,16 +418,16 @@ class HttpEmbeddingEncoder:
 
             arr = np.asarray(raw_vecs, dtype=np.float32)
             if not np.isfinite(arr).all():
-                raise ValueError("embedding API returned non-finite values")
+                raise EmbeddingResponseError("embedding API returned non-finite values")
             norms = np.linalg.norm(arr, axis=1, keepdims=True)
             if (norms <= 0).any():
-                raise ValueError("embedding API returned zero-norm vector")
+                raise EmbeddingResponseError("embedding API returned zero-norm vector")
             arr = (arr / norms).astype(np.float32)
 
             for row, (indices, _, key) in enumerate(batch):
                 vec = arr[row]
                 if not self._validate(vec):
-                    raise ValueError("invalid embedding vector after normalization")
+                    raise EmbeddingResponseError("invalid embedding vector after normalization")
                 for index in indices:
                     vectors[index] = vec
                 cached_in_call[key] = vec

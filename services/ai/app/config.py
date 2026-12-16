@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     ai_embedding_query_prefix: str = ""
     ai_embedding_passage_prefix: str = ""
     ai_embedding_max_tokens: int = Field(default=512, ge=8, le=8192)
+    # tokenizer.json of the served embedding model (BGE-M3: the HF repo file).
+    # Set, chunk budgets are exact token counts; unset, a calibrated estimate is
+    # used. Changing it makes existing corpora stale (they are rebuilt).
+    ai_embedding_tokenizer_path: str | None = Field(default=None, max_length=4096)
     ai_embedding_batch_size: int = Field(default=4, ge=1, le=128)
     ai_qdrant_url: str | None = None
     ai_qdrant_api_key: SecretStr | None = None
