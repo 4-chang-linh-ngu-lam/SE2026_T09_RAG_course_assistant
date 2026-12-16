@@ -313,7 +313,9 @@ def _normalize_ocr_lines(raw_lines: list, *, width: int, height: int) -> list[di
             continue
         fallback_top = min(height - 1, idx * band_h)
         fallback_bottom = min(height, max(fallback_top + 1, (idx + 1) * band_h))
-        line_bbox = _clamp_bbox(line.get("bbox"), width, height, fallback_top=fallback_top, fallback_bottom=fallback_bottom)
+        # Preserve the Vision model's reading order with full-width sequential bands
+        # so multi-column A/B/C/D options or [ymin, xmin, ymax, xmax] coordinates never scramble lines.
+        line_bbox = [0, fallback_top, max(1, width), fallback_bottom]
         if isinstance(line.get("words"), list) and line["words"]:
             words = []
             for word in line["words"]:
