@@ -19,6 +19,7 @@ from app.modules.tutor.service import (
     ConversationSummary,
     HistoryMessage,
     create_conversation,
+    delete_conversation,
     list_conversations,
     load_tutor_config,
     owned_conversation,
@@ -59,6 +60,10 @@ class TurnRequest(BaseModel):
 
 class StopResult(BaseModel):
     stopped: bool
+
+
+class DeleteResult(BaseModel):
+    deleted: bool
 
 
 class ConfigValues(BaseModel):
@@ -127,6 +132,21 @@ async def create(
         api.correlation_id,
     )
     return ConversationCreated(id=result)
+
+
+@router.delete("/tutor/conversations/{conversation_id}")
+async def remove_conversation(
+    conversation_id: UUID, user: Actor, api: ApiServices
+) -> DeleteResult:
+    deleted = await delete_conversation(
+        api.require_db(),
+        api.core,
+        user,
+        conversation_id,
+        api.correlation_id,
+        api.runtime.cancellations,
+    )
+    return DeleteResult(deleted=deleted)
 
 
 @router.get("/tutor/conversations/{conversation_id}/messages")

@@ -1,7 +1,7 @@
 import { learningUuid } from './learning-operations';
 
 type AiOperation = {
-  method: 'GET' | 'POST' | 'PUT';
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   template: string;
   status: number;
   query: readonly string[];
@@ -20,6 +20,7 @@ const quiz = '/classes/:classId/quiz';
 export const aiOperations = {
   listTutorConversations: operation('GET', tutor + '/conversations', 200, ['limit']),
   createTutorConversation: operation('POST', tutor + '/conversations', 201),
+  deleteTutorConversation: operation('DELETE', '/tutor/conversations/:conversationId'),
   listTutorMessages: operation('GET', messages, 200, ['limit']),
   sendTutorMessage: operation('POST', messages, 200, [], 'sse'),
   stopTutorMessage: operation('POST', messages + '/:messageId/stop'),

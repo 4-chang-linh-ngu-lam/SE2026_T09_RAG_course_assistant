@@ -70,6 +70,8 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
   const [streamingStage, setStreamingStage] = useState<'retrieving' | 'generating' | 'locating' | null>(null);
   const [pendingUserMessage, setPendingUserMessage] = useState<TutorMessage | null>(null);
   const [loadingConvId, setLoadingConvId] = useState<string | null>(null);
+  const [deleteCandidate, setDeleteCandidate] = useState<TutorConversation | null>(null);
+  const [deletingConvId, setDeletingConvId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isDrawerHistoryOpen, setIsDrawerHistoryOpen] = useState(false);
   const [isDrawerCitationsOpen, setIsDrawerCitationsOpen] = useState(false);
@@ -314,6 +316,62 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       setInputContent(saved ?? '');
     } else {
       setInputContent('');
+    }
+  };
+
+  const handleConfirmDeleteConv = async () => {
+    const target = deleteCandidate;
+    const deleteConv = adapter.tutor.deleteConversation;
+    if (!target || !activeClassId || !deleteConv || deletingConvId) return;
+    setDeletingConvId(target.id);
+    setActionError(null);
+    const capturedScopeId = scopeId;
+    try {
+      if (activeStreamRef.current?.convId === target.id) {
+        generationRef.current++;
+        activeStreamRef.current.controller.abort();
+        activeStreamRef.current = null;
+        setIsStreaming(false);
+        setStreamingContent(null);
+        setStreamingStage(null);
+        setPendingUserMessage(null);
+      }
+      await deleteConv(activeClassId, target.id);
+      if (scopeIdRef.current !== capturedScopeId) return;
+      loadedConvIdsRef.current.delete(target.id);
+      setTutorDraft(userId, activeClassId, target.id, '');
+      const remaining = conversations.filter(c => c.id !== target.id);
+      setConvStore(prev => {
+        if (prev.scopeId !== capturedScopeId) return prev;
+        return {
+          ...prev,
+          seeded: true,
+          items: prev.items.filter(c => c.id !== target.id),
+        };
+      });
+      if (selectedConvId === target.id) {
+        const nextConv = remaining[0] ?? null;
+        instantScrollRef.current = true;
+        setSelectedConvId(nextConv?.id ?? null);
+        if (typeof window !== 'undefined') {
+          const url = new URL(window.location.href);
+          if (nextConv) {
+            url.searchParams.delete('compose');
+            url.searchParams.set('conversationId', nextConv.id);
+          } else {
+            url.searchParams.delete('conversationId');
+            url.searchParams.set('compose', 'new');
+          }
+          window.history.replaceState(null, '', url.toString());
+        }
+        setInputContent(nextConv ? (getTutorDraft(userId, activeClassId, nextConv.id) ?? '') : '');
+      }
+      setDeleteCandidate(null);
+    } catch (err) {
+      if (scopeIdRef.current !== capturedScopeId) return;
+      setActionError(errorMessage(err));
+    } finally {
+      setDeletingConvId(current => (current === target.id ? null : current));
     }
   };
 
@@ -995,21 +1053,38 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
             ) : (
               conversations.map(conv => {
                 const previewText = collapseWhitespace(conv.preview);
+                const canDelete = Boolean(adapter.tutor.deleteConversation);
                 return (
-                  <button
+                  <div
                     key={conv.id}
-                    type="button"
-                    data-conv-id={conv.id}
-                    aria-current={selectedConvId === conv.id ? 'true' : undefined}
-                    className={`history-conv-item ${selectedConvId === conv.id ? 'active' : ''}`}
-                    onClick={() => handleSelectConv(conv.id)}
+                    className={`history-conv-row ${selectedConvId === conv.id ? 'active' : ''}`}
                   >
-                    <span className="conv-title" title={conv.title}>
-                      {conv.title}
-                    </span>
-                    {previewText && <span className="conv-preview">{previewText}</span>}
-                    <span className="conv-timestamp">{formatDateTimeVi(conv.updatedAt)}</span>
-                  </button>
+                    <button
+                      type="button"
+                      data-conv-id={conv.id}
+                      aria-current={selectedConvId === conv.id ? 'true' : undefined}
+                      className={`history-conv-item ${selectedConvId === conv.id ? 'active' : ''}`}
+                      onClick={() => handleSelectConv(conv.id)}
+                    >
+                      <span className="conv-title" title={conv.title}>
+                        {conv.title}
+                      </span>
+                      {previewText && <span className="conv-preview">{previewText}</span>}
+                      <span className="conv-timestamp">{formatDateTimeVi(conv.updatedAt)}</span>
+                    </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        className="history-conv-delete-btn"
+                        aria-label={`Xóa cuộc trò chuyện ${conv.title}`}
+                        title="Xóa cuộc trò chuyện"
+                        disabled={deletingConvId === conv.id}
+                        onClick={() => setDeleteCandidate(conv)}
+                      >
+                        <Icon name="trash" />
+                      </button>
+                    )}
+                  </div>
                 );
               })
             )}
@@ -1818,26 +1893,77 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
           </button>
           {conversations.map(conv => {
             const previewText = collapseWhitespace(conv.preview);
+            const canDelete = Boolean(adapter.tutor.deleteConversation);
             return (
-              <button
+              <div
                 key={conv.id}
-                type="button"
-                aria-current={selectedConvId === conv.id ? 'true' : undefined}
-                className={`history-conv-item ${selectedConvId === conv.id ? 'active' : ''}`}
-                onClick={() => {
-                  handleSelectConv(conv.id);
-                  setIsDrawerHistoryOpen(false);
-                }}
+                className={`history-conv-row ${selectedConvId === conv.id ? 'active' : ''}`}
               >
-                <span className="conv-title" title={conv.title}>
-                  {conv.title}
-                </span>
-                {previewText && <span className="conv-preview">{previewText}</span>}
-                <span className="conv-timestamp">{formatDateTimeVi(conv.updatedAt)}</span>
-              </button>
+                <button
+                  type="button"
+                  aria-current={selectedConvId === conv.id ? 'true' : undefined}
+                  className={`history-conv-item ${selectedConvId === conv.id ? 'active' : ''}`}
+                  onClick={() => {
+                    handleSelectConv(conv.id);
+                    setIsDrawerHistoryOpen(false);
+                  }}
+                >
+                  <span className="conv-title" title={conv.title}>
+                    {conv.title}
+                  </span>
+                  {previewText && <span className="conv-preview">{previewText}</span>}
+                  <span className="conv-timestamp">{formatDateTimeVi(conv.updatedAt)}</span>
+                </button>
+                {canDelete && (
+                  <button
+                    type="button"
+                    className="history-conv-delete-btn"
+                    aria-label={`Xóa cuộc trò chuyện ${conv.title}`}
+                    title="Xóa cuộc trò chuyện"
+                    disabled={deletingConvId === conv.id}
+                    onClick={() => setDeleteCandidate(conv)}
+                  >
+                    <Icon name="trash" />
+                  </button>
+                )}
+              </div>
             );
           })}
           <p className="tutor-privacy-note">Hội thoại riêng tư mặc định</p>
+        </div>
+      </Dialog>
+
+      {/* Confirm Delete Conversation Dialog */}
+      <Dialog
+        open={deleteCandidate !== null}
+        title="Xóa cuộc trò chuyện?"
+        onClose={() => {
+          if (!deletingConvId) setDeleteCandidate(null);
+        }}
+      >
+        <div className="tutor-delete-dialog-body">
+          <p>
+            Bạn có chắc muốn xóa cuộc trò chuyện{' '}
+            <strong>{deleteCandidate?.title}</strong>? Toàn bộ tin nhắn trong hội thoại này sẽ bị xóa vĩnh viễn.
+          </p>
+          <div className="tutor-delete-dialog-actions">
+            <button
+              type="button"
+              className="button secondary"
+              disabled={deletingConvId !== null}
+              onClick={() => setDeleteCandidate(null)}
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              className="button danger"
+              disabled={deletingConvId !== null}
+              onClick={() => void handleConfirmDeleteConv()}
+            >
+              {deletingConvId ? 'Đang xóa...' : 'Xóa hội thoại'}
+            </button>
+          </div>
         </div>
       </Dialog>
 

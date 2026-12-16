@@ -268,7 +268,7 @@ export function createAiProxy(
         : id === 'regenerateQuizCell' ? aiCellRegenerateTimeoutMs
           : extendedAiTimeout ? aiProposalTimeoutMs : 15_000;
       const upstream = await fetcher(target, {
-        method, headers, body: method === 'GET' ? undefined : await request.arrayBuffer(),
+        method, headers, body: method === 'GET' || method === 'DELETE' ? undefined : await request.arrayBuffer(),
         cache: 'no-store', redirect: 'manual',
         signal: AbortSignal.any([request.signal, AbortSignal.timeout(timeout)]),
       });

@@ -203,9 +203,18 @@
   line-height: 1.5;
 }
 
+.tutor-workspace-root .history-conv-row,
+.mobile-history-list .history-conv-row {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+}
+
 .tutor-workspace-root .history-conv-item,
 .mobile-history-list .history-conv-item {
-  flex: 0 0 auto;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -219,9 +228,73 @@
   background: transparent;
   border: 1px solid transparent;
   border-radius: 10px;
-  padding: 9px 11px;
+  padding: 9px 32px 9px 11px;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.tutor-workspace-root .history-conv-delete-btn,
+.mobile-history-list .history-conv-delete-btn {
+  position: absolute;
+  top: 7px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted, #64748b);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.tutor-workspace-root .history-conv-row:hover .history-conv-delete-btn,
+.tutor-workspace-root .history-conv-row:focus-within .history-conv-delete-btn,
+.tutor-workspace-root .history-conv-row.active .history-conv-delete-btn,
+.mobile-history-list .history-conv-delete-btn {
+  opacity: 1;
+}
+
+.tutor-workspace-root .history-conv-delete-btn:hover,
+.mobile-history-list .history-conv-delete-btn:hover {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+.tutor-workspace-root .history-conv-delete-btn svg,
+.mobile-history-list .history-conv-delete-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+@media (hover: none) {
+  .tutor-workspace-root .history-conv-delete-btn {
+    opacity: 0.85;
+  }
+}
+
+.tutor-delete-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tutor-delete-dialog-body p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.tutor-delete-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .tutor-workspace-root .history-conv-item:hover,

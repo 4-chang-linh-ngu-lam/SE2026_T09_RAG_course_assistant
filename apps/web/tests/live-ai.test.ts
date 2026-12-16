@@ -54,7 +54,7 @@ test('AI proxy forwards only the contracted operations, query keys and headers',
       Authorization: 'Bearer test-token', Origin: web, 'Content-Type': 'application/json',
       Accept: 'application/json', 'X-Correlation-ID': messageId, Cookie: 'refresh=private', 'X-Service-Key': 'secret',
     };
-    const request = new Request(url, { method: operation.method, headers, body: operation.method === 'GET' ? undefined : '{"test":true}' });
+    const request = new Request(url, { method: operation.method, headers, body: operation.method === 'GET' || operation.method === 'DELETE' ? undefined : '{"test":true}' });
     const response = await proxy(request, parts(path));
     assert.equal(response.status, operation.status);
     assert.equal(response.headers.get('Cache-Control'), 'no-store');
@@ -66,7 +66,7 @@ test('AI proxy forwards only the contracted operations, query keys and headers',
     assert.equal(call.url.href, upstream + '/api/v1' + path + (operation.query.includes('limit') ? '?limit=8' : ''));
     assert.equal(call.init?.redirect, 'manual');
     assert.equal(call.init?.method, operation.method);
-    if (operation.method !== 'GET') assert.equal(new TextDecoder().decode(call.init?.body as ArrayBuffer), '{"test":true}');
+    if (operation.method !== 'GET' && operation.method !== 'DELETE') assert.equal(new TextDecoder().decode(call.init?.body as ArrayBuffer), '{"test":true}');
     const forwarded = new Headers(call.init?.headers);
     assert.equal(forwarded.get('Authorization'), headers.Authorization);
     assert.equal(forwarded.get('X-Correlation-ID'), messageId);
@@ -75,7 +75,7 @@ test('AI proxy forwards only the contracted operations, query keys and headers',
     for (const name of ['Origin', 'Cookie', 'X-Service-Key']) assert.equal(forwarded.get(name), null);
     assert.equal(await response.text(), '{}');
   }
-  assert.equal(calls.length, 24);
+  assert.equal(calls.length, 25);
 });
 
 test('AI proxy routes through Gateway BFF and preserves the validated browser origin', async () => {

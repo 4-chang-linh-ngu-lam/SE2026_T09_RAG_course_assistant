@@ -872,6 +872,17 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
       });
       await stream.stop;
     },
+    async deleteConversation(_classId, conversationId) {
+      const stream = activeStreams.get(conversationId);
+      if (stream) {
+        activeStreams.delete(conversationId);
+      }
+      await read(
+        'deleteTutorConversation',
+        { pathParams: { conversationId } },
+        value => boolean(record(value).deleted),
+      );
+    },
   };
 
   const workspace: DataAdapter['workspace'] & { handles(routeId: string): boolean } = {

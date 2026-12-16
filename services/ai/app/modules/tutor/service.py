@@ -160,6 +160,37 @@ async def create_conversation(
     return await run_in_threadpool(persist)
 
 
+async def delete_conversation(
+    database: Database,
+    core: CoreClient,
+    user: CurrentUser,
+    conversation_id: UUID,
+    correlation_id: str,
+    cancellations: CancelRegistry,
+) -> bool:
+    conversation = await owned_conversation(database, user, conversation_id)
+    await require_history_owner(core, user, conversation, correlation_id)
+
+    def remove() -> tuple[bool, list[UUID]]:
+        with database.SessionLocal.begin() as session:
+            row = find_owned_conversation(session, conversation_id, user)
+            streaming_ids = list(
+                session.scalars(
+                    select(Message.id).where(
+                        Message.conversation_id == row.id,
+                        Message.status == MessageStatus.STREAMING,
+                    )
+                )
+            )
+            session.delete(row)
+            return True, streaming_ids
+
+    deleted, streaming_ids = await run_in_threadpool(remove)
+    for msg_id in streaming_ids:
+        cancellations.cancel(msg_id)
+    return deleted
+
+
 def find_owned_conversation(
     session: Session, conversation_id: UUID, user: CurrentUser
 ) -> Conversation:

@@ -104,6 +104,7 @@ export interface DataAdapter {
     updateConfig(classId: string, instructions: string): Promise<TeacherTutorInstructionConfig>;
     listMessages?(classId: string, conversationId: string, signal?: AbortSignal): Promise<TutorMessage[]>;
     createConversation(classId: string, title?: string): Promise<TutorConversation>;
+    deleteConversation?(classId: string, conversationId: string): Promise<void>;
     sendMessage(input: {
       classId: string;
       conversationId: string;
