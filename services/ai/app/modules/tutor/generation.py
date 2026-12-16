@@ -511,6 +511,34 @@ def _norm_doc_text(text: str) -> str:
     return " ".join(_DOC_TOKEN_RE.findall(unicodedata.normalize("NFC", text or "").casefold()))
 
 
+def _doc_header_norm(retriever) -> str:
+    """Extract normalized first-page/header text from a corpus for school/title matching."""
+    children = getattr(retriever, "children", None)
+    if not isinstance(children, dict) or not children:
+        return ""
+    snippets: list[str] = []
+    for child in list(children.values())[:2]:
+        if isinstance(child, dict):
+            text = str(child.get("text") or "").strip()
+            if text:
+                snippets.append(text[:400])
+    return _norm_doc_text(" ".join(snippets))
+
+
+def _title_variants(raw_title: str) -> list[str]:
+    """Return full normalized title plus main title prefix before subtitle separators (—, –, |, ()."""
+    variants: list[str] = []
+    full = _norm_doc_text(raw_title)
+    if full and len(full) >= 4:
+        variants.append(full)
+    for sep in ("—", "–", "|", "("):
+        if sep in raw_title:
+            prefix = _norm_doc_text(raw_title.split(sep, 1)[0])
+            if prefix and len(prefix) >= 4 and prefix not in variants:
+                variants.append(prefix)
+    return variants
+
+
 def _narrow_active_by_named_document(
     active: list,
     question: str,
@@ -525,30 +553,41 @@ def _narrow_active_by_named_document(
     for query_norm in candidates_text:
         if not query_norm:
             continue
-        query_tokens = set(query_norm.split())
+        query_tokens = [t for t in query_norm.split() if len(t) >= 2 and t not in _DOC_TITLE_STOPWORDS]
+        query_token_set = set(query_tokens)
         scored: list[tuple[float, int, tuple]] = []
         for idx, pair in enumerate(active):
-            grant = pair[0]
+            grant, retriever = pair[0], pair[1]
             raw_title = getattr(grant, "document_title", None) or ""
-            title_norm = _norm_doc_text(raw_title)
-            if not title_norm or len(title_norm) < 4:
-                continue
-            if title_norm in query_norm:
-                scored.append((2.0 + len(title_norm) / 1000.0, idx, pair))
-                continue
-            title_tokens = [t for t in title_norm.split() if len(t) >= 2 and t not in _DOC_TITLE_STOPWORDS]
-            if len(title_tokens) < 2:
-                continue
-            matched = sum(1 for t in title_tokens if t in query_tokens)
-            overlap = matched / len(title_tokens)
-            if overlap >= 0.65 and matched >= 2:
-                scored.append((overlap, idx, pair))
+            best_score = 0.0
+            for variant in _title_variants(raw_title):
+                if variant in query_norm:
+                    best_score = max(best_score, 2.0 + len(variant) / 1000.0)
+                    continue
+                title_tokens = [t for t in variant.split() if len(t) >= 2 and t not in _DOC_TITLE_STOPWORDS]
+                if len(title_tokens) >= 2:
+                    matched = sum(1 for t in title_tokens if t in query_token_set)
+                    overlap = matched / len(title_tokens)
+                    if matched >= 3 or (overlap >= 0.50 and matched >= 2):
+                        best_score = max(best_score, overlap + matched * 0.15)
+            # Also match distinctive school/exam header phrases from page 1 of the document.
+            if best_score < 2.0 and query_tokens:
+                header_norm = _doc_header_norm(retriever)
+                if header_norm:
+                    header_tokens = set(header_norm.split())
+                    header_hits = sum(1 for t in query_token_set if t in header_tokens)
+                    if header_hits >= 3:
+                        best_score = max(best_score, 0.8 + header_hits * 0.12)
+            if best_score > 0.0:
+                scored.append((best_score, idx, pair))
         if not scored:
             continue
         scored.sort(key=lambda item: item[0], reverse=True)
         top_score = scored[0][0]
         runner_up = scored[1][0] if len(scored) > 1 else 0.0
-        if top_score >= 2.0 or (top_score - runner_up >= 0.20):
+        if top_score >= 2.0 and top_score > runner_up:
+            return [scored[0][2]]
+        if top_score - runner_up >= 0.25:
             return [scored[0][2]]
     return active
 
