@@ -228,16 +228,54 @@
   background: transparent;
   border: 1px solid transparent;
   border-radius: 10px;
-  padding: 9px 32px 9px 11px;
+  padding: 9px 56px 9px 11px;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease;
 }
 
-.tutor-workspace-root .history-conv-delete-btn,
-.mobile-history-list .history-conv-delete-btn {
+.tutor-workspace-root .history-conv-editing,
+.mobile-history-list .history-conv-editing {
+  padding: 7px 10px;
+  cursor: default;
+}
+
+.tutor-workspace-root .history-conv-rename-input,
+.mobile-history-list .history-conv-rename-input {
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+  background: #ffffff;
+  border: 1px solid var(--ai-border, #14b8a6);
+  border-radius: 6px;
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(20, 184, 166, 0.15);
+}
+
+.tutor-workspace-root .history-conv-actions,
+.mobile-history-list .history-conv-actions {
   position: absolute;
   top: 7px;
   right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.tutor-workspace-root .history-conv-row:hover .history-conv-actions,
+.tutor-workspace-root .history-conv-row:focus-within .history-conv-actions,
+.tutor-workspace-root .history-conv-row.active .history-conv-actions,
+.mobile-history-list .history-conv-actions {
+  opacity: 1;
+}
+
+.tutor-workspace-root .history-conv-action-btn,
+.mobile-history-list .history-conv-action-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -249,15 +287,13 @@
   background: transparent;
   color: var(--muted, #64748b);
   cursor: pointer;
-  opacity: 0;
-  transition: opacity 140ms ease, background-color 140ms ease, color 140ms ease;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
-.tutor-workspace-root .history-conv-row:hover .history-conv-delete-btn,
-.tutor-workspace-root .history-conv-row:focus-within .history-conv-delete-btn,
-.tutor-workspace-root .history-conv-row.active .history-conv-delete-btn,
-.mobile-history-list .history-conv-delete-btn {
-  opacity: 1;
+.tutor-workspace-root .history-conv-action-btn:hover,
+.mobile-history-list .history-conv-action-btn:hover {
+  background: #e2e8f0;
+  color: var(--ink);
 }
 
 .tutor-workspace-root .history-conv-delete-btn:hover,
@@ -266,14 +302,14 @@
   color: #dc2626;
 }
 
-.tutor-workspace-root .history-conv-delete-btn svg,
-.mobile-history-list .history-conv-delete-btn svg {
+.tutor-workspace-root .history-conv-action-btn svg,
+.mobile-history-list .history-conv-action-btn svg {
   width: 14px;
   height: 14px;
 }
 
 @media (hover: none) {
-  .tutor-workspace-root .history-conv-delete-btn {
+  .tutor-workspace-root .history-conv-actions {
     opacity: 0.85;
   }
 }

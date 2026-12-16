@@ -160,6 +160,31 @@ async def create_conversation(
     return await run_in_threadpool(persist)
 
 
+async def rename_conversation(
+    database: Database,
+    core: CoreClient,
+    user: CurrentUser,
+    conversation_id: UUID,
+    title: str,
+    correlation_id: str,
+) -> ConversationSummary:
+    cleaned = title.strip()
+    if not 1 <= len(cleaned) <= 200:
+        raise AppError(422)
+    conversation = await owned_conversation(database, user, conversation_id)
+    await require_history_owner(core, user, conversation, correlation_id)
+
+    def persist() -> ConversationSummary:
+        with database.SessionLocal.begin() as session:
+            row = find_owned_conversation(session, conversation_id, user)
+            row.title = cleaned
+            session.flush()
+            session.refresh(row)
+            return ConversationSummary.model_validate(row, from_attributes=True)
+
+    return await run_in_threadpool(persist)
+
+
 async def delete_conversation(
     database: Database,
     core: CoreClient,

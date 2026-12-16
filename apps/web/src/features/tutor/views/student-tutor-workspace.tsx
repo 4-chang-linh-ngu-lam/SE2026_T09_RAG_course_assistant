@@ -70,6 +70,9 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
   const [streamingStage, setStreamingStage] = useState<'retrieving' | 'generating' | 'locating' | null>(null);
   const [pendingUserMessage, setPendingUserMessage] = useState<TutorMessage | null>(null);
   const [loadingConvId, setLoadingConvId] = useState<string | null>(null);
+  const [editingConvId, setEditingConvId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const [renamingConvId, setRenamingConvId] = useState<string | null>(null);
   const [deleteCandidate, setDeleteCandidate] = useState<TutorConversation | null>(null);
   const [deletingConvId, setDeletingConvId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -126,6 +129,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
   const lastDocSyncRef = useRef<number>(0);
   const docSyncAbortRef = useRef<AbortController | null>(null);
   const syncClassDocumentsRef = useRef<(force?: boolean) => void>(() => {});
+  const renameCancelledRef = useRef(false);
 
   // Sync local conversation store with initial/reloaded server workspace data while preserving loaded threads.
   useEffect(() => {
@@ -316,6 +320,70 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       setInputContent(saved ?? '');
     } else {
       setInputContent('');
+    }
+  };
+
+  const handleStartRenameConv = (conv: TutorConversation) => {
+    renameCancelledRef.current = false;
+    setEditingConvId(conv.id);
+    setEditingTitle(conv.title);
+    setActionError(null);
+  };
+
+  const handleCancelRenameConv = () => {
+    renameCancelledRef.current = true;
+    setEditingConvId(null);
+    setEditingTitle('');
+  };
+
+  const handleCommitRenameConv = async (conv: TutorConversation) => {
+    if (renameCancelledRef.current) {
+      renameCancelledRef.current = false;
+      return;
+    }
+    const renameConv = adapter.tutor.renameConversation;
+    const nextTitle = collapseWhitespace(editingTitle);
+    setEditingConvId(null);
+    setEditingTitle('');
+    if (!renameConv || !activeClassId || !nextTitle || nextTitle === conv.title) {
+      return;
+    }
+    const previousTitle = conv.title;
+    const capturedScopeId = scopeId;
+    setRenamingConvId(conv.id);
+    setActionError(null);
+    setConvStore(prev => {
+      if (prev.scopeId !== capturedScopeId) return prev;
+      return {
+        ...prev,
+        seeded: true,
+        items: prev.items.map(item => (item.id === conv.id ? { ...item, title: nextTitle } : item)),
+      };
+    });
+    try {
+      const updated = await renameConv(activeClassId, conv.id, nextTitle);
+      if (scopeIdRef.current !== capturedScopeId) return;
+      setConvStore(prev => {
+        if (prev.scopeId !== capturedScopeId) return prev;
+        return {
+          ...prev,
+          items: prev.items.map(item =>
+            item.id === conv.id ? { ...item, title: updated.title, updatedAt: updated.updatedAt } : item,
+          ),
+        };
+      });
+    } catch (err) {
+      if (scopeIdRef.current !== capturedScopeId) return;
+      setConvStore(prev => {
+        if (prev.scopeId !== capturedScopeId) return prev;
+        return {
+          ...prev,
+          items: prev.items.map(item => (item.id === conv.id ? { ...item, title: previousTitle } : item)),
+        };
+      });
+      setActionError(errorMessage(err));
+    } finally {
+      setRenamingConvId(current => (current === conv.id ? null : current));
     }
   };
 
@@ -1053,36 +1121,81 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
             ) : (
               conversations.map(conv => {
                 const previewText = collapseWhitespace(conv.preview);
+                const canRename = Boolean(adapter.tutor.renameConversation);
                 const canDelete = Boolean(adapter.tutor.deleteConversation);
+                const isEditing = editingConvId === conv.id;
                 return (
                   <div
                     key={conv.id}
                     className={`history-conv-row ${selectedConvId === conv.id ? 'active' : ''}`}
                   >
-                    <button
-                      type="button"
-                      data-conv-id={conv.id}
-                      aria-current={selectedConvId === conv.id ? 'true' : undefined}
-                      className={`history-conv-item ${selectedConvId === conv.id ? 'active' : ''}`}
-                      onClick={() => handleSelectConv(conv.id)}
-                    >
-                      <span className="conv-title" title={conv.title}>
-                        {conv.title}
-                      </span>
-                      {previewText && <span className="conv-preview">{previewText}</span>}
-                      <span className="conv-timestamp">{formatDateTimeVi(conv.updatedAt)}</span>
-                    </button>
-                    {canDelete && (
+                    {isEditing ? (
+                      <div className={`history-conv-item history-conv-editing ${selectedConvId === conv.id ? 'active' : ''}`}>
+                        <input
+                          type="text"
+                          className="history-conv-rename-input"
+                          value={editingTitle}
+                          maxLength={200}
+                          autoFocus
+                          aria-label="Tên cuộc trò chuyện mới"
+                          onFocus={event => event.currentTarget.select()}
+                          onChange={event => setEditingTitle(event.target.value)}
+                          onBlur={() => void handleCommitRenameConv(conv)}
+                          onKeyDown={event => {
+                            if (event.key === 'Enter') {
+                              event.preventDefault();
+                              event.currentTarget.blur();
+                            } else if (event.key === 'Escape') {
+                              event.preventDefault();
+                              handleCancelRenameConv();
+                            }
+                          }}
+                        />
+                        {previewText && <span className="conv-preview">{previewText}</span>}
+                        <span className="conv-timestamp">{formatDateTimeVi(conv.updatedAt)}</span>
+                      </div>
+                    ) : (
                       <button
                         type="button"
-                        className="history-conv-delete-btn"
-                        aria-label={`Xóa cuộc trò chuyện ${conv.title}`}
-                        title="Xóa cuộc trò chuyện"
-                        disabled={deletingConvId === conv.id}
-                        onClick={() => setDeleteCandidate(conv)}
+                        data-conv-id={conv.id}
+                        aria-current={selectedConvId === conv.id ? 'true' : undefined}
+                        className={`history-conv-item ${selectedConvId === conv.id ? 'active' : ''}`}
+                        onClick={() => handleSelectConv(conv.id)}
                       >
-                        <Icon name="trash" />
+                        <span className="conv-title" title={conv.title}>
+                          {conv.title}
+                        </span>
+                        {previewText && <span className="conv-preview">{previewText}</span>}
+                        <span className="conv-timestamp">{formatDateTimeVi(conv.updatedAt)}</span>
                       </button>
+                    )}
+                    {!isEditing && (canRename || canDelete) && (
+                      <div className="history-conv-actions">
+                        {canRename && (
+                          <button
+                            type="button"
+                            className="history-conv-action-btn"
+                            aria-label={`Đổi tên cuộc trò chuyện ${conv.title}`}
+                            title="Đổi tên cuộc trò chuyện"
+                            disabled={renamingConvId === conv.id || deletingConvId === conv.id}
+                            onClick={() => handleStartRenameConv(conv)}
+                          >
+                            <Icon name="edit" />
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            className="history-conv-action-btn history-conv-delete-btn"
+                            aria-label={`Xóa cuộc trò chuyện ${conv.title}`}
+                            title="Xóa cuộc trò chuyện"
+                            disabled={deletingConvId === conv.id}
+                            onClick={() => setDeleteCandidate(conv)}
+                          >
+                            <Icon name="trash" />
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 );
@@ -1893,38 +2006,83 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
           </button>
           {conversations.map(conv => {
             const previewText = collapseWhitespace(conv.preview);
+            const canRename = Boolean(adapter.tutor.renameConversation);
             const canDelete = Boolean(adapter.tutor.deleteConversation);
+            const isEditing = editingConvId === conv.id;
             return (
               <div
                 key={conv.id}
                 className={`history-conv-row ${selectedConvId === conv.id ? 'active' : ''}`}
               >
-                <button
-                  type="button"
-                  aria-current={selectedConvId === conv.id ? 'true' : undefined}
-                  className={`history-conv-item ${selectedConvId === conv.id ? 'active' : ''}`}
-                  onClick={() => {
-                    handleSelectConv(conv.id);
-                    setIsDrawerHistoryOpen(false);
-                  }}
-                >
-                  <span className="conv-title" title={conv.title}>
-                    {conv.title}
-                  </span>
-                  {previewText && <span className="conv-preview">{previewText}</span>}
-                  <span className="conv-timestamp">{formatDateTimeVi(conv.updatedAt)}</span>
-                </button>
-                {canDelete && (
+                {isEditing ? (
+                  <div className={`history-conv-item history-conv-editing ${selectedConvId === conv.id ? 'active' : ''}`}>
+                    <input
+                      type="text"
+                      className="history-conv-rename-input"
+                      value={editingTitle}
+                      maxLength={200}
+                      autoFocus
+                      aria-label="Tên cuộc trò chuyện mới"
+                      onFocus={event => event.currentTarget.select()}
+                      onChange={event => setEditingTitle(event.target.value)}
+                      onBlur={() => void handleCommitRenameConv(conv)}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          event.currentTarget.blur();
+                        } else if (event.key === 'Escape') {
+                          event.preventDefault();
+                          handleCancelRenameConv();
+                        }
+                      }}
+                    />
+                    {previewText && <span className="conv-preview">{previewText}</span>}
+                    <span className="conv-timestamp">{formatDateTimeVi(conv.updatedAt)}</span>
+                  </div>
+                ) : (
                   <button
                     type="button"
-                    className="history-conv-delete-btn"
-                    aria-label={`Xóa cuộc trò chuyện ${conv.title}`}
-                    title="Xóa cuộc trò chuyện"
-                    disabled={deletingConvId === conv.id}
-                    onClick={() => setDeleteCandidate(conv)}
+                    aria-current={selectedConvId === conv.id ? 'true' : undefined}
+                    className={`history-conv-item ${selectedConvId === conv.id ? 'active' : ''}`}
+                    onClick={() => {
+                      handleSelectConv(conv.id);
+                      setIsDrawerHistoryOpen(false);
+                    }}
                   >
-                    <Icon name="trash" />
+                    <span className="conv-title" title={conv.title}>
+                      {conv.title}
+                    </span>
+                    {previewText && <span className="conv-preview">{previewText}</span>}
+                    <span className="conv-timestamp">{formatDateTimeVi(conv.updatedAt)}</span>
                   </button>
+                )}
+                {!isEditing && (canRename || canDelete) && (
+                  <div className="history-conv-actions">
+                    {canRename && (
+                      <button
+                        type="button"
+                        className="history-conv-action-btn"
+                        aria-label={`Đổi tên cuộc trò chuyện ${conv.title}`}
+                        title="Đổi tên cuộc trò chuyện"
+                        disabled={renamingConvId === conv.id || deletingConvId === conv.id}
+                        onClick={() => handleStartRenameConv(conv)}
+                      >
+                        <Icon name="edit" />
+                      </button>
+                    )}
+                    {canDelete && (
+                      <button
+                        type="button"
+                        className="history-conv-action-btn history-conv-delete-btn"
+                        aria-label={`Xóa cuộc trò chuyện ${conv.title}`}
+                        title="Xóa cuộc trò chuyện"
+                        disabled={deletingConvId === conv.id}
+                        onClick={() => setDeleteCandidate(conv)}
+                      >
+                        <Icon name="trash" />
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             );

@@ -24,6 +24,7 @@ from app.modules.tutor.service import (
     load_tutor_config,
     owned_conversation,
     read_conversation_messages,
+    rename_conversation,
     stop_turn,
     update_tutor_config,
 )
@@ -48,6 +49,11 @@ class ConversationCreate(BaseModel):
 
 class ConversationCreated(BaseModel):
     id: UUID
+
+
+class ConversationRename(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: Title
 
 
 class TurnRequest(BaseModel):
@@ -132,6 +138,20 @@ async def create(
         api.correlation_id,
     )
     return ConversationCreated(id=result)
+
+
+@router.put("/tutor/conversations/{conversation_id}")
+async def update_conversation_title(
+    conversation_id: UUID, payload: ConversationRename, user: Actor, api: ApiServices
+) -> ConversationSummary:
+    return await rename_conversation(
+        api.require_db(),
+        api.core,
+        user,
+        conversation_id,
+        payload.title,
+        api.correlation_id,
+    )
 
 
 @router.delete("/tutor/conversations/{conversation_id}")

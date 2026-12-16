@@ -872,6 +872,17 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
       });
       await stream.stop;
     },
+    async renameConversation(classId, conversationId, title) {
+      const cleaned = title.trim();
+      if (!cleaned) {
+        throw new ApiError('VALIDATION_ERROR', 'Tên cuộc trò chuyện không được để trống.', 422);
+      }
+      return read(
+        'renameTutorConversation',
+        { pathParams: { conversationId }, body: { title: cleaned } },
+        value => decodeConversation(value, classId),
+      );
+    },
     async deleteConversation(_classId, conversationId) {
       const stream = activeStreams.get(conversationId);
       if (stream) {

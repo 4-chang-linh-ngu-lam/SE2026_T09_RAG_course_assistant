@@ -20,6 +20,7 @@ const quiz = '/classes/:classId/quiz';
 export const aiOperations = {
   listTutorConversations: operation('GET', tutor + '/conversations', 200, ['limit']),
   createTutorConversation: operation('POST', tutor + '/conversations', 201),
+  renameTutorConversation: operation('PUT', '/tutor/conversations/:conversationId'),
   deleteTutorConversation: operation('DELETE', '/tutor/conversations/:conversationId'),
   listTutorMessages: operation('GET', messages, 200, ['limit']),
   sendTutorMessage: operation('POST', messages, 200, [], 'sse'),
