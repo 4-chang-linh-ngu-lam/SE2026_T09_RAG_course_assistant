@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import logging
 import math
+import sys
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -113,10 +115,23 @@ class OpenRouterMistralOCRBackend:
             with Image.open(image) as opened:
                 if opened.format not in {"PNG", "JPEG"} or opened.width < 1 or opened.height < 1:
                     raise ValueError("OCR input must be a nonempty PNG or JPEG")
-                width, height = opened.size
+                orig_width, orig_height = opened.size
                 mime = "image/png" if opened.format == "PNG" else "image/jpeg"
-                opened.verify()
-            content = Path(image).read_bytes()
+                if max(orig_width, orig_height) > 1600:
+                    scale = 1600.0 / max(orig_width, orig_height)
+                    resized = opened.convert("RGB").resize(
+                        (max(1, int(orig_width * scale)), max(1, int(orig_height * scale))),
+                        Image.Resampling.LANCZOS,
+                    )
+                    buf = io.BytesIO()
+                    resized.save(buf, format="JPEG", quality=92, optimize=True)
+                    content = buf.getvalue()
+                    width, height = resized.size
+                    mime = "image/jpeg"
+                else:
+                    width, height = orig_width, orig_height
+                    opened.verify()
+                    content = Path(image).read_bytes()
         except (OSError, ValueError) as exc:
             raise ValueError("OCR image is invalid") from exc
         if not content or len(content) > self.max_image_bytes:
@@ -169,7 +184,7 @@ class OpenRouterMistralOCRBackend:
             "usage": {"include": True},
             "response_format": {"type": "json_schema", "json_schema": schema},
             "messages": [
-                {"role": "system", "content": "Transcribe all visible text and mathematical expressions line-by-line in reading order. Preserve Vietnamese diacritics, math symbols, fractions, exponents, sets, and inequalities accurately. For any geometric figure, diagram, or labeled illustration (e.g., Hình 1, Hình 2), include a concise bracketed Vietnamese description of the shape and visible vertex labels on its own line (e.g., '[Hình 1: hình chữ nhật MNPQ]'). Return each line's bounding box [left, top, right, bottom] in pixel coordinates within the image dimensions and confidence (0-100). Do not solve exercises or invent unseen text."},
+                {"role": "system", "content": "Transcribe all visible text and mathematical expressions line-by-line in reading order. Preserve Vietnamese diacritics, math symbols, fractions, exponents, sets, and inequalities accurately. For any geometric figure, diagram, or labeled illustration (e.g., Hình 1, Hình 2), include a concise bracketed Vietnamese description of the shape and visible vertex labels on its own line (e.g., '[Hình 1: hình chữ nhật MNPQ]'). Return strict JSON: {\"lines\": [{\"text\": \"...\", \"bbox\": [left, top, right, bottom], \"confidence\": 98}]} with pixel coordinates within the image dimensions. Do not solve exercises or invent unseen text."},
                 {"role": "user", "content": [
                     {"type": "text", "text": f"OCR this single page line-by-line. Languages: {language}. Image dimensions: {width}x{height}."},
                     {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(content).decode('ascii')}"}},
@@ -179,32 +194,44 @@ class OpenRouterMistralOCRBackend:
         generation_id: str | None = None
         self.last_generation_id = None
         try:
-            with self.client.stream(
-                "POST", self.endpoint,
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json=request,
-                timeout=min(max(float(timeout), 0.1), 300.0),
-                follow_redirects=False,
-            ) as response:
-                generation_id = response.headers.get("x-generation-id")
-                self.last_generation_id = generation_id
-                if response.status_code != 200:
-                    err_snippet = ""
-                    try:
-                        err_snippet = response.read().decode("utf-8", errors="replace")[:300]
-                    except Exception:
-                        pass
-                    _LOGGER.warning("openrouter_ocr_http_error status=%s body=%s", response.status_code, err_snippet)
-                    suffix = f"_{generation_id}" if generation_id else ""
-                    self.budget.mark_unknown(reservation, reason=f"ocr_http_{response.status_code}{suffix}")
-                    raise OCRProviderUnavailable(f"OpenRouter OCR HTTP {response.status_code}; usage requires reconciliation")
+            raw = bytearray()
+            for attempt_idx, rf in enumerate((
+                {"type": "json_schema", "json_schema": schema},
+                {"type": "json_object"},
+            )):
+                request["response_format"] = rf
                 raw = bytearray()
-                for chunk in response.iter_bytes():
-                    raw.extend(chunk)
-                    if len(raw) > 4_000_000:
-                        self.budget.mark_unknown(reservation, reason="ocr_response_too_large")
-                        raise OCRProviderUnavailable("OpenRouter OCR response is too large")
+                with self.client.stream(
+                    "POST", self.endpoint,
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    json=request,
+                    timeout=min(max(float(timeout), 0.1), 300.0),
+                    follow_redirects=False,
+                ) as response:
+                    generation_id = response.headers.get("x-generation-id")
+                    self.last_generation_id = generation_id
+                    if response.status_code == 400 and attempt_idx == 0:
+                        err_snippet = response.read().decode("utf-8", errors="replace")[:250]
+                        print(f"OCR_RETRY_JSON_OBJECT status=400 body={err_snippet}", file=sys.stderr, flush=True)
+                        continue
+                    if response.status_code != 200:
+                        err_snippet = ""
+                        try:
+                            err_snippet = response.read().decode("utf-8", errors="replace")[:300]
+                        except Exception:
+                            pass
+                        print(f"OCR_HTTP_ERR status={response.status_code} body={err_snippet}", file=sys.stderr, flush=True)
+                        suffix = f"_{generation_id}" if generation_id else ""
+                        self.budget.mark_unknown(reservation, reason=f"ocr_http_{response.status_code}{suffix}")
+                        raise OCRProviderUnavailable(f"OpenRouter OCR HTTP {response.status_code}")
+                    for chunk in response.iter_bytes():
+                        raw.extend(chunk)
+                        if len(raw) > 4_000_000:
+                            self.budget.mark_unknown(reservation, reason="ocr_response_too_large")
+                            raise OCRProviderUnavailable("OpenRouter OCR response is too large")
+                break
         except (httpx.HTTPError, TimeoutError, OSError) as exc:
+            print(f"OCR_TRANSPORT_ERR type={type(exc).__name__}", file=sys.stderr, flush=True)
             suffix = f"_{generation_id}" if generation_id else ""
             self.budget.mark_unknown(reservation, reason=f"ocr_transport{suffix}")
             raise OCRProviderUnavailable("OpenRouter OCR outcome is unknown; budget is held") from exc
@@ -235,13 +262,20 @@ class OpenRouterMistralOCRBackend:
             {"cost": str(cost), "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens},
             provider=self.provider,
         )
-        if body.get("model") != self.model:
+        reported_model = str(body.get("model") or "")
+        if reported_model != self.model and not reported_model.startswith(f"{self.model}:"):
+            print(f"OCR_MODEL_MISMATCH expected={self.model} got={reported_model}", file=sys.stderr, flush=True)
             raise OCRProviderUnavailable("OpenRouter OCR model identity mismatch; usage settled")
         try:
             content_value = body["choices"][0]["message"]["content"]
             if not isinstance(content_value, str):
                 raise TypeError("OpenRouter OCR content must be text")
-            payload = json.loads(content_value)
+            cleaned = content_value.strip()
+            if cleaned.startswith("```"):
+                cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else cleaned[3:]
+                if cleaned.endswith("```"):
+                    cleaned = cleaned[:-3].strip()
+            payload = json.loads(cleaned)
             if not isinstance(payload, dict):
                 raise TypeError("OpenRouter OCR content must be an object")
             raw_lines = payload.get("lines")
@@ -251,7 +285,7 @@ class OpenRouterMistralOCRBackend:
             payload.update({"model": self.model, "usage": {"pages": 1}, "lines": lines})
             lines = _validate_response(payload, model=self.model, width=width, height=height)
         except (ValueError, TypeError, KeyError, IndexError, UnicodeDecodeError) as exc:
-            _LOGGER.warning("openrouter_ocr_parse_error error=%s", str(exc)[:300])
+            print(f"OCR_PARSE_ERR type={type(exc).__name__} err={str(exc)[:250]}", file=sys.stderr, flush=True)
             raise OCRProviderUnavailable(f"OpenRouter OCR invalid structured output: {exc}") from exc
         return _render(lines, width, height, output_format, provider=self.provider, model=self.model)
 

@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import re
+import sys
 import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -21,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.common.db import Database
 from app.common.errors import AppError
-from app.common.logging import logger
+from app.common.logging import error_fields, logger
 from app.config import Settings
 from app.integrations.http import service_headers
 from app.modules.indexing.builder import build_and_publish_version
@@ -512,11 +513,12 @@ async def process_next_ingestion_job(
         ):
             counts["ingestion_failed"] = 1
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
-        logger.warning(
-            "ingestion_runtime_rejected error_type=%s error=%s",
-            type(exc).__name__,
-            str(exc)[:300],
+        print(
+            f"INGEST_RUNTIME_ERR type={type(exc).__name__} err={str(exc)[:250]}",
+            file=sys.stderr,
+            flush=True,
         )
+        logger.warning("ingestion_runtime_rejected", extra=error_fields(exc))
         if await run_in_threadpool(
             _finish_failed, database, claim, "INGESTION_REJECTED"
         ):
