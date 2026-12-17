@@ -80,7 +80,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
   const [isDrawerHistoryOpen, setIsDrawerHistoryOpen] = useState(false);
   const [isDrawerCitationsOpen, setIsDrawerCitationsOpen] = useState(false);
   const [showHistoryDesktop, setShowHistoryDesktop] = useState(true);
-  const [showCitationsDesktop, setShowCitationsDesktop] = useState(true);
+  const [showCitationsDesktop, setShowCitationsDesktop] = useState(false);
   const [previewTarget, setPreviewTarget] = useState<TutorPreviewTarget | null>(null);
   const [liveClassDocuments, setLiveClassDocuments] = useState<DocumentItem[] | null>(null);
   const [isPreviewWide, setIsPreviewWide] = useState(false);
@@ -927,6 +927,8 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
         operation,
         isRetry: isRetryMode,
         retryUserMessageId,
+        viewportDocumentId: previewTarget?.documentId,
+        viewportPage: previewTarget?.pageNumber,
         onChunk: (chunk: string) => {
           if (activeStreamRef.current?.generation === generation) {
             setStreamingContent(chunk);
@@ -1512,7 +1514,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                           {msg.pedagogicalHint && (
                             <div className="pedagogical-hint-box">
                               <Icon name="book" />
-                              <span>{msg.pedagogicalHint}</span>
+                              <TutorMessageContent content={msg.pedagogicalHint} />
                             </div>
                           )}
 
@@ -1539,75 +1541,82 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                             </div>
                           )}
 
-                          {/* Grouped Citations pills within bubble (open side-by-side reader) */}
+                          {/* Subtle collapsible Citations disclosure within bubble */}
                           {msgGroups.length > 0 && (
-                            <div className="msg-citations-row">
-                              <span className="citations-row-label">Căn cứ:</span>
-                              {msgGroups.map(group => {
-                                const c = group.primary;
-                                if (!c.isAccessible) {
-                                  return (
-                                    <span
-                                      key={group.key}
-                                      className="citation-pill-link citation-pill-inaccessible"
-                                      title="Tài liệu trích dẫn không còn khả dụng hoặc đã bị thu hồi"
-                                    >
-                                      <Icon name="file" />
-                                      <span>
-                                        {c.documentTitle} {c.locator ? `(${c.locator})` : ''} [Không khả dụng]
+                            <details className="msg-citations-disclosure">
+                              <summary className="msg-citations-summary">
+                                <Icon name="file" />
+                                <span>
+                                  Nguồn tham khảo ({msgGroups.length})
+                                </span>
+                              </summary>
+                              <div className="msg-citations-row">
+                                {msgGroups.map(group => {
+                                  const c = group.primary;
+                                  if (!c.isAccessible) {
+                                    return (
+                                      <span
+                                        key={group.key}
+                                        className="citation-pill-link citation-pill-inaccessible"
+                                        title="Tài liệu trích dẫn không còn khả dụng hoặc đã bị thu hồi"
+                                      >
+                                        <Icon name="file" />
+                                        <span>
+                                          {c.documentTitle} {c.locator ? `(${c.locator})` : ''} [Không khả dụng]
+                                        </span>
                                       </span>
-                                    </span>
-                                  );
-                                }
-                                if (isPreviewableCitation(c)) {
-                                  const isActiveInPreview =
-                                    previewTarget?.documentId === c.documentId &&
-                                    (previewTarget.pageNumber ?? undefined) === (c.pageNumber ?? undefined);
+                                    );
+                                  }
+                                  if (isPreviewableCitation(c)) {
+                                    const isActiveInPreview =
+                                      previewTarget?.documentId === c.documentId &&
+                                      (previewTarget.pageNumber ?? undefined) === (c.pageNumber ?? undefined);
+                                    return (
+                                      <button
+                                        key={group.key}
+                                        type="button"
+                                        className={`citation-pill-link ${isActiveInPreview ? 'is-active' : ''}`}
+                                        aria-pressed={isActiveInPreview}
+                                        title={
+                                          isFigureReading(c)
+                                            ? `Xem hình trong ${c.documentTitle} bên cạnh (${FIGURE_READING_LABEL})`
+                                            : group.quotes[0]
+                                              ? `Xem bên phải: “${group.quotes[0]}”`
+                                              : `Xem ${c.documentTitle} bên cạnh`
+                                        }
+                                        onClick={() => openCitationPreview(group, msgGroups)}
+                                      >
+                                        <Icon name="file" />
+                                        <span>
+                                          {c.documentTitle} {c.locator ? `(${c.locator})` : ''}
+                                        </span>
+                                        {group.count > 1 && (
+                                          <span className="citation-pill-count" aria-label={`${group.count} trích dẫn`}>
+                                            ×{group.count}
+                                          </span>
+                                        )}
+                                      </button>
+                                    );
+                                  }
                                   return (
-                                    <button
+                                    <Link
                                       key={group.key}
-                                      type="button"
-                                      className={`citation-pill-link ${isActiveInPreview ? 'is-active' : ''}`}
-                                      aria-pressed={isActiveInPreview}
-                                      title={
-                                        isFigureReading(c)
-                                          ? `Xem hình trong ${c.documentTitle} bên cạnh (${FIGURE_READING_LABEL})`
-                                          : group.quotes[0]
-                                            ? `Xem bên phải: “${group.quotes[0]}”`
-                                            : `Xem ${c.documentTitle} bên cạnh`
-                                      }
-                                      onClick={() => openCitationPreview(group, msgGroups)}
+                                      href={c.readerHref}
+                                      className="citation-pill-link"
+                                      title={isFigureReading(c) ? FIGURE_READING_LABEL : c.excerpt}
                                     >
                                       <Icon name="file" />
                                       <span>
                                         {c.documentTitle} {c.locator ? `(${c.locator})` : ''}
                                       </span>
                                       {group.count > 1 && (
-                                        <span className="citation-pill-count" aria-label={`${group.count} trích dẫn`}>
-                                          ×{group.count}
-                                        </span>
+                                        <span className="citation-pill-count">×{group.count}</span>
                                       )}
-                                    </button>
+                                    </Link>
                                   );
-                                }
-                                return (
-                                  <Link
-                                    key={group.key}
-                                    href={c.readerHref}
-                                    className="citation-pill-link"
-                                    title={isFigureReading(c) ? FIGURE_READING_LABEL : c.excerpt}
-                                  >
-                                    <Icon name="file" />
-                                    <span>
-                                      {c.documentTitle} {c.locator ? `(${c.locator})` : ''}
-                                    </span>
-                                    {group.count > 1 && (
-                                      <span className="citation-pill-count">×{group.count}</span>
-                                    )}
-                                  </Link>
-                                );
-                              })}
-                            </div>
+                                })}
+                              </div>
+                            </details>
                           )}
                         </div>
                       </div>

@@ -146,6 +146,8 @@ export interface DataAdapter {
       signal?: AbortSignal;
       isRetry?: boolean;
       retryUserMessageId?: string;
+      viewportDocumentId?: string;
+      viewportPage?: number;
     }): Promise<TutorMessage>;
     stopStreaming(conversationId: string): Promise<void>;
   };

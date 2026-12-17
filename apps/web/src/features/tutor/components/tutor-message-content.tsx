@@ -1,12 +1,42 @@
 'use client';
 import React, { memo, type ReactNode } from 'react';
-import { MathFormula } from '@/features/document/reader-content';
+import { MathText } from '@/components/math-text';
 
 const VIETNAMESE_DIACRITICS_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
 const CURRENCY_PROSE_RE = /^\d+(?:[.,]\d+)?(?:\s+[A-Za-z]{2,})*$/;
 
+const SUBSCRIPT_MAP: Record<string, string> = {
+  '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4',
+  '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9',
+  '₊': '+', '₋': '-', 'ₙ': 'n', 'ᵢ': 'i', 'ₓ': 'x',
+};
+const SUPERSCRIPT_MAP: Record<string, string> = {
+  '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4',
+  '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9',
+  '⁺': '+', '⁻': '-', 'ⁿ': 'n',
+};
+
+function normalizeUnicodeMath(expr: string): string {
+  return expr
+    .replace(/[₀₁₂₃₄₅₆₇₈₉₊₋ₙᵢₓ]+/g, m => `_{${Array.from(m, ch => SUBSCRIPT_MAP[ch] ?? ch).join('')}}`)
+    .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ]+/g, m => `^{${Array.from(m, ch => SUPERSCRIPT_MAP[ch] ?? ch).join('')}}`)
+    .replace(/≤/g, '\\le ')
+    .replace(/≥/g, '\\ge ')
+    .replace(/≠/g, '\\ne ')
+    .replace(/∞/g, '\\infty ')
+    .replace(/→/g, '\\to ')
+    .replace(/⇒/g, '\\Rightarrow ')
+    .replace(/±/g, '\\pm ')
+    .replace(/∈/g, '\\in ')
+    .replace(/∉/g, '\\notin ')
+    .replace(/∀/g, '\\forall ')
+    .replace(/∃/g, '\\exists ')
+    .replace(/×/g, '\\times ')
+    .replace(/·/g, '\\cdot ');
+}
+
 const INLINE_TOKEN_PATTERN =
-  '(\\*\\*[^*\\n]+?\\*\\*|`[^`\\n]+?`|\\$\\$[^$\\n]+?\\$\\$|\\$(?!\\d+(?:[.,]\\d+)?\\$)[^$\\n]+?\\$|\\\\\\([^\\n]+?\\\\\\)|\\\\(?:frac|tfrac|dfrac)\\{(?:[^{}]|\\{[^{}]*\\})+\\}\\{(?:[^{}]|\\{[^{}]*\\})+\\}|\\\\sqrt\\{(?:[^{}]|\\{[^{}]*\\})+\\}|\\\\mathbb\\{[^{}]+\\}|\\\\(?:text|mathrm)\\{[^{}]+\\}|\\\\[A-Za-z]+|\\([A-Za-z0-9+\\-*/\\s]+\\)\\^\\{(?:[^{}]|\\{[^{}]*\\})+\\}|[A-Za-z0-9)\\]}]+(?:\\^\\{(?:[^{}]|\\{[^{}]*\\})+\\}|_\\{(?:[^{}]|\\{[^{}]*\\})+\\})+)';
+  '(\\*\\*[^*\\n]+?\\*\\*|`[^`\\n]+?`|\\$\\$[^$\\n]+?\\$\\$|\\$(?!\\d+(?:[.,]\\d+)?\\$)[^$\\n]+?\\$|\\\\\\([^\\n]+?\\\\\\)|\\\\(?:frac|tfrac|dfrac)\\{(?:[^{}]|\\{[^{}]*\\})+\\}\\{(?:[^{}]|\\{[^{}]*\\})+\\}|\\\\sqrt\\{(?:[^{}]|\\{[^{}]*\\})+\\}|\\\\mathbb\\{[^{}]+\\}|\\\\(?:text|mathrm)\\{[^{}]+\\}|\\\\[A-Za-z]+|\\([A-Za-z0-9+\\-*/\\s]+\\)\\^\\{(?:[^{}]|\\{[^{}]*\\})+\\}|[A-Za-z0-9)\\]}]+(?:\\^\\{(?:[^{}]|\\{[^{}]*\\})+\\}|_\\{(?:[^{}]|\\{[^{}]*\\})+\\})+|(?:[A-Za-z][\'′]?\\([^\\n()]{1,24}\\)|[A-Za-z0-9)][₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+)(?:\\s*(?:[<>≤≥≠=±+\\-*/]|->|→)\\s*(?:[A-Za-z][\'′]?\\([^\\n()]{1,24}\\)|[A-Za-z0-9)][₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]*|[+\\-]?∞|[+\\-]?\\d+(?:[.,]\\d+)?))*)';
 
 const MAX_INLINE_DEPTH = 4;
 
@@ -41,24 +71,26 @@ function renderInlineSegment(segment: string, keyPrefix: string, depth = 0): Rea
         </code>,
       );
     } else if (raw.startsWith('$$') && raw.endsWith('$$') && raw.length > 4) {
-      const inner = raw.slice(2, -2).trim();
+      const inner = normalizeUnicodeMath(raw.slice(2, -2).trim());
       if (!inner || VIETNAMESE_DIACRITICS_RE.test(inner) || CURRENCY_PROSE_RE.test(inner)) {
         nodes.push(raw);
       } else {
-        nodes.push(<MathFormula key={key} value={inner} />);
+        nodes.push(<MathText key={key} text={`$$${inner}$$`} />);
       }
     } else if (raw.startsWith('$') && raw.endsWith('$')) {
-      const inner = raw.slice(1, -1).trim();
+      const inner = normalizeUnicodeMath(raw.slice(1, -1).trim());
       if (!inner || VIETNAMESE_DIACRITICS_RE.test(inner) || CURRENCY_PROSE_RE.test(inner)) {
         nodes.push(raw);
       } else {
-        nodes.push(<MathFormula key={key} value={inner} />);
+        nodes.push(<MathText key={key} text={`$${inner}$`} />);
       }
     } else if (raw.startsWith('\\(') && raw.endsWith('\\)')) {
-      const inner = raw.slice(2, -2).trim();
-      nodes.push(<MathFormula key={key} value={inner} />);
+      const inner = normalizeUnicodeMath(raw.slice(2, -2).trim());
+      nodes.push(<MathText key={key} text={`$${inner}$`} />);
+    } else if (VIETNAMESE_DIACRITICS_RE.test(raw)) {
+      nodes.push(raw);
     } else {
-      nodes.push(<MathFormula key={key} value={raw} />);
+      nodes.push(<MathText key={key} text={`$${normalizeUnicodeMath(raw)}$`} />);
     }
 
     last = start + raw.length;
@@ -98,10 +130,10 @@ export const TutorMessageContent = memo(function TutorMessageContent({ content }
           (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length > 4) ||
           (trimmed.startsWith('\\[') && trimmed.endsWith('\\]') && trimmed.length > 4)
         ) {
-          const inner = trimmed.slice(2, -2).trim();
+          const inner = normalizeUnicodeMath(trimmed.slice(2, -2).trim());
           return (
             <div key={blockIdx} className="tutor-display-math">
-              <MathFormula value={inner} />
+              <MathText text={`$$${inner}$$`} />
             </div>
           );
         }

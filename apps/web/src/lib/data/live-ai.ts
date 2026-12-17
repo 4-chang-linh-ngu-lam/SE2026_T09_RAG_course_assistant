@@ -628,7 +628,7 @@ export async function generateQuizDrafts(
     signal,
   }: QuizInput,
   session: LiveIdentitySession,
-  { pollDelayMs = 250 }: QuizOptions = {},
+  { pollDelayMs = 1500 }: QuizOptions = {},
 ) {
   if (!Number.isInteger(count) || count < 1 || count > 100) {
     throw new ApiError('BAD_REQUEST', 'Số câu hỏi AI phải từ 1 đến 100.', 400);
@@ -885,6 +885,12 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
               mode,
               ...(operation === 'ASK' || operation === 'CHECK' ? { text: input.content } : {}),
               ...(retryOfMessageId ? { retry_of_message_id: retryOfMessageId } : {}),
+              ...(input.viewportDocumentId && learningUuid.test(input.viewportDocumentId)
+                ? { viewport_document_id: input.viewportDocumentId }
+                : {}),
+              ...(typeof input.viewportPage === 'number' && Number.isInteger(input.viewportPage) && input.viewportPage >= 1
+                ? { viewport_page: input.viewportPage }
+                : {}),
             },
             onEvent({ event, data }) {
               checkSession(session, generation, true);
@@ -908,6 +914,22 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
                 const stage = payload.stage;
                 if (stage === 'retrieving' || stage === 'generating' || stage === 'locating') {
                   input.onStatus(stage);
+                }
+              }
+              if (event === 'delta') {
+                const payload = typeof data === 'object' && data !== null && !Array.isArray(data)
+                  ? (data as Record<string, unknown>)
+                  : null;
+                if (!payload) return;
+                if (
+                  typeof payload.message_id === 'string' &&
+                  messageId &&
+                  payload.message_id.toLowerCase() !== messageId
+                ) {
+                  return;
+                }
+                if (typeof payload.text === 'string' && payload.text) {
+                  input.onChunk?.(payload.text);
                 }
               }
               if (event === 'message') {
