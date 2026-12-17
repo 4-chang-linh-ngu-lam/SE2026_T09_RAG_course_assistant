@@ -8,6 +8,7 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -69,6 +70,28 @@ VISUAL_PROMPT = (
     "Vietnamese names, digits and symbols. Distinguish explicit labels from estimates; state when "
     "a value or relation is unreadable. Do not solve exercises or infer missing facts. Return description only."
 )
+WHOLE_PAGE_PROMPT = (
+    "Transcribe ALL visible content on this page verbatim in reading order as clean Markdown.\n"
+    "Rules:\n"
+    "- Preserve exact Vietnamese diacritics, headings, numbering (e.g. Ví dụ 1, Định lí, Bài tập), punctuation, and line breaks.\n"
+    "- Format inline math with $...$ and display equations with $$...$$ using standard LaTeX.\n"
+    "- Format tables as Markdown tables (| col | ... |).\n"
+    "- If there is a diagram, graph, or figure, briefly note it in brackets like [Hình vẽ: ...] preserving visible labels and axes.\n"
+    "- NEVER add preambles, commentary, explanations, or code fences (do NOT write 'The answer is:', 'Here is the transcription:', or ```markdown). Output ONLY the transcribed Markdown."
+)
+_PREAMBLE_LINE_RE = re.compile(
+    r"^\s*(?:the answer is|here is the (?:transcription|text|markdown|content|ocr)|transcription|ocr result)\s*:\s*",
+    re.IGNORECASE,
+)
+
+
+def _clean_whole_page_markdown(text: str) -> str:
+    cleaned = (text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*\n?", "", cleaned)
+        cleaned = re.sub(r"\n?```\s*$", "", cleaned).strip()
+    cleaned = _PREAMBLE_LINE_RE.sub("", cleaned).strip()
+    return cleaned
 
 
 _NoRedirect = NoRedirectHandler
@@ -336,6 +359,8 @@ class PaddleVisionBackend:
         if not self._is_cloud_model:
             payload["logprobs"] = True
             payload["top_logprobs"] = max(1, self.alternatives)
+        elif any(k in self.model.lower() for k in ("nemotron", "qwen")):
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         result = _post_chat_completion(
             self.base_url,
             payload,
@@ -393,6 +418,47 @@ class PaddleVisionBackend:
         if not out and isinstance(msg_content, str) and msg_content.strip():
             return [(msg_content.strip(), 0.90, [])]
         return out
+
+    def transcribe_page(
+        self,
+        image: Image.Image | str | Path,
+        *,
+        language: str = "vie",
+        timeout: float | None = None,
+        max_tokens: int | None = None,
+    ) -> str:
+        """Transcribe a full scanned page image directly to clean Markdown + LaTeX."""
+        del language
+        data = _encode_image_data_url(image, max_pixels=2_400_000)
+        payload: dict = {
+            "model": self.model,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": data}},
+                    {"type": "text", "text": WHOLE_PAGE_PROMPT},
+                ],
+            }],
+            "temperature": 0,
+            "max_tokens": max_tokens or max(3072, self.max_tokens),
+            "stream": False,
+        }
+        if self._is_cloud_model and any(k in self.model.lower() for k in ("nemotron", "qwen")):
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        result = _post_chat_completion(
+            self.base_url,
+            payload,
+            timeout=timeout or self.timeout,
+            allowed_hosts=self.allowed_hosts,
+            service_key=self.service_key,
+            circuit_breaker=self._circuit_breaker,
+        )
+        choice = result["choices"][0]
+        raw_text = (choice.get("message") or {}).get("content")
+        cleaned = _clean_whole_page_markdown(raw_text if isinstance(raw_text, str) else "")
+        if not cleaned or any(m in cleaned.lower() for m in ("<unreadable>", "[unreadable]")):
+            raise LocalRegionError("UNREADABLE", "whole-page VLM transcription empty or unreadable")
+        return cleaned
 
     def read_region_structured(
         self,

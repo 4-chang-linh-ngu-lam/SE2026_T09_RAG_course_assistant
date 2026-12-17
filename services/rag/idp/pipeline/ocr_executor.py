@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import statistics
 from pathlib import Path
 from typing import Callable
@@ -56,6 +57,21 @@ def _median_line_confidence(lines: list[dict]) -> float:
     return statistics.median(confs) if confs else 0.0
 
 
+def _table_cells_to_text(cells: list[dict]) -> str:
+    """Format table cells as newline-separated rows with pipe-delimited columns."""
+    rows: dict[int, list[tuple[int, str]]] = {}
+    for cell in cells or []:
+        r = int(cell.get("row", 0) or 0)
+        c = int(cell.get("column", 0) or 0)
+        val = re.sub(r"\s+", " ", str(cell.get("text") or "")).strip()
+        rows.setdefault(r, []).append((c, val))
+    lines = [
+        " | ".join(val for _, val in sorted(cols, key=lambda item: item[0]))
+        for _, cols in sorted(rows.items(), key=lambda item: item[0])
+    ]
+    return "\n".join(line for line in lines if line.strip()).strip()
+
+
 def _line_yield_score(lines: list[dict]) -> tuple[int, float]:
     chars = sum(len((line.get("text") or "").strip()) for line in lines)
     return chars, _median_line_confidence(lines)
@@ -106,6 +122,163 @@ def _suppress_table_overlapping_ocr_blocks(page: dict) -> None:
     page["blocks"] = kept
 
 
+_INLINE_MATH_RE = re.compile(r"(?<!\$)\$(?!\$)(.+?)(?<!\$)\$(?!\$)")
+_DISPLAY_MATH_RE = re.compile(r"\$\$(.+?)\$\$", re.S)
+
+
+def _markdown_to_vlm_blocks(page_id: int, markdown: str, pw: float, ph: float) -> list[dict]:
+    """Split whole-page VLM Markdown into structured canonical blocks with estimated reading-order bboxes."""
+    lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    raw_chunks: list[tuple[str, str, int, int]] = []
+    idx = 0
+    total_lines = max(1, len(lines))
+
+    while idx < len(lines):
+        line = lines[idx]
+        stripped = line.strip()
+        if not stripped:
+            idx += 1
+            continue
+
+        # Display math block ($$...$$ on one line or multi-line)
+        if stripped.startswith("$$"):
+            start = idx
+            if stripped.endswith("$$") and len(stripped) > 4:
+                raw_chunks.append(("Equation", stripped, start, idx + 1))
+                idx += 1
+                continue
+            buf = [line]
+            idx += 1
+            while idx < len(lines):
+                buf.append(lines[idx])
+                if lines[idx].strip().endswith("$$"):
+                    idx += 1
+                    break
+                idx += 1
+            raw_chunks.append(("Equation", "\n".join(buf).strip(), start, idx))
+            continue
+
+        # Markdown heading
+        if stripped.startswith("#"):
+            raw_chunks.append(("SectionHeader", stripped, idx, idx + 1))
+            idx += 1
+            continue
+
+        # Markdown pipe table
+        if stripped.startswith("|") and "|" in stripped[1:]:
+            start = idx
+            buf = [line]
+            idx += 1
+            while idx < len(lines) and lines[idx].strip().startswith("|"):
+                buf.append(lines[idx])
+                idx += 1
+            raw_chunks.append(("Table", "\n".join(buf).strip(), start, idx))
+            continue
+
+        # Paragraph / text block
+        start = idx
+        buf = [line]
+        idx += 1
+        while idx < len(lines):
+            nxt = lines[idx].strip()
+            if not nxt or nxt.startswith("#") or nxt.startswith("$$") or (nxt.startswith("|") and "|" in nxt[1:]):
+                break
+            buf.append(lines[idx])
+            idx += 1
+        raw_chunks.append(("Text", "\n".join(buf).strip(), start, idx))
+
+    margin_x = max(10.0, pw * 0.05)
+    margin_y = max(10.0, ph * 0.04)
+    usable_h = max(1.0, ph - 2 * margin_y)
+
+    blocks: list[dict] = []
+    for order, (kind, content, start_ln, end_ln) in enumerate(raw_chunks):
+        bid = f"p{page_id:04d}_vlm{order:03d}"
+        y0 = margin_y + usable_h * (start_ln / total_lines)
+        y1 = margin_y + usable_h * (max(start_ln + 1, end_ln) / total_lines)
+        bbox = [round(margin_x, 2), round(y0, 2), round(pw - margin_x, 2), round(y1, 2)]
+
+        if kind == "SectionHeader":
+            plain = re.sub(r"^#+\s*", "", content).strip()
+            blk = make_block(bid, "SectionHeader", bbox, plain, content)
+        elif kind == "Equation":
+            m = _DISPLAY_MATH_RE.search(content)
+            inner = m.group(1).strip() if m else content.strip("$").strip()
+            blk = make_block(bid, "Equation", bbox, content, content, latex=[inner], formula_text=inner)
+        elif kind == "Table":
+            blk = make_block(bid, "Table", bbox, content, content)
+        else:
+            inline_latex = [m.group(1).strip() for m in _INLINE_MATH_RE.finditer(content) if m.group(1).strip()]
+            btype = "SectionHeader" if (len(content) <= 120 and is_structural_section_header(content)) else "Text"
+            md = f"{'#' * min(6, section_level(content))} {content}" if btype == "SectionHeader" else content
+            blk = make_block(bid, btype, bbox, content, md, latex=inline_latex)
+
+        blk["source"] = "vlm_full_page"
+        blk["confidence"] = 0.95
+        blk["confidence_meta"] = build_confidence_meta(0.95, source="vlm_full_page", score_kind="model_confidence")
+        blk["order"] = order
+        blocks.append(blk)
+    return blocks
+
+
+def run_whole_page_vlm_ocr(
+    dec: PageDecision,
+    *,
+    profile_width: float,
+    profile_height: float,
+    out_dir: Path,
+    lang: str,
+    profile_name: str,
+    render_cache: PageRenderCache,
+    scheduler: AdaptiveScheduler,
+    vl_reader,
+    native_figures: list[dict] | None = None,
+) -> dict | None:
+    """Transcribe a scanned page with a single whole-page VLM call (used when vlm_mode == 'full')."""
+    pid = dec.page_id
+    rendered = render_cache.get_page_image(pid)
+    pw = float(profile_width or rendered.width)
+    ph = float(profile_height or rendered.height)
+    try:
+        markdown = scheduler.gpu_queue.submit_call(
+            vl_reader.transcribe_page, rendered.path, language=lang
+        )
+    except Exception:  # noqa: BLE001 - caller falls back to standard OCR pipeline
+        return None
+    if not markdown or not markdown.strip():
+        return None
+
+    blocks = _markdown_to_vlm_blocks(pid, markdown, pw, ph)
+    if not blocks:
+        return None
+    if native_figures:
+        blocks = graft_native_figures(blocks, native_figures, pid, pw * ph)
+    for order, blk in enumerate(blocks):
+        blk["order"] = order
+    assign_section_paths(blocks)
+
+    page = make_page(
+        pid,
+        blocks,
+        [pw, ph],
+        page_number=pid,
+        source_image_sha256=rendered.sha256,
+        page_image=str(rendered.path),
+    )
+    page["profile"] = profile_name
+    page["ocr_language"] = lang
+    page["parser"] = "vlm_full_page"
+    page["page_route"] = dec.as_dict()
+    page["classification"] = classify_page(blocks)
+    page["processing_status"] = "ok"
+    page["render_provenance"] = {
+        "dpi": rendered.dpi,
+        "width": rendered.width,
+        "height": rendered.height,
+    }
+    return page
+
+
 def run_scan_page_with_retry(
     dec: PageDecision,
     *,
@@ -132,6 +305,27 @@ def run_scan_page_with_retry(
     detect_panels_fn: Callable,
     native_figures: list[dict] | None = None,
 ) -> dict:
+    if (
+        has_vlm
+        and getattr(config.router, "vlm_mode", "adaptive") == "full"
+        and vl_reader is not None
+        and hasattr(vl_reader, "transcribe_page")
+    ):
+        vlm_page = run_whole_page_vlm_ocr(
+            dec,
+            profile_width=profile_width,
+            profile_height=profile_height,
+            out_dir=out_dir,
+            lang=lang,
+            profile_name=profile_name,
+            render_cache=render_cache,
+            scheduler=scheduler,
+            vl_reader=vl_reader,
+            native_figures=native_figures,
+        )
+        if vlm_page is not None:
+            return vlm_page
+
     pid = dec.page_id
     rendered = render_cache.get_page_image(pid)
     analysis = analyze_page(rendered.path)
@@ -727,7 +921,7 @@ def execute_ruled_table_task(
             blk["text"] = agr["text"]
             add_block_flag(blk, agr["code"], severity="info")
         else:
-            blk["text"] = " ".join(c.get("text") or "" for c in parsed["cells"]).strip()
+            blk["text"] = _table_cells_to_text(parsed["cells"])
             add_block_flag(blk, "TABLE_OCR_REVIEW")
         if blk["confidence"] is None:
             add_block_flag(blk, "TABLE_OCR_REVIEW")
@@ -843,7 +1037,7 @@ def vlm_structured_ocr_tasks(
             except ValueError:
                 continue
             safe_html = table_html(parsed["cells"])
-            text = " ".join(c.get("text") or "" for c in parsed["cells"]).strip()
+            text = _table_cells_to_text(parsed["cells"])
             blk = make_block(
                 bid,
                 "Table",

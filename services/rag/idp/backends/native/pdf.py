@@ -7,6 +7,7 @@ import unicodedata
 from pathlib import Path
 
 from idp.backends.native.text_sanitize import is_hidden_pdf_span, strip_invisible_unicode
+from idp.backends.native.vietnamese_legacy_encoding import decode_legacy_vietnamese_span
 from idp.input.validation import encoding_issues, needs_ocr, open_fitz_doc, repeated_watermark_tokens
 from idp.processing.figure import prepare_page_figures
 from idp.processing.vector_figure import page_vector_figures
@@ -86,7 +87,7 @@ def _pdf_span_text(span: dict, *, horizontal: bool) -> str:
             parts.append(" ")
         parts.append(value)
         previous = char
-    return "".join(parts)
+    return decode_legacy_vietnamese_span("".join(parts), font)
 
 
 def _is_display_line(entry: dict, page_width: float) -> bool:

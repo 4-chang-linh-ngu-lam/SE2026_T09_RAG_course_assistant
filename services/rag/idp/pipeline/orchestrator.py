@@ -6,6 +6,7 @@ import hashlib
 import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
@@ -39,6 +40,7 @@ from idp.pipeline.ocr_executor import (
     execute_ruled_table_task,
     process_ocr_page,
     run_scan_page_with_retry,
+    run_whole_page_vlm_ocr,
 )
 from idp.pipeline.page_router import PageDecision, PageRoute, PageRouter
 from idp.pipeline.region_router import VLM_ACTIONS, RegionAction, RegionRouter, RegionTask
@@ -374,32 +376,51 @@ class AdaptiveHybridOrchestrator:
                 vlm_candidate=has_vlm,
             )
             telemetry["page_routes"][decision.route.value] += 1
-            page = process_ocr_page(
-                1,
-                [float(width), float(height)],
-                active_path,
-                sha256_file(active_path),
-                analysis,
-                decision,
-                out_dir,
-                assets_dir,
-                lang=chosen_lang,
-                profile_name=resolved_profile.name,
-                render_cache=render_cache,
-                scheduler=scheduler,
-                telemetry=telemetry,
-                config=self.config,
-                detector=self.detector,
-                vl_reader=self.vl_reader,
-                dual_reader=self.dual_reader,
-                region_router=self.region_router,
-                recovery_options=self.recovery_options,
-                has_vlm=has_vlm,
-                record_task_telemetry=self._record_task_telemetry,
-                inc_ocr_calls=self._inc_ocr_calls,
-                ocr_page_image_fn=ocr_page_image,
-                detect_panels_fn=detect_panels,
-            )
+            page = None
+            if (
+                has_vlm
+                and getattr(self.config.router, "vlm_mode", "adaptive") == "full"
+                and self.vl_reader is not None
+                and hasattr(self.vl_reader, "transcribe_page")
+            ):
+                page = run_whole_page_vlm_ocr(
+                    decision,
+                    profile_width=float(width),
+                    profile_height=float(height),
+                    out_dir=out_dir,
+                    lang=chosen_lang,
+                    profile_name=resolved_profile.name,
+                    render_cache=render_cache,
+                    scheduler=scheduler,
+                    vl_reader=self.vl_reader,
+                )
+            if page is None:
+                page = process_ocr_page(
+                    1,
+                    [float(width), float(height)],
+                    active_path,
+                    sha256_file(active_path),
+                    analysis,
+                    decision,
+                    out_dir,
+                    assets_dir,
+                    lang=chosen_lang,
+                    profile_name=resolved_profile.name,
+                    render_cache=render_cache,
+                    scheduler=scheduler,
+                    telemetry=telemetry,
+                    config=self.config,
+                    detector=self.detector,
+                    vl_reader=self.vl_reader,
+                    dual_reader=self.dual_reader,
+                    region_router=self.region_router,
+                    recovery_options=self.recovery_options,
+                    has_vlm=has_vlm,
+                    record_task_telemetry=self._record_task_telemetry,
+                    inc_ocr_calls=self._inc_ocr_calls,
+                    ocr_page_image_fn=ocr_page_image,
+                    detect_panels_fn=detect_panels,
+                )
             telemetry["vlm_calls"] += scheduler.gpu_queue.calls
         if not page_has_extractable_content(page):
             raise InputError("NO_TEXT_IN_IMAGE", "uploaded image produced no extractable text")
@@ -559,7 +580,7 @@ class AdaptiveHybridOrchestrator:
                 for start in range(0, len(adaptive_escalation_ids), batch_size):
                     adaptive_batch = adaptive_escalation_ids[start : start + batch_size]
                     scheduler.run_cpu_batch(run_adaptive_page, adaptive_batch)
-                    render_cache.evict_pages(adaptive_batch)
+                    render_cache.evict_pages(adaptive_batch, remove_files=True)
 
             for start in range(0, len(ocr_decisions), batch_size):
                 batch = ocr_decisions[start : start + batch_size]
@@ -592,10 +613,24 @@ class AdaptiveHybridOrchestrator:
                         native_figures=native_figures.get(dec.page_id),
                     )
 
-                results = scheduler.run_cpu_batch(run_scan_page, batch)
+                use_vlm_full_pool = (
+                    has_vlm
+                    and getattr(self.config.router, "vlm_mode", "adaptive") == "full"
+                    and self.vl_reader is not None
+                    and hasattr(self.vl_reader, "transcribe_page")
+                    and self.config.execution.gpu_concurrency > self.config.execution.cpu_workers
+                )
+                if use_vlm_full_pool and len(batch) > 1:
+                    with ThreadPoolExecutor(
+                        max_workers=min(len(batch), self.config.execution.gpu_concurrency),
+                        thread_name_prefix="idp-vlm-page",
+                    ) as vlm_pool:
+                        results = list(vlm_pool.map(run_scan_page, batch))
+                else:
+                    results = scheduler.run_cpu_batch(run_scan_page, batch)
                 for page in results:
                     pages_by_id[int(page["page_id"])] = page
-                render_cache.evict_pages([dec.page_id for dec in batch])
+                render_cache.evict_pages([dec.page_id for dec in batch], remove_files=True)
 
             telemetry["render_count"] = render_cache.render_count
             telemetry["rerender_count"] = render_cache.rerender_count

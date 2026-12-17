@@ -202,6 +202,62 @@ def normalize_text_lines(
     return "\n".join(lines)
 
 
+def _unescaped_pos(text: str, pos: int) -> bool:
+    backslashes = 0
+    k = pos - 1
+    while k >= 0 and text[k] == "\\":
+        backslashes += 1
+        k -= 1
+    return backslashes % 2 == 0
+
+
+def _find_unescaped_close(text: str, opener_len: int, start: int, closer: str) -> int:
+    pos = start + opener_len
+    while True:
+        found = text.find(closer, pos)
+        if found < 0:
+            return -1
+        if _unescaped_pos(text, found):
+            return found
+        pos = found + len(closer)
+
+
+def normalize_math_delimiters(text: str) -> str:
+    """Normalize unescaped \\(...\\) -> $...$ and \\[...\\] -> $$...$$."""
+    if not text or (r"\(" not in text and r"\[" not in text):
+        return text
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "$" and _unescaped_pos(text, i):
+            delim = "$$" if text.startswith("$$", i) else "$"
+            close = _find_unescaped_close(text, len(delim), i, delim)
+            if close >= 0:
+                out.append(text[i : close + len(delim)])
+                i = close + len(delim)
+                continue
+        if text.startswith(r"\[", i) and _unescaped_pos(text, i):
+            close = _find_unescaped_close(text, 2, i, r"\]")
+            if close >= 0:
+                inner = text[i + 2 : close]
+                if inner.strip() and "$$" not in inner:
+                    out.append(f"$${inner}$$")
+                    i = close + 2
+                    continue
+        if text.startswith(r"\(", i) and _unescaped_pos(text, i):
+            close = _find_unescaped_close(text, 2, i, r"\)")
+            if close >= 0:
+                inner = text[i + 2 : close]
+                if inner.strip() and "$" not in inner:
+                    out.append(f"${inner}$")
+                    i = close + 2
+                    continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
 # ---------------------------------------------------------------------------
 # LaTeX validation & structural completeness
 # ---------------------------------------------------------------------------
@@ -313,7 +369,7 @@ def incomplete_formula_reasons(values: list[str]) -> list[str]:
         reasons.append("setminus without left set")
     if re.search(r"\\(?:frac|sqrt|overline|underline)\s*\{\s*\}", joined):
         reasons.append("empty argument")
-    if re.search(r"(?:=|\+|-|\*|\\cdot|\\times)\s*$", joined):
+    if re.search(r"(?:(?<!\^)(?:\+|-)|=|\*|\\cdot|\\times)\s*$", joined):
         reasons.append("dangling operator")
     for env in re.findall(r"\\begin\{([A-Za-z*]+)\}", joined):
         if "\\end{" + env + "}" not in joined:

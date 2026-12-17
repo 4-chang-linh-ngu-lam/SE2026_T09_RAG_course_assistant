@@ -8,6 +8,7 @@ drift between the two sides would move citations to the wrong page or section.
 from __future__ import annotations
 
 import re
+import unicodedata
 from html.parser import HTMLParser
 from collections.abc import Sequence
 from typing import Any
@@ -350,12 +351,48 @@ def _block_is_held(block: dict[str, Any]) -> bool:
     return bool(block.get("held")) and block.get("review_approved") is not True
 
 
+_TCVN3_MAP: dict[str, str] = {
+    "\u00a1": "Ă", "\u00a2": "Â", "\u00a3": "Ê", "\u00a4": "Ô", "\u00a5": "Ơ", "\u00a6": "Ư", "\u00a7": "Đ",
+    "\u00a8": "ă", "\u00a9": "â", "\u00aa": "ê", "\u00ab": "ô", "\u00ac": "ơ", "\u00ad": "ư", "\u00ae": "đ",
+    "\u00b5": "à", "\u00b6": "ả", "\u00b7": "ã", "\u00b8": "á", "\u00b9": "ạ",
+    "\u00bb": "ằ", "\u00bc": "ẳ", "\u00bd": "ẵ", "\u00be": "ắ", "\u00c6": "ặ",
+    "\u00c7": "ầ", "\u00c8": "ẩ", "\u00c9": "ẫ", "\u00ca": "ấ", "\u00cb": "ậ",
+    "\u00cc": "è", "\u00ce": "ẻ", "\u00cf": "ẽ", "\u00d0": "é", "\u00d1": "ẹ",
+    "\u00d2": "ề", "\u00d3": "ể", "\u00d4": "ễ", "\u00d5": "ế", "\u00d6": "ệ",
+    "\u00d7": "ì", "\u00d8": "ỉ", "\u00dc": "ĩ", "\u00dd": "í", "\u00de": "ị",
+    "\u00df": "ò", "\u00e1": "ỏ", "\u00e2": "õ", "\u00e3": "ó", "\u00e4": "ọ",
+    "\u00e5": "ồ", "\u00e6": "ổ", "\u00e7": "ỗ", "\u00e8": "ố", "\u00e9": "ộ",
+    "\u00ea": "ờ", "\u00eb": "ở", "\u00ec": "ỡ", "\u00ed": "ớ", "\u00ee": "ợ",
+    "\u00ef": "ù", "\u00f1": "ủ", "\u00f2": "ũ", "\u00f3": "ú", "\u00f4": "ụ",
+    "\u00f5": "ừ", "\u00f6": "ử", "\u00f7": "ữ", "\u00f8": "ứ", "\u00f9": "ự",
+    "\u00fa": "ỳ", "\u00fb": "ỷ", "\u00fc": "ỹ", "\u00fd": "ý", "\u00fe": "ỵ",
+}
+_TCVN3_TRANS = str.maketrans(_TCVN3_MAP)
+_TCVN3_SIG_RE = re.compile(
+    r"(?:[A-Za-z][µ¶·¸¹»¼½¾ÆÇÈÉÊËÌÎÏÐÑÒÓÔÕÖ×ØÜÞßäåæçëîïñö÷øùûüþ¨©ª«¬®§]"
+    r"|[§®¨©ª«¬¡¢£¤¥¦ÞÐÑÒÓÔÕÖØÜßäåæçëîïñö÷øùûüþ][A-Za-zµ¶·¸¹»¼½¾ÆÇÈÉÊËÌÎÏÐÑÒÓÔÕÖ×ØÜÞßäåæçëîïñö÷øùûüþ])"
+)
+_UNICODE_VI_RE = re.compile(r"[\u0102\u0103\u0110\u0111\u0128\u0129\u0168\u0169\u01a0\u01a1\u01af\u01b0\u1ea0-\u1ef9]")
+_TCVN3_MINUS_RE = re.compile(
+    r"(?<=[A-Za-z®§])\u2212(?=[A-Za-zµ¶·¸¹»¼½¾ÆÇÈÉÊËÌÎÏÐÑÒÓÔÕÖ×ØÜÞßäåæçëîïñö÷øùûüþª«¬¨©\s.,;:!?)]|$)"
+)
+
+
+def _decode_legacy_tcvn3_if_needed(text: str) -> str:
+    if not text or len(text) < 4 or _UNICODE_VI_RE.search(text):
+        return text
+    hits = _TCVN3_SIG_RE.findall(text)
+    if len(hits) >= 2 or (len(hits) == 1 and len(text.strip()) <= 24 and any(ch in text for ch in "§®Þµ¶¸¹ª«¬ÕÊ")):
+        return unicodedata.normalize("NFC", _TCVN3_MINUS_RE.sub("ư", text).translate(_TCVN3_TRANS))
+    return text
+
+
 def _raw_block_readable_text(block: dict[str, Any]) -> str:
     structured = _structured_markdown(block)
     if structured:
-        return structured
+        return _decode_legacy_tcvn3_if_needed(structured)
     raw = block.get("text") or block.get("markdown") or ""
-    return raw.strip() if isinstance(raw, str) else ""
+    return _decode_legacy_tcvn3_if_needed(raw.strip()) if isinstance(raw, str) else ""
 
 
 def _block_text(block: dict[str, Any]) -> str:
