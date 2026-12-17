@@ -189,33 +189,46 @@ def _rerank_candidates_with_status(
 def select_dynamic_topk(
     rows: list[dict],
     *,
-    focused_k: int = 4,
-    max_k: int = 6,
+    min_k: int = 2,
+    focused_k: int = 3,
+    max_k: int = 4,
 ) -> list[dict]:
-    """Score-gated dynamic Top-K: shrink context to *focused_k* when top rerank hits dominate.
+    """Scale-invariant score-gated dynamic Top-K using cross-encoder score gaps.
 
-    Preserves full *max_k* whenever scores are close or unavailable so recall on
-    multi-part/broad queries does not regress.
+    Works across probability-like [0, 1] scores, standard logits, and compressed
+    logit scales (e.g. ``nemotron-3.5-rerank-1b``). Prunes trailing low-relevance
+    chunks down to ``[min_k, focused_k]`` when top hits clearly separate from the
+    tail, while preserving up to ``max_k`` when scores are flat/tied or unavailable.
     """
-    if len(rows) <= focused_k:
+    if len(rows) <= min_k:
         return rows
     scores: list[float] = []
     for row in rows[:max_k]:
         val = row.get("_rerank_score")
         if val is None:
             val = row.get("rerank_score")
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
+        if val is None:
+            val = row.get("reranker_score")
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
             scores.append(float(val))
         else:
             break
-    if len(scores) >= focused_k:
+    if len(scores) >= min_k:
         top1 = scores[0]
-        tail = scores[focused_k - 1]
-        # Works for both probability-like [0, 1] scores and raw cross-encoder logits.
-        if (0.0 <= top1 <= 1.0 and top1 >= 0.65 and (top1 - tail) >= 0.20) or (
-            top1 > 1.0 and (top1 - tail) >= 1.8
-        ):
-            return rows[:focused_k]
+        tail = scores[-1]
+        span = top1 - tail
+        is_prob = 0.0 <= top1 <= 1.0 and all(0.0 <= s <= 1.0 for s in scores)
+        for idx in range(min_k, min(len(scores), focused_k + 1)):
+            gap = top1 - scores[idx]
+            if is_prob:
+                if top1 >= 0.65 and (gap >= 0.25 or scores[idx] < 0.30):
+                    return rows[:idx]
+            else:
+                if gap >= 2.5 or (span >= 0.12 and gap >= 0.65 * span):
+                    return rows[:idx]
+        if len(scores) >= focused_k:
+            if (is_prob and top1 >= 0.65 and span >= 0.20) or (not is_prob and span >= 0.10):
+                return rows[:focused_k]
     return rows[:max_k]
 
 

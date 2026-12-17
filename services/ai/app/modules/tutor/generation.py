@@ -307,6 +307,7 @@ def _attach_trace_arms(items: list[dict], response: dict, *, retriever=None) -> 
     ]
     arm_map: dict[str, set[str]] = {}
     dense_map: dict[str, float] = {}
+    rerank_map: dict[str, float] = {}
     if isinstance(trace, dict):
         passes = trace.get("passes") or ()
         if passes and isinstance(passes[-1], dict):
@@ -315,6 +316,14 @@ def _attach_trace_arms(items: list[dict], response: dict, *, retriever=None) -> 
                 seed_order = [
                     cid for cid in (last_pass.get("primary_seeds") or ()) if isinstance(cid, str)
                 ]
+            for rrow in last_pass.get("ranked") or ():
+                if not isinstance(rrow, dict) or not isinstance(rrow.get("id"), str):
+                    continue
+                rr_val = rrow.get("reranker_score")
+                if isinstance(rr_val, (int, float)) and not isinstance(rr_val, bool) and math.isfinite(rr_val):
+                    prev_rr = rerank_map.get(rrow["id"])
+                    if prev_rr is None or float(rr_val) > prev_rr:
+                        rerank_map[rrow["id"]] = float(rr_val)
             rows = last_pass.get("fused") or last_pass.get("ranked") or ()
             for row in rows:
                 if not isinstance(row, dict) or not isinstance(row.get("id"), str):
@@ -346,7 +355,7 @@ def _attach_trace_arms(items: list[dict], response: dict, *, retriever=None) -> 
         if isinstance(ret_identity, dict) and isinstance(ret_identity.get("compatibility_profile_id"), str)
         else None
     )
-    if not arm_map and not dense_map and not compat_id and not seed_order:
+    if not arm_map and not dense_map and not rerank_map and not compat_id and not seed_order:
         return items
 
     enriched: list[dict] = []
@@ -356,6 +365,7 @@ def _attach_trace_arms(items: list[dict], response: dict, *, retriever=None) -> 
         )
         arms: set[str] = set(rec.get("_retrieval_arms") or ())
         dense_best: float | None = None
+        rerank_best: float | None = None
         for cid in cids:
             if not isinstance(cid, str):
                 continue
@@ -363,11 +373,15 @@ def _attach_trace_arms(items: list[dict], response: dict, *, retriever=None) -> 
                 arms |= arm_map[cid]
             if cid in dense_map and (dense_best is None or dense_map[cid] > dense_best):
                 dense_best = dense_map[cid]
+            if cid in rerank_map and (rerank_best is None or rerank_map[cid] > rerank_best):
+                rerank_best = rerank_map[cid]
         updates: dict = {}
         if arms:
             updates["_retrieval_arms"] = sorted(arms)
         if dense_best is not None:
             updates["_dense_score"] = dense_best
+        if rerank_best is not None:
+            updates["_rerank_score"] = rerank_best
         if compat_id:
             updates["_compat_profile_id"] = compat_id
         seed_span = _seed_char_span(rec, seed_order, retriever)
@@ -1183,13 +1197,13 @@ def _retrieve_records(
                 if _metrics is not None:
                     _metrics["rerank_status"] = rr_status
                     _metrics["path"] = "dense_rerank"
-                return select_dynamic_topk(reranked, focused_k=4, max_k=6)
+                return select_dynamic_topk(reranked, min_k=2, focused_k=3, max_k=4)
             multi_rerank_status = rr_status
         if _metrics is not None:
             _metrics["path"] = "dense_no_rerank" if indexed_sources else "bm25_fallback"
             if multi_rerank_status:
                 _metrics["rerank_status"] = multi_rerank_status
-        return select_dynamic_topk(candidates, focused_k=4, max_k=6)
+        return select_dynamic_topk(candidates, min_k=2, focused_k=3, max_k=4)
     if _metrics is not None:
         if indexed_sources:
             rr = single_rerank_status or multi_rerank_status
@@ -1200,7 +1214,7 @@ def _retrieve_records(
             _metrics["path"] = "bm25_fallback"
         elif _metrics.get("path") == "unknown":
             _metrics["path"] = "no_sources"
-    return select_dynamic_topk(ranked[0], focused_k=4, max_k=6) if ranked else []
+    return select_dynamic_topk(ranked[0], min_k=2, focused_k=3, max_k=4) if ranked else []
 
 
 def _retrieve(

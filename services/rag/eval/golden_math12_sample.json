@@ -1,0 +1,72 @@
+[
+  {
+    "id": "Q1",
+    "question": "Thế nào là hàm số đồng biến trên khoảng K?",
+    "expected_pages": [4, 5, 6],
+    "expected_terms": ["đồng biến", "x1 < x2", "f(x1) < f(x2)"],
+    "ground_truth": "Hàm số f được gọi là đồng biến trên khoảng K nếu với mọi x1, x2 thuộc K mà x1 < x2 thì f(x1) < f(x2)."
+  },
+  {
+    "id": "Q2",
+    "question": "Mối liên hệ giữa dấu đạo hàm f'(x) và tính đơn điệu của hàm số là gì?",
+    "expected_pages": [5, 6, 7, 8],
+    "expected_terms": ["đạo hàm", "đồng biến", "nghịch biến"],
+    "ground_truth": "Nếu f'(x) > 0 với mọi x thuộc khoảng (a; b) thì hàm số đồng biến trên (a; b); nếu f'(x) < 0 với mọi x thuộc (a; b) thì hàm số nghịch biến trên (a; b); nếu f'(x) = 0 trên (a; b) thì hàm số không đổi trên (a; b)."
+  },
+  {
+    "id": "Q3",
+    "question": "Ví dụ 1 trang 6 chứng minh hàm số f(x) = sqrt(1 - x^2) nghịch biến như thế nào?",
+    "expected_pages": [5, 6],
+    "expected_terms": ["liên tục", "nghịch biến", "0"],
+    "ground_truth": "Hàm số liên tục trên đoạn [0; 1] và có đạo hàm f'(x) = -x / sqrt(1 - x^2) < 0 với mọi x thuộc (0; 1), do đó hàm số nghịch biến trên đoạn [0; 1]."
+  },
+  {
+    "id": "Q4",
+    "question": "Định nghĩa điểm cực đại và điểm cực tiểu của hàm số?",
+    "expected_pages": [13, 14, 15, 16],
+    "expected_terms": ["cực đại", "cực tiểu", "x0"],
+    "ground_truth": "x0 là điểm cực đại của hàm số f nếu tồn tại khoảng (a; b) chứa x0 nằm trong tập xác định sao cho f(x) < f(x0) với mọi x thuộc (a; b) \\ {x0}; tương tự x0 là điểm cực tiểu nếu f(x) > f(x0)."
+  },
+  {
+    "id": "Q5",
+    "question": "dieu kien du de ham so dat cuc tri theo dao ham cap 1 la gi",
+    "expected_pages": [15, 16, 17, 18],
+    "expected_terms": ["đổi dấu", "cực đại", "cực tiểu"],
+    "ground_truth": "Nếu f liên tục trên (a; b) chứa x0 và có đạo hàm trên (a; b) \\ {x0}: f'(x) đổi dấu từ dương sang âm khi x qua x0 thì x0 là điểm cực đại; đổi dấu từ âm sang dương thì x0 là điểm cực tiểu."
+  },
+  {
+    "id": "Q6",
+    "question": "Quy tắc tìm giá trị lớn nhất và giá trị nhỏ nhất của hàm số liên tục trên đoạn [a; b]?",
+    "expected_pages": [21, 22, 23, 24],
+    "expected_terms": ["giá trị lớn nhất", "giá trị nhỏ nhất", "đoạn"],
+    "ground_truth": "Tìm các điểm x_i thuộc (a; b) mà tại đó f'(x) = 0 hoặc không có đạo hàm, tính f(a), f(b) và các giá trị f(x_i), sau đó so sánh để tìm giá trị lớn nhất và nhỏ nhất."
+  },
+  {
+    "id": "Q7",
+    "question": "Đường thẳng y = y0 là tiệm cận ngang của đồ thị hàm số khi nào?",
+    "expected_pages": [30, 31, 32, 33],
+    "expected_terms": ["tiệm cận ngang", "lim"],
+    "ground_truth": "Đường thẳng y = y0 là đường tiệm cận ngang của đồ thị hàm số y = f(x) nếu ít nhất một trong hai giới hạn lim_{x->+inf} f(x) = y0 hoặc lim_{x->-inf} f(x) = y0 được thỏa mãn."
+  },
+  {
+    "id": "Q8",
+    "question": "Định nghĩa đường tiệm cận đứng của đồ thị hàm số?",
+    "expected_pages": [31, 32, 33],
+    "expected_terms": ["tiệm cận đứng", "x0"],
+    "ground_truth": "Đường thẳng x = x0 là đường tiệm cận đứng của đồ thị hàm số y = f(x) nếu ít nhất một trong các giới hạn một phía của f(x) khi x tiến tới x0+ hoặc x0- bằng +vô cực hoặc -vô cực."
+  },
+  {
+    "id": "Q9",
+    "question": "Khi nào đường thẳng y = ax + b (a != 0) là đường tiệm cận xiên của đồ thị hàm số?",
+    "expected_pages": [33, 34, 35],
+    "expected_terms": ["tiệm cận xiên", "ax + b"],
+    "ground_truth": "Đường thẳng y = ax + b (a != 0) là tiệm cận xiên của đồ thị y = f(x) nếu lim_{x->+inf} [f(x) - (ax + b)] = 0 hoặc lim_{x->-inf} [f(x) - (ax + b)] = 0."
+  },
+  {
+    "id": "Q10",
+    "question": "Định nghĩa hàm số lũy thừa và tập xác định của nó phụ thuộc vào số mũ như thế nào?",
+    "expected_pages": [60, 61, 62, 63, 64, 65],
+    "expected_terms": ["lũy thừa", "tập xác định"],
+    "ground_truth": "Hàm số lũy thừa có dạng y = x^alpha. Nếu alpha nguyên dương thì tập xác định là R; nếu alpha nguyên âm hoặc bằng 0 thì là R \\ {0}; nếu alpha không nguyên thì là (0; +inf)."
+  }
+]
