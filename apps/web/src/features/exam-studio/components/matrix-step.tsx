@@ -3,12 +3,17 @@
 import type { QuizContent, QuizLevel, QuizSectionSummary } from '@/lib/domain';
 import { QUIZ_CONTENT_LABELS, QUIZ_LEVEL_LABELS } from '@/lib/domain';
 import {
+  applyMatrixVisualPreset,
+  EXAM_SUBJECT_OPTIONS,
+  EXAM_VISUAL_MODE_LABELS,
+  subjectVisualSupport,
   type ExamAiItemType,
   type ExamMatrixCell,
   type ExamPaperHeader,
   type ExamPreflightResult,
   type ExamPreset,
   type ExamQuizSource,
+  type ExamVisualMode,
 } from '@/lib/exam-studio';
 import type { SourcePreviewRequest } from '@/features/document/class-source-preview';
 
@@ -18,6 +23,8 @@ type Props = {
   presets: ExamPreset[];
   selectedPresetId: string;
   onSelectPreset(preset: ExamPreset): void;
+  subjectDomain: string;
+  onSubjectDomainChange(value: string): void;
   paperHeader: ExamPaperHeader;
   onHeaderChange(next: ExamPaperHeader): void;
   sources: ExamQuizSource[];
@@ -63,6 +70,10 @@ const PREFLIGHT_STATUS_LABEL = {
 export function MatrixStep(props: Props) {
   const classSources = props.sources.filter(s => s.accessScope !== 'TEACHER_LIBRARY');
   const librarySources = props.sources.filter(s => s.accessScope === 'TEACHER_LIBRARY');
+  const selectedSubject =
+    EXAM_SUBJECT_OPTIONS.find(opt => opt.id === props.subjectDomain)
+    ?? EXAM_SUBJECT_OPTIONS[EXAM_SUBJECT_OPTIONS.length - 1];
+  const visualSupport = subjectVisualSupport(props.subjectDomain);
   const totalCount = props.matrix.reduce((sum, r) => sum + r.count, 0);
   const totalPoints = Math.round(
     props.matrix.reduce((sum, r) => sum + r.count * (r.points ?? 1), 0) * 100,
@@ -153,11 +164,28 @@ export function MatrixStep(props: Props) {
               />
             </label>
             <label>
-              Môn học
+              Môn học chuẩn hóa (AI &amp; vẽ hình)
+              <select
+                className="input"
+                value={props.subjectDomain}
+                onChange={e => props.onSubjectDomainChange(e.target.value)}
+              >
+                {EXAM_SUBJECT_OPTIONS.map(opt => (
+                  <option key={opt.id} value={opt.id}>{opt.label}</option>
+                ))}
+              </select>
+              {selectedSubject.visualHint ? (
+                <span className="badge info">{selectedSubject.visualHint}</span>
+              ) : (
+                <small className="muted">AI tự vẽ hình minh họa hiện bật cho Toán học &amp; Hóa học.</small>
+              )}
+            </label>
+            <label>
+              Tên môn in trên giấy thi
               <input
                 className="input"
                 value={props.paperHeader.subjectName ?? ''}
-                placeholder="Ví dụ: TOÁN"
+                placeholder="Ví dụ: TOÁN 12 — GIỮA KỲ I"
                 onChange={e => props.onHeaderChange({ ...props.paperHeader, subjectName: e.target.value })}
               />
             </label>
@@ -334,6 +362,32 @@ export function MatrixStep(props: Props) {
             <input type="checkbox" checked={props.allowFactReuse} onChange={e => props.onAllowFactReuseChange(e.target.checked)} />
             Cho phép tái sử dụng ý nếu nguồn ngắn
           </label>
+          {visualSupport !== null && (
+            <div className="exam-visual-preset-group" role="group" aria-label="Cấu hình hình minh họa tự động">
+              <span className="muted">Hình minh họa AI:</span>
+              <button
+                type="button"
+                className="button small"
+                onClick={() => props.onMatrixChange(applyMatrixVisualPreset(props.matrix, 'off'))}
+              >
+                Tắt
+              </button>
+              <button
+                type="button"
+                className="button small"
+                onClick={() => props.onMatrixChange(applyMatrixVisualPreset(props.matrix, 'auto'))}
+              >
+                Tự động
+              </button>
+              <button
+                type="button"
+                className="button small"
+                onClick={() => props.onMatrixChange(applyMatrixVisualPreset(props.matrix, 'boost'))}
+              >
+                Tăng cường (~25%)
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -349,6 +403,7 @@ export function MatrixStep(props: Props) {
               <th>Số câu</th>
               <th>Điểm / câu</th>
               <th>Định dạng trả lời</th>
+              <th>Hình minh họa</th>
               <th>Pre-flight</th>
               <th>Thao tác</th>
             </tr>
@@ -462,6 +517,25 @@ export function MatrixStep(props: Props) {
                       </select>
                     ) : (
                       <span className="muted">Mặc định</span>
+                    )}
+                  </td>
+                  <td>
+                    {visualSupport !== null ? (
+                      <select
+                        className="input"
+                        aria-label="Chế độ hình minh họa"
+                        value={row.visualMode ?? 'auto'}
+                        onChange={e => {
+                          const mode = e.target.value as ExamVisualMode;
+                          updateCell(idx, { visualMode: mode === 'auto' ? undefined : mode });
+                        }}
+                      >
+                        {(Object.keys(EXAM_VISUAL_MODE_LABELS) as ExamVisualMode[]).map(mode => (
+                          <option key={mode} value={mode}>{EXAM_VISUAL_MODE_LABELS[mode]}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="muted">Chỉ Toán/Hóa</span>
                     )}
                   </td>
                   <td>

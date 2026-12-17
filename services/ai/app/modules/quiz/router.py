@@ -1,8 +1,9 @@
 from datetime import datetime
 from typing import Annotated, Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Path, Query
+from fastapi.concurrency import run_in_threadpool
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -58,10 +59,11 @@ Level = Literal["biet", "hieu", "van_dung"]
 Source = Literal["theory", "exercise"]
 Content = Literal["theory", "exercise", "mixed"]
 AnswerFormat = Literal["text", "thpt_4char_numeric"]
+VisualMode = Literal["auto", "prefer", "required", "off"]
 JobMode = Literal["QUICK_QUIZ", "THPT_EXAM"]
 _EXERCISE_ITEM_TYPES = ("single_choice", "short_answer", "short_essay")
 # Matrix fields only emitted when set, so legacy specs and proposals keep their shape.
-_OPTIONAL_CELL_FIELDS = ("section_key", "points", "answer_format")
+_OPTIONAL_CELL_FIELDS = ("section_key", "points", "answer_format", "visual_mode")
 
 
 class QuizInput(BaseModel):
@@ -82,6 +84,7 @@ class MatrixCell(QuizInput):
     section_key: SectionKey | None = None
     points: float | None = Field(default=None, gt=0, le=9999.99)
     answer_format: AnswerFormat | None = None
+    visual_mode: VisualMode | None = None
 
     @model_validator(mode="after")
     def validate_exercise_type(self):
@@ -180,6 +183,154 @@ class ExportPaperRequest(QuizInput):
     form_index: int | None = Field(default=None, strict=True, ge=1, le=20)
     draft_ids: list[UUID] | None = Field(default=None, min_length=1, max_length=MAX_ITEMS_PER_JOB)
     idempotency_key: UUID | None = None
+
+
+VisualKind = Literal["variation_table", "function_plot", "chem_structure"]
+VisualPlacement = Literal["stem", "option", "solution"]
+_VISUAL_BUILDERS: dict[str, str] = {
+    "variation_table": "build_variation_table_block",
+    "function_plot": "build_function_plot_block",
+    "chem_structure": "build_chem_structure_block",
+}
+_MATH_CLASSES: tuple[dict[str, str], ...] = (
+    {"id": "poly3", "label": "Hàm bậc 3", "example": "x^3 - 3*x + 2"},
+    {"id": "poly4_even", "label": "Hàm bậc 4 trùng phương", "example": "x^4 - 2*x^2 + 1"},
+    {"id": "rat_11", "label": "Hàm phân thức bậc 1/1", "example": "(2*x + 1)/(x - 1)"},
+    {"id": "rat_21", "label": "Hàm phân thức bậc 2/1", "example": "(x^2 + 1)/(x - 1)"},
+)
+_VISUAL_ENGINE_UNAVAILABLE = "Bộ dựng hình minh họa hiện chưa sẵn sàng."
+_VISUAL_SPEC_FALLBACK = (
+    "Đặc tả hình minh họa không hợp lệ. Vui lòng kiểm tra lại biểu thức hoặc cấu trúc hóa học."
+)
+_SMILES_SYNTAX = "SMILES không hợp lệ. Hãy kiểm tra dấu ngoặc và chỉ số vòng."
+_FUNCTION_CLASS_HINT = "Chọn một trong các lớp poly3, poly4_even, rat_11, rat_21."
+_DICT_OR_SMILES = "Cần cung cấp dict_id hoặc SMILES của chất."
+_MATH_SPEC_MISSING = "Đặc tả thiếu mục function (gồm class và expr)."
+_EXPONENT_RANGE = "Số mũ phải là số nguyên từ 0 đến 4."
+# Engine error code (text before the first ":") -> teacher-facing Vietnamese message.
+_VISUAL_ERROR_MESSAGES: dict[str, str] = {
+    "math_expr_degree_exceeded": (
+        "Biểu thức quá phức tạp, bậc vượt giới hạn cho phép. "
+        "Chỉ hỗ trợ đa thức bậc tối đa 4 và phân thức bậc 1/1 hoặc 2/1."
+    ),
+    "math_expr_ast_too_large": "Biểu thức có quá nhiều thành phần. Hãy rút gọn biểu thức.",
+    "math_expr_invalid_chars": (
+        "Biểu thức chỉ được chứa số, biến x, các phép + - * / ^, dấu chấm và dấu ngoặc "
+        "(tối đa 120 ký tự)."
+    ),
+    "math_expr_syntax": "Biểu thức sai cú pháp. Hãy kiểm tra dấu ngoặc và các phép toán.",
+    "math_expr_coeff_out_of_range": "Hệ số quá lớn (tối đa 20 theo giá trị tuyệt đối).",
+    "math_expr_pow_out_of_range": _EXPONENT_RANGE,
+    "math_expr_pow_exponent_must_be_int": _EXPONENT_RANGE,
+    "math_expr_div_zero": "Biểu thức chia cho 0.",
+    "math_expr_zero_denominator": "Mẫu thức của biểu thức bằng 0.",
+    "invalid_poly3": "Biểu thức không phải hàm bậc 3 dạng ax^3 + bx^2 + cx + d với a khác 0.",
+    "invalid_poly4_even": (
+        "Biểu thức không phải hàm bậc 4 trùng phương dạng ax^4 + bx^2 + c với a khác 0."
+    ),
+    "invalid_poly4_even_odd_terms": "Hàm bậc 4 trùng phương không được chứa hạng tử x^3 và x.",
+    "invalid_rat_11": "Biểu thức không phải hàm phân thức bậc 1/1 dạng (ax + b)/(cx + d).",
+    "invalid_rat_21": "Biểu thức không phải hàm phân thức bậc 2/1 dạng (ax^2 + bx + c)/(dx + e).",
+    "degenerate_rat_11": "Phân thức rút gọn được thành đa thức nên không thuộc lớp hàm bậc 1/1.",
+    "degenerate_rat_21": "Phân thức chia hết nên không thuộc lớp hàm bậc 2/1.",
+    "invalid_math_spec": _MATH_SPEC_MISSING,
+    "invalid_math_spec_function": _MATH_SPEC_MISSING,
+    "invalid_function_class": f"Lớp hàm số không hợp lệ. {_FUNCTION_CLASS_HINT}",
+    "unsupported_function_class": f"Lớp hàm số không được hỗ trợ. {_FUNCTION_CLASS_HINT}",
+    "chem_valence_exceeded": (
+        "Cấu trúc vượt quá hóa trị cho phép của một nguyên tử. Hãy kiểm tra lại SMILES."
+    ),
+    "chem_formula_mismatch": "Công thức phân tử mong đợi không khớp với cấu trúc đã dựng.",
+    "chem_spec_percent_ring_forbidden": "SMILES không được dùng ký hiệu vòng dạng %nn.",
+    "unsupported_complex_ring_layout": (
+        "Chưa hỗ trợ dựng cấu trúc nhiều vòng hoặc vòng ghép. Hãy chọn chất trong từ điển."
+    ),
+    "unknown_chem_dict_id": "Mã chất trong từ điển (dict_id) không tồn tại.",
+    "chem_spec_missing_smiles_or_dict_id": _DICT_OR_SMILES,
+    "invalid_chem_spec_identifier": _DICT_OR_SMILES,
+    "invalid_chem_smiles_length": "SMILES rỗng hoặc dài quá 120 ký tự.",
+    "unsupported_chem_smiles_feature": (
+        "SMILES chứa ký hiệu chưa được hỗ trợ (vòng dạng %nn, đồng phân lập thể, hỗn hợp)."
+    ),
+    "unsupported_chem_element": "SMILES chứa nguyên tố chưa được hỗ trợ.",
+    "too_many_chem_atoms": "Cấu trúc có quá nhiều nguyên tử (tối đa 40).",
+    "too_many_chem_bonds": "Cấu trúc có quá nhiều liên kết (tối đa 60).",
+    "invalid_visual_block_id": (
+        "Mã khối (block_id) chỉ gồm chữ, số và các ký tự _ . : - (tối đa 64 ký tự)."
+    ),
+}
+_VISUAL_ERROR_PREFIX_MESSAGES: tuple[tuple[str, str], ...] = (
+    ("manual_arrow_value_conflict", (
+        "Bảng biến thiên mâu thuẫn: trên khoảng có dấu + giá trị phải tăng, trên khoảng có dấu − "
+        "giá trị phải giảm."
+    )),
+    ("manual_xs_not_increasing", "Các giá trị x trong bảng phải tăng dần từ trái sang phải."),
+    ("manual_infinity_inside", "Chỉ cột đầu được là -∞ và chỉ cột cuối được là +∞."),
+    ("manual_sign_change_without_mark", (
+        "Đạo hàm đổi dấu tại một cột chưa đánh dấu: chọn \"0\" (đạo hàm bằng 0) hoặc "
+        "\"||\" (không xác định) cho cột đó."
+    )),
+    ("manual_mark_at_border", "Cột đầu và cột cuối không đánh dấu 0 hay ||."),
+    ("manual_infinite_value_needs_d", (
+        "Giá trị vô cực tại một x hữu hạn là tiệm cận đứng: đánh dấu cột đó là || và nhập giới hạn "
+        "hai bên."
+    )),
+    ("manual_sign_table_has_values", "Bảng xét dấu đạo hàm không có hàng giá trị của hàm số."),
+    ("invalid_manual_jump", "Cột || cần đủ giới hạn bên trái và bên phải."),
+    ("invalid_manual_value", "Giá trị trong bảng chỉ gồm số nguyên, số thập phân, phân số a/b, -inf hoặc +inf."),
+    ("invalid_manual", "Bảng nhập tay chưa đủ cột hoặc sai số ô (2–9 cột)."),
+    ("invalid_variation_rows", "Kiểu bảng không hợp lệ."),
+    ("invalid_variation_fn", "Tên hàm chỉ được là y, f hoặc g."),
+    ("variation_spec_function_and_manual", "Chỉ chọn một: dựng từ biểu thức hoặc nhập tay bảng."),
+    (
+        "invalid_plot_view_window",
+        (
+            "Khung nhìn không hợp lệ: cần x0 < x1, y0 < y1 (mỗi chiều rộng tối thiểu 1), "
+            "|x| ≤ 50 và |y| ≤ 500."
+        ),
+    ),
+    ("invalid_plot_view", "Tùy chọn hiển thị đồ thị không hợp lệ."),
+    ("variants_need_function", "Chỉ tạo được phương án nhiễu cho hình dựng từ biểu thức hàm số."),
+    ("non_canonical_plot_view", "Tùy chọn hiển thị đồ thị không hợp lệ."),
+    ("math_expr_", "Biểu thức toán không hợp lệ. Chỉ dùng biến x, số, + - * / ^ và dấu ngoặc."),
+    ("invalid_smiles_", _SMILES_SYNTAX),
+    ("unbalanced_smiles_", _SMILES_SYNTAX),
+    ("unclosed_smiles_", _SMILES_SYNTAX),
+    ("invalid_chem_smiles_", "SMILES chứa ký tự không hợp lệ."),
+)
+
+
+class VisualBlockBuildRequest(QuizInput):
+    kind: VisualKind
+    spec: dict[str, Any]
+    placement: VisualPlacement = "stem"
+    caption: str = Field(default="", max_length=300)
+    alt: str = Field(default="", max_length=400)
+    block_id: str | None = Field(default=None, max_length=64)
+
+
+class VisualVariantsRequest(QuizInput):
+    kind: Literal["variation_table", "function_plot"]
+    spec: dict[str, Any]
+    count: int = Field(default=3, ge=1, le=4)
+
+
+class MathClassView(BaseModel):
+    id: str
+    label: str
+    example: str
+
+
+class ChemCompoundView(BaseModel):
+    dict_id: str
+    name: str
+    formula: str
+    smiles: str
+
+
+class VisualBlockCatalogView(BaseModel):
+    math_classes: list[MathClassView]
+    chem_compounds: list[ChemCompoundView]
 
 
 class JobCreated(BaseModel):
@@ -335,11 +486,95 @@ async def _spec_data(
             {
                 key: value
                 for key, value in row.items()
-                if key not in _OPTIONAL_CELL_FIELDS or value is not None
+                if not (
+                    (key in _OPTIONAL_CELL_FIELDS and value is None)
+                    or (key == "visual_mode" and value == "auto")
+                )
             }
             for row in data["matrix"]
         ]
     return {**data, "class_id": str(class_id), "grade": grade}
+
+
+def _visual_spec_error(exc: Exception) -> AppError:
+    """Map an engine error code to a clean Vietnamese 422 that never echoes engine internals."""
+    code = str(exc).split(":", 1)[0].strip()
+    message = _VISUAL_ERROR_MESSAGES.get(code)
+    if message is None:
+        message = next(
+            (text for prefix, text in _VISUAL_ERROR_PREFIX_MESSAGES if code.startswith(prefix)),
+            _VISUAL_SPEC_FALLBACK,
+        )
+    return AppError(422, code="INVALID_VISUAL_SPEC", message=message)
+
+
+def _visual_engine_unavailable() -> AppError:
+    return AppError(503, code="VISUAL_ENGINE_UNAVAILABLE", message=_VISUAL_ENGINE_UNAVAILABLE)
+
+
+async def _build_visual_block(body: VisualBlockBuildRequest) -> dict[str, Any]:
+    # rag.visual resolves the SymPy-backed builders lazily; keeping both the import and the
+    # attribute lookup here means a missing engine maps to 503 and startup never loads sympy.
+    try:
+        from rag import visual
+
+        builder = getattr(visual, _VISUAL_BUILDERS[body.kind])
+    except ImportError as exc:
+        raise _visual_engine_unavailable() from exc
+    block_id = (body.block_id or "").strip() or f"blk_{body.kind[:3]}_{uuid4().hex[:8]}"
+    try:
+        return await run_in_threadpool(
+            builder,
+            body.spec,
+            block_id=block_id,
+            caption=body.caption,
+            origin="teacher",
+            placement=body.placement,
+            alt=body.alt,
+        )
+    except ImportError as exc:
+        raise _visual_engine_unavailable() from exc
+    except (ValueError, TypeError, ArithmeticError, NotImplementedError) as exc:
+        raise _visual_spec_error(exc) from None
+
+
+def _variant_blocks(kind: str, spec: dict[str, Any], count: int) -> list[dict[str, Any]]:
+    from rag import visual
+
+    if not isinstance(spec, dict) or not isinstance(spec.get("function"), dict) or "manual" in spec:
+        raise ValueError("variants_need_function")
+    builder = getattr(visual, _VISUAL_BUILDERS[kind])
+    extra = {k: v for k, v in spec.items() if k != "function"}  # view / rows / fn carry over
+    out = []
+    for variant in visual.function_variants(spec["function"], count=count):
+        block = builder(
+            {**extra, "function": variant["function"]},
+            block_id=f"blk_{kind[:3]}_{uuid4().hex[:8]}",
+            origin="teacher",
+            placement="option",
+        )
+        out.append({"label": variant["label"], "block": block})
+    return out
+
+
+@router.post("/quiz/visual-blocks/variants")
+async def visual_block_variants(
+    class_id: UUID, body: VisualVariantsRequest, user: Actor, api: ApiServices
+) -> dict[str, Any]:
+    """Engine-made distractor figures (``-f(x)``, ``f(-x)``, ``f(x) ± 2``…) of a function figure,
+    for "which graph / table is f's?" items; the teacher binds each one to an option."""
+    await require_active_teacher(api.core, user, class_id, api.correlation_id)
+    try:
+        from rag import visual  # noqa: F401  (503 when the engine is missing)
+    except ImportError as exc:
+        raise _visual_engine_unavailable() from exc
+    try:
+        variants = await run_in_threadpool(_variant_blocks, body.kind, body.spec, body.count)
+    except ImportError as exc:
+        raise _visual_engine_unavailable() from exc
+    except (ValueError, TypeError, ArithmeticError, NotImplementedError) as exc:
+        raise _visual_spec_error(exc) from None
+    return {"variants": variants}
 
 
 @router.get("/quiz/sources")
@@ -352,6 +587,42 @@ async def sources(class_id: UUID, user: Actor, api: ApiServices) -> list[QuizSou
 async def presets(class_id: UUID, user: Actor, api: ApiServices) -> list[dict[str, Any]]:
     await require_active_teacher(api.core, user, class_id, api.correlation_id)
     return list_presets()
+
+
+@router.get("/quiz/visual-blocks/catalog")
+async def visual_block_catalog(
+    class_id: UUID, user: Actor, api: ApiServices
+) -> VisualBlockCatalogView:
+    await require_active_teacher(api.core, user, class_id, api.correlation_id)
+    try:
+        from rag.visual import CHEM_DICTIONARY
+    except ImportError as exc:
+        raise _visual_engine_unavailable() from exc
+
+    compounds = sorted(
+        (
+            ChemCompoundView(
+                dict_id=dict_id,
+                name=entry["name"],
+                formula=entry["formula"],
+                smiles=entry["smiles"],
+            )
+            for dict_id, entry in CHEM_DICTIONARY.items()
+        ),
+        key=lambda compound: compound.name.lower(),
+    )
+    return VisualBlockCatalogView(
+        math_classes=[MathClassView(**item) for item in _MATH_CLASSES],
+        chem_compounds=compounds,
+    )
+
+
+@router.post("/quiz/visual-blocks/build")
+async def build_visual_block(
+    class_id: UUID, body: VisualBlockBuildRequest, user: Actor, api: ApiServices
+) -> dict[str, Any]:
+    await require_active_teacher(api.core, user, class_id, api.correlation_id)
+    return await _build_visual_block(body)
 
 
 @router.post("/quiz/preflight")
@@ -422,7 +693,22 @@ async def propose(
         api.correlation_id,
         item_types=tuple(body.item_types) if body.item_types else None,
     )
-    return [MatrixCell.model_validate(row, from_attributes=True) for row in proposed]
+    return [
+        MatrixCell.model_validate(
+            {
+                "section": list(row.section) if isinstance(row.section, tuple) else row.section,
+                "type": row.type,
+                "level": row.level,
+                "count": row.count,
+                "source": row.source,
+                "section_key": row.section_key,
+                "points": row.points,
+                "answer_format": row.answer_format,
+                "visual_mode": None if row.visual_mode == "auto" else row.visual_mode,
+            }
+        )
+        for row in proposed
+    ]
 
 
 async def _run_job(api: ApiServices, user: Actor, class_id: UUID, job_id: UUID) -> None:

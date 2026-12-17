@@ -25,7 +25,7 @@ from test_rag_core import FakeEncoder, WordCounter
 
 
 def test_version_and_split_module_entrypoints():
-    assert CHUNKING_VERSION == "idp-text-chunking-10"
+    assert CHUNKING_VERSION == "idp-text-chunking-11"
     assert validator_validate is validate_chunking
     assert callable(cli_main)
 
@@ -261,3 +261,15 @@ def test_canonical_projection_keeps_math_env_heading_hierarchy_and_block_locatio
         "block_id": "eq1",
         "bbox": [10, 130, 300, 190],
     }
+
+
+def test_unavailable_markers_stay_in_text_but_out_of_the_index_views():
+    from rag.chunking.chunk_views import index_parts
+
+    marker = "\u27e6Phần tài liệu chưa dùng được: công thức\u27e7"
+    child = {"text": f"Định luật Ôm cho đoạn mạch. {marker}\n\nCường độ dòng điện tỉ lệ thuận với hiệu điện thế.",
+             "parent_id": "p1", "context_path": ["Bài 1"], "context_refs": []}
+    search_text, body = index_parts(child, {})
+    assert marker not in search_text and marker not in body
+    assert "Định luật Ôm cho đoạn mạch." in body and "tỉ lệ thuận" in body
+    assert search_text.startswith("Bài 1\n\n")

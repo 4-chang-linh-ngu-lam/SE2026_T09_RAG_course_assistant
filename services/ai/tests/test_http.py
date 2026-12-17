@@ -383,36 +383,33 @@ def test_jwt_requires_live_core_session_and_uses_current_roles(monkeypatch, ai_s
 
 
 @pytest.mark.parametrize(
-    ("code", "body", "is_ready"),
+    ("code", "body", "expected"),
     [
-        (200, {"status": "ok"}, True),
-        (200, {"status": "loading model"}, False),
-        (503, {"status": "loading model"}, False),
+        (200, {"data": [{"id": "deepseek-chat"}]}, "connected"),
+        (404, {"error": "not found"}, "configured"),
+        (200, {"data": []}, None),
+        (503, {"error": "unavailable"}, None),
     ],
 )
-def test_llama_probe(code, body, is_ready):
+def test_llama_probe(code, body, expected):
     from app.common.errors import AppError
 
     def server(request):
-        assert request.url.path == "/health"
+        assert request.url.path == "/v1/models"
         return httpx.Response(code, json=body)
 
     async def run():
         runtime = RagRuntime(
             Settings(
-                llama_mode="local",
-                llama_model_path="test.gguf",
-                llama_server_path="llama-server",
-                llama_model_repo="fixture",
-                llama_model_revision="fixture",
-                llama_model_variant="fixture",
-                llama_model_sha256="a" * 64,
+                llama_mode="openai_compatible",
+                llm_api_base="https://llm.example.com/v1",
+                llm_api_key="sk-test",
             )
         )
         try:
             async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
-                if is_ready:
-                    assert await runtime.probe_llama(client) == "connected"
+                if expected is not None:
+                    assert await runtime.probe_llama(client) == expected
                 else:
                     with pytest.raises(AppError) as error:
                         await runtime.probe_llama(client)

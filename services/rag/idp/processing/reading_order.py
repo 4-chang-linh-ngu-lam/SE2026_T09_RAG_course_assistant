@@ -146,6 +146,3 @@ def sort_page_headers(blocks: list[dict], page_width: float) -> None:
         blocks[index] = block
 
 
-# Compatibility aliases
-_native_reading_order = native_reading_order
-_column_reading_order = column_reading_order

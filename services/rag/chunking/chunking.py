@@ -19,9 +19,9 @@ from .text_atoms import inspect_table, math_closed
 from .hierarchy import HIERARCHY_VERSION, build_hierarchy
 from .text_source import MATH_ENVIRONMENTS, TEXT_SOURCE_VERSION, is_display_line, parse_text
 from .text_units import TEXT_UNITS_VERSION, plan_units
-from .token_budget import MemoCounter, contextualize, memoize_counter
+from .token_budget import contextualize, memoize_counter
 
-CHUNKING_VERSION = "idp-text-chunking-10"
+CHUNKING_VERSION = "idp-text-chunking-11"
 CONTENT_POLICY = "idp-text-atoms-3"
 VALIDATION_LEVELS = ("fast", "full")
 # A multi-line formula never spans a blank line: a stray `$$` or `\[` must not
@@ -155,10 +155,6 @@ def protected_spans(text: str) -> list[tuple[int, int]]:
 
 def _sha(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-_MemoCounter = MemoCounter
-_memo = memoize_counter
 
 
 def split_text(text: str, path: list[str], counter, limit: int, *,
@@ -480,7 +476,7 @@ def chunk_text(text: str, *, counter, source_id: str, format: str = "markdown",
     identity = dict(counter.identity)
     if identity.get("unit") not in {"tokens", "utf8_bytes"}:
         raise ValueError("counter must declare tokens or utf8_bytes")
-    counter = _memo(counter)
+    counter = memoize_counter(counter)
     blocks = parse_text(text, format=format)
     config = {"version": CHUNKING_VERSION, "hierarchy_version": HIERARCHY_VERSION,
         "source_reader": TEXT_SOURCE_VERSION, "unit_reader": TEXT_UNITS_VERSION, "format": format,

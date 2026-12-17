@@ -2,7 +2,7 @@
 
 **Mã tài liệu:** `LUMI-LLD-AI-001` · **Trạng thái:** `IMPLEMENTED — CODE GROUNDED (QAS-06 GGUF eval pending; đã đồng bộ code quyết định 2026-12-13 & P0-1..P0-7)` · **Cập nhật:** `2026-12-13`
 **Owner chính:** Phụ trách Service AI (`TASK-018`)  
-**Nguồn chuẩn:** [BUSINESS_RULES.md](../../BUSINESS_RULES.md) (`B2`, `B6`, `B7`, `C1–C6`, `D1`, `D5`, `D6`, `E5`, `F3`, `F5`, `F6`, `H2`, `H3`, `H5`), [ADR-001](../ADR-001.md), [ADR-002](../ADR-002-document-service.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [QUALITY_ATTRIBUTES.md](../QUALITY_ATTRIBUTES.md) (`QAS-01`, `QAS-02`, `QAS-04`, `QAS-06`, `QAS-10`).
+**Nguồn chuẩn:** [BUSINESS_RULES.md](../../BUSINESS_RULES.md) (`B2`, `B6`, `B7`, `C1–C6`, `D1`, `D5`, `D6`, `E5`, `F3`, `F5`, `F6`, `H2`, `H3`, `H5`), [ADR-001](../ADR-001.md), [ADR-002](../ADR-002.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [QUALITY_ATTRIBUTES.md](../QUALITY_ATTRIBUTES.md) (`QAS-01`, `QAS-02`, `QAS-04`, `QAS-06`, `QAS-10`).
 
 ---
 
@@ -81,3 +81,17 @@ Các quyết định nghiệp vụ đã chốt tại [BUSINESS_RULES.md](../../B
 5. **`P0-4` & `P0-7` (`modules/quiz/service.py`, `modules/quiz/router.py` — đã đồng bộ 2026-12-13):**
    - `P0-4`: `run_queued_job` chỉ lấy draft đã duyệt (`ACCEPTED`/`EDITED_ACCEPTED`/`EXPORTED`) thuộc các `QuizJob` có `scope` nằm hoàn toàn trong `scope.grants` hiện hành của giáo viên chạy job (loại bỏ draft `PASSED`/`FLAGGED` chưa duyệt và job `TEACHER_LIBRARY` của đồng giáo viên khác).
    - `P0-7`: `export_exam_paper` nhận `form_index` (1..20) và kiểm tra chặt job đa mã đề (`FORM_INDEX_REQUIRED`, `MIXED_PARALLEL_FORMS`, `FORM_INDEX_MISMATCH`, `FORM_INDEX_EMPTY`).
+
+---
+
+## 7. Lộ trình Data-Plane đã duyệt ([ADR-002](../ADR-002.md) · Planned Phase 1–4)
+
+> Các hạng mục dưới đây đã được phê duyệt ở [ADR-002](../ADR-002.md) và triển khai dần từ Phase 1 đến Phase 4 (chưa mặc định kích hoạt ở runtime hiện tại ngoại trừ hạ tầng nền Compose Phase 0):
+
+1. **Lưu trữ S3/RustFS & Hydration (Phase 1):** `S3CorpusStore` đọc danh sách file động từ `manifest.json` (giữ `embeddings/canary.json`), upload bằng `put_stream` lên bucket `lumi-ai-index`, và cache đĩa theo nội dung `cache_root/bundles/<manifest_sha256>` (thiếu bản local thì tải lại từ S3, không đánh dấu rebuild).
+2. **Schema Blue/Green & `PersistentCorpusIndexer` (Phase 1–2):** Migration `0008+` bổ sung `ai.retrieval_generations` (duy nhất 1 `ACTIVE`) và `ai.document_indexing_runs`, giữ 5 bất biến Blue/Green (`IndexingKey` mở rộng kèm `CHUNKING_VERSION`/`PROJECTION_VERSION`/`canary`, `run_isolated` tự nạp encoder từ config, `LeaseHeartbeat`, cổng coverage/chất lượng trước khi switch, và grace window ≥ 24h để rollback không rebuild).
+3. **Qdrant Blue/Green Prefetch (Phase 2–3):** Collection `lumi_<retrieval_gen_hex>` với payload index `document_version_id`; truy vấn prefetch 1 RPC/plan-query bằng `query_points_groups(group_by="document_version_id", limit=min(len(vids), ai_qdrant_max_groups), group_size=depth * ai_qdrant_overfetch_factor)` kết hợp `SearchParams(exact=True)` dưới ngưỡng và lọc `eligible` (không raise `ValueError`).
+4. **API-First Model Plane & Resilience (Phase 2–3):** Bổ sung `AI_EMBEDDING_MODE=http|local_onnx` (`HttpEmbeddingEncoder` `/v1/embeddings`) và `AI_RERANKER_MODE=http|local_onnx|disabled` (`HttpCrossEncoderReranker` NIM/standard, khóa API riêng không fallback `LLM_API_KEY`, `fits_pair_budget`, batching `max_pairs`); bọc LLM/Embedding/Reranker bằng `ServingCircuitBreaker` (single half-open probe, loại trừ `409` hủy lượt).
+5. **Redis Cache/Quota & Prompt Sanitizer (Phase 3):** Tách `redis-cache` (`allkeys-lru`) và `redis-quota` (`noeviction`, Lua nguyên tử, mặc định `AI_QUOTA_ENABLED=false`). Chỉ cache `QUICK_QA` không phụ thuộc history sau khi đã qua `authorize_new_turn()` + khóa D6; không lưu lịch sử chat vào Redis. `evidence_sanitizer` chạy ở chế độ detect/quarantine không sửa text gốc.
+6. **Ops & Observability tách service (Phase 4):** `POST /internal/v1/document-versions/{id}/index/delete`, reconciler riêng của `ai`, `rollout_cli`, `compose.observability.yaml` (`/metrics.prom`, `/alerts`), JSON spans, và tách role Postgres `ai_migrator`/`ai_svc`.
+7. **Dọn legacy self-hosted runtime (Cleanup):** Gỡ bỏ hoàn toàn đường chạy ONNX cục bộ (`OnnxBgeM3`, `OnnxCrossEncoder`, `quantize_onnx_int8`) và `llama.cpp` cục bộ (`LlamaGenerator`, `DistributedSlotScheduler`, chế độ `local_onnx`/`llama_mode=local`), tách pure-Python contracts sang `rag.embedding.contracts`, đặt `compose.full.yaml` mặc định dùng `s3` + `http` + Qdrant.

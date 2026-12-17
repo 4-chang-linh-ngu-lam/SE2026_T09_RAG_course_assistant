@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { adapter as mockAdapter } from '../dev/mocks/adapter';
 import { ApiError } from '../src/lib/api/errors';
 import { isImplementedOperation } from '../src/lib/api/operations';
-import { matchRoute, canOpenRoute, safeReturnTo } from '../src/lib/navigation';
+import { canOpenRoute, safeReturnTo } from '../src/lib/navigation';
 import { getRoute } from '../src/config/routes';
 import {
   getDaysInMonth,

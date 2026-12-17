@@ -1,4 +1,4 @@
-"""Dependency-free structured trace spans for ingestion operations."""
+"""Dependency-free structured trace spans for indexing and ingestion stages."""
 
 from __future__ import annotations
 

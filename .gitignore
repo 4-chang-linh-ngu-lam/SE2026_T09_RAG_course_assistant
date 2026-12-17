@@ -1,6 +1,5 @@
 # Python
 __pycache__/
-packages/service-auth/build/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
@@ -16,7 +15,7 @@ packages/service-auth/build/
 # Next.js
 node_modules/
 .next/
-.next-preview/
+.next-*/
 out/
 # Secrets
 .env
@@ -33,30 +32,6 @@ Thumbs.db
 # Local UI demo; never publish with the product source.
 /demo-ui/
 
-# Local dotfiles and tools. Keep project configuration templates.
-.*
-!.gitignore
-!.gitattributes
-!.env.example
-!.dockerignore
-!.gcloudignore
-!**/.gcloudignore
-# Keep the Document CI workflow trackable despite the local-dotfile ignore above.
-!.github/
-!.github/workflows/
-!.github/workflows/document-ci.yml
-
-# Local runs and archival artifacts.
-/tmp/
-/.testing/
-/services/rag/idp.zip
-/docs/deepdoc/benchmarks/
-/docs/deepdoc/**/evidence/
-/docs/deepdoc/**/*.log
-/docs/deepdoc/**/*.patch
-/services/rag/parser/
-/services/rag/colab/
-
 # Personal assignment submission and prompts stay local.
 /BT3_23001878_VT-033.pdf
 /MASTER_PROMPT_VT033_LOCAL_FIRST_23001878.md
@@ -65,3 +40,5 @@ Thumbs.db
 # Local agent scratch and SSH tunnels stay out of version control.
 .local/
 tmp/
+# Google Drive upload staging copies.
+.tmp.driveupload/

@@ -5,7 +5,7 @@ import { aiOperations, aiOperationPath, type AiOperationId } from '../src/lib/ap
 import { ApiError } from '../src/lib/api/errors';
 import { createAiHttpClient } from '../src/lib/api/http';
 import { createAiProxy } from '../src/lib/api/proxy';
-import { createLiveAi } from '../src/lib/data/live-ai';
+import { createLiveAi, decodeTutorMedia } from '../src/lib/data/live-ai';
 import { createLiveExamStudio } from '../src/lib/data/live-exam-studio';
 import { createLiveAssessment } from '../src/lib/data/live-assessment';
 import { createLiveCore } from '../src/lib/data/live-core';
@@ -75,7 +75,7 @@ test('AI proxy forwards only the contracted operations, query keys and headers',
     for (const name of ['Origin', 'Cookie', 'X-Service-Key']) assert.equal(forwarded.get(name), null);
     assert.equal(await response.text(), '{}');
   }
-  assert.equal(calls.length, 26);
+  assert.equal(calls.length, 27);
 });
 
 test('AI proxy routes through Gateway BFF and preserves the validated browser origin', async () => {
@@ -1452,4 +1452,87 @@ test('decodeMessage preserves C1 claim basis/label, C3 partial notice/missingPar
   assert.equal(refusal.knowledgeType, undefined);
   assert.equal(refusal.content, 'Tài liệu của lớp không có đủ căn cứ để trả lời câu hỏi này.');
   assert.deepEqual(refusal.missingParts, ['Toàn bộ câu hỏi chưa có căn cứ.']);
+});
+
+test('C7 figure readings: labelled claims, figure citations never searched as text, media attached to their claims', async () => {
+  const docId = randomUUID(), versionId = randomUUID(), messageIdFig = randomUUID();
+  const figure = { document_version_id: versionId, block_id: 'p0001_lay_021', page: 1 };
+  const reading = {
+    source_id: sourceId,
+    quote: 'Đường cong cắt trục hoành tại $x=-2$',
+    kind: 'figure_reading',
+    label: 'Đọc từ hình (tự động, có thể sai)',
+    figure,
+    document_id: docId,
+    location: { document_name: 'Đề ôn thi', page: 1, block_id: 'p0001_lay_021' },
+  };
+  const media = (blockId: string, extra: Record<string, unknown>) => ({
+    kind: 'image', caption: '', document_id: docId, document_version_id: versionId, block_id: blockId, page: 1, source_id: sourceId, ...extra,
+  });
+  const h = harness({
+    [listKey]: () => Response.json([conversation()]),
+    [historyKey]: () =>
+      Response.json([
+        {
+          id: messageIdFig,
+          role: 'ASSISTANT',
+          status: 'COMPLETED',
+          mode: 'QUICK_QA',
+          created_at: now,
+          rendered: {
+            status: 'answered',
+            claims: [
+              { text: 'Câu 4 cho đồ thị đạo hàm.', basis: 'source', citations: [citation] },
+              { text: 'Đồ thị cắt trục hoành tại $x=-2$.', basis: 'source', label: 'Đọc từ hình (tự động, có thể sai)', citations: [reading] },
+            ],
+            missing_parts: [],
+            media: [
+              media('p0001_lay_021', { via: 'reading', claim_indexes: [1] }),
+              media('p0001_lay_008', { via: 'anchor', claim_indexes: [7] }),
+              { kind: 'image', document_id: 'not-a-uuid', document_version_id: versionId, block_id: 'x' },
+            ],
+          },
+        },
+      ]),
+    [lockKey]: () => Response.json({ items: [] }),
+  });
+  const result = await h.ai.workspace.load('s.tutor', { classId, conversationId });
+  assert.equal(result.kind, 'ready');
+  if (result.kind !== 'ready') return;
+  const [message] = result.tutorWorkspace!.conversations[0].messages;
+
+  assert.equal(message.claims?.[0].figureReading, undefined);
+  assert.equal(message.claims?.[0].media, undefined);
+  const figureClaim = message.claims?.[1];
+  assert.equal(figureClaim?.figureReading, true);
+  assert.equal(figureClaim?.label, 'Đọc từ hình (tự động, có thể sai)');
+  assert.deepEqual(figureClaim?.media?.map(m => [m.blockId, m.via, m.page]), [['p0001_lay_021', 'reading', 1]]);
+  // A figure whose claim is not shown stays with the message, not with a wrong claim.
+  assert.deepEqual(message.media?.map(m => m.blockId), ['p0001_lay_008']);
+
+  const figureCite = message.citations?.find(c => c.kind === 'figure_reading');
+  assert.ok(figureCite);
+  assert.equal(figureCite.locator, 'Trang 1 · hình');
+  assert.deepEqual(figureCite.figure, { documentVersionId: versionId, blockId: 'p0001_lay_021' });
+  assert.ok(!figureCite.readerHref.includes('quote='), figureCite.readerHref);
+  assert.ok(figureCite.readerHref.endsWith(`/documents/${docId}?page=1`), figureCite.readerHref);
+});
+
+test('decodeTutorMedia skips malformed items, dedupes and accepts legacy items without via', () => {
+  const doc = randomUUID(), ver = randomUUID();
+  const items = decodeTutorMedia([
+    { kind: 'image', document_id: doc, document_version_id: ver, block_id: 'b1', caption: 'Hình 2', page: 3 },
+    { kind: 'image', document_id: doc, document_version_id: ver, block_id: 'b1', via: 'anchor' },
+    { kind: 'image', document_id: doc, document_version_id: ver, block_id: '../../etc', via: 'anchor' },
+    { kind: 'video', document_id: doc, document_version_id: ver, block_id: 'b2' },
+    null,
+    'x',
+  ]);
+  assert.deepEqual(items, [
+    {
+      media: { kind: 'image', caption: 'Hình 2', documentId: doc, documentVersionId: ver, blockId: 'b1', page: 3, via: 'page' },
+      claimIndexes: [],
+    },
+  ]);
+  assert.deepEqual(decodeTutorMedia(undefined), []);
 });

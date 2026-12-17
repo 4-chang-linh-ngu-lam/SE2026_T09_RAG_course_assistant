@@ -1,6 +1,6 @@
 # Lumi — Business Rules Baseline
 
-**Status:** Baseline hiện hành | **Ngày hệ thống hóa ban đầu:** 2026-10-10
+**Status:** Baseline hiện hành | **Ngày hệ thống hóa ban đầu:** 2026-10-10 | **Cập nhật bổ sung:** 2026-12-13
 
 Tài liệu này ghi lại các quyết định nghiệp vụ đã được nhóm sản phẩm thống nhất qua trao đổi. **Không tự ý sửa rule để thuận tiện triển khai.** Khi có thay đổi, xác định Rule ID bị tác động, review và cập nhật trực tiếp các tài liệu hiện hành gồm Architecture/Tasks. Những chi tiết triển khai chưa được chốt phải được ghi là đề xuất, không được ngầm coi là business rule.
 
@@ -19,31 +19,32 @@ Lumi phục vụ các lớp môn học chính khóa THCS/THPT (khối 6–12); k
 - **A8** Chỉ Admin tạo lớp môn học chính khóa và phân công giáo viên; giáo viên quản lý hoạt động giảng dạy trong lớp được giao.
 
 ## B. Tài liệu
-- **B1** Giáo viên có thư viện tài liệu cá nhân, có thể chia sẻ một tài liệu cho nhiều lớp.
+- **B1** Giáo viên có thư viện tài liệu cá nhân, có thể chia sẻ một tài liệu cho nhiều lớp; chủ sở hữu có thể dùng tài liệu cá nhân đã xử lý thành công (`SUCCESS`) để sinh câu hỏi AI theo ngoại lệ ở B7 mà không bắt buộc chia sẻ cho lớp.
 - **B2** Giáo viên chính và đồng phụ trách được thêm tài liệu vào lớp; chủ sở hữu kiểm soát tài liệu nguồn.
 - **B3** Hỗ trợ PDF, PPTX, DOCX, TXT và Markdown.
 - **B4** Lưu lịch sử phiên bản; lớp sử dụng phiên bản mới nhất đã xử lý thành công.
 - **B5** Có trạng thái xử lý, thông báo lỗi và chức năng thử lại.
 - **B6** Thu hồi chia sẻ có hiệu lực ngay; cảnh báo trước khi xóa tài liệu dùng ở nhiều lớp.
-- **B7** Truy hồi chỉ được dùng tài liệu hiện đang được cấp quyền cho lớp đang chọn.
+- **B7** Truy hồi cho AI Tutor và tài liệu tham khảo Bài tập (`Assignment`) chỉ được dùng tài liệu hiện đang được cấp quyền cho lớp đang chọn (`CLASS_GRANT`). Ngoại lệ cho tạo/chỉnh sửa câu hỏi AI ở Luyện tập (`Practice`) và Kiểm tra (`Assessment`): giáo viên đang được phân công phụ trách lớp có thể chọn thêm tài liệu cá nhân ở trạng thái `SUCCESS` do chính mình sở hữu (`TEACHER_LIBRARY`) mà không cần chia sẻ cho học sinh; mọi thông tin nguồn thuộc `TEACHER_LIBRARY` (tiêu đề, mã tài liệu, trích đoạn nguồn, liên kết mở tài liệu) phải được ẩn hoàn toàn khỏi giao diện và API phía học sinh. **Luật hình ảnh trong câu hỏi (`item.blocks`, chốt 2026-12-08):** hình ảnh gắn trong câu hỏi đi theo quyền hiện hành của tài liệu chứa nó; học sinh và đề in `STUDENT_SAFE` chỉ thấy hình thuộc `CLASS_GRANT`, tuyệt đối không hiển thị hình thuộc `TEACHER_LIBRARY`; đề in `TEACHER_FULL` được in hình từ thư viện riêng của chính giáo viên tạo tác vụ xuất; khi thu hồi chia sẻ, hình biến mất khỏi câu hỏi và các bản in mới (PDF đã tạo trước đó giữ nguyên); Learning chỉ lưu tham chiếu hình, không lưu bản sao ảnh lâu dài.
 
 ## C. AI Tutor
-- **C1** RAG ưu tiên căn cứ từ tài liệu lớp; kiến thức chung bổ sung phải được phân biệt rõ.
+- **C1** RAG ưu tiên căn cứ từ tài liệu lớp; mặc định **tắt** kiến thức chung (`GD-02`). Khi giáo viên chủ động **bật** theo lớp, AI Tutor được phép trả lời độc lập bằng kiến thức phổ thông chung ngay cả khi lớp chưa có tài liệu hoặc tài liệu không phủ ý chính, nhưng bắt buộc gắn nhãn phân biệt rõ `"Kiến thức phổ thông chung (ngoài tài liệu lớp)"` và tách biệt khỏi phần căn cứ tài liệu.
 - **C2** Trích dẫn tên tài liệu và vị trí trang/slide/mục khi có thể xác định đáng tin cậy.
-- **C3** Khi thiếu căn cứ phải nói rõ, không bịa trích dẫn.
-- **C4** Có hai chế độ: hỏi đáp nhanh và hướng dẫn từng bước; lời giải, ví dụ, từ vựng phải phù hợp khối 6–12, ưu tiên gợi mở thay vì làm hộ.
+- **C3** Khi thiếu căn cứ phải nói rõ, tuyệt đối không bịa trích dẫn tài liệu; nếu đang bật kiến thức chung theo **C1**, câu trả lời kiến thức chung không được gắn trích dẫn tài liệu giả.
+- **C4** Có hai chế độ: hỏi đáp nhanh (`QUICK_QA`) và hướng dẫn từng bước (`STEP_BY_STEP`); lời giải, ví dụ, từ vựng phải phù hợp khối 6–12, ưu tiên gợi mở thay vì làm hộ (`GD-06`). Ở chế độ `QUICK_QA`, khi nhận diện câu hỏi là bài tập cụ thể thì **luôn chỉ hướng dẫn** phương pháp, công thức và bước gợi mở đầu tiên (tách khỏi cờ xem lời giải); ở chế độ `STEP_BY_STEP`, nút "Xem lời giải" chỉ được mở sau tối thiểu **N lần thử hợp lệ** (`hint_reveal_after`, không tính câu trả lời rác/vô nghĩa) khi cấu hình lớp cho phép.
 - **C5** Hội thoại gắn với một lớp; đổi lớp đồng nghĩa đổi phạm vi truy hồi.
-- **C6** Giáo viên cấu hình hướng dẫn AI trong giới hạn chính sách hệ thống.
+- **C6** Giáo viên cấu hình hướng dẫn AI bằng tham số có biên kiểm soát trong giới hạn chính sách hệ thống (không dùng free-text prompt để tránh phá chính sách); tách biệt cấu hình xem lời giải ở chế độ từng bước khỏi quy tắc chỉ hướng dẫn bài tập ở `QUICK_QA`.
+- **C7** AI Tutor được dùng nội dung **đọc tự động từ hình** (đồ thị, sơ đồ, biểu đồ, bảng dạng ảnh) trong tài liệu đang được cấp quyền cho lớp (`CLASS_GRANT`, theo B7) làm căn cứ, với các điều kiện: (a) mỗi ý dựa trên hình phải trích dẫn chính hình đó (tài liệu + trang/slide + hình) thay cho câu trích nguyên văn, và hình được hiển thị kèm câu trả lời; (b) gắn nhãn rõ `"Đọc từ hình (tự động, có thể sai)"`, tách biệt với trích dẫn nguyên văn và với kiến thức chung (C1); (c) không đọc được hoặc hình không chứa thông tin cần thì nói rõ thiếu căn cứ (C3), không suy đoán; (d) kết quả đọc không ghi vào tài liệu gốc và không thay chữ in trong tài liệu; khi tài liệu bị thu hồi quyền thì không được dùng nữa; (e) câu hỏi Luyện tập/Kiểm tra sinh từ nội dung đọc từ hình vẫn phải qua giáo viên duyệt như mọi câu hỏi AI.
 
 ## D. Quiz, Assessment, Assignment
 - **D0** Sản phẩm có cả Practice Quiz, Assessment chính thức và Assignment.
 - **D1** Câu hỏi AI sinh phải được giáo viên duyệt trước khi dùng; công bố Assessment chính thức cần giáo viên chính phê duyệt.
-- **D2** Hỗ trợ một đáp án, nhiều đáp án, đúng/sai và trả lời ngắn.
-- **D3** Practice Quiz chấm/giải thích ngay, không tính là điểm chính thức.
+- **D2** Hỗ trợ 5 loại câu hỏi: một đáp án (`single_choice`), nhiều đáp án (`multiple_choice`), đúng/sai (`true_false`, bao gồm dạng 4 ý lũy tiến THPT 2025 `true_false_4`), trả lời ngắn (`short_answer`, bao gồm định dạng số tối đa 4 ký tự THPT 2025 `thpt_4char_numeric`), và tự luận ngắn (`short_essay`, chấm tay trong Assessment; tách `model_answer` là đáp án/lời giải mẫu để học sinh tự đối chiếu khỏi `grading_rubric` là tiêu chí/biểu điểm chỉ dành cho giáo viên).
+- **D3** Practice Quiz phản hồi/giải thích ngay, không tính là điểm chính thức. Với câu tự luận ngắn (`short_essay`), Practice chạy chế độ tự đối chiếu bằng `model_answer` (không chấm đúng/sai, không kéo tỷ lệ điểm hay ghi nhận điểm yếu E3, không lộ `grading_rubric`). Với câu đúng/sai 4 ý hoặc nhiều đáp án có cấu hình chấm từng phần, Practice tôn trọng thang điểm bán phần thay vì chấm nhị phân `0/1`. Học sinh được phép kiểm tra lại trong lúc luyện tập, nhưng dữ liệu analytics (`E3`, `J2`, `D8`) chỉ ghi nhận kết quả lần kiểm tra đầu tiên (`first_check_correct`, `check_count`).
 - **D4** Assessment tự chấm câu khách quan; giáo viên được phân công chấm/duyệt câu chủ quan; giáo viên chính chịu trách nhiệm phê duyệt công bố kết quả nhạy cảm.
-- **D5** Assignment do giáo viên quyết định điểm cuối; AI chỉ hỗ trợ phản hồi.
-- **D6** Tắt AI Tutor tích hợp khi học sinh làm Assessment chính thức; không tuyên bố ngăn được công cụ AI bên ngoài.
-- **D7** Giáo viên được phân công có thể cấu hình bản nháp hạn, thời lượng, số lượt, thời điểm công bố điểm; giáo viên chính phê duyệt công bố Assessment chính thức.
+- **D5** Assignment do giáo viên quyết định điểm cuối; AI chỉ hỗ trợ phản hồi và tuyệt đối không đề xuất điểm số. Trong MVP, tính năng gợi ý phản hồi (`grade-hint`) chỉ đọc đề bài và ghi chú nộp bài (`submission_note`), và phải nêu rõ giới hạn này trên giao diện/tài liệu; mở rộng đọc tệp PDF/ảnh bài nộp thuộc hậu MVP sau khi hoàn tất chính sách xử lý dữ liệu người chưa thành niên (**F1**).
+- **D6** Khóa **toàn bộ trợ giúp AI tích hợp** khi học sinh đang có lượt làm Assessment chính thức `IN_PROGRESS` trên mọi lớp trong trường — bao gồm tạo/gửi lượt AI Tutor mới, đọc lại lịch sử hội thoại AI Tutor cũ, kiểm tra đáp án Practice (`check`) và `explain-mistake`; áp dụng fail-closed khi không xác minh được trạng thái thi (**LD-06**) và phải hiển thị rõ lý do cùng tên bài kiểm tra đang khóa cho học sinh. Không tuyên bố ngăn được công cụ AI bên ngoài.
+- **D7** Giáo viên được phân công có thể cấu hình bản nháp hạn, thời lượng, số lượt, thời điểm công bố điểm; giáo viên chính phê duyệt công bố Assessment chính thức (cho phép giáo viên chính tự phê duyệt bản đề do chính mình đề xuất kèm audit log bắt buộc — **LD-09**; giáo viên phối hợp vẫn không được tự phê duyệt theo **M2**).
 - **D8** Kết quả luyện tập và kết quả chính thức lưu riêng; cả hai có thể phục vụ analytics theo đúng ngữ cảnh.
 
 ## E. Analytics
@@ -80,7 +81,7 @@ Lumi phục vụ các lớp môn học chính khóa THCS/THPT (khối 6–12); k
 - **I3** Giáo viên chọn best/latest/average cho nhiều lượt ngay khi tạo bài.
 - **I4** Assessment đã công bố là bất biến; chỉnh sửa phải tạo phiên bản mới, giáo viên chính phê duyệt và xử lý công bằng với người đã làm.
 - **I5** Giáo viên đặt chính sách nộp Assignment muộn.
-- **I6** Sửa điểm đã công bố hoặc hủy/điều chỉnh kết quả cần giáo viên chính phê duyệt, lý do, audit và cập nhật dữ liệu liên quan; Admin chỉ can thiệp ngoại lệ có audit.
+- **I6** Sửa điểm đã công bố hoặc hủy/điều chỉnh kết quả cần giáo viên chính phê duyệt (giữ nguyên chặn tự duyệt `SELF_APPROVAL_FORBIDDEN`), lý do, audit và cập nhật dữ liệu liên quan; Admin chỉ can thiệp ngoại lệ có audit. Với lớp chỉ có một giáo viên chính (không có đồng giáo viên/người duyệt thứ hai), yêu cầu sửa điểm đã công bố bắt buộc chuyển Admin phê duyệt ngoại lệ kèm mã lý do và audit log.
 - **I7** Học sinh yêu cầu xem xét điểm; giáo viên được phân công xử lý, quyết định nhạy cảm do giáo viên chính phê duyệt.
 
 ## J. Ngoại lệ Analytics
@@ -148,7 +149,7 @@ Lumi phục vụ các lớp môn học chính khóa THCS/THPT (khối 6–12); k
 
 
 
-## Ma trận 20 quyết định (DECIDED)
+## Ma trận 28 quyết định (DECIDED)
 
 | # | Quyết định | Quy tắc |
 |---|---|---|
@@ -172,5 +173,13 @@ Lumi phục vụ các lớp môn học chính khóa THCS/THPT (khối 6–12); k
 | 18 | AUTO/MANUAL theo lớp môn học | DECIDED |
 | 19 | Giữ notes/chat cá nhân, nguồn theo grant | DECIDED |
 | 20 | MVP quản trị thiết yếu + nhập CSV/Excel | DECIDED |
+| 21 | Chốt C4/GD-06: tách cờ xem lời giải khỏi chế độ hướng dẫn bài tập ở QUICK_QA; Step-by-step chỉ mở Xem lời giải sau N lần thử hợp lệ (bỏ câu rác) | DECIDED (2026-12-13) |
+| 22 | Chốt D6/LD-06: khóa toàn bộ trợ giúp AI tích hợp khi làm Assessment (Tutor mới, lịch sử chat cũ, Practice check/explain-mistake), fail-closed khi Learning lỗi và báo rõ bài thi đang khóa | DECIDED (2026-12-13) |
+| 23 | Chốt LD-09 & I6: PRIMARY được tự công bố Assessment kèm audit; sửa điểm đã công bố giữ SELF_APPROVAL_FORBIDDEN (lớp 1 GV chuyển Admin duyệt ngoại lệ có lý do) | DECIDED (2026-12-13) |
+| 24 | Chốt D2/D3/LD-04: mở rộng 5 loại câu hỏi (THPT 2025 & short_essay), tách model_answer vs grading_rubric, Practice tự đối chiếu short_essay, tôn trọng điểm bán phần và lưu lần check đầu cho analytics | DECIDED (2026-12-13) |
+| 25 | Chốt GD-02/C1: mặc định tắt kiến thức chung; khi GV bật thì cho trả lời độc lập có gắn nhãn phân biệt rõ ngoài tài liệu lớp | DECIDED (2026-12-13) |
+| 26 | Chốt D5/F1: grade-hint MVP chỉ đọc đề bài + submission_note (nêu rõ giới hạn UI/tài liệu); đọc PDF/ảnh bài nộp chuyển hậu MVP | DECIDED (2026-12-13) |
+| 27 | Chốt B7: Luật hình ảnh trong câu hỏi (`item.blocks`) theo grant hiện hành, ẩn hoàn toàn nguồn TEACHER_LIBRARY với học sinh và bản in STUDENT_SAFE | DECIDED (2026-12-08) |
+| 28 | Chốt C7 theo phê duyệt của người dùng: AI Tutor được dùng nội dung đọc tự động từ hình làm căn cứ, trích dẫn chính hình, gắn nhãn "Đọc từ hình (tự động, có thể sai)", không ghi vào tài liệu gốc | DECIDED (2026-12-16) |
 
-**PENDING DESIGN:** hiệu lực chuyển lớp, chi tiết kích hoạt/khôi phục, retention và đại diện hợp lệ, import retry và API/schema cụ thể. Không tự xem chúng là nghiệp vụ đã chốt.
+**PENDING DESIGN:** hiệu lực chuyển lớp, chi tiết kích hoạt/khôi phục, retention và đại diện hợp lệ, import retry và chi tiết `Learner Intelligence` hậu MVP. Các quyết định `#21`–`#26` và các lỗi `P0-1`–`P0-7` đã được đồng bộ vào code & hợp đồng ngày 2026-12-13 (`services/rag`, `services/learning`, `services/ai`, `apps/web`).

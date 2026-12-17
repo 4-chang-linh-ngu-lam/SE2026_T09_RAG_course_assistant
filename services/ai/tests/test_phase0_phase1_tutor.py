@@ -113,16 +113,19 @@ def test_tutor_telemetry_is_k5_safe_and_computes_percentiles():
     assert t.snapshot()["turns_recorded"] == 0
 
 
-def test_try_reranker_returns_none_when_misconfigured_model_fails(tmp_path):
-    missing_model = tmp_path / "missing_rerank.onnx"
-    missing_tok = tmp_path / "missing_tok.json"
+def test_try_reranker_returns_none_when_misconfigured_model_fails(monkeypatch):
+    import app.runtime.rag_runtime as rag_runtime_mod
+
+    monkeypatch.setattr(
+        rag_runtime_mod,
+        "HttpCrossEncoderReranker",
+        lambda *_a, **_kw: (_ for _ in ()).throw(ValueError("bad reranker url")),
+    )
     runtime = RagRuntime(
         Settings(
-            ai_reranker_model_path=missing_model,
-            ai_reranker_tokenizer_path=missing_tok,
-            ai_reranker_repo="BAAI/bge-reranker-v2-m3",
-            ai_reranker_revision="rev1",
-            ai_reranker_variant="fp32",
+            ai_reranker_mode="http",
+            ai_reranker_api_url="https://reranker.example.com/v1/reranking",
+            ai_reranker_model="nvidia/nemotron-3.5-rerank-1b",
         )
     )
     assert runtime.has_reranker_config() is True

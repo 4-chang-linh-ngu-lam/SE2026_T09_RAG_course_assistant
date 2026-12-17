@@ -1,21 +1,71 @@
 """Provider-agnostic OpenAI/NIM/TEI/OpenRouter HTTP Embedding adapter (``/v1/embeddings``).
 
 Eliminates local ONNX BGE-M3 model files so the RAG stack can run 100% API-driven.
-Implements the same ``encode(texts, *, role, batch_size)`` and ``identity`` contract
-as ``OnnxBgeM3``.
 """
 from __future__ import annotations
 
+import contextvars
+import hashlib
+import ipaddress
 import json
 import math
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
+from pathlib import Path
+
+from ..serving.circuit_breaker import (
+    CircuitOpenError,
+    ServingCircuitBreaker,
+    is_breaker_failure_status,
+)
+from .contracts import (
+    CANARY_TEXTS,
+    compatible_encoder_identity,
+    read_cached_vector,
+    write_cached_vector,
+)
 
 HTTP_EMBEDDING_VERSION = "idp-http-embedding-1"
 DEFAULT_EMBEDDING_URL = "https://integrate.api.nvidia.com/v1/embeddings"
 DEFAULT_EMBEDDING_MODEL = "baai/bge-m3"
+_SINGLE_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_BLOCKED_METADATA_HOSTS = frozenset({"metadata", "metadata.google.internal"})
+_CALL_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "embedding_call_deadline", default=None
+)
+
+
+class EmbeddingDeadlineExceeded(TimeoutError):
+    """The caller's deadline ran out before the embedding service answered."""
+
+
+@contextmanager
+def embedding_deadline(deadline: float | None):
+    """Bound embedding requests made in this context by ``deadline`` (``time.monotonic()``).
+
+    Nested blocks keep the earlier deadline. Context variables do not cross into
+    thread-pool workers, so a worker must open its own block.
+    """
+    current = _CALL_DEADLINE.get()
+    if deadline is None or (current is not None and current <= deadline):
+        effective = current
+    else:
+        effective = deadline
+    token = _CALL_DEADLINE.set(effective)
+    try:
+        yield
+    finally:
+        _CALL_DEADLINE.reset(token)
+
+
+def _is_timeout(err: BaseException) -> bool:
+    return isinstance(err, TimeoutError) or isinstance(
+        getattr(err, "reason", None), TimeoutError
+    )
 
 
 class _ApproximateTokenCounter:
@@ -31,20 +81,60 @@ class _ApproximateTokenCounter:
     def count(self, text: str) -> int:
         if not isinstance(text, str) or not text:
             return 0
-        # Conservative Vietnamese/UTF-8 BPE approximation (~1.35 tokens/word, >= len/3.5)
+        # Conservative Vietnamese/UTF-8 BPE approximation (~1.35 tokens/word, >= len/3.5).
         words = len(text.split())
         by_chars = math.ceil(len(text) / 3.5)
-        return max(1, int(math.ceil(words * 1.35)), by_chars)
+        return max(1, math.ceil(words * 1.35), by_chars)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects so Bearer tokens and SSRF checks cannot be bypassed."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"HTTP redirects are disallowed for embedding requests ({code})",
+            headers,
+            fp,
+        )
 
 
 def _validate_endpoint_url(url: str) -> str:
-    parsed = urllib.parse.urlparse(url.strip())
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("embedding endpoint URL must be valid http(s)")
+    cleaned = url.strip()
+    parsed = urllib.parse.urlparse(cleaned)
     if parsed.scheme not in {"https", "http"} or not parsed.netloc:
         raise ValueError("embedding endpoint URL must be valid http(s)")
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme == "http" and host not in {"localhost", "127.0.0.1", "::1"}:
-        raise ValueError("non-local embedding endpoint must use https://")
-    return url.strip()
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("embedding endpoint URL must not contain credentials")
+    raw_host = (parsed.hostname or "").strip().lower()
+    if not raw_host or raw_host.endswith(".") or raw_host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError("invalid or blocked embedding endpoint host")
+
+    try:
+        ip = ipaddress.ip_address(raw_host)
+    except ValueError:
+        ip = None
+
+    if ip is not None:
+        if ip.is_unspecified or ip.is_link_local or ip.is_multicast:
+            raise ValueError("link-local, unspecified, or multicast embedding IPs are blocked")
+        if parsed.scheme == "http" and not ip.is_loopback:
+            raise ValueError("non-loopback IP embedding endpoint must use https://")
+        return cleaned
+
+    if parsed.scheme == "http":
+        is_single_label = (
+            "." not in raw_host
+            and bool(_SINGLE_LABEL_RE.fullmatch(raw_host))
+            and not raw_host.isdigit()
+            and not raw_host.startswith("0x")
+        )
+        if raw_host != "localhost" and not is_single_label:
+            raise ValueError("non-local dotted embedding endpoint must use https://")
+    return cleaned
 
 
 class HttpEmbeddingEncoder:
@@ -63,6 +153,7 @@ class HttpEmbeddingEncoder:
         send_input_type: bool | None = None,
         query_prefix: str = "",
         passage_prefix: str = "",
+        circuit_breaker: ServingCircuitBreaker | None = None,
         transport=None,
     ):
         import numpy as np
@@ -75,8 +166,10 @@ class HttpEmbeddingEncoder:
             raise ValueError("dimension must be an integer in 32..8192")
         if type(max_tokens) is not int or not 8 <= max_tokens <= 8192:
             raise ValueError("max_tokens must be an integer in 8..8192")
+        if api_key is not None and not isinstance(api_key, str):
+            raise ValueError("api_key must be a string or None")
         self.model = model.strip()
-        self.api_key = api_key
+        self.api_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
         self.dimension = dimension
         self.max_tokens = max_tokens
         self.timeout_s = float(timeout_s)
@@ -88,7 +181,11 @@ class HttpEmbeddingEncoder:
         )
         self.query_prefix = query_prefix
         self.passage_prefix = passage_prefix
+        self.circuit_breaker = circuit_breaker or ServingCircuitBreaker()
         self._transport = transport
+        self._opener = urllib.request.build_opener(_NoRedirect())
+        self._canary_vectors: list[list[float]] | None = None
+        self._canary_vector: list[float] | None = None
         self.counter = _ApproximateTokenCounter(self.model)
         self.identity = {
             "adapter": HTTP_EMBEDDING_VERSION,
@@ -101,7 +198,29 @@ class HttpEmbeddingEncoder:
             "passage_prefix": self.passage_prefix,
         }
 
-    def _post_json(self, payload: dict) -> dict:
+    def _validate(self, value) -> bool:
+        np = self.np
+        return (
+            isinstance(value, np.ndarray)
+            and value.shape == (self.dimension,)
+            and value.dtype == np.float32
+            and bool(np.isfinite(value).all())
+            and 0.999 <= float(np.linalg.norm(value)) <= 1.001
+        )
+
+    def canary_vectors(self) -> list[list[float]]:
+        if self._canary_vectors is None:
+            vectors, _ = self.encode(
+                list(CANARY_TEXTS), role="query", batch_size=len(CANARY_TEXTS)
+            )
+            self._canary_vectors = [[float(x) for x in row.tolist()] for row in vectors]
+            self._canary_vector = list(self._canary_vectors[0])
+        return [list(v) for v in self._canary_vectors]
+
+    def canary_vector(self) -> list[float]:
+        return list(self.canary_vectors()[0])
+
+    def _send_once(self, payload: dict, timeout_s: float | None = None) -> dict:
         if self._transport is not None:
             return self._transport(self.endpoint_url, payload)
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -111,28 +230,73 @@ class HttpEmbeddingEncoder:
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        req = urllib.request.Request(
+            self.endpoint_url, data=body, headers=headers, method="POST"
+        )
+        timeout = self.timeout_s if timeout_s is None else timeout_s
+        with self._opener.open(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
 
+    def _post_json(self, payload: dict) -> dict:
+        """POST with retries; the breaker sees one outcome per request, not per attempt.
+
+        Server errors, 429, 401/403 (a revoked or wrong key is an outage for every
+        caller) and transport errors count as failures; other 4xx mean the service
+        answered, so they count as a success for the breaker.
+
+        Inside ``embedding_deadline`` each attempt's timeout and every retry wait fit
+        in the time left; running out raises ``EmbeddingDeadlineExceeded`` and records
+        nothing on the breaker, since the caller's budget ended, not the service.
+        """
         last_err: Exception | None = None
+        deadline = _CALL_DEADLINE.get()
+        self.circuit_breaker.before_call()
         for attempt in range(self.max_retries + 1):
-            req = urllib.request.Request(
-                self.endpoint_url, data=body, headers=headers, method="POST"
-            )
+            timeout = self.timeout_s
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise EmbeddingDeadlineExceeded("embedding deadline exceeded") from last_err
+                timeout = min(timeout, remaining)
+            cut_short = timeout < self.timeout_s
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
+                result = self._send_once(payload, timeout)
             except urllib.error.HTTPError as err:
                 last_err = err
-                if err.code in {429, 500, 502, 503, 504} and attempt < self.max_retries:
-                    time.sleep(min(8.0, 0.5 * (2**attempt)))
-                    continue
+                if is_breaker_failure_status(err.code):
+                    if attempt < self.max_retries and self._wait_before_retry(attempt, deadline):
+                        continue
+                    self.circuit_breaker.record_failure()
+                    raise RuntimeError(f"embedding HTTP {err.code}") from err
+                if err.code in (401, 403):
+                    self.circuit_breaker.record_failure()
+                else:
+                    self.circuit_breaker.record_success()  # Reachable; this request was bad.
                 raise RuntimeError(f"embedding HTTP {err.code}") from err
-            except (urllib.error.URLError, TimeoutError, OSError) as err:
+            except CircuitOpenError:
+                raise
+            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as err:
                 last_err = err
-                if attempt < self.max_retries:
-                    time.sleep(min(8.0, 0.5 * (2**attempt)))
+                if attempt < self.max_retries and self._wait_before_retry(attempt, deadline):
                     continue
-                raise RuntimeError(f"embedding transport error: {type(err).__name__}") from err
+                if cut_short and _is_timeout(err):
+                    raise EmbeddingDeadlineExceeded("embedding deadline exceeded") from err
+                self.circuit_breaker.record_failure()
+                raise RuntimeError(
+                    f"embedding transport error: {type(err).__name__}"
+                ) from err
+            self.circuit_breaker.record_success()
+            return result
         raise RuntimeError(f"embedding failed: {last_err}")
+
+    @staticmethod
+    def _wait_before_retry(attempt: int, deadline: float | None) -> bool:
+        """Sleep the backoff and return True, or return False if it would pass the deadline."""
+        delay = min(8.0, 0.5 * (2**attempt))
+        if deadline is not None and time.monotonic() + delay >= deadline:
+            return False
+        time.sleep(delay)
+        return True
 
     def encode(
         self,
@@ -147,55 +311,117 @@ class HttpEmbeddingEncoder:
         np = self.np
         if role not in {"query", "passage"} or type(batch_size) is not int or not 1 <= batch_size <= 128:
             raise ValueError("valid role and batch_size in 1..128 required")
-        if not isinstance(texts, (list, tuple)) or not texts or any(
-            not isinstance(t, str) or not t.strip() for t in texts
+        if (
+            not isinstance(texts, (list, tuple))
+            or not texts
+            or any(not isinstance(t, str) or not t.strip() for t in texts)
         ):
             raise ValueError("nonempty text inputs required")
 
+        cache = Path(cache_dir) if cache_dir and (role == "passage" or cache_queries) else None
+        if cache is not None:
+            cache.mkdir(parents=True, exist_ok=True)
+        profile = json.dumps(
+            compatible_encoder_identity(self.identity),
+            sort_keys=True,
+            allow_nan=False,
+        )
         prefix = self.query_prefix if role == "query" else self.passage_prefix
-        prepared = [prefix + t for t in texts]
+        vectors: list = [None] * len(texts)
+        pending_by_key: dict[str, tuple[list[int], str, str]] = {}
+        cached_in_call: dict[str, object] = {}
+        counts: list[int] = []
+        cache_hits = 0
         started = time.perf_counter()
-        all_vecs: list[list[float]] = []
 
-        for offset in range(0, len(prepared), batch_size):
-            batch = prepared[offset : offset + batch_size]
+        for index, text in enumerate(texts):
+            prepared_text = prefix + text
+            counts.append(self.counter.count(prepared_text))
+            key = hashlib.sha256((profile + role + "\0" + text).encode()).hexdigest()
+            if key in cached_in_call:
+                vectors[index] = cached_in_call[key]
+                cache_hits += 1
+                continue
+            if cache is not None:
+                cached_vec = read_cached_vector(cache, key, self._validate)
+                if cached_vec is not None:
+                    vectors[index] = cached_vec
+                    cached_in_call[key] = cached_vec
+                    cache_hits += 1
+                    continue
+            if key in pending_by_key:
+                pending_by_key[key][0].append(index)
+            else:
+                pending_by_key[key] = ([index], prepared_text, key)
+
+        pending = list(pending_by_key.values())
+        completed_texts = cache_hits
+        for offset in range(0, len(pending), batch_size):
+            batch = pending[offset : offset + batch_size]
             payload: dict = {
                 "model": self.model,
-                "input": batch,
+                "input": [prepared_text for _, prepared_text, _ in batch],
                 "encoding_format": "float",
             }
             if self.send_input_type:
                 payload["input_type"] = role
             resp = self._post_json(payload)
+            if not isinstance(resp, dict):
+                raise TypeError("embedding API returned invalid payload")
             data = resp.get("data")
             if not isinstance(data, list) or len(data) != len(batch):
                 raise ValueError("embedding API returned mismatched batch size")
-            # Respect OpenAI `index` ordering if present
             if all(isinstance(item, dict) and isinstance(item.get("index"), int) for item in data):
                 data = sorted(data, key=lambda item: item["index"])
+
+            raw_vecs: list[list[float]] = []
             for item in data:
-                emb = item.get("embedding")
+                emb = item.get("embedding") if isinstance(item, dict) else None
                 if not isinstance(emb, list) or len(emb) != self.dimension:
                     raise ValueError(
                         f"embedding dimension mismatch: expected {self.dimension}, "
                         f"got {len(emb) if isinstance(emb, list) else type(emb).__name__}"
                     )
-                all_vecs.append(emb)
-            if callable(progress):
-                progress(len(all_vecs), len(prepared))
+                raw_vecs.append(emb)
 
-        arr = np.asarray(all_vecs, dtype=np.float32)
-        if not np.isfinite(arr).all():
-            raise ValueError("embedding API returned non-finite values")
-        norms = np.linalg.norm(arr, axis=1, keepdims=True)
-        if (norms <= 0).any():
-            raise ValueError("embedding API returned zero-norm vector")
-        arr = (arr / norms).astype(np.float32)
+            arr = np.asarray(raw_vecs, dtype=np.float32)
+            if not np.isfinite(arr).all():
+                raise ValueError("embedding API returned non-finite values")
+            norms = np.linalg.norm(arr, axis=1, keepdims=True)
+            if (norms <= 0).any():
+                raise ValueError("embedding API returned zero-norm vector")
+            arr = (arr / norms).astype(np.float32)
+
+            for row, (indices, _, key) in enumerate(batch):
+                vec = arr[row]
+                if not self._validate(vec):
+                    raise ValueError("invalid embedding vector after normalization")
+                for index in indices:
+                    vectors[index] = vec
+                cached_in_call[key] = vec
+                if cache is not None:
+                    write_cached_vector(cache, key, vec)
+                completed_texts += len(indices)
+
+            if callable(progress):
+                progress(completed_texts, len(texts))
+
+        stacked = (
+            np.stack(vectors)
+            if vectors
+            else np.empty((0, self.dimension), dtype=np.float32)
+        )
         elapsed = time.perf_counter() - started
         stats = {
             "count": len(texts),
+            "items": len(texts),
             "role": role,
             "seconds": round(elapsed, 4),
             "model": self.model,
+            "cache_hits": cache_hits,
+            "input_tokens": sum(counts),
+            "max_input_tokens_observed": max(counts, default=0),
+            "batch_size": batch_size,
+            "truncated_queries": 0,
         }
-        return arr, stats
+        return stacked, stats

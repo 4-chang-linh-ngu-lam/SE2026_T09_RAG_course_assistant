@@ -26,7 +26,15 @@ class Settings(BaseSettings):
     document_storage_backend: Literal["local", "gcs"] = "local"
     document_gcs_bucket_name: str | None = None
     document_gcs_prefix: str = "documents"
-    document_max_size_bytes: int = Field(default=20_971_520, gt=0)
+    document_storage_mode: Literal["local", "s3"] = "local"
+    document_s3_endpoint_url: str | None = None
+    document_s3_bucket: str | None = None
+    document_s3_access_key: SecretStr | None = None
+    document_s3_secret_key: SecretStr | None = None
+    document_s3_region: str = "us-east-1"
+    document_s3_sse: Literal["AES256", "aws:kms"] | None = None
+    document_s3_sse_kms_key_id: str | None = None
+    document_max_size_bytes: int = Field(default=104_857_600, gt=0)
     document_max_pages: int = Field(default=300, gt=0)
     idp_package_path: Path | None = None
     # Optional PaddleOCR-VL llama-server (loopback origin, e.g. a sidecar
@@ -99,6 +107,12 @@ class Settings(BaseSettings):
         "idp_layout_revision",
         "idp_layout_model_dir",
         "idp_model_service_key",
+        "document_s3_endpoint_url",
+        "document_s3_bucket",
+        "document_s3_access_key",
+        "document_s3_secret_key",
+        "document_s3_sse",
+        "document_s3_sse_kms_key_id",
         "ai_api_url",
         "ai_internal_service_secret",
         "document_malware_scanner_host",

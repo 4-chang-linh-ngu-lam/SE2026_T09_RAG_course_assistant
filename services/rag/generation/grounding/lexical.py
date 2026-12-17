@@ -7,11 +7,17 @@ ambiguous between Vietnamese and English conventions.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+import math
 import re
 import unicodedata
+from collections.abc import Sequence
 
-_NUMBER = re.compile(r"(?<![\w.,])[-−]?\d+(?:[.,]\d+)*(?:\s?%)?")
+from .safe_math import MathError
+from .safe_math import evaluate as _eval_math
+from .safe_math import extract_numeric_candidates as _extract_numeric_candidates
+from .safe_math import normalize_latex_numeric as _normalize_latex_numeric
+
+_NUMBER = re.compile(r"(?<![\w.,])[-−]?\d+(?:[.,]\d+)*(?:\s?\\?%)?")
 _WORD = re.compile(r"\w+", re.UNICODE)
 _SENTENCE_START = re.compile(r"(?:^|[.!?:;\n•\-–—\"“'”«(]\s*|^\s*[-*+]\s*)$")
 _LATEX_SUBSCRIPT = re.compile(r"([A-Za-zα-ωΑ-Ω])_\{([^{}]*)\}")
@@ -93,7 +99,7 @@ _NUMBER_WORDS = {"một": 1, "hai": 2, "ba": 3, "bốn": 4, "năm": 5,
 def _readings(token: str) -> set[float]:
     token = token.replace("−", "-").replace(" ", "")
     percent = token.endswith("%")
-    token = token.rstrip("%")
+    token = token.rstrip("%").rstrip("\\")
     sign = -1 if token.startswith("-") else 1
     body = token.lstrip("-")
     readings: set[float] = set()
@@ -117,11 +123,18 @@ def number_tokens(text: str) -> list[str]:
     return [m.group(0) for m in _NUMBER.finditer(_normalize_math(text))]
 
 
+_LATEX_EVAL_ATOM_RE = re.compile(
+    r"-?\s*\\(?:(?:d|t|c)?frac|sqrt)(?:(?:\s*\[[^\]]+\])|\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}){1,2}"
+)
+
+
 def _support_numbers(text: str) -> set[float]:
     norm = _normalize_math(text)
     values = set()
     for token in number_tokens(norm):
         values |= _readings(token)
+    for val in _extract_numeric_candidates(norm):
+        values.add(val)
     folded = norm.casefold()
     if _ZERO_WORD_RE.search(folded):
         values.add(0.0)
@@ -135,15 +148,31 @@ def _support_numbers(text: str) -> set[float]:
     return values
 
 
+def _value_in_support(val: float, available: set[float]) -> bool:
+    if val in available:
+        return True
+    return any(math.isclose(val, av, rel_tol=1e-6, abs_tol=1e-9) for av in available)
+
+
 def unsupported_numbers(claim: str, support: str) -> list[str]:
     available = _support_numbers(support)
     raw_support = {t.replace("−", "-").replace(" ", "") for t in number_tokens(support)}
+    masked_claim = claim
+    if "\\" in claim:
+        for match in _LATEX_EVAL_ATOM_RE.finditer(claim):
+            raw_atom = match.group(0)
+            try:
+                val = _eval_math(_normalize_latex_numeric(raw_atom))
+            except MathError:
+                continue
+            if _value_in_support(val, available):
+                masked_claim = masked_claim.replace(raw_atom, " ", 1)
     unsupported = []
-    for token in number_tokens(claim):
+    for token in number_tokens(masked_claim):
         normalized = token.replace("−", "-").replace(" ", "")
         if normalized in raw_support:
             continue
-        if not (_readings(token) & available):
+        if not any(_value_in_support(r, available) for r in _readings(token)):
             unsupported.append(token)
     return unsupported
 

@@ -22,6 +22,7 @@ from app.integrations.document_client import (
 from app.modules.bank.grading_engine import (
     canonical_content_sha256,
     mask_current_source,
+    public_block,
     visible_blocks,
 )
 from app.modules.bank.models import Activity, ActivityKind, ActivityVersion
@@ -102,6 +103,14 @@ def _strip_sources_for_student(
             q["source"] = mask_current_source(q.get("source"), safe_grants)
         if "sourceRef" in q:
             q["sourceRef"] = mask_current_source(q.get("sourceRef"), safe_grants)
+        if isinstance(q.get("blocks"), list):
+            # Visuals lose spec/engine and solution-placed ones are dropped; images stay (their
+            # access is enforced when the figures are fetched).
+            q["blocks"] = [
+                shown
+                for shown in (public_block(b, audience="student") for b in q["blocks"])
+                if shown is not None
+            ]
     return clean_settings, clean_questions
 
 
@@ -147,7 +156,13 @@ async def prepare_export_figures(
     try:
         for question in version.content_snapshot_json or []:
             blocks = question.get("blocks") if isinstance(question, dict) else None
-            for block in visible_blocks(blocks, grants, include_library=include_library):
+            for block in visible_blocks(
+                blocks,
+                grants,
+                include_library=include_library,
+                # Teacher prints (library figures allowed) are teacher views; student-safe is not.
+                audience="teacher" if include_library else "student",
+            ):
                 key = _figure_key(block)
                 if block.get("kind") != "image" or key in figures:
                     continue

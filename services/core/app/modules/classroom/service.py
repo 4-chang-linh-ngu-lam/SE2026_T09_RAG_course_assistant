@@ -50,14 +50,6 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _page(rows, limit, schema):
-    items = [schema.model_validate(row) for row in rows[:limit]]
-    return Page[schema](
-        items=items,
-        next_cursor=encode_cursor(rows[limit - 1].id) if len(rows) > limit else None,
-    )
-
-
 class ClassroomService:
     def __init__(
         self,

@@ -31,6 +31,46 @@ def _canonical_records_for(
     return runtime.canonical_records(version_id)
 
 
+def _iter_rendered_citations(rendered: dict):
+    for claim in rendered.get("claims") or ():
+        for cite in claim.get("citations") or ():
+            if isinstance(cite, dict) and not cite.get("masked"):
+                yield cite
+    for conflict in rendered.get("conflicts") or ():
+        if not isinstance(conflict, dict):
+            continue
+        for side in ("a", "b"):
+            cite = conflict.get(side)
+            if isinstance(cite, dict) and not cite.get("masked"):
+                yield cite
+
+
+def _locate_figure_cite(services: Services, cite: dict, grant: ActiveGrant) -> None:
+    """A machine-read figure citation points at the figure itself (BUSINESS_RULES C7).
+
+    Its spans stand for the figure, not printed text, so Document ``locate`` is never
+    asked; the page comes from the figure, and only for a figure of this grant.
+    """
+    figure = cite.get("figure") if isinstance(cite.get("figure"), dict) else {}
+    doc_name = (
+        services.document.document_name(grant.document_version_id)
+        if hasattr(services.document, "document_name")
+        else None
+    ) or "Tài liệu lớp học"
+    cite["document_id"] = str(grant.document_id)
+    location: dict = {"document_name": doc_name}
+    if figure.get("document_version_id") != str(grant.document_version_id):
+        cite["figure"] = {}
+        cite["location"] = location
+        return
+    page = figure.get("page")
+    if type(page) is int and page >= 1:
+        location["page"] = page
+    if isinstance(figure.get("block_id"), str):
+        location["block_id"] = figure["block_id"]
+    cite["location"] = location
+
+
 async def locate_citations(
     services: Services,
     result,
@@ -41,18 +81,20 @@ async def locate_citations(
     grants = {grant.source_id: grant for grant in snapshot.grants}
     unique_requests: dict[tuple, tuple[ActiveGrant, tuple]] = {}
     cite_keys: list[tuple[dict, tuple]] = []
-    for claim in result.rendered["claims"]:
-        for cite in claim["citations"]:
-            source_id = cite["source_id"]
-            grant = grants.get(source_id)
-            if grant is None:
-                raise AppError(403)
-            spans = tuple((span["start"], span["end"]) for span in cite["source_spans"])
-            pages = tuple(span.get("page") for span in cite["source_spans"])
-            key = (source_id, spans, pages)
-            cite_keys.append((cite, key))
-            if key not in unique_requests:
-                unique_requests[key] = (grant, spans)
+    for cite in _iter_rendered_citations(result.rendered):
+        source_id = cite["source_id"]
+        grant = grants.get(source_id)
+        if grant is None:
+            raise AppError(403)
+        if cite.get("kind") == "figure_reading":
+            _locate_figure_cite(services, cite, grant)
+            continue
+        spans = tuple((span["start"], span["end"]) for span in cite["source_spans"])
+        pages = tuple(span.get("page") for span in cite["source_spans"])
+        key = (source_id, spans, pages)
+        cite_keys.append((cite, key))
+        if key not in unique_requests:
+            unique_requests[key] = (grant, spans)
 
     locate_fn = services.document.locate
     accepts_snapshot = "verified_snapshot" in inspect.signature(locate_fn).parameters

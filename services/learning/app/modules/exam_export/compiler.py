@@ -41,11 +41,11 @@ class LatexCompiler(Protocol):
     ) -> CompileResult: ...
 
 
-ASSET_NAME_RE = re.compile(r"^fig-[0-9a-f]{16}\.png$")
+ASSET_NAME_RE = re.compile(r"^fig-[0-9a-f]{16}\.(?:png|pdf)$")
 
 
 def safe_asset_items(assets: dict[str, bytes] | None) -> list[tuple[str, bytes]]:
-    """Only generated figure names (``fig-<sha16>.png``) may be written next to the .tex."""
+    """Only generated figure names (``fig-<sha16>.png|pdf``) may be written next to the .tex."""
     items = sorted((assets or {}).items())
     if any(not ASSET_NAME_RE.match(name) or not isinstance(data, bytes) for name, data in items):
         raise ValueError("invalid_export_asset")

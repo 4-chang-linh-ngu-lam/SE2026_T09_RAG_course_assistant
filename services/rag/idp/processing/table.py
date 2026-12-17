@@ -5,6 +5,8 @@ from __future__ import annotations
 import html
 import math
 import re
+import shutil
+import tempfile
 import time
 from dataclasses import asdict
 from html.parser import HTMLParser
@@ -16,7 +18,6 @@ from PIL import Image
 
 from idp.processing.preprocess import cv2_imread, cv2_imwrite
 
-TABLE_ENGINES = ("auto", "pymupdf", "pdfplumber")
 TABLE_ALIGNMENT_VERSION = "idp-table-word-alignment-1"
 OTSL_TOKENS = re.compile(r"(<fcel>|<ecel>|<lcel>|<ucel>|<xcel>|<nl>)")
 
@@ -332,30 +333,6 @@ def table_html(cells: list[dict]) -> str:
             output.append(f"<{tag}{attrs}>{html.escape(cell.get('text') or '')}</{tag}>")
         output.append("</tr>")
     return "".join(output) + "</table>"
-
-
-def table_parts(block: dict, max_chars: int) -> list[str]:
-    value = block.get("table_html") or block.get("markdown") or ""
-    if len(value) <= max_chars:
-        return [value]
-    try:
-        data = parse_table_html(value)
-    except ValueError:
-        return [value]
-    cells, headers = data["cells"], data["header_rows"]
-    if not headers or not data["rectangular"] or any(c["rowspan"] > 1 for c in cells):
-        return [value]
-    head = [c for c in cells if c["row"] in headers]
-    parts, current = [], []
-    for row in sorted({c["row"] for c in cells if c["row"] not in headers}):
-        items = [c for c in cells if c["row"] == row]
-        if current and len(table_html(head + current + items)) > max_chars:
-            parts.append(table_html(head + current))
-            current = []
-        current.extend(items)
-    if current:
-        parts.append(table_html(head + current))
-    return parts or [value]
 
 
 def otsl_to_html(value: str) -> str:
@@ -714,41 +691,47 @@ class GridTableReader:
             source_hocr_path=str(crop.with_name(crop.stem + "_table").with_suffix(".hocr")),
         )
         disagreements, budget_hit = len(unassigned), False
-        for index, cell in enumerate(cells):
-            selected = assigned[index]
-            cell["text"] = " ".join(
-                word["text"] for word in sorted(selected, key=lambda w: (round(w["bbox"][1] / 8), w["bbox"][0]))
-            )
-            cell["confidence"] = sum(w["confidence"] for w in selected) / (100 * len(selected)) if selected else None
-            if len(cells) <= 32 or (cell["confidence"] or 0) < 0.75:
-                remaining = timeout - (time.monotonic() - started)
-                if remaining <= 0.05:
-                    budget_hit = True
-                    continue
-                left, top, right, bottom = _inset_cell(cell["bbox"])
-                local = original_rgb[top:bottom, left:right]
-                if not local.size:
-                    continue
-                if scale != 1:
-                    local = cv2.resize(local, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-                local = cv2.copyMakeBorder(local, 8, 8, 8, 8, cv2.BORDER_CONSTANT, value=(255, 255, 255))
-                cell_image = crop.with_name(crop.stem + f"_cell{index:03d}.png")
-                if not cv2_imwrite(cell_image, local):
-                    raise ValueError("cannot save cell OCR image")
-                try:
-                    reading = parse_hocr_lines(run_tesseract(cell_image, cell_image.with_suffix(""), self.language, 6, timeout=remaining))
-                    text = " ".join(line["text"] for line in reading).strip()
-                    if text:
-                        score = sum(line["confidence"] for line in reading) / (100 * len(reading))
-                        baseline = cell["text"]
-                        if baseline and text != baseline:
-                            cell["cell_local_reading"] = text
-                            disagreements += 1
-                        elif text == baseline or (score >= 0.75 and any(ch.isalnum() for ch in text)):
-                            cell["text"] = text
-                            cell["confidence"] = max(cell["confidence"] or 0, score)
-                except RuntimeError:
-                    budget_hit = True
+        # Per-cell images and Tesseract output are scratch work: kept out of the
+        # assets folder, which is uploaded with the canonical artifact.
+        cell_dir = Path(tempfile.mkdtemp(prefix="idp-cells-"))
+        try:
+            for index, cell in enumerate(cells):
+                selected = assigned[index]
+                cell["text"] = " ".join(
+                    word["text"] for word in sorted(selected, key=lambda w: (round(w["bbox"][1] / 8), w["bbox"][0]))
+                )
+                cell["confidence"] = sum(w["confidence"] for w in selected) / (100 * len(selected)) if selected else None
+                if len(cells) <= 32 or (cell["confidence"] or 0) < 0.75:
+                    remaining = timeout - (time.monotonic() - started)
+                    if remaining <= 0.05:
+                        budget_hit = True
+                        continue
+                    left, top, right, bottom = _inset_cell(cell["bbox"])
+                    local = original_rgb[top:bottom, left:right]
+                    if not local.size:
+                        continue
+                    if scale != 1:
+                        local = cv2.resize(local, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                    local = cv2.copyMakeBorder(local, 8, 8, 8, 8, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+                    cell_image = cell_dir / f"{crop.stem}_cell{index:03d}.png"
+                    if not cv2_imwrite(cell_image, local):
+                        raise ValueError("cannot save cell OCR image")
+                    try:
+                        reading = parse_hocr_lines(run_tesseract(cell_image, cell_image.with_suffix(""), self.language, 6, timeout=remaining))
+                        text = " ".join(line["text"] for line in reading).strip()
+                        if text:
+                            score = sum(line["confidence"] for line in reading) / (100 * len(reading))
+                            baseline = cell["text"]
+                            if baseline and text != baseline:
+                                cell["cell_local_reading"] = text
+                                disagreements += 1
+                            elif text == baseline or (score >= 0.75 and any(ch.isalnum() for ch in text)):
+                                cell["text"] = text
+                                cell["confidence"] = max(cell["confidence"] or 0, score)
+                    except RuntimeError:
+                        budget_hit = True
+        finally:
+            shutil.rmtree(cell_dir, ignore_errors=True)
         if not any(cell["text"] for cell in cells):
             raise ValueError("table OCR produced no text")
         return {

@@ -15,6 +15,7 @@ from rag.generation.pipeline import GenerationCancelled
 from rag.generation.runtime.deadline import current_deadline, remaining
 from rag.generation.runtime.scheduler import SchedulerBusy
 from rag.generation.tasks.qa.step import StepSession
+from rag.serving.cache_quota import QuotaExceededError
 from sqlalchemy import select, update
 from starlette.concurrency import run_in_threadpool
 
@@ -25,11 +26,17 @@ from app.integrations.core_client import CoreClient, CurrentUser
 from app.integrations.document_client import DocumentPort, GrantSnapshot
 from app.integrations.learning_client import LearningPort
 from app.modules.tutor.canonical_fallback import ensure_canonical_cache
+from app.modules.tutor.compaction import (
+    maybe_schedule_compaction_on_finish,
+    read_valid_memory_or_mark_dirty,
+)
+from app.modules.tutor.figure_reading import make_figure_reader
 from app.modules.tutor.models import Conversation, Message, MessageRole, MessageStatus, TutorMode
 from app.modules.tutor.service import (
     authorize_new_turn,
-    build_condense_history,
+    build_condense_history_with_sources,
     extract_message_metadata,
+    find_pinned_problem,
     owned_conversation,
     project_history_message,
     read_step_session,
@@ -126,8 +133,23 @@ async def stream_turn(
     initial = await authorize_new_turn(
         core, document, learning, user, conversation.class_id, correlation_id
     )
+    limiter = runtime.quota_limiter() if callable(getattr(runtime, "quota_limiter", None)) else None
+    if limiter is not None:
+        runtime_metrics = getattr(runtime, "metrics", None)
+        try:
+            await run_in_threadpool(
+                limiter.check_and_consume, str(initial.school_id), str(user.id)
+            )
+        except QuotaExceededError as exc:
+            if hasattr(runtime_metrics, "record_quota"):
+                runtime_metrics.record_quota("rejected")
+            raise AppError(
+                429, headers={"Retry-After": str(exc.retry_after_seconds)}
+            ) from None
+        if hasattr(runtime_metrics, "record_quota"):
+            runtime_metrics.record_quota("allowed")
 
-    def begin() -> tuple[UUID, StepSession | None, str, list[dict[str, str]]]:
+    def begin() -> tuple[UUID, StepSession | None, str, list[dict[str, str]], dict[str, str] | None, dict | None]:
         with database.SessionLocal.begin() as session:
             row = session.get(Conversation, conversation.id, with_for_update=True)
             if row is None:
@@ -155,16 +177,38 @@ async def stream_turn(
                 if not 1 <= len(effective_question) <= 8192:
                     raise AppError(422)
                 history_before = target.created_at
-            history = (
-                build_condense_history(
+            history_limit = max(
+                16, int(getattr(runtime.settings, "ai_compaction_min_messages", 8)) * 2
+            )
+            if use_history:
+                history, history_source_ids = build_condense_history_with_sources(
                     session,
                     row.id,
                     initial.source_ids,
+                    limit=history_limit,
+                    exclude_message_id=retry_of_message_id,
+                    before_created_at=history_before,
+                )
+            else:
+                history, history_source_ids = [], frozenset()
+            pinned_problem = (
+                find_pinned_problem(
+                    session,
+                    row.id,
                     exclude_message_id=retry_of_message_id,
                     before_created_at=history_before,
                 )
                 if use_history
-                else []
+                else None
+            )
+            conversation_memory = (
+                read_valid_memory_or_mark_dirty(row, initial.source_ids)
+                if (
+                    use_history
+                    and retry_of_message_id is None
+                    and bool(getattr(runtime.settings, "ai_compaction_enabled", True))
+                )
+                else None
             )
             step = (
                 None
@@ -203,9 +247,25 @@ async def stream_turn(
             )
             session.add(assistant)
             session.flush()
-            return assistant.id, step, effective_question, history
+            return (
+                assistant.id,
+                step,
+                effective_question,
+                history,
+                history_source_ids,
+                pinned_problem,
+                conversation_memory,
+            )
 
-    message_id, step, effective_question, history = await run_in_threadpool(begin)
+    (
+        message_id,
+        step,
+        effective_question,
+        history,
+        history_source_ids,
+        pinned_problem,
+        conversation_memory,
+    ) = await run_in_threadpool(begin)
 
     def finish(status: MessageStatus, result: TurnResult | None = None) -> Message:
         with database.SessionLocal.begin() as session:
@@ -223,11 +283,21 @@ async def stream_turn(
                 total_steps=total_steps,
             )
             if changed and result is not None:
+                conv_row = session.get(Conversation, conversation_id)
                 if (
                     retry_of_message_id is None and mode == TutorMode.STEP_BY_STEP
                 ) or result.step_session is not None:
-                    save_step_session(
-                        session.get(Conversation, conversation_id), result.step_session
+                    save_step_session(conv_row, result.step_session)
+                if status == MessageStatus.COMPLETED and bool(
+                    getattr(runtime.settings, "ai_compaction_enabled", True)
+                ):
+                    maybe_schedule_compaction_on_finish(
+                        session,
+                        conv_row,
+                        min_messages=int(getattr(runtime.settings, "ai_compaction_min_messages", 8)),
+                        every_messages=int(
+                            getattr(runtime.settings, "ai_compaction_every_messages", 4)
+                        ),
                     )
                 save_provenance(session, result.provenance)
             return session.get(Message, message_id)
@@ -351,6 +421,12 @@ async def stream_turn(
                     gen_kwargs["corpora_list"] = prefetched_corpora["items"]
                 if _accepts(generate, "deadline"):
                     gen_kwargs["deadline"] = turn_deadline
+                if pinned_problem is not None and _accepts(generate, "pinned_problem"):
+                    gen_kwargs["pinned_problem"] = pinned_problem
+                if conversation_memory is not None and _accepts(generate, "conversation_memory"):
+                    gen_kwargs["conversation_memory"] = conversation_memory
+                if history_source_ids and _accepts(generate, "history_source_ids"):
+                    gen_kwargs["history_source_ids"] = history_source_ids
                 if _accepts(generate, "reauthorize"):
                     gen_kwargs["reauthorize"] = make_reauthorizer(
                         asyncio.get_running_loop(),
@@ -363,6 +439,19 @@ async def stream_turn(
                             3 * float(getattr(runtime.settings, "ai_dependency_timeout_seconds", 3)),
                         ),
                     )
+                if _accepts(generate, "figure_reader"):
+                    reader = make_figure_reader(
+                        asyncio.get_running_loop(),
+                        runtime=runtime,
+                        document=document,
+                        database=database,
+                        snapshot=initial,
+                        correlation_id=correlation_id,
+                        canonical_records=turn_canonical,
+                        cancelled=cancelled,
+                    )
+                    if reader is not None:
+                        gen_kwargs["figure_reader"] = reader
                 if _accepts(generate, "on_status"):
                     gen_kwargs["on_status"] = set_stage
                 gen_fn = partial(generate, **gen_kwargs) if gen_kwargs else generate

@@ -7,7 +7,13 @@
 \usepackage[version=4]{mhchem}
 \usepackage{icomma} % Vietnamese decimal comma: $5,85$ prints 5,85; $a, b$ keeps its space
 \usepackage{array,tabularx,booktabs}
-\usepackage{graphicx} % question figures: generated fig-<sha16>.png files only
+\usepackage{graphicx} % question figures: generated fig-<sha16>.png|pdf files only
+\BLOCK{if has_visual_blocks}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{tkz-tab}
+\BLOCK{endif}
 \usepackage{fancyhdr,lastpage,needspace}
 
 \setlength{\parindent}{0pt}
@@ -93,10 +99,36 @@
 \BLOCK{endfor}
 \end{tabular}
 \end{center}
+\BLOCK{elif blk.is_visual}
+\par\vspace{2pt}
+\begin{center}
+\BLOCK{if blk.is_fallback}
+\textit{\VAR{blk.tex_snippet}}
+\BLOCK{else}
+\VAR{blk.tex_snippet}
+\BLOCK{endif}
+\BLOCK{if blk.caption}\par{\small\textit{\VAR{blk.caption}}}\BLOCK{endif}
+\end{center}
 \BLOCK{else}
 \par\textit{\VAR{blk.text}}
 \BLOCK{endif}
 \BLOCK{endfor}
+
+\BLOCK{if q.option_figures}
+\par\vspace{2pt}\noindent
+\BLOCK{for blk in q.option_figures}
+\begin{minipage}[t]{0.49\linewidth}\centering
+\textbf{\VAR{blk.option_label}.}\par\nopagebreak
+\BLOCK{if blk.is_fallback}
+\textit{\VAR{blk.tex_snippet}}
+\BLOCK{else}
+\sbox0{\VAR{blk.tex_snippet}}\ifdim\wd0>\linewidth\resizebox{\linewidth}{!}{\usebox0}\else\usebox0\fi
+\BLOCK{endif}
+\BLOCK{if blk.caption}\par{\small\textit{\VAR{blk.caption}}}\BLOCK{endif}
+\end{minipage}\BLOCK{if loop.index is even or loop.last}\par\vspace{6pt}\noindent\BLOCK{else}\hfill\BLOCK{endif}
+\BLOCK{endfor}
+\par
+\BLOCK{endif}
 
 \BLOCK{if q.option_rows}
 \BLOCK{if q.option_cols > 1}

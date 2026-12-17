@@ -385,10 +385,6 @@ def _snippet_ranges(text: str) -> list[tuple[str, int, int]]:
     return snippets
 
 
-def _snippets_for(text: str) -> list[str]:
-    return [quote for quote, _, _ in _snippets_with_ranges(text)]
-
-
 def non_overlapping_sentence_units(text: str) -> list[tuple[str, int, int]]:
     """Return non-overlapping sentence/window units that are subsets of _snippets_with_ranges.
 
@@ -640,52 +636,3 @@ def sentence_unit_enums(evidence) -> dict[str, list[str]]:
     return units_by_id
 
 
-def source_bound_schema(evidence):
-    """Return a focused answer schema binding every quote enum to its source ID.
-
-    Each enum value is an exact 3–160 character substring of that source's
-    record text. All sentence/clause slices and overlapping long-text windows
-    must fit the explicit caps. Items without an eligible quote are excluded
-    from citation branches. If no item is quotable, the schema cannot answer.
-    """
-    quotes_by_id = source_quote_enums(evidence)
-    branches = [
-        {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["id", "quote"],
-            "properties": {
-                "id": {"const": item_id},
-                "quote": {"type": "string", "minLength": MIN_QUOTE_CHARS,
-                          "maxLength": MAX_QUOTE_CHARS, "enum": snippets},
-            },
-        }
-        for item_id, snippets in quotes_by_id.items()
-    ]
-
-    return {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["status", "claims"],
-        "properties": {
-            "status": {"type": "string", "enum": ["answered", "insufficient_evidence"]},
-            "claims": {
-                "type": "array",
-                "maxItems": 3,
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": ["text", "evidence"],
-                    "properties": {
-                        "text": {"type": "string", "minLength": 1, "maxLength": 1600},
-                        "evidence": {
-                            "type": "array",
-                            "minItems": 1,
-                            "maxItems": 2,
-                            "items": {"oneOf": branches},
-                        },
-                    },
-                },
-            },
-        },
-    }

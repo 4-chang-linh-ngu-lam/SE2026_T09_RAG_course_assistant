@@ -1,5 +1,5 @@
 import type { PreviewContext } from './context';
-import type { AssessmentPort, AssessmentLoad, AssessmentQuestion, AssessmentSettings, AssessmentDraft, AssessmentAttempt, AssessmentAnswers, AssessmentReceipt, AssessmentResult, AssessmentGrading, AssessmentTarget, AssessmentAttemptTarget, AssessmentSummary, AssessmentGradeHistory, OfficialCorrectionTarget, AssessmentSubmission } from '../../src/lib/assessment';
+import type { AssessmentPort, AssessmentLoad, AssessmentQuestion, AssessmentSettings, AssessmentDraft, AssessmentAttempt, AssessmentAnswers, AssessmentReceipt, AssessmentResult, AssessmentGrading, AssessmentTarget, AssessmentAttemptTarget, AssessmentSummary, AssessmentGradeHistory, OfficialCorrectionTarget } from '../../src/lib/assessment';
 import { assessmentAttemptHref, publicAssessmentQuestion, hasAssessmentAnswer } from '../../src/lib/assessment';
 import { ApiError } from '../../src/lib/api/errors';
 import { setMockAssessmentLock } from './assessment-lock';

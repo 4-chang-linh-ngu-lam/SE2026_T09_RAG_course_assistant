@@ -8,11 +8,11 @@ import type {
   SingleChoiceQuestion,
   MultipleChoiceQuestion,
   TrueFalseQuestion,
-  ShortAnswerQuestion,
 } from '@/lib/domain';
 import { Icon } from '@/components/ui';
 import { MathText } from '@/components/math-text';
 import { QuestionBlocks } from '@/components/question-blocks';
+import { choiceOptionRefs } from '@/lib/question-blocks';
 
 type Props = {
   question: PracticeQuestion;
@@ -128,7 +128,7 @@ export function QuestionRenderer({
       </div>
 
       <MathText as="div" className="qr-prompt" text={question.prompt} />
-      <QuestionBlocks blocks={question.blocks} />
+      <QuestionBlocks blocks={question.blocks} options={'options' in question ? choiceOptionRefs(question.options) : undefined} />
 
       {question.sourceRef && (
         <div className="qr-source-wrap">

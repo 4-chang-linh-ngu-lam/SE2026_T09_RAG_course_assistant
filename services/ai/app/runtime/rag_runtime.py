@@ -7,35 +7,40 @@ from collections import OrderedDict
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from importlib.util import find_spec
 from pathlib import Path
 from threading import Event, Lock
 from typing import Any, Literal
 from uuid import UUID
 
 import httpx
-from rag.chunking.token_budget import TiktokenCounter
-from rag.embedding.bge_embedding import OnnxBgeM3
-from rag.embedding.external_embedding import ExternalEmbedding
+from rag.embedding.http_embedding import HttpEmbeddingEncoder
 from rag.generation.openai_compatible import OpenAICompatibleGenerator
 from rag.generation.pipeline import GroundedTaskPipeline
-from rag.generation.rag_generation import LlamaGenerator
 from rag.generation.runtime.scheduler import SlotScheduler
+from rag.indexing.artifact_store import S3CorpusStore
+from rag.indexing.persistent import http_encoder_factory
+from rag.indexing.qdrant_store import QdrantCorpusIndex
 from rag.retrieval.corpus import load_retriever
 from rag.retrieval.retrieval import TextRetriever
-from rag.search.external_reranker import ExternalReranker
-from rag.search.text_reranking import OnnxCrossEncoder
+from rag.search.http_reranking import HttpCrossEncoderReranker
+from rag.serving.cache_quota import (
+    AnswerCache,
+    InMemoryQuotaLimiter,
+    InMemoryTTLAnswerCache,
+    QuotaLimiter,
+    RedisAnswerCache,
+    RedisQuotaLimiter,
+)
+from rag.serving.circuit_breaker import ServingCircuitBreaker
+from rag.storage.s3 import S3Storage
+from rag.worker.secret_loader import runtime_secret
 
 from app.common.errors import AppError
 from app.common.logging import logger
 from app.config import Settings
 from app.modules.tutor.telemetry import TutorTelemetry
-from app.runtime.distributed_scheduler import (
-    DistributedSlotScheduler,
-    PostgresAdvisoryLockBackend,
-)
 from app.runtime.executor import RagExecutor
-from app.runtime.openrouter_budget import OpenRouterBudget
+from app.runtime.metrics import AiRuntimeMetrics
 
 
 def trim_process_memory() -> bool:
@@ -93,10 +98,33 @@ class RagRuntime:
         *,
         database=None,
         process_role: Literal["api", "worker"] = "api",
-        external_budget: OpenRouterBudget | None = None,
     ):
         self.settings = settings
-        self.external_budget = external_budget
+        self.process_role = process_role
+        self._corpus_store: S3CorpusStore | None = None
+        self._corpus_store_lock = Lock()
+        self._qdrant_index: QdrantCorpusIndex | None = None
+        self._qdrant_lock = Lock()
+        self._embedding_circuit_breaker = ServingCircuitBreaker()
+        cb_threshold = getattr(settings, "ai_llm_cb_failure_threshold", 5)
+        cb_cooldown = getattr(settings, "ai_llm_cb_cooldown_seconds", 30.0)
+        self._llm_circuit_breaker = ServingCircuitBreaker(
+            failure_threshold=cb_threshold, recovery_timeout_seconds=cb_cooldown
+        )
+        self._llm_fallback_circuit_breaker = ServingCircuitBreaker(
+            failure_threshold=cb_threshold, recovery_timeout_seconds=cb_cooldown
+        )
+        self._reranker_circuit_breaker = ServingCircuitBreaker(
+            failure_threshold=cb_threshold, recovery_timeout_seconds=cb_cooldown
+        )
+        self._answer_cache: AnswerCache | None = None
+        self._answer_cache_lock = Lock()
+        self._redis_cache_client: Any = None
+        self._quota_limiter: QuotaLimiter | None = None
+        self._quota_limiter_lock = Lock()
+        self._redis_quota_client: Any = None
+        self._hydration_inflight: dict[str, Lock] = {}
+        self._hydration_lock = Lock()
         self.MAX_CACHED_RETRIEVERS = getattr(
             settings, "ai_max_cached_retrievers", self.MAX_CACHED_RETRIEVERS
         )
@@ -111,13 +139,7 @@ class RagRuntime:
             if process_role == "worker"
             else settings.effective_llm_slots
         )
-        dialect_name = getattr(getattr(getattr(database, "engine", None), "dialect", None), "name", None)
-        if database is not None and settings.llama_mode == "local" and dialect_name == "postgresql":
-            self.scheduler = DistributedSlotScheduler(
-                slots, PostgresAdvisoryLockBackend(database.engine)
-            )
-        else:
-            self.scheduler = SlotScheduler(slots)
+        self.scheduler = SlotScheduler(slots)
         rag_workers = 1 if process_role == "worker" else settings.ai_rag_workers
         retrieval_workers = 1 if process_role == "worker" else max(4, settings.ai_rag_workers)
         self.executor = RagExecutor(rag_workers, settings.ai_rag_admission_seconds)
@@ -138,15 +160,13 @@ class RagRuntime:
         self._model_ops_lock = Lock()
         self._pipeline: GroundedTaskPipeline | None = None
         self._pipeline_lock = Lock()
-        self._encoder: OnnxBgeM3 | ExternalEmbedding | None = None
+        self._encoder: HttpEmbeddingEncoder | None = None
         self._encoder_lock = Lock()
         self._encoder_last_used: float | None = None
-        self._reranker: OnnxCrossEncoder | ExternalReranker | None = None
+        self._reranker: HttpCrossEncoderReranker | None = None
         self._reranker_lock = Lock()
         self._reranker_last_used: float | None = None
-        self._reranker_failed_until = 0.0
-        self._external_ocr = None
-        self._external_ocr_lock = Lock()
+        self._reranker_failed_until: float = 0.0
         self._retrievers: OrderedDict[UUID, TextRetriever] = OrderedDict()
         self._retriever_lock = Lock()
         self._source_texts: OrderedDict[UUID, dict[str, str]] = OrderedDict()
@@ -158,6 +178,7 @@ class RagRuntime:
         # version -> (canonical_sha256 the records were parsed from, records). A version's
         # canonical can change in place (held blocks approved), so a known digest wins.
         self._canonical_records: OrderedDict[UUID, tuple[str | None, list[dict]]] = OrderedDict()
+        self._page_figures: OrderedDict[UUID, tuple[str | None, dict[str, Any]]] = OrderedDict()
         self._canonical_lock = Lock()
         self._cache_last_used: float | None = None
         self._cache_activity_lock = Lock()
@@ -168,14 +189,94 @@ class RagRuntime:
         self._rebuild_lock = Lock()
         self._llama_probe_lock = Lock()
         self._llama_probe_cache: tuple[float, Literal["connected", "configured"]] | None = None
-        # Worker-only index GC state: generation -> first time seen unreferenced.
+        # Worker-only index GC state: generation/orphan -> first time seen unreferenced.
         self.index_gc_seen: dict[UUID, float] = {}
+        self.index_gc_orphan_seen: dict[str, float] = {}
         self.index_gc_last_run: float | None = None
         self.tutor_telemetry = TutorTelemetry()
+        self.metrics = AiRuntimeMetrics()
 
     @property
     def retrieval_pool(self) -> ThreadPoolExecutor:
         return self._retrieval_pool
+
+    def bundle_cache_root(self) -> Path | None:
+        return self.settings.ai_bundle_cache_root or self.settings.ai_index_root
+
+    def corpus_store(self) -> S3CorpusStore | None:
+        if self.settings.ai_storage_mode != "s3":
+            return None
+        with self._corpus_store_lock:
+            if self._corpus_store is None:
+                settings = self.settings
+                if not settings.ai_s3_bucket:
+                    raise AppError(503)
+                use_read_only = self.process_role == "api"
+                if use_read_only and (
+                    settings.ai_s3_read_access_key is not None
+                    or runtime_secret("AI_S3_READ_ACCESS_KEY")
+                ):
+                    access_key = (
+                        settings.ai_s3_read_access_key.get_secret_value()
+                        if settings.ai_s3_read_access_key is not None
+                        else runtime_secret("AI_S3_READ_ACCESS_KEY")
+                    )
+                    secret_key = (
+                        settings.ai_s3_read_secret_key.get_secret_value()
+                        if settings.ai_s3_read_secret_key is not None
+                        else runtime_secret("AI_S3_READ_SECRET_KEY")
+                    )
+                else:
+                    access_key = (
+                        settings.ai_s3_access_key.get_secret_value()
+                        if settings.ai_s3_access_key is not None
+                        else runtime_secret("AI_S3_ACCESS_KEY")
+                    )
+                    secret_key = (
+                        settings.ai_s3_secret_key.get_secret_value()
+                        if settings.ai_s3_secret_key is not None
+                        else runtime_secret("AI_S3_SECRET_KEY")
+                    )
+                storage = S3Storage(
+                    settings.ai_s3_bucket,
+                    endpoint_url=(
+                        str(settings.ai_s3_endpoint_url)
+                        if settings.ai_s3_endpoint_url is not None
+                        else None
+                    ),
+                    access_key_id=access_key,
+                    secret_access_key=secret_key,
+                    region_name=settings.ai_s3_region,
+                    read_only=use_read_only,
+                    capabilities=(
+                        {"read", "list"}
+                        if use_read_only
+                        else {"read", "write", "delete", "list"}
+                    ),
+                    server_side_encryption=settings.ai_s3_sse,
+                    sse_kms_key_id=settings.ai_s3_sse_kms_key_id,
+                )
+                self._corpus_store = S3CorpusStore(storage)
+            return self._corpus_store
+
+    def hydrate_s3_bundle(self, manifest_key: str, manifest_sha256: str) -> Path:
+        store = self.corpus_store()
+        cache_root = self.bundle_cache_root()
+        if store is None or cache_root is None:
+            raise AppError(503)
+        with self._hydration_lock:
+            lock = self._hydration_inflight.get(manifest_sha256)
+            if lock is None:
+                lock = Lock()
+                self._hydration_inflight[manifest_sha256] = lock
+        with lock:
+            try:
+                ref = store.reference_from_manifest(manifest_key, manifest_sha256)
+                return store.hydrate_to_cache(ref, cache_root)
+            finally:
+                with self._hydration_lock:
+                    if self._hydration_inflight.get(manifest_sha256) is lock:
+                        self._hydration_inflight.pop(manifest_sha256, None)
 
     def has_canonical_records(self, document_version_id: UUID) -> bool:
         with self._canonical_lock:
@@ -216,9 +317,61 @@ class RagRuntime:
                 self._canonical_records.popitem(last=False)
         self._touch_cache_usage()
 
+    def page_figures(
+        self, document_version_id: UUID, canonical_sha256: str | None = None
+    ) -> dict[str, Any] | None:
+        """Cached page-figure index for a version; ``None`` on miss or digest mismatch."""
+        with self._canonical_lock:
+            entry = self._page_figures.get(document_version_id)
+            if entry is None:
+                return None
+            stored_sha256, payload = entry
+            if canonical_sha256 is not None and stored_sha256 != canonical_sha256:
+                del self._page_figures[document_version_id]
+                return None
+            self._page_figures.move_to_end(document_version_id)
+            by_page = payload.get("by_page") or {}
+            if not by_page:
+                result: dict[str, Any] = {}
+            else:
+                result = {
+                    "by_page": {
+                        int(page): [dict(fig) for fig in figs]
+                        for page, figs in by_page.items()
+                    },
+                    "page_ranges": [dict(entry) for entry in payload.get("page_ranges") or ()],
+                }
+        self._touch_cache_usage()
+        return result
+
+    def store_page_figures(
+        self,
+        document_version_id: UUID,
+        payload: dict[str, Any],
+        canonical_sha256: str | None = None,
+    ) -> None:
+        by_page = payload.get("by_page") if isinstance(payload, dict) else None
+        if by_page:
+            compact: dict[str, Any] = {
+                "by_page": {
+                    int(page): [dict(fig) for fig in figs]
+                    for page, figs in by_page.items()
+                },
+                "page_ranges": [dict(entry) for entry in payload.get("page_ranges") or ()],
+            }
+        else:
+            compact = {}
+        with self._canonical_lock:
+            self._page_figures[document_version_id] = (canonical_sha256, compact)
+            self._page_figures.move_to_end(document_version_id)
+            while len(self._page_figures) > self.MAX_CACHED_CANONICAL:
+                self._page_figures.popitem(last=False)
+        self._touch_cache_usage()
+
     def evict_canonical_records(self, document_version_id: UUID) -> None:
         with self._canonical_lock:
             self._canonical_records.pop(document_version_id, None)
+            self._page_figures.pop(document_version_id, None)
         with self._quiz_facts_lock:
             to_drop = [
                 key
@@ -263,122 +416,72 @@ class RagRuntime:
         with self._pipeline_lock:
             if self._pipeline is None:
                 try:
-                    if settings.llama_mode == "openai_compatible":
-                        if (
-                            settings.llm_api_base is None
-                            or settings.llm_api_key is None
-                            or settings.llm_openrouter_provider is None
-                            or settings.llm_openrouter_service_tier is None
-                            or settings.llm_openrouter_max_prompt_price is None
-                            or settings.llm_openrouter_max_completion_price is None
-                            or self.external_budget is None
-                        ):
-                            raise ValueError("A budgeted OpenRouter LLM configuration is required")
-                        api_context_tokens = (
-                            settings.llm_context_tokens
-                            if settings.llm_context_tokens is not None
-                            else max(settings.llama_context_tokens, 16384)
-                        )
-                        generator = OpenAICompatibleGenerator(
-                            str(settings.llm_api_base),
-                            settings.llm_api_key.get_secret_value(),
-                            model=settings.llm_model,
-                            openrouter_provider=settings.llm_openrouter_provider,
-                            openrouter_service_tier=settings.llm_openrouter_service_tier,
-                            context_tokens=api_context_tokens,
-                            max_new_tokens=min(settings.llama_output_ceiling, 1024),
-                            output_ceiling=settings.llama_output_ceiling,
-                            timeout=settings.llama_timeout_seconds,
-                            openrouter_max_price={
-                                "prompt": float(settings.llm_openrouter_max_prompt_price),
-                                "completion": float(settings.llm_openrouter_max_completion_price),
-                            },
-                            budget_guard=self.external_budget,
-                        )
-                    else:
-                        generator = LlamaGenerator(
-                            str(settings.llama_url),
-                            model_path=settings.llama_model_path,
-                            server_path=settings.llama_server_path,
-                            provenance={
-                                "repo": settings.llama_model_repo,
-                                "revision": settings.llama_model_revision,
-                                "variant": settings.llama_model_variant,
-                                "sha256": settings.llama_model_sha256,
-                            },
-                            context_tokens=settings.llama_context_tokens,
-                            output_ceiling=settings.llama_output_ceiling,
-                            timeout=settings.llama_timeout_seconds,
-                        )
+                    if settings.llm_api_base is None or settings.llm_api_key is None:
+                        raise ValueError("LLM_API_BASE and LLM_API_KEY are required")
+                    api_context_tokens = (
+                        settings.llm_context_tokens
+                        if settings.llm_context_tokens is not None
+                        else max(settings.llama_context_tokens, 16384)
+                    )
+                    generator = OpenAICompatibleGenerator(
+                        str(settings.llm_api_base),
+                        settings.llm_api_key.get_secret_value(),
+                        model=settings.llm_model,
+                        openrouter_provider=settings.llm_openrouter_provider,
+                        fallback_model=settings.llm_fallback_model,
+                        fallback_openrouter_provider=settings.llm_fallback_openrouter_provider,
+                        context_tokens=api_context_tokens,
+                        max_new_tokens=min(settings.llama_output_ceiling, 1024),
+                        output_ceiling=settings.llama_output_ceiling,
+                        timeout=settings.llama_timeout_seconds,
+                        circuit_breaker=self._llm_circuit_breaker,
+                        fallback_circuit_breaker=self._llm_fallback_circuit_breaker,
+                    )
                 except (OSError, ValueError):
                     raise AppError(503) from None
                 self._pipeline = GroundedTaskPipeline(generator, scheduler=self.scheduler)
             return self._pipeline
 
+    def _http_reranker_api_key(self) -> str | None:
+        config = self.settings
+        if getattr(config, "ai_reranker_api_key", None) is not None:
+            val = config.ai_reranker_api_key.get_secret_value().strip()
+            return val or None
+        # Dedicated AI_RERANKER_API_KEY only — intentionally never falls back to LLM_API_KEY.
+        return runtime_secret("AI_RERANKER_API_KEY")
+
     def has_reranker_config(self) -> bool:
         config = self.settings
-        if config.ai_reranker_backend == "external":
-            return bool(
-                self.external_budget
-                and config.ai_reranker_external_endpoint
-                and config.ai_reranker_external_api_key
-                and config.ai_reranker_external_model
-                and config.ai_reranker_external_provider
-                and config.ai_reranker_external_max_request_tokens
-                and config.ai_reranker_external_price_per_million
-            )
-        return all(
-            (
-                config.ai_reranker_model_path,
-                config.ai_reranker_tokenizer_path,
-                config.ai_reranker_repo,
-                config.ai_reranker_revision,
-                config.ai_reranker_variant,
-            )
+        if getattr(config, "ai_reranker_mode", "disabled") != "http":
+            return False
+        return bool(
+            getattr(config, "ai_reranker_api_url", None)
+            and getattr(config, "ai_reranker_model", None)
         )
 
-    def reranker(self) -> OnnxCrossEncoder | ExternalReranker | None:
+    def reranker(self) -> HttpCrossEncoderReranker | None:
+        if not self.has_reranker_config():
+            return None
         config = self.settings
         with self._reranker_lock:
             if self._reranker is None:
-                if config.ai_reranker_backend == "external":
-                    if self.external_budget is None or not self.has_reranker_config():
-                        raise AppError(503)
-                    try:
-                        self._reranker = ExternalReranker(
-                            endpoint=str(config.ai_reranker_external_endpoint),
-                            api_key=config.ai_reranker_external_api_key.get_secret_value(),
-                            model=config.ai_reranker_external_model,
-                            provider=config.ai_reranker_external_provider,
-                            max_request_tokens=config.ai_reranker_external_max_request_tokens,
-                            max_documents=config.ai_reranker_external_max_documents,
-                            price_per_million=config.ai_reranker_external_price_per_million,
-                            budget=self.external_budget,
-                            openrouter_provider=config.ai_reranker_external_openrouter_provider,
-                        )
-                    except (ImportError, OSError, ValueError, RuntimeError, AttributeError):
-                        raise AppError(503) from None
-                else:
-                    if not self.has_reranker_config():
-                        return None
-                    try:
-                        self._reranker = OnnxCrossEncoder(
-                            config.ai_reranker_model_path,
-                            config.ai_reranker_tokenizer_path,
-                            provenance={
-                                "repo": config.ai_reranker_repo,
-                                "revision": config.ai_reranker_revision,
-                                "variant": config.ai_reranker_variant,
-                            },
-                            threads=config.ai_reranker_threads,
-                            max_tokens=config.ai_reranker_max_tokens,
-                        )
-                    except (ImportError, OSError, ValueError, RuntimeError):
-                        raise AppError(503) from None
+                try:
+                    self._reranker = HttpCrossEncoderReranker(
+                        url=config.ai_reranker_api_url,
+                        model=config.ai_reranker_model,
+                        api_key=self._http_reranker_api_key(),
+                        api_format=config.ai_reranker_api_format,
+                        timeout_s=config.ai_reranker_timeout_seconds,
+                        max_pairs=config.ai_reranker_max_pairs,
+                        max_tokens=config.ai_reranker_max_tokens,
+                        circuit_breaker=self._reranker_circuit_breaker,
+                    )
+                except (ImportError, OSError, ValueError, RuntimeError):
+                    raise AppError(503) from None
             self._reranker_last_used = time.monotonic()
             return self._reranker
 
-    def try_reranker(self) -> OnnxCrossEncoder | ExternalReranker | None:
+    def try_reranker(self) -> HttpCrossEncoderReranker | None:
         with self._reranker_lock:
             if (
                 self._reranker is None
@@ -408,40 +511,6 @@ class RagRuntime:
                 if self._reranker is not None:
                     self._reranker_last_used = now
 
-    def external_ocr_backend(self):
-        if self.settings.ai_ocr_backend != "external":
-            return None
-        with self._external_ocr_lock:
-            if self._external_ocr is None:
-                config = self.settings
-                if self.external_budget is None or config.ai_ocr_external_api_key is None:
-                    raise AppError(503)
-                try:
-                    if find_spec("idp") is None:
-                        idp_root = Path(__file__).resolve().parents[3] / "rag"
-                        if not (idp_root / "idp").is_dir():
-                            raise ImportError("IDP package is unavailable")
-                        sys.path.insert(0, str(idp_root))
-                    from idp.backends.openrouter_mistral_ocr import OpenRouterMistralOCRBackend
-
-                    self._external_ocr = OpenRouterMistralOCRBackend(
-                        endpoint=str(config.ai_ocr_external_endpoint),
-                        api_key=config.ai_ocr_external_api_key.get_secret_value(),
-                        model=config.ai_ocr_external_model,
-                        provider=config.ai_ocr_external_provider,
-                        languages=tuple(config.ai_ocr_external_languages),
-                        max_image_bytes=config.ai_ocr_external_max_image_bytes,
-                        budget=self.external_budget,
-                        openrouter_provider=config.ai_ocr_external_openrouter_provider,
-                        prompt_price_per_million=config.ai_ocr_external_prompt_price_per_million,
-                        completion_price_per_million=config.ai_ocr_external_completion_price_per_million,
-                        max_prompt_tokens=config.ai_ocr_external_max_prompt_tokens,
-                        max_completion_tokens=config.ai_ocr_external_max_completion_tokens,
-                    )
-                except (ImportError, OSError, TypeError, ValueError):
-                    raise AppError(503) from None
-            return self._external_ocr
-
     def store_retriever(self, generation_id: UUID, loaded: TextRetriever) -> None:
         with self._retriever_lock:
             self._retrievers[generation_id] = loaded
@@ -463,7 +532,15 @@ class RagRuntime:
                 self._retrievers.move_to_end(generation_id)
             return loaded
 
-    def retriever(self, generation_id: UUID, path: Path, *, encoder) -> TextRetriever:
+    def retriever(
+        self,
+        generation_id: UUID,
+        path: Path,
+        *,
+        encoder,
+        dense_backend=None,
+        load_vectors: bool | None = None,
+    ) -> TextRetriever:
         """Load published corpora; callers must prefilter retrieval with current grants."""
         check_recovery = False
         cached_hit: TextRetriever | None = None
@@ -524,7 +601,13 @@ class RagRuntime:
                     if recovered_reranker is not None
                     else self.try_reranker()
                 )
-                loaded, _, _ = load_retriever(path, encoder=encoder, reranker=reranker)
+                loaded, _, _ = load_retriever(
+                    path,
+                    encoder=encoder,
+                    reranker=reranker,
+                    dense_backend=dense_backend,
+                    load_vectors=load_vectors,
+                )
                 self.store_retriever(generation_id, loaded)
                 return loaded
             finally:
@@ -534,74 +617,94 @@ class RagRuntime:
 
     def has_embedding_config(self) -> bool:
         config = self.settings
-        if config.ai_embedding_backend == "external":
-            return (
-                config.ai_index_root is not None
-                and config.ai_embedding_tokenizer_encoding is not None
-                and config.ai_embedding_external_endpoint is not None
-                and config.ai_embedding_external_api_key is not None
-                and config.ai_embedding_external_model is not None
-                and config.ai_embedding_external_provider is not None
-                and config.ai_embedding_external_dimensions is not None
-                and config.ai_embedding_external_max_request_tokens is not None
-                and config.ai_embedding_external_price_per_million is not None
-                and self.external_budget is not None
-            )
-        return config.ai_index_root is not None and all(
-            (
-                config.ai_embedding_model_path,
-                config.ai_embedding_tokenizer_path,
-                config.ai_embedding_repo,
-                config.ai_embedding_revision,
-                config.ai_embedding_variant,
-            )
+        root = (
+            self.bundle_cache_root()
+            if getattr(config, "ai_storage_mode", "local") == "s3"
+            else config.ai_index_root
         )
+        if root is None:
+            return False
+        return bool(config.ai_embedding_api_url and config.ai_embedding_model)
 
-    def encoder(self) -> OnnxBgeM3 | ExternalEmbedding:
+    def _http_embedding_api_key(self) -> str | None:
+        config = self.settings
+        if config.ai_embedding_api_key is not None:
+            val = config.ai_embedding_api_key.get_secret_value().strip()
+            return val or None
+        # Dedicated AI_EMBEDDING_API_KEY only — intentionally never falls back to LLM_API_KEY.
+        return runtime_secret("AI_EMBEDDING_API_KEY")
+
+    def encoder_factory_spec(self):
+        """Return a picklable (factory, kwargs) tuple for isolated HTTP builds, else (None, None)."""
+        config = self.settings
+        enc = self._encoder
+        if enc is not None and (
+            not isinstance(enc, HttpEmbeddingEncoder) or enc._transport is not None
+        ):
+            return None, None
+        if not config.ai_embedding_api_url or not config.ai_embedding_model:
+            return None, None
+        return http_encoder_factory, {
+            "endpoint_url": config.ai_embedding_api_url,
+            "model": config.ai_embedding_model,
+            "api_key": self._http_embedding_api_key(),
+            "dimension": config.ai_embedding_dimension,
+            "max_tokens": config.ai_embedding_max_tokens,
+            "timeout_s": config.ai_embedding_timeout_seconds,
+            "max_retries": config.ai_embedding_max_retries,
+            "send_input_type": config.ai_embedding_send_input_type,
+            "query_prefix": config.ai_embedding_query_prefix,
+            "passage_prefix": config.ai_embedding_passage_prefix,
+        }
+
+    def qdrant_index(self) -> QdrantCorpusIndex | None:
+        with self._qdrant_lock:
+            if self._qdrant_index is not None:
+                return self._qdrant_index
+            url = getattr(self.settings, "ai_qdrant_url", None)
+            if not url:
+                return None
+            if self._qdrant_index is None:
+                from qdrant_client import QdrantClient
+
+                api_key = (
+                    self.settings.ai_qdrant_api_key.get_secret_value()
+                    if self.settings.ai_qdrant_api_key is not None
+                    else runtime_secret("AI_QDRANT_API_KEY")
+                )
+                client = QdrantClient(
+                    url=url,
+                    api_key=api_key,
+                    timeout=self.settings.ai_qdrant_timeout_seconds,
+                    check_compatibility=False,
+                )
+                self._qdrant_index = QdrantCorpusIndex(
+                    client,
+                    max_groups=self.settings.ai_qdrant_max_groups,
+                    overfetch_factor=self.settings.ai_qdrant_overfetch_factor,
+                    exact_threshold=self.settings.ai_qdrant_exact_threshold,
+                )
+            return self._qdrant_index
+
+    def encoder(self) -> HttpEmbeddingEncoder:
         config = self.settings
         with self._encoder_lock:
             if self._encoder is None:
-                if config.ai_embedding_backend == "external":
-                    if not self.has_embedding_config() or self.external_budget is None:
-                        raise AppError(503)
-                    try:
-                        self._encoder = ExternalEmbedding(
-                            endpoint=str(config.ai_embedding_external_endpoint),
-                            api_key=config.ai_embedding_external_api_key.get_secret_value(),
-                            model=config.ai_embedding_external_model,
-                            provider=config.ai_embedding_external_provider,
-                            dimensions=config.ai_embedding_external_dimensions,
-                            counter=TiktokenCounter(config.ai_embedding_tokenizer_encoding),
-                            max_request_tokens=config.ai_embedding_external_max_request_tokens,
-                            price_per_million=config.ai_embedding_external_price_per_million,
-                            budget=self.external_budget,
-                            openrouter_provider=config.ai_embedding_external_openrouter_provider,
-                        )
-                    except (ImportError, OSError, ValueError, RuntimeError, AttributeError):
-                        raise AppError(503) from None
-                    self._encoder_last_used = time.monotonic()
-                    return self._encoder
-                if not all(
-                    (
-                        config.ai_embedding_model_path,
-                        config.ai_embedding_tokenizer_path,
-                        config.ai_embedding_repo,
-                        config.ai_embedding_revision,
-                        config.ai_embedding_variant,
-                    )
-                ):
+                if not config.ai_embedding_api_url or not config.ai_embedding_model:
                     raise AppError(503)
                 try:
-                    self._encoder = OnnxBgeM3(
-                        config.ai_embedding_model_path,
-                        config.ai_embedding_tokenizer_path,
-                        provenance={
-                            "repo": config.ai_embedding_repo,
-                            "revision": config.ai_embedding_revision,
-                            "variant": config.ai_embedding_variant,
-                        },
-                        threads=config.ai_embedding_threads,
+                    self._encoder = HttpEmbeddingEncoder(
+                        endpoint_url=config.ai_embedding_api_url,
+                        model=config.ai_embedding_model,
+                        api_key=self._http_embedding_api_key(),
+                        dimension=config.ai_embedding_dimension,
                         max_tokens=config.ai_embedding_max_tokens,
+                        timeout_s=config.ai_embedding_timeout_seconds,
+                        max_retries=config.ai_embedding_max_retries,
+                        send_input_type=config.ai_embedding_send_input_type,
+                        query_prefix=config.ai_embedding_query_prefix,
+                        passage_prefix=config.ai_embedding_passage_prefix,
+                        circuit_breaker=self._embedding_circuit_breaker,
                     )
                 except (ImportError, OSError, ValueError, RuntimeError):
                     raise AppError(503) from None
@@ -667,7 +770,6 @@ class RagRuntime:
         current = time.monotonic() if now is None else now
         unloaded_encoder = False
         unloaded_reranker = False
-        idle_adapters = []
         with self._encoder_lock, self._reranker_lock, self._retriever_lock:
             if (
                 self._retriever_inflight
@@ -680,7 +782,6 @@ class RagRuntime:
                 if self._encoder_last_used is None:
                     self._encoder_last_used = current
                 elif current - self._encoder_last_used >= threshold:
-                    idle_adapters.append(self._encoder)
                     self._encoder = None
                     self._encoder_last_used = None
                     # TextRetriever holds a strong reference to encoder; clear cached
@@ -692,7 +793,6 @@ class RagRuntime:
                 if self._reranker_last_used is None:
                     self._reranker_last_used = current
                 elif current - self._reranker_last_used >= threshold:
-                    idle_adapters.append(self._reranker)
                     self._reranker = None
                     self._reranker_last_used = None
                     drop_ids = [
@@ -704,10 +804,6 @@ class RagRuntime:
                         self._retrievers.pop(gid, None)
                         self._degraded_retrievers.discard(gid)
                     unloaded_reranker = True
-        for adapter in idle_adapters:
-            close = getattr(adapter, "close", None)
-            if callable(close):
-                close()
         with self._cache_activity_lock:
             if unloaded_encoder or (
                 self._cache_last_used is not None
@@ -722,6 +818,7 @@ class RagRuntime:
                 self._source_texts.clear()
             with self._canonical_lock:
                 self._canonical_records.clear()
+                self._page_figures.clear()
             with self._query_vector_lock:
                 self._query_vectors.clear()
             with self._quiz_facts_lock:
@@ -743,7 +840,7 @@ class RagRuntime:
         with self._source_texts_lock:
             self._source_texts.pop(generation_id, None)
 
-    def try_encoder(self) -> OnnxBgeM3 | ExternalEmbedding | None:
+    def try_encoder(self) -> HttpEmbeddingEncoder | None:
         try:
             return self.encoder()
         except AppError as exc:
@@ -796,54 +893,140 @@ class RagRuntime:
                 self._query_vectors.popitem(last=False)
         self._touch_cache_usage()
 
+    def answer_cache(self) -> AnswerCache | None:
+        if not getattr(self.settings, "ai_cache_enabled", False):
+            return None
+        with self._answer_cache_lock:
+            if self._answer_cache is None:
+                ttl = int(getattr(self.settings, "ai_cache_ttl_seconds", 1800))
+                url = getattr(self.settings, "ai_redis_cache_url", None)
+                if url:
+                    import redis
+
+                    client = redis.Redis.from_url(
+                        url,
+                        socket_connect_timeout=float(
+                            getattr(self.settings, "ai_dependency_timeout_seconds", 3.0)
+                        ),
+                        socket_timeout=float(
+                            getattr(self.settings, "ai_dependency_timeout_seconds", 3.0)
+                        ),
+                    )
+                    self._redis_cache_client = client
+                    self._answer_cache = RedisAnswerCache(client, ttl_seconds=ttl)
+                else:
+                    self._answer_cache = InMemoryTTLAnswerCache(ttl_seconds=ttl)
+            return self._answer_cache
+
+    def quota_limiter(self) -> QuotaLimiter | None:
+        if not getattr(self.settings, "ai_quota_enabled", False):
+            return None
+        with self._quota_limiter_lock:
+            if self._quota_limiter is None:
+                url = getattr(self.settings, "ai_redis_quota_url", None)
+                user_rpm = int(getattr(self.settings, "ai_quota_user_rpm", 20))
+                tenant_rpm = int(getattr(self.settings, "ai_quota_tenant_rpm", 120))
+                tenant_daily = int(getattr(self.settings, "ai_quota_tenant_daily", 5000))
+                if url:
+                    import redis
+
+                    client = redis.Redis.from_url(
+                        url,
+                        socket_connect_timeout=float(
+                            getattr(self.settings, "ai_dependency_timeout_seconds", 3.0)
+                        ),
+                        socket_timeout=float(
+                            getattr(self.settings, "ai_dependency_timeout_seconds", 3.0)
+                        ),
+                    )
+                    self._redis_quota_client = client
+                    self._quota_limiter = RedisQuotaLimiter(
+                        client,
+                        tenant_rpm=tenant_rpm,
+                        tenant_daily=tenant_daily,
+                        user_rpm=user_rpm,
+                    )
+                else:
+                    self._quota_limiter = InMemoryQuotaLimiter(
+                        tenant_rpm=tenant_rpm,
+                        tenant_daily=tenant_daily,
+                        user_rpm=user_rpm,
+                    )
+            return self._quota_limiter
+
+    def probe_data_plane(self) -> None:
+        """Fail closed if an enabled S3, Qdrant, or Redis dependency is unreachable."""
+        try:
+            if getattr(self.settings, "ai_storage_mode", "local") == "s3":
+                store = self.corpus_store()
+                if store is None:
+                    raise AppError(503)
+                store.storage.client.head_bucket(Bucket=store.storage.bucket)
+            if getattr(self.settings, "ai_qdrant_url", None):
+                qdrant = self.qdrant_index()
+                if qdrant is None:
+                    raise AppError(503)
+                qdrant.client.get_collections()
+            if getattr(self.settings, "ai_cache_enabled", False) and getattr(
+                self.settings, "ai_redis_cache_url", None
+            ):
+                self.answer_cache()
+                if self._redis_cache_client is None or not self._redis_cache_client.ping():
+                    raise AppError(503)
+            if getattr(self.settings, "ai_quota_enabled", False) and getattr(
+                self.settings, "ai_redis_quota_url", None
+            ):
+                self.quota_limiter()
+                if self._redis_quota_client is None or not self._redis_quota_client.ping():
+                    raise AppError(503)
+        except AppError:
+            raise
+        except Exception as exc:
+            raise AppError(503) from exc
+
     async def probe_llama(
         self, client: httpx.AsyncClient, *, use_cache: bool = False
     ) -> Literal["connected", "configured", "disabled"]:
         if self.settings.llama_mode == "disabled":
             return "disabled"
         ttl = float(getattr(self.settings, "ai_llama_probe_cache_seconds", 30.0))
-        if use_cache and self.settings.llama_mode == "openai_compatible" and ttl > 0:
+        if use_cache and ttl > 0:
             now = time.monotonic()
             with self._llama_probe_lock:
                 cached = self._llama_probe_cache
             if cached is not None and now < cached[0]:
                 return cached[1]
         try:
-            if self.settings.llama_mode == "openai_compatible":
-                base, key = self.settings.llm_api_base, self.settings.llm_api_key
-                if base is None or key is None or not key.get_secret_value().strip():
-                    raise AppError(503)
-                base_url = str(base).rstrip("/").removesuffix("/chat/completions")
-                response = await client.get(
-                    f"{base_url}/models",
-                    headers={"Authorization": f"Bearer {key.get_secret_value()}"},
-                    follow_redirects=False,
-                )
-                status: Literal["connected", "configured"] | None = None
-                if response.status_code in {404, 405}:
-                    status = "configured"
-                elif response.status_code == 200:
-                    payload = response.json()
-                    if (
-                        isinstance(payload, dict)
-                        and isinstance(payload.get("data"), list)
-                        and payload["data"]
-                    ):
-                        status = "connected"
-                if status is not None:
-                    if use_cache and ttl > 0:
-                        with self._llama_probe_lock:
-                            self._llama_probe_cache = (time.monotonic() + ttl, status)
-                    return status
+            base, key = self.settings.llm_api_base, self.settings.llm_api_key
+            if base is None or key is None or not key.get_secret_value().strip():
                 raise AppError(503)
-            response = await client.get(f"{str(self.settings.llama_url).rstrip('/')}/health")
-            if response.status_code == 200 and response.json() == {"status": "ok"}:
-                return "connected"
+            base_url = str(base).rstrip("/").removesuffix("/chat/completions")
+            response = await client.get(
+                f"{base_url}/models",
+                headers={"Authorization": f"Bearer {key.get_secret_value()}"},
+                follow_redirects=False,
+            )
+            status: Literal["connected", "configured"] | None = None
+            if response.status_code in {404, 405}:
+                status = "configured"
+            elif response.status_code == 200:
+                payload = response.json()
+                if (
+                    isinstance(payload, dict)
+                    and isinstance(payload.get("data"), list)
+                    and payload["data"]
+                ):
+                    status = "connected"
+            if status is not None:
+                if use_cache and ttl > 0:
+                    with self._llama_probe_lock:
+                        self._llama_probe_cache = (time.monotonic() + ttl, status)
+                return status
+            raise AppError(503)
         except (httpx.HTTPError, ValueError, AppError):
             pass
-        if self.settings.llama_mode == "openai_compatible":
-            with self._llama_probe_lock:
-                self._llama_probe_cache = None
+        with self._llama_probe_lock:
+            self._llama_probe_cache = None
         raise AppError(503)
 
     async def close(self) -> None:
@@ -860,7 +1043,20 @@ class RagRuntime:
                 self._pipeline.generator.close()
             if hasattr(self.scheduler, "close"):
                 self.scheduler.close()
-            adapters = (self._encoder, self._reranker, self._external_ocr)
+            with self._qdrant_lock:
+                if self._qdrant_index is not None and hasattr(self._qdrant_index.client, "close"):
+                    self._qdrant_index.client.close()
+                self._qdrant_index = None
+            with self._answer_cache_lock:
+                if self._redis_cache_client is not None and hasattr(self._redis_cache_client, "close"):
+                    self._redis_cache_client.close()
+                self._redis_cache_client = None
+                self._answer_cache = None
+            with self._quota_limiter_lock:
+                if self._redis_quota_client is not None and hasattr(self._redis_quota_client, "close"):
+                    self._redis_quota_client.close()
+                self._redis_quota_client = None
+                self._quota_limiter = None
             with self._encoder_lock, self._reranker_lock, self._retriever_lock:
                 self._encoder = None
                 self._encoder_last_used = None
@@ -872,13 +1068,7 @@ class RagRuntime:
                 self._source_texts.clear()
             with self._canonical_lock:
                 self._canonical_records.clear()
+                self._page_figures.clear()
             with self._query_vector_lock:
                 self._query_vectors.clear()
-            with self._quiz_facts_lock:
-                self._quiz_facts.clear()
-                self._quiz_fact_versions.clear()
-            for adapter in adapters:
-                close = getattr(adapter, "close", None)
-                if callable(close):
-                    close()
             trim_process_memory()

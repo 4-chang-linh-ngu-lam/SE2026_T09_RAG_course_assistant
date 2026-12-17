@@ -3,9 +3,16 @@
 #
 #   docker compose -f compose.yaml -f compose.full.yaml -f compose.vl.yaml up -d
 #
-# The document worker shares the vl-ocr network namespace. IDP accepts only
-# loopback reader origins, so llama-server listens on 127.0.0.1 and nothing
-# else on the Compose network can reach it.
+# vl-ocr sits on its own internal network shared only with document-worker, so
+# nothing else on the Compose network can reach the reader. The worker keeps its
+# other networks (default, and data_plane with compose.full.yaml for RustFS).
+# IDP allows the non-loopback reader origin only through IDP_ALLOWED_MODEL_HOSTS;
+# with compose.layout.yaml too, set IDP_ALLOWED_MODEL_HOSTS_VL to
+# ["vl-ocr","layout-server"].
+networks:
+  vl_ocr:
+    internal: true
+
 services:
   vl-ocr:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda12-b12602
@@ -17,7 +24,7 @@ services:
       - --alias
       - paddleocr-vl-1.6
       - --host
-      - 127.0.0.1
+      - 0.0.0.0
       - --port
       - "8111"
       - -np
@@ -41,12 +48,17 @@ services:
       timeout: 5s
       retries: 30
       start_period: 30s
+    networks:
+      - vl_ocr
     restart: unless-stopped
 
   document-worker:
-    network_mode: "service:vl-ocr"
+    networks:
+      - default
+      - vl_ocr
     environment:
-      IDP_VL_OCR_URL: http://127.0.0.1:8111
+      IDP_VL_OCR_URL: http://vl-ocr:8111
+      IDP_ALLOWED_MODEL_HOSTS: ${IDP_ALLOWED_MODEL_HOSTS_VL:-["vl-ocr"]}
       IDP_VL_OCR_REVISION: ${IDP_VL_OCR_REVISION:?set IDP_VL_OCR_REVISION to the served weights identity}
       IDP_VL_OCR_PARALLEL: ${IDP_VL_OCR_PARALLEL:-4}
       # A 100-page scan takes minutes per document with VL; keep one lease.

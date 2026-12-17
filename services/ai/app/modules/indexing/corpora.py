@@ -1,16 +1,20 @@
+import inspect
 from collections.abc import Iterator
 from pathlib import Path
 from uuid import UUID
 
 from rag.indexing.canonical_text import PROJECTION_VERSION
+from rag.indexing.embedding_store import profile_id
 from rag.indexing.rag_corpus import load_index_bundle
 from rag.retrieval.corpus import corpus_is_compatible
 from rag.retrieval.retrieval import TextRetriever
+from rag.storage.s3 import StorageError
 from sqlalchemy import select
 
 from app.common.db import Database
 from app.common.errors import AppError
 from app.integrations.document_client import ActiveGrant, GrantSnapshot
+from app.modules.indexing.generations import IndexingRunRepository
 from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
 from app.modules.indexing.service import (
     mark_generation_needs_rebuild,
@@ -18,6 +22,13 @@ from app.modules.indexing.service import (
     request_build,
 )
 from app.runtime.rag_runtime import RagRuntime
+
+try:
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    _S3_CLIENT_ERRORS: tuple[type[BaseException], ...] = (BotoCoreError, ClientError)
+except ImportError:  # pragma: no cover - botocore ships with the S3 extra.
+    _S3_CLIENT_ERRORS = ()
 
 _DEFAULT_LOAD_INDEX_BUNDLE = load_index_bundle
 _DEFAULT_CORPUS_IS_COMPATIBLE = corpus_is_compatible
@@ -55,19 +66,38 @@ def _published_corpora(
                     only_if_missing=True,
                 )
     published = {
-        row.document_version_id: (row.corpus_generation_id, row.artifact_path)
+        row.document_version_id: (
+            row.corpus_generation_id,
+            row.artifact_path,
+            getattr(row, "storage_backend", "local"),
+            getattr(row, "artifact_manifest_key", None),
+            getattr(row, "artifact_manifest_sha256", None),
+        )
         for row in rows
         if row.status == IndexStatus.READY
     }
     if not published:
         return
     root = runtime.settings.ai_index_root
-    if root is None:
-        return
     for grant in snapshot.grants:
         if grant.document_version_id not in published:
             continue
-        generation, artifact_path = published[grant.document_version_id]
+        generation, artifact_path, storage_backend, manifest_key, manifest_sha256 = published[
+            grant.document_version_id
+        ]
+        if storage_backend == "s3" and manifest_key and manifest_sha256:
+            try:
+                directory = runtime.hydrate_s3_bundle(manifest_key, manifest_sha256)
+            except (StorageError, ValueError):
+                _mark_incompatible(database, runtime, grant, generation)
+                continue
+            except (AppError, OSError, RuntimeError, *_S3_CLIENT_ERRORS):
+                # Transient S3/cache outage: fall back to canonical without causing a rebuild storm.
+                continue
+            yield grant, generation, directory
+            continue
+        if root is None:
+            continue
         directory = published_directory(root, generation, artifact_path)
         if directory is None:
             _mark_incompatible(database, runtime, grant, generation)
@@ -119,6 +149,25 @@ def mark_retriever_error(
         runtime.mark_index_needs_rebuild(grant.document_version_id, grant.document_id, reason=reason)
 
 
+def _call_runtime_retriever(
+    runtime: RagRuntime,
+    generation: UUID,
+    directory: Path,
+    *,
+    encoder,
+    dense_backend=None,
+    load_vectors: bool | None = None,
+) -> TextRetriever:
+    params = inspect.signature(runtime.retriever).parameters
+    accepts_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    kwargs: dict = {"encoder": encoder}
+    if dense_backend is not None and (accepts_kw or "dense_backend" in params):
+        kwargs["dense_backend"] = dense_backend
+    if load_vectors is not None and (accepts_kw or "load_vectors" in params):
+        kwargs["load_vectors"] = load_vectors
+    return runtime.retriever(generation, directory, **kwargs)
+
+
 def active_corpora(
     database: Database, runtime: RagRuntime, snapshot: GrantSnapshot
 ) -> Iterator[tuple[ActiveGrant, TextRetriever]]:
@@ -133,6 +182,18 @@ def active_corpora(
                 grant.document_version_id, grant.document_id, reason="INDEX_UNCONFIGURED"
             )
         return
+    qdrant = runtime.qdrant_index() if callable(getattr(runtime, "qdrant_index", None)) else None
+    # Each version reads the collection of the run that serves it, not only the
+    # ACTIVE generation: after a blue/green switch, versions not re-indexed yet
+    # keep their dense recall until the switch re-points them.
+    version_generations = (
+        IndexingRunRepository(database.SessionLocal).version_generations(
+            [grant.document_version_id for grant, _, _ in published]
+        )
+        if qdrant is not None and hasattr(database, "SessionLocal")
+        else {}
+    )
+    encoder_profile = profile_id({"encoder": dict(encoder.identity)}) if qdrant is not None else None
     for grant, generation, directory in published:
         if not corpus_is_compatible(
             directory, encoder=encoder, projection_version=PROJECTION_VERSION
@@ -141,8 +202,23 @@ def active_corpora(
             # from Canonical fallback while marking it for rebuild (no 503).
             _mark_incompatible(database, runtime, grant, generation)
             continue
+        served_generation = version_generations.get(str(grant.document_version_id))
+        dense_backend = (
+            qdrant.backend(
+                generation_id=served_generation, encoder_profile_id=encoder_profile
+            )
+            if qdrant is not None and served_generation is not None
+            else None
+        )
         try:
-            retriever = runtime.retriever(generation, directory, encoder=encoder)
+            retriever = _call_runtime_retriever(
+                runtime,
+                generation,
+                directory,
+                encoder=encoder,
+                dense_backend=dense_backend,
+                load_vectors=False if dense_backend is not None else None,
+            )
             if {child["source_id"] for child in retriever.children.values()} != {grant.source_id}:
                 raise ValueError("Active grant differs from the published source")
         except (OSError, ValueError, KeyError):

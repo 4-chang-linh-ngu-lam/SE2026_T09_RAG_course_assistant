@@ -189,7 +189,7 @@ def internal_canonical(
 def internal_figure(
     document_id: UUID, version_id: UUID, block_id: str, session: Db, storage: Storage, scopes: InternalScopes
 ) -> Response:
-    """Figure bytes for a service that has already applied the grant rules (exam PDF export)."""
+    """Figure bytes for a service that has already applied the grant rules (exam PDF export, tutor figure reading)."""
     if "document:read_canonical" not in scopes:
         raise AppError(403)
     png = document_figure(session, storage, document_id, version_id, block_id)

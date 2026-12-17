@@ -26,11 +26,6 @@ class AssessmentAttemptStatus(StrEnum):
     RELEASED = "RELEASED"
 
 
-class SubmitReason(StrEnum):
-    MANUAL = "MANUAL"
-    TIMEOUT = "TIMEOUT"
-
-
 class AssessmentAttempt(UUIDPrimaryKey, Base):
     __tablename__ = "assessment_attempts"
     __table_args__ = (

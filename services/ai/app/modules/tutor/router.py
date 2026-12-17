@@ -13,7 +13,10 @@ from starlette.types import Receive, Scope, Send
 from app.common.api import ERROR_RESPONSES, Actor, ApiServices, Credentials
 from app.common.class_access import require_active_teacher
 from app.common.errors import AppError
+from app.common.logging import logger
+from app.modules.tutor.canonical_fallback import ensure_page_figures
 from app.modules.tutor.generation import Operation, generate_turn, locate_citations
+from app.modules.tutor.media import select_media
 from app.modules.tutor.models import TutorMode
 from app.modules.tutor.service import (
     ConversationSummary,
@@ -218,7 +221,7 @@ async def send_message(
         if payload.retry_of_message_id is not None and len(payload.text) > max_length:
             raise AppError(422)
     token = credentials.credentials
-    klass, (policy, _) = await asyncio.gather(
+    klass, (policy, policy_version) = await asyncio.gather(
         api.core.get_class(conversation.class_id, user, token, api.correlation_id),
         load_tutor_config(db, conversation.class_id, conversation.school_id),
     )
@@ -226,6 +229,25 @@ async def send_message(
     async def enrich(result, snapshot, canonical_records=None):
         await api.core.verify_session(token, user.id, api.correlation_id)
         await locate_citations(api, result, snapshot, canonical_records=canonical_records)
+        limit = api.runtime.settings.ai_tutor_max_media
+        if payload.operation != "ASK" or limit <= 0 or not result.rendered.get("claims"):
+            return
+        try:
+            indexes = await ensure_page_figures(
+                api.runtime,
+                api.document,
+                snapshot,
+                api.correlation_id,
+                canonical_records=canonical_records,
+            )
+            media = select_media(
+                result.rendered, snapshot, indexes, payload.text, limit=limit
+            )
+        except (AppError, ValueError, KeyError, TypeError, RuntimeError):  # optional; never fail the answer
+            logger.warning("tutor_media_failed", exc_info=True)
+            return
+        if media:
+            result.rendered["media"] = media
 
     events = stream_turn(
         db,
@@ -243,6 +265,9 @@ async def send_message(
             runtime=api.runtime,
             database=db,
             config=policy,
+            config_version=policy_version,
+            user_id=str(user.id),
+            user_role=",".join(sorted(user.roles)) if user.roles else "STUDENT",
             grade=klass.grade_level,
             class_name=klass.name,
             operation=payload.operation,

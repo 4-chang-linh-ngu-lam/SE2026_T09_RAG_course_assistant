@@ -4,7 +4,7 @@ from PIL import Image
 import pytest
 
 from idp.canonical import audit_canonical, build_canonical
-from idp.input.validation import _encoding_issues
+from idp.input.validation import encoding_issues
 from idp.processing.formula import _encoding_problem
 from idp.evidence.recovery import RecoveryOptions, recover_text_regions
 from rag.retrieval.canonical_harness import (
@@ -240,10 +240,10 @@ def test_citation_index_is_reusable_and_bound_to_its_document():
 
 def test_rebuild_and_digital_audit_agree_on_encoding():
     text = "Ký hiệu y(·) = (y_{1}(·), y_{2}(·), . . . , y_{n}(·))^{⊤} là nghiệm"
-    assert _encoding_issues(text) == [] and not _encoding_problem(text)
+    assert encoding_issues(text) == [] and not _encoding_problem(text)
     substituted = "Đ·nh l· c·a h·m s·"
-    assert _encoding_issues(substituted) == ["middle_dot_substitution"]
+    assert encoding_issues(substituted) == ["middle_dot_substitution"]
     assert _encoding_problem(substituted)
     # Every digital finding is also a rebuild finding (the invariant).
     for sample in ("a�b", "(cid:12) x", "x\x11y", substituted):
-        assert bool(_encoding_issues(sample)) <= _encoding_problem(sample)
+        assert bool(encoding_issues(sample)) <= _encoding_problem(sample)

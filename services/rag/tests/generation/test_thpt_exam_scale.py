@@ -1,4 +1,5 @@
 import pytest
+
 from rag.generation.pipeline import GroundedTaskPipeline
 from rag.generation.tasks.quiz.blueprint import fill_blueprint, parse_quiz_spec
 from rag.generation.tasks.quiz.checks import (
@@ -280,6 +281,8 @@ def test_exam_critic_cross_part_leakage_and_run_job_escalation(fake_generator, r
                     },
                 ]
             }
+        if task == "quiz.visual_plan":
+            return {"use_visual": False, "placement": "stem", "pedagogy_focus": "", "visual": None}
         if task == "quiz.item.single_choice":
             return {
                 "stem": "Công thức hóa học của etyl axetat là gì?",

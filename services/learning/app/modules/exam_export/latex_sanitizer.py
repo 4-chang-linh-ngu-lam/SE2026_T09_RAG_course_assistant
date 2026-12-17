@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from app.modules.exam_export.font_coverage import in_symbol_font, in_text_font, is_measured
+from app.modules.exam_export.visual_contract import VISUAL_KINDS, validate_visual_block
 
 TokenKind = Literal["text", "math", "display_math"]
 
@@ -576,13 +577,18 @@ def lint_question_latex(question: dict[str, Any]) -> list[dict[str, str]]:
     qid = str(question.get("id") or "")
     diagnostics: list[dict[str, str]] = []
 
-    def _check(val: Any, field_name: str, *, preserve_newlines: bool = True) -> None:
+    def _check(
+        val: Any, field_name: str, *, preserve_newlines: bool = True, plain: bool = False
+    ) -> None:
         if not isinstance(val, str) or not val.strip():
             return
         try:
-            sanitize_rich_text(
-                val, question_id=qid, field=field_name, preserve_newlines=preserve_newlines
-            )
+            if plain:
+                sanitize_plain_text(val, question_id=qid, field=field_name)
+            else:
+                sanitize_rich_text(
+                    val, question_id=qid, field=field_name, preserve_newlines=preserve_newlines
+                )
         except LatexSanitizationError as exc:
             diagnostics.append(
                 {
@@ -612,6 +618,29 @@ def lint_question_latex(question: dict[str, Any]) -> list[dict[str, str]]:
     for b_idx, block in enumerate(question.get("blocks") or []):
         if not isinstance(block, dict):
             continue
+        kind = block.get("kind")
+        if kind in VISUAL_KINDS:
+            try:
+                validate_visual_block(block, require_spec=False)
+            except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+                diagnostics.append(
+                    {
+                        "question_id": qid,
+                        "field": f"blocks[{b_idx}]",
+                        "detail": "Khối hình minh họa không hợp lệ.",
+                        "offending_token": str(exc)[:120],
+                    }
+                )
+            _check(block.get("alt"), f"blocks[{b_idx}].alt", plain=True)
+        elif kind not in ("table", "note", "image", None):
+            diagnostics.append(
+                {
+                    "question_id": qid,
+                    "field": f"blocks[{b_idx}].kind",
+                    "detail": "Loại khối nội dung không được hỗ trợ.",
+                    "offending_token": str(kind)[:40],
+                }
+            )
         _check(block.get("caption"), f"blocks[{b_idx}].caption", preserve_newlines=False)
         _check(block.get("text"), f"blocks[{b_idx}].text")
         for h_idx, cell in enumerate(block.get("headers") or []):

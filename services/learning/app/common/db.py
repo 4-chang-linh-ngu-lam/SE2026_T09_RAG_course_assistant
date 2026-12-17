@@ -104,13 +104,6 @@ def get_db(request: Request) -> Iterator[Session]:
         yield session
 
 
-def get_database(request: Request) -> Database:
-    database: Database | None = request.app.state.database
-    if database is None:
-        raise AppError(503)
-    return database
-
-
 @contextmanager
 def transaction(session: Session) -> Iterator[Session]:
     try:

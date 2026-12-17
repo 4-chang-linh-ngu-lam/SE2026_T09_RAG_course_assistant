@@ -16,6 +16,8 @@ from app.modules.exam_export.latex_sanitizer import (
     sanitize_rich_text,
 )
 from app.modules.exam_export.shuffler import ExamForm, RenderedQuestion, RenderedSection
+from app.modules.exam_export.visual_contract import VISUAL_KINDS, VISUAL_PLACEMENTS
+from app.modules.exam_export.visual_tex import render_visual_block
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 
@@ -79,10 +81,63 @@ def _sanitize_header(header: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _sanitize_blocks(blocks: tuple[dict[str, Any], ...], *, qid: str) -> list[dict[str, Any]]:
+_EXAM_VISUAL_PLACEMENTS = frozenset({"stem", "option"})
+_SOLUTION_VISUAL_PLACEMENTS = frozenset({"solution"})
+
+
+def _sanitize_blocks(
+    blocks: tuple[dict[str, Any], ...],
+    *,
+    qid: str,
+    visual_placements: frozenset[str] = _EXAM_VISUAL_PLACEMENTS,
+    visuals_only: bool = False,
+    option_labels: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Template-ready blocks. Visuals only render in ``visual_placements`` (stem/option for the
+    paper, solution for the teacher's answer key); an unknown ``kind`` is refused, never a note.
+
+    A visual bound to an option (``option_id``) is printed under that option's label on this
+    form (``option_labels``: original option id → printed label), after the other blocks and
+    in label order, so the figure follows its option through shuffling."""
     rendered: list[dict[str, Any]] = []
     for idx, blk in enumerate(blocks):
         kind = str(blk.get("kind") or "note")
+        if kind in VISUAL_KINDS:
+            # An unrecognised placement is treated as "solution": never printed on the paper.
+            raw_placement = blk.get("placement", "stem")
+            placement = raw_placement if raw_placement in VISUAL_PLACEMENTS else "solution"
+            if placement not in visual_placements:
+                continue
+            drawn = render_visual_block(blk)
+            option_label = ""
+            if placement == "option" and blk.get("option_id") is not None:
+                option_label = (option_labels or {}).get(str(blk["option_id"]), "")
+            rendered.append(
+                {
+                    "kind": kind,
+                    "is_visual": True,
+                    "placement": placement,
+                    "option_label": option_label,
+                    "is_fallback": drawn.fallback,
+                    "tex_snippet": drawn.tex,
+                    "caption": sanitize_rich_text(
+                        str(blk.get("caption") or ""),
+                        question_id=qid,
+                        field=f"blocks[{idx}].caption",
+                        preserve_newlines=False,
+                    ),
+                }
+            )
+            continue
+        if kind not in {"image", "table", "note"}:
+            raise LatexSanitizationError(
+                "Loại khối nội dung không được hỗ trợ.",
+                question_id=qid,
+                field=f"blocks[{idx}].kind",
+                offending_token=kind[:40],
+            )
+        if visuals_only:
+            continue
         if kind == "image":
             # Only figures fetched for this job carry an ``asset``; the name is generated
             # (fig-<sha16>.png), never taken from question text.
@@ -154,7 +209,8 @@ def _sanitize_blocks(blocks: tuple[dict[str, Any], ...], *, qid: str) -> list[di
                         "text": note_text,
                     }
                 )
-    return rendered
+    # Stable: unbound blocks keep their order, bound figures follow in printed label order.
+    return sorted(rendered, key=lambda b: (bool(b.get("option_label")), b.get("option_label") or ""))
 
 
 def _format_source_citation(source: dict[str, Any] | None, *, qid: str) -> dict[str, Any] | None:
@@ -220,9 +276,20 @@ def _format_source_citation(source: dict[str, Any] | None, *, qid: str) -> dict[
     }
 
 
-def _question_ctx(q: RenderedQuestion) -> dict[str, Any]:
+def _question_ctx(
+    q: RenderedQuestion,
+    *,
+    visual_placements: frozenset[str] = _EXAM_VISUAL_PLACEMENTS,
+    solution_visuals: bool = False,
+) -> dict[str, Any]:
     raw_option_texts = [opt[1] for opt in q.options]
     cols = choose_option_columns(raw_option_texts) if q.options else 1
+    drawn = _sanitize_blocks(
+        q.blocks,
+        qid=q.question_id,
+        visual_placements=visual_placements,
+        option_labels={opt[3]: opt[0] for opt in q.options},
+    )
     opt_rows: list[list[dict[str, str]]] = []
     if q.options:
         rendered_opts = [
@@ -279,7 +346,19 @@ def _question_ctx(q: RenderedQuestion) -> dict[str, Any]:
             }
             for idx, stmt in enumerate(q.statements)
         ],
-        "blocks": _sanitize_blocks(q.blocks, qid=q.question_id),
+        "blocks": [b for b in drawn if not b.get("option_label")],
+        # Figures of options, in printed label order: laid out two per row under their labels.
+        "option_figures": [b for b in drawn if b.get("option_label")],
+        "solution_blocks": (
+            _sanitize_blocks(
+                q.blocks,
+                qid=q.question_id,
+                visual_placements=_SOLUTION_VISUAL_PLACEMENTS,
+                visuals_only=True,
+            )
+            if solution_visuals
+            else []
+        ),
         "show_group_header": q.show_group_header,
         "group_title": sanitize_rich_text(
             q.group_title, question_id=q.question_id, field="group_title", preserve_newlines=False
@@ -298,24 +377,46 @@ def _question_ctx(q: RenderedQuestion) -> dict[str, Any]:
     }
 
 
-def _section_ctx(sec: RenderedSection) -> dict[str, Any]:
+def _section_ctx(
+    sec: RenderedSection,
+    *,
+    visual_placements: frozenset[str] = _EXAM_VISUAL_PLACEMENTS,
+    solution_visuals: bool = False,
+) -> dict[str, Any]:
     return {
         "key": sec.key,
         "title": sanitize_plain_text(sec.title, field=f"section.{sec.key}.title"),
         "instruction": sanitize_plain_text(
             sec.instruction, field=f"section.{sec.key}.instruction"
         ),
-        "questions": [_question_ctx(q) for q in sec.questions],
+        "questions": [
+            _question_ctx(
+                q, visual_placements=visual_placements, solution_visuals=solution_visuals
+            )
+            for q in sec.questions
+        ],
     }
+
+
+def _has_visual_blocks(sections: list[dict[str, Any]], key: str) -> bool:
+    """True when the document draws at least one visual (it then needs tikz/pgfplots/tkz-tab)."""
+    return any(
+        blk.get("is_visual")
+        for sec in sections
+        for question in sec["questions"]
+        for blk in question[key] + (question.get("option_figures") or [] if key == "blocks" else [])
+    )
 
 
 def render_exam_tex(form: ExamForm) -> str:
     env = _jinja_env()
     tpl = env.get_template("thpt_exam.tex.j2")
+    sections = [_section_ctx(sec) for sec in form.sections]
     return tpl.render(
         form_code=sanitize_plain_text(form.form_code, field="form_code"),
         header=_sanitize_header(form.header),
-        sections=[_section_ctx(sec) for sec in form.sections],
+        sections=sections,
+        has_visual_blocks=_has_visual_blocks(sections, "blocks"),
     )
 
 
@@ -357,12 +458,22 @@ def render_answer_table_tex(forms: list[ExamForm]) -> str:
 def render_solutions_tex(form: ExamForm, *, audience_mode: str) -> str:
     env = _jinja_env()
     tpl = env.get_template("thpt_solutions.tex.j2")
+    # Solution-placed visuals are the teacher's: a student-safe key never carries them.
+    sections = [
+        _section_ctx(
+            sec,
+            visual_placements=frozenset(),
+            solution_visuals=(audience_mode == "TEACHER_FULL"),
+        )
+        for sec in form.sections
+    ]
     return tpl.render(
         form_code=sanitize_plain_text(form.form_code, field="form_code"),
         header=_sanitize_header(form.header),
         include_sources=(audience_mode == "TEACHER_FULL" or audience_mode == "STUDENT_SAFE"),
         audience_mode=audience_mode,
-        sections=[_section_ctx(sec) for sec in form.sections],
+        sections=sections,
+        has_visual_blocks=_has_visual_blocks(sections, "solution_blocks"),
     )
 
 

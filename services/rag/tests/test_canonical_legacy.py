@@ -49,8 +49,8 @@ def test_digital_page_summary_keeps_block_flag_owner():
     from idp.backends.native import pdf as digital
 
     flag = {"code": "TEXT_ENCODING_REVIEW", "severity": "warning"}
-    block = digital._block("p0001_b000", "Text", [10, 10, 200, 30], "x", "x", review_flags=[flag])
-    page = digital._page(1, [block], [300, 400])
+    block = digital.make_block("p0001_b000", "Text", [10, 10, 200, 30], "x", "x", review_flags=[flag])
+    page = digital.make_page(1, [block], [300, 400])
     assert page["review"] == [{**flag, "block_id": "p0001_b000"}]
     assert "block_id" not in block["review_flags"][0]
     page.update(page_id=1, blocks=[{**block, "source": "pymupdf"}])

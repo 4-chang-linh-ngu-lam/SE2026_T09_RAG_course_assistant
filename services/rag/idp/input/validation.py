@@ -388,5 +388,3 @@ def needs_ocr(text: str, *, min_chars: int = 40) -> tuple[bool, str | None]:
     return False, None
 
 
-# Compatibility alias for existing callers/tests
-_encoding_issues = encoding_issues

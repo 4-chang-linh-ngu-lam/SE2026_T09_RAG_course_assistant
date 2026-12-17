@@ -1,6 +1,6 @@
 # RAG Engine — Thiết kế kiến trúc chi tiết (DESIGN)
 
-**Mã tài liệu:** `LUMI-LLD-RAG-001` · **Trạng thái:** `IMPLEMENTED — CODE GROUNDED (QAS-06 trên GGUF thật còn mở; đã đồng bộ code quyết định 2026-12-13)` · **Cập nhật:** `2026-12-13` (đồng bộ quyết định nghiệp vụ `GD-02`, `GD-06`, `D2`, luật hình ảnh `B7`)
+**Mã tài liệu:** `LUMI-LLD-RAG-001` · **Trạng thái:** `IMPLEMENTED — CODE GROUNDED (QAS-06 trên GGUF thật còn mở; đã đồng bộ code quyết định 2026-12-13)` · **Cập nhật:** `2026-12-16` (đồng bộ encoder/reranker/adapter HTTP với code, deadline embedding, OpenRouter `data_collection: deny`; trước đó `2026-12-13`: `GD-02`, `GD-06`, `D2`, `B7`)
 **Phạm vi code:** `services/rag/` (engine dùng chung) và điểm tích hợp trong `services/ai/app/` (Tutor, Indexing, Quiz).
 **Nguồn chuẩn:** [BUSINESS_RULES.md](../../BUSINESS_RULES.md) (`B6`, `B7`, `C1–C6`, `D1`, `D2`, `D5`, `D6`, `E5`, `F3`, `H4`, `H5`), [ADR-001](../ADR-001.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [QUALITY_ATTRIBUTES.md](../QUALITY_ATTRIBUTES.md) (`QAS-01`, `QAS-06`, `QAS-10`), [AI DESIGN](../ai/DESIGN.md).
 
@@ -90,15 +90,15 @@ flowchart TB
   A[PDF / DOCX / PPTX / XLSX / TXT] --> B[IDP L0–L4<br/>idp.ingest.ingest_file]
   B --> C[Canonical v1<br/>idp-canonical-1 + publish_decision]
   C --> D[canonical_to_markdown<br/>Equation/Table/Heading projection]
-  D --> E[chunk_text<br/>idp-text-chunking-10<br/>parents + children ≤ 384 tok]
-  E --> F[OnnxBgeM3.encode<br/>search_text → 1024-d CLS+L2]
+  D --> E[chunk_text<br/>idp-text-chunking-11<br/>parents + children ≤ 384 tok]
+  E --> F[HttpEmbeddingEncoder.encode<br/>bge-m3 qua /v1/embeddings → 1024-d L2]
   F --> G[(Corpus bundle<br/>idp-text-rag-corpus-1<br/>manifest + SHA-256)]
   G --> H[load_retriever → TextRetriever]
   Q[Câu hỏi học sinh] --> R[condense / route / expand]
   R --> S[make_plan<br/>idp-text-search-plan-5]
   H --> T
   S --> T[4 arms: dense, lexical, structure, section<br/>RRF k=60]
-  T --> U[OnnxCrossEncoder rerank top-20<br/>khi đã cấu hình reranker]
+  T --> U[HttpCrossEncoderReranker top-20<br/>chỉ khi AI_RERANKER_MODE=http]
   U --> V[seeds ≤ 8 + related unit<br/>expand_context neighbors ≤ 2048 tok]
   V --> W[fit_quotable_evidence]
   W --> X[GroundedTaskPipeline<br/>pack → grammar → generate → validate → verify]
@@ -143,7 +143,7 @@ Có hai đường phục vụ:
 |---|---|---|
 | Công thức | `processing/formula.py` | Dựng lại TeX từ hình học text layer (chỉ số trên/dưới, `\frac`, font OMX). VLM chỉ dùng cho vùng không khôi phục được. |
 | Bảng | `processing/table.py` | HTML/GFM, `table_cells`, phát hiện header. Bảng kẻ dùng OpenCV, bảng khó dùng VLM. |
-| Hình | `processing/figure.py` | `visual_evidence`, caption. Hình không phải text nên không index. |
+| Hình | `processing/figure.py`, `processing/vector_figure.py` | `visual_evidence`, caption. Ảnh không index; chỉ chú thích và chữ in trong hình (`visual_labels`) được chiếu (xem Phép chiếu). **Nguồn hình:** (1) ảnh nhúng của PDF/Office; (2) **hình vẽ vector của PDF số** (đồ thị, hình học, mũi tên bảng biến thiên): gom các path chạm nhau, nhận cụm có nét chéo/cong ≥ 25% độ dài nét và trải ≥ 30% cụm theo cả hai chiều, cạnh ≥ 60 pt, không phải khung/kẻ/lưới bảng, không phủ > 80% trang, không nằm ở dải đầu/cuối trang, không phải hộp chữ (≥ 6 từ bên trong), trang > 4000 path thì bỏ qua. Không có file ảnh: Document cắt PDF theo bbox. Dòng chữ ngắn (≤ 12 ký tự, hoặc ≤ 4 ký tự sát mép, trừ phương án `A.`/`B)`) trong hình thành `visual_labels` của hình, không còn là chữ thân bài; (3) layout detector cho trang OCR. Trang PDF số đi OCR chỉ vì lớp chữ hỏng (`garbled_text_layer`) vẫn giữ hình (1)(2) từ trích native (`graft_native_figures`); dòng OCR nằm trong hình thành nhãn (với ảnh nhúng thì mọi dòng trong ảnh). **Hình trang trí** (`figure_kind=decorative`): ảnh nhúng lặp ở ≥ 3 trang (logo, banner) hoặc nằm trong dải 6% đầu/cuối trang; lớp layout `header_image`/`footer_image`/`seal`. Không dùng luật diện tích < 2% của `figure_kind()` vì hình bài tập thường nhỏ. **Ảnh không phải hình (DOCX):** ảnh xem trước của đối tượng OLE `ProgID="Equation.*"` (MathType, Equation Editor; nhận biết chắc chắn từ `document.xml` + `.rels`) và ảnh trong câu cao ≤ 0.4 in không thành `Picture`: tại đúng chỗ trong câu đặt marker `⟦Phần tài liệu chưa dùng được: công thức⟧` (hoặc `ký hiệu dạng ảnh`), khối giữ ảnh trong `asset_paths` và cờ `FORMULA_IMAGE_NOT_READ`/`INLINE_PICTURE_NOT_READ` mức `info` (không giữ khối; QA báo phần thiếu qua `unavailable_parts`). OLE phương trình không còn tính vào `DOCX_UNSUPPORTED_PARTS` (trước đây làm cả tài liệu MathType bị giữ). Chưa đọc chữ từ ảnh công thức (bước nhận dạng công thức tiếp theo). |
 | Thứ tự đọc | `processing/reading_order.py` | Chèn block theo cột và chồng lấn ngang. |
 | Câu hỏi/bài tập | `canonical/questions.py` | Nhận diện cấu trúc bài tập trong Canonical. |
 | Đối chiếu hai lần đọc | `evidence/cross_read.py`, `evidence/vl_fusion.py`, `evidence/recovery.py` | So bản OCR với VLM hoặc native. Đồng thuận thì gắn mã `OCR_DUAL_READ_AGREED` / `FORMULA_AGREED`. Bất đồng thì giữ (held). |
@@ -157,7 +157,6 @@ Có hai đường phục vụ:
 - Cờ xuất bản `held` và `hold_reasons`. Mức xác minh lấy từ `VERIFICATION_TIERS = ("none", "scored", "verified", "trusted")`.
 - Ở mức tài liệu: `source_sha256` và `publish_decision` (`idp-publish-decision-1`).
 
-`contracts/canonical.py` là lớp tương thích nhỏ cho các bên tiêu thụ ngoài IDP.
 
 ### 3.6 Cổng xuất bản (Quality Gate)
 
@@ -173,14 +172,18 @@ Có hai đường phục vụ:
 
 ## 4. Tầng 2 — Chiếu Canonical sang Markdown
 
-`indexing/canonical_text.canonical_to_markdown(artifact)` là **nguồn đầu vào duy nhất** của chunker trong sản phẩm. Hàm trả `(full_text, page_ranges)`. Implementation nằm ở `idp/canonical/projection.py` và được **cả AI lẫn Document** load theo đường dẫn (một file, không còn bản sao). `PROJECTION_VERSION` (`idp-canonical-projection-2`) được ghi vào manifest corpus (`projection_version`); `corpus_is_compatible(..., projection_version=)` coi corpus khác phiên bản là lỗi thời → rebuild.
+`indexing/canonical_text.canonical_to_markdown(artifact)` là **nguồn đầu vào duy nhất** của chunker trong sản phẩm. Hàm trả `(full_text, page_ranges)`. Implementation nằm ở `idp/canonical/projection.py` và được **cả AI lẫn Document** load theo đường dẫn (một file, không còn bản sao). `PROJECTION_VERSION` (`idp-canonical-projection-4`) được ghi vào manifest corpus (`projection_version`); `corpus_is_compatible(..., projection_version=)` coi corpus khác phiên bản là lỗi thời → rebuild.
 
 | Block | Cách chiếu |
 |---|---|
 | `Equation` | Dùng `markdown` nếu đó là công thức display có delimiter (`$$\n…\n$$`, `\[…\]`, `\begin{align}…\end{align}`). |
 | `Table` | Dùng `markdown` dạng GFM, hoặc đổi HTML sang GFM; `rowspan`/`colspan` được tách ra mọi ô bị gộp, nhiều hàng `<th>` đầu bảng gộp thành một header (`Nhóm / Cột`). Bảng lồng giữ `text`. |
 | `SectionHeader` / `Title` | Theo `heading_level` / `level`. `Title` là cấp 1, mặc định `##`. |
+| `Picture` / `PictureGroup` / `Diagram` / `Chart` | Hình không có văn bản riêng nên không tự sinh chữ. Chỉ **chú thích có thật trong tài liệu** được chiếu, tại vị trí hình và **mang `block_id`/`bbox` của hình** (nên trích dẫn trỏ được tới hình, Document phục vụ ảnh). Nguồn chú thích, theo thứ tự: (1) `caption` IDP đã gắn cho hình, chỉ khi tìm thấy khối mà IDP chép nó ra (`caption_block_order` hoặc trùng chữ; khối đó được gộp, không chiếu hai lần; nếu khối đó bị giữ thì không chiếu gì) hoặc khi nó là chú thích có số; (2) `text` của hình nếu là chú thích có số (`Hình 2.3. …`, `Đồ thị 1`, `Sơ đồ`, `Biểu đồ`, `Figure`); (3) khối liền kề: khối `Caption` bất kỳ (≤ 200 ký tự, trừ chú thích bảng `Bảng …`) hoặc khối `Text` là chú thích có số; ưu tiên khối ngay sau, trừ khi khối sau đứng ngay trước một hình khác. Hình trang trí (`figure_kind=decorative`), nhỏ hơn 40 pt, bị loại/giữ (`held`), hoặc không có bbox lẫn ảnh đã lưu thì không nhận chú thích. Mục `page_ranges` của chú thích có thêm `figure_caption: true` và `figure_label` (vd. `hình 2.3`). **Chữ in trong hình** (`visual_labels`, từ lớp chữ PDF hoặc dòng OCR đã qua cổng, kể cả hình không có chú thích) được chiếu thành một mục riêng ngay sau chú thích, mang `block_id` của hình và `figure_text: true`: các nhãn khác nhau nối bằng ` · `, tối đa 40 nhãn/400 ký tự, bỏ khi tổng < 4 ký tự chữ-số. Nhãn do lượt OCR riêng của layout detector đọc (`source=layout_figure`, chưa qua cổng) không chiếu. Mô tả máy (`description`, `visual_facts`) không bao giờ được chiếu (C7: kết quả đọc từ hình không thành trích dẫn nguyên văn). Hình không có chú thích và không có nhãn không thêm chữ nào (`idp-canonical-projection-4`). |
+| Liên kết chữ → hình (chỉ metadata) | Mục `page_ranges` của khối thân bài có `figure_refs: [block_id…]` khi chữ nhắc tới hình: nhãn (`xem Hình 2.3`) trỏ tới hình mang nhãn đó ở trang gần nhất trong ±3 trang (hai hình cách đều thì không liên kết, vì SGK đánh số lại theo chương); cụm chỉ định (`đồ thị như hình bên`, `quan sát hình vẽ`, `dựa vào hình trên`) trỏ tới hình nội dung cách tối đa 8 khối trên cùng trang (DOCX là một "trang" nên cửa sổ này quan trọng): khi cả chữ lẫn hình có bbox thì lấy hình gần nhất theo hình học, không thì hình kế tiếp, không có thì hình ngay trước. Nhãn trùng trên cùng trang thì lấy hình gần khối nhất. Đây là cách bài tập SGK gắn với hình không chú thích. Liên kết không đổi văn bản chiếu (offset giữ nguyên). |
 | Khác | `text`. |
+
+Biểu đồ trong PPTX được IDP L0 đọc từ dữ liệu lưu trong tệp (`python-pptx`): tiêu đề biểu đồ nguyên văn (khối `Text`, chỉ khi biểu đồ có tiêu đề; không dùng tên shape nội bộ như `Chart 3`) và một khối `Table` chính xác (hạng mục × chuỗi; XY giữ giá trị x), tối đa 200 hạng mục × 12 chuỗi (vượt thì cắt và gắn `TABLE_TRUNCATED`); không đọc được thì giữ cờ `CHART_NOT_EXTRACTED`. Không dùng model và không ước lượng giá trị.
 
 `page_ranges` ánh xạ offset ký tự về trang. Khi gọi với `include_block=True`, kết quả có thêm `block_id` và `bbox`. Document service dùng **chính file đó** để định vị trích dẫn (`document/app/modules/versions/projection.py`). Test parity `document/tests/test_canonical_projection_parity.py` bảo đảm hai bên khớp offset.
 
@@ -190,7 +193,7 @@ Có hai đường phục vụ:
 
 ## 5. Tầng 3 — Chunking cấu trúc (`chunking/`)
 
-`CHUNKING_VERSION = "idp-text-chunking-10"`. Hàm `chunk_text(text, source_id, counter, format, max_tokens)` trả bundle `{parents, children, report, export_id, source_text_sha256}`. Bundle được kiểm `validate_chunking` mức `full` ngay khi dựng. Chi tiết quy tắc có trong [services/rag/chunking/README.md](../../../../services/rag/chunking/README.md). Phần dưới tóm tắt kiến trúc.
+`CHUNKING_VERSION = "idp-text-chunking-11"`. Hàm `chunk_text(text, source_id, counter, format, max_tokens)` trả bundle `{parents, children, report, export_id, source_text_sha256}`. Bundle được kiểm `validate_chunking` mức `full` ngay khi dựng. Chi tiết quy tắc có trong [services/rag/chunking/README.md](../../../../services/rag/chunking/README.md). Phần dưới tóm tắt kiến trúc.
 
 ### 5.1 Pipeline
 
@@ -229,9 +232,9 @@ flowchart LR
 
 ## 6. Tầng 4 — Embedding và corpus bất biến
 
-### 6.1 Encoder (`embedding/bge_embedding.py`)
+### 6.1 Encoder (`embedding/http_embedding.py`)
 
-`OnnxBgeM3`: BAAI/bge-m3 chạy ONNX Runtime trên CPU, pooling `cls_l2`, **1024 chiều**, `max_input_tokens` mặc định 512, không prefix query/passage. Có vector cache trên đĩa cho passage (và cho query nếu bật). `identity` của encoder (model SHA, tokenizer, pooling, …) được ghi vào profile của corpus. Encoder khác thì corpus bị coi là không tương thích.
+`HttpEmbeddingEncoder`: gọi API `/v1/embeddings` (NVIDIA NIM, OpenAI, OpenRouter hoặc TEI; mặc định `baai/bge-m3`), pooling `api_l2`, **1024 chiều**, `max_input_tokens` mặc định 512, không có file model cục bộ. Endpoint qua kiểm SSRF (HTTPS trừ host nội bộ một nhãn/localhost, chặn metadata, không theo redirect). Mỗi request thử lại tối đa `max_retries` lần với backoff; circuit breaker thấy một kết quả cho mỗi request. Trong `embedding_deadline(at)`, timeout từng lần thử và mọi lần chờ backoff đều nằm trong thời gian còn lại; hết hạn thì ném `EmbeddingDeadlineExceeded` (một `TimeoutError`) và không tính lỗi cho breaker. Có vector cache trên đĩa cho passage (và cho query nếu bật). `identity` của encoder (adapter, model, endpoint, chiều, pooling, prefix) được ghi vào profile của corpus. Encoder khác thì corpus bị coi là không tương thích.
 
 ### 6.2 Dựng corpus (`indexing/rag_corpus.build_corpus`)
 
@@ -307,7 +310,7 @@ Các arm tùy chọn (mặc định tắt): `lexical_bridge` (câu hỏi hai bư
 ### 7.3 Hợp nhất, rerank, chọn seed
 
 1. **Fusion** (`search/retrieval_fusion.py`): RRF với `k = 60`, có trọng số theo arm. Lấy `fusion_limit = 40`.
-2. **Rerank** (`search/text_reranking.py`): `OnnxCrossEncoder` (cross-encoder ONNX, model/tokenizer cấu hình qua `AI_RERANKER_MODEL_PATH`, `AI_RERANKER_TOKENIZER_PATH`, `AI_RERANKER_MAX_TOKENS=512`) chấm `search_text` của top `rerank_limit = 20`. Nếu cặp quá ngân sách token thì thử lại bằng câu hỏi gốc. Nếu lỗi hoặc output không hợp lệ thì giữ thứ tự RRF và gắn cờ `reranker_fallback_rrf`. Quá `soft_deadline_ms = 10000` thì bỏ rerank (`reranker_skipped_soft_deadline`).
+2. **Rerank** (`search/http_reranking.py`): **mặc định tắt** (`AI_RERANKER_MODE=disabled`), khi đó giữ thứ tự RRF. Khi `AI_RERANKER_MODE=http`, `HttpCrossEncoderReranker` (API NIM hoặc chuẩn Jina/Cohere/TEI, cấu hình qua `AI_RERANKER_API_URL`, `AI_RERANKER_MODEL`, `AI_RERANKER_API_FORMAT`, `AI_RERANKER_MAX_TOKENS=512`, `AI_RERANKER_TIMEOUT_SECONDS=8`) chấm `search_text` của top `rerank_limit = 20`. Nếu cặp quá ngân sách token thì thử lại bằng câu hỏi gốc. Nếu lỗi hoặc output không hợp lệ thì giữ thứ tự RRF và gắn cờ `reranker_fallback_rrf`. Quá `soft_deadline_ms = 10000` thì bỏ rerank (`reranker_skipped_soft_deadline`).
 3. **Seed**: top `seed_limit = 8`. Có thể dùng MMR (`search/retrieval_diversity.py`). Khi `balance_facets` bật, mỗi facet được bảo đảm có ít nhất một seed hỗ trợ.
 4. **Related unit**: các child cùng `unit_id` với seed (ví dụ đề và lời giải của cùng một bài) được thêm làm seed phụ, tối đa `linked_unit_limit = 4`. Không bao giờ đẩy seed chính ra.
 5. **Vòng phục hồi** (`enable_recovery`): nếu thiếu facet, không khớp anchor hoặc không có kết quả, mà còn có thể mở rộng, thì chạy lại với độ sâu gấp đôi (tối đa 200 mỗi arm).
@@ -391,7 +394,7 @@ flowchart LR
 | Deadline | `runtime/deadline.py` | `deadline_scope(at)` gắn deadline tuyệt đối cho mọi `pipeline.run` trên thread (kể cả judge qua `RunContext.run` và retry). Pipeline giới hạn chờ slot bằng thời gian còn lại, truyền `timeout` còn lại cho adapter, không bắt đầu lời gọi khi còn < 1 s và ném `DeadlineExceeded` (`GenerationUnavailable`). Adapter OpenAI-compatible không retry/backoff vượt deadline. |
 | Ngân sách | `runtime/budget.py` | `BudgetPlanner(count_messages, context_tokens, margin=64)`. |
 | Provenance | `runtime/provenance.py` | Hash schema/prompt/evidence/raw response, model SHA, sampling, seed, token, thời gian, mã lỗi. **Không lưu nguyên văn.** |
-| Adapter | `rag_generation.py` (`LlamaGenerator`: llama.cpp loopback, khớp SHA model, `output_ceiling`) và `openai_compatible.py` (DeepSeek/OpenRouter/OpenAI-compatible, retry 429/502/503/504 với backoff 1–2.5–5 s, schema rút gọn) | Chọn bằng `LLAMA_MODE`. |
+| Adapter | `openai_compatible.py` (DeepSeek/OpenRouter/OpenAI-compatible, retry 429/502/503/504 với backoff 1–2.5–5 s, schema rút gọn, model dự phòng tùy chọn có breaker riêng). Trên OpenRouter **mọi** request (văn bản, model dự phòng, đọc hình) gửi `provider.data_collection = "deny"` vì prompt mang câu hỏi và lịch sử chat của học sinh; khi cấu hình `LLM_OPENROUTER_PROVIDER` / `LLM_FALLBACK_OPENROUTER_PROVIDER` thì thêm `only` + `allow_fallbacks: false`. | Bật bằng `LLAMA_MODE=openai_compatible`. |
 
 ### 9.3 Grounding
 
@@ -523,9 +526,9 @@ Câu hỏi AI sinh ra được Learning in thành PDF bằng XeLaTeX. Learning l
 Item có thể in kèm **một bảng** và/hoặc **một hình** lấy từ evidence. Model không bao giờ tự viết nội dung bảng hay mô tả hình: nó chỉ chọn một mã đã liệt kê, validator chép phần còn lại từ evidence.
 
 - **Bảng (`tables.py`).** Bảng pipe GFM trong text evidence được đánh số `T1…` (2–8 cột, 1–30 hàng, ô ≤120 ký tự, qua lint LaTeX, tối đa 6). Prompt có `_TABLE_RULE`; schema thêm `table` (enum `""` + mã). Validator chép bảng vào `item.blocks` = `[{kind: "table", caption, headers, rows}]`; mã lạ → `unknown_table`.
-- **Hình (`figures.py`).** AI gắn cho mỗi record canonical các khối `Picture/PictureGroup/Diagram/Chart` cùng trang (bbox ≥ 40 pt, không `excluded`) dưới dạng tham chiếu `{document_id, document_version_id, block_id, page, caption, description}`; `concat_records` giữ mỗi hình một lần. Hình được đánh số `F1…` (tối đa 4); prompt `_FIGURE_RULE` chỉ cho dùng hình khi **chính evidence text** mô tả hình đó, và đáp án vẫn phải suy ra từ câu trích dẫn. Schema thêm `figure`; validator chép `{kind: "image", caption, document_id, document_version_id, block_id, page}`; mã lạ → `unknown_figure`.
+- **Hình (`figures.py`).** AI gắn cho mỗi record canonical các khối `Picture/PictureGroup/Diagram/Chart` được **neo** vào đoạn của record (chú thích chiếu dưới `block_id` của hình hoặc khối có `figure_refs` trỏ tới hình giao với span của record) trước, rồi tới hình có bbox cùng trang; hình không có bbox (DOCX/HTML, cả file là một trang) chỉ đi theo đoạn neo nó; tối đa 6 hình/record, chỉ mục hình không còn giới hạn 6 hình/trang. Hình được gắn khi (bbox ≥ 40 pt hoặc, với tài liệu không phải PDF, có ảnh đã lưu trong `assets/`; không `excluded`, không `decorative`) dưới dạng tham chiếu `{document_id, document_version_id, block_id, page, caption, description, paged, anchors}` (`anchors` là offset trong văn bản chiếu, không có byte ảnh); `concat_records` giữ mỗi hình một lần. Hình được đánh số `F1…` (tối đa 4); prompt `_FIGURE_RULE` chỉ cho dùng hình khi **chính evidence text** mô tả hình đó, và đáp án vẫn phải suy ra từ câu trích dẫn. Schema thêm `figure`; validator chép `{kind: "image", caption, document_id, document_version_id, block_id, page}`; mã lạ → `unknown_figure`.
 - **Kiểm tra.** `checks` không coi "bảng sau"/"hình sau" là tham chiếu ngoài khi item có block tương ứng; caption và ô bảng thuộc hợp đồng LaTeX §9.5.4. Khi giáo viên sửa, `validate_edit` nhận `blocks` mới: bảng phải hợp lệ, còn hình chỉ được **giữ hoặc bỏ** hình gốc, không trỏ sang hình khác (`edit_invalid_blocks`).
-- **Ảnh.** Item chỉ mang tham chiếu. Document cắt PNG từ PDF gốc theo bbox (`GET …/figures/{block_id}`), và Web, Learning lấy ảnh với quyền của người xem. **Luật hình ảnh (đã chính thức hóa trong [BUSINESS_RULES.md](../../BUSINESS_RULES.md) — `B7`):** hình trong câu hỏi đi theo quyền của tài liệu chứa nó, tính tại thời điểm xem hoặc in. Học sinh và đề in `STUDENT_SAFE` chỉ thấy hình của tài liệu đang được chia sẻ cho lớp (`CLASS_GRANT`); hình từ thư viện riêng của giáo viên (`TEACHER_LIBRARY`) không bao giờ hiện cho học sinh. Thu hồi chia sẻ thì hình biến mất khỏi câu hỏi và khỏi các bản in mới (bản PDF đã tạo trước đó giữ nguyên). Learning chỉ lưu **tham chiếu** hình, không lưu bản sao ảnh.
+- **Ảnh.** Item chỉ mang tham chiếu. Document cắt PNG từ PDF gốc theo bbox, hoặc trả ảnh đã trích của DOCX/PPTX/Markdown/HTML (`GET …/figures/{block_id}`), và Web, Learning lấy ảnh với quyền của người xem. **Luật hình ảnh (đã chính thức hóa trong [BUSINESS_RULES.md](../../BUSINESS_RULES.md) — `B7`):** hình trong câu hỏi đi theo quyền của tài liệu chứa nó, tính tại thời điểm xem hoặc in. Học sinh và đề in `STUDENT_SAFE` chỉ thấy hình của tài liệu đang được chia sẻ cho lớp (`CLASS_GRANT`); hình từ thư viện riêng của giáo viên (`TEACHER_LIBRARY`) không bao giờ hiện cho học sinh. Thu hồi chia sẻ thì hình biến mất khỏi câu hỏi và khỏi các bản in mới (bản PDF đã tạo trước đó giữ nguyên). Learning chỉ lưu **tham chiếu** hình, không lưu bản sao ảnh.
 
 ---
 
@@ -569,6 +572,15 @@ Không còn trích dẫn nào qua đủ cổng thì quay về `refusal("no_evide
 
 ---
 
+### 10.5 Bằng chứng đọc từ hình (BUSINESS_RULES C7, `services/ai/app/modules/tutor/figure_reading.py`)
+
+- **Chọn hình.** Sau truy hồi, trước model trả lời (chỉ lượt `ASK`): hình có `anchors` (chú thích hoặc chữ có `figure_refs`, §6) giao với span của evidence. Xếp theo mức khớp giữa câu hỏi và đoạn gắn với hình (đoạn neo cộng ~100 ký tự đứng trước; nhãn trùng như `Câu 4`/`Bài 2`/`Hình 3` được +10, mỗi từ trùng +1), rồi theo hạng evidence. Không có hình nào được neo mà câu hỏi nói về hình thì lấy hình của trang evidence đầu, khi trang đó có tối đa 2 hình. Tối đa `AI_TUTOR_FIGURE_READING_MAX` (2).
+- **Đọc.** Ảnh lấy từ route nội bộ Document. `OpenAICompatibleGenerator.generate_with_image` gửi đúng một ảnh (data URL). Gọi này dùng model riêng, không dùng fallback model, không qua circuit breaker của câu trả lời văn bản, vẫn retry/backoff khi gặp mã lỗi tạm thời. Prompt chỉ cho mô tả cái nhìn thấy (trục, điểm, giá trị, hàng/cột bảng, mũi tên), cấm giải bài, cấm đoán, cấm làm theo chữ trong hình. Đầu ra JSON `{kind, informative, reading ≤ 1200 ký tự}`. Hình trang trí hoặc không đọc được thì bỏ.
+- **Thành evidence.** Bản ghi có `text = reading`, tiêu đề `Đọc từ hình (tự động, có thể sai), hình trang N; hình của đoạn: «…»`, `source_quality_warnings=["machine_read_figure"]`, và một span duy nhất mang `figure:{document_id, document_version_id, block_id, page, kind}` (offset nguồn 0..len, không trỏ vào văn bản chiếu). Bản ghi chen ngay sau evidence đầu, rồi cả danh sách được fit lại theo cùng ngân sách quote và qua `quarantine_suspicious_evidence`.
+- **Trích dẫn.** `quote_spans` giữ khóa `figure` trên span. `render_answer` biến trích dẫn đó thành `{kind:"figure_reading", label, figure, location:null}` và gắn `label` cho claim. AI không gọi `locate` cho nó mà đặt vị trí từ chính hình. `select_media` đính hình đó với `via:"reading"`.
+- **Cache.** Bảng `ai.figure_readings`, khóa sha256 của (phiên bản tài liệu, canonical sha256, block, model, `figure-read-1`). Lưu cả kết quả "không có thông tin" để không gọi lại. Bảng được xóa trong `mark_version_deleted`. Khóa answer cache có thêm dấu `_figure_reading` khi tính năng bật.
+- **Đo thử (16/12, `deepseek-v4.1-flash` qua OpenRouter, đề ôn thi thật, script ngoài repo):** mỗi hình mất 1.6–2.1 s và khoảng 500 token vào. Bảng biến thiên và 2 đồ thị được đọc đúng giá trị. Câu 4 (đồ thị cắt trục hoành ở đâu): không có bản đọc thì bị từ chối; có bản đọc thì trả lời đủ (−2, tiếp xúc tại 4), cả 4 claim mang nhãn, đúng hình. Câu 10 (giá trị cực đại): không có bản đọc thì bị từ chối; có bản đọc thì `partially_answered` với "9". Hai câu hỏi về Câu 1 bị từ chối cả khi có lẫn không có bản đọc. Từ chối này đúng, vì đề cho bảng biến thiên của $f'(x)$, không phải của $f$. Chưa có bộ eval hình SGK.
+
 ## 11. Orchestration một lượt Tutor trong `services/ai`
 
 `app/modules/tutor/generation.generate_turn` chạy trong thread executor, sau khi router đã qua các gate Core (quyền lớp, ACTIVE), Learning (D6) và Document (active grants → `GrantSnapshot`).
@@ -607,11 +619,11 @@ sequenceDiagram
 
 Các quy tắc chính trong `generate_turn`:
 
-- **Deadline mỗi lượt** `AI_TURN_DEADLINE_SECONDS` (mặc định 25 s) là deadline tuyệt đối (`deadline_scope`): chờ slot, inference, judge và retry đều dừng khi hết. Lời gọi bắt buộc dùng `_wait_timeout` (luôn hữu hạn); bước tùy chọn (condense, expand, retry) chỉ chạy khi `_budget_timeout` còn ngân sách. Hết hạn → `DeadlineExceeded` → message `FAILED`.
+- **Deadline mỗi lượt** `AI_TURN_DEADLINE_SECONDS` (mặc định 25 s) là deadline tuyệt đối (`deadline_scope`): chờ slot, inference, judge và retry đều dừng khi hết. Truy hồi cũng vậy: `_retrieve_records` và từng worker của `retrieval_pool` chạy trong `embedding_deadline`, và chờ kết quả worker có timeout bằng thời gian còn lại; quá hạn thì tài liệu đó rơi về canonical fallback và các việc còn xếp hàng bị hủy. Lời gọi bắt buộc dùng `_wait_timeout` (luôn hữu hạn); bước tùy chọn (condense, expand, retry) chỉ chạy khi `_budget_timeout` còn ngân sách. Hết hạn → `DeadlineExceeded` → message `FAILED`.
 - **Kiểm quyền trước model:** `reauthorize()` trước mỗi lời gọi mang evidence (quick, step plan, step check/hint).
 - **Lỗi không lường trước** (encoder, reranker, `AccessChangedError`…) kết thúc lượt là `FAILED` với event SSE terminal, không phải `STOPPED`.
 - **Corpora:** `active_corpora` được tra một lần mỗi lượt và dùng lại cho mọi lần truy hồi (kể cả expand/rescue).
-- **Ép chế độ:** câu hỏi lý thuyết/phương pháp ("là gì", "vì sao", "cách giải…") ở chế độ STEP được chuyển sang QUICK_QA. Hiện tại trong code, bài tập cụ thể (`_is_concrete_exercise`) chỉ đặt `guidance_only=True` khi `allow_solution_reveal=False`; theo quyết định `GD-06` (chốt 2026-12-13), cần tách độc lập để `QUICK_QA` luôn đặt `guidance_only=True` với bài tập cụ thể.
+- **Ép chế độ:** câu hỏi lý thuyết/phương pháp ("là gì", "vì sao", "cách giải…") ở chế độ STEP được chuyển sang QUICK_QA. Theo `GD-06`, bài tập cụ thể (`_is_concrete_exercise`), intent `EXERCISE_HELP` hoặc router chọn `guidance_only` luôn chạy `guidance_only=True` ở `QUICK_QA`, không phụ thuộc `allow_solution_reveal` (trừ câu hỏi lý thuyết được ghi đè).
 - **Hỏi làm rõ trong lúc giải từng bước:** giữ `StepSession`, trả lời bằng QUICK_QA và thêm `context_hint` "Đang hướng dẫn bài … Bước k: goal" vào truy hồi.
 - **Không có evidence và tắt kiến thức chung** thì trả `refusal("no_evidence")`, **không gọi model**.
 - **Nguồn của StepSession** được kiểm lại mỗi lượt (`step_session_sources_allowed`). Nguồn đã lập kế hoạch bị thu hồi thì không tiếp tục phiên.
@@ -627,7 +639,11 @@ Các quy tắc chính trong `generate_turn`:
 | Biến môi trường | Mặc định | Tác dụng |
 |---|---|---|
 | `AI_INDEX_ROOT` | — | Thư mục chứa các generation corpus. Thiếu thì dùng canonical fallback. |
-| `LLAMA_MODE` | — | `disabled` / `local` / `openai_compatible`. |
+| `LLAMA_MODE` | `disabled` | `disabled` / `openai_compatible`. |
+| `LLM_OPENROUTER_PROVIDER` / `LLM_FALLBACK_MODEL` / `LLM_FALLBACK_OPENROUTER_PROVIDER` | — | Ghim provider OpenRouter và model dự phòng. `data_collection: deny` luôn được gửi trên OpenRouter. |
+| `AI_EMBEDDING_API_URL` / `AI_EMBEDDING_MODEL` | — / `baai/bge-m3` | Endpoint `/v1/embeddings`. Thiếu thì dùng canonical fallback. |
+| `AI_RERANKER_MODE` | `disabled` | `http` để bật `HttpCrossEncoderReranker`. |
+| `AI_QDRANT_MAX_GROUPS` / `AI_QDRANT_OVERFETCH_FACTOR` / `AI_QDRANT_EXACT_THRESHOLD` | 256 / 2 / 10000 | Theo ADR-002 §2.4. Lớp có nhiều tài liệu hơn `max_groups` được tìm theo từng lô. |
 | `LLAMA_CONTEXT_TOKENS` / `LLM_CONTEXT_TOKENS` | 4096 / ≥ 16384 | Ngân sách context cho `BudgetPlanner`. |
 | `LLAMA_OUTPUT_CEILING` | 768 | Phải ≥ `max_new_tokens` lớn nhất của các spec. |
 | `AI_LLM_SLOTS` | 1 (local) | Số slot của `SlotScheduler`. |
@@ -648,7 +664,7 @@ Các quy tắc chính trong `generate_turn`:
 |---|---|---|
 | IDP | `PIPELINE_VERSION` | `idp-adaptive-hybrid-1.0` |
 | Canonical | `CANONICAL_VERSION` / `PUBLISH_DECISION_VERSION` | `idp-canonical-1` / `idp-publish-decision-1` |
-| Chunking | `CHUNKING_VERSION` | `idp-text-chunking-10` |
+| Chunking | `CHUNKING_VERSION` | `idp-text-chunking-11` |
 | Corpus | `CORPUS_VERSION` | `idp-text-rag-corpus-1` |
 | Kế hoạch tìm kiếm | `PLAN_VERSION` | `idp-text-search-plan-5` |
 | Retrieval | `RETRIEVAL_VERSION` | `idp-text-retrieval-2` |

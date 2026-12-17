@@ -12,13 +12,20 @@ export function MathFormula({value}:{value:string}){
  function parse(end?:string):ReactNode[]{const nodes:ReactNode[]=[];while(index<value.length&&value[index]!==end){const start=index;let node:ReactNode;const c=value[index++];
   if(c==='\\'){
    const command=/^[A-Za-z]+/.exec(value.slice(index))?.[0]??'';index+=command.length;
-   if(command==='frac'){const numerator=group();const denominator=group();node=<mfrac key={start}><mrow>{numerator}</mrow><mrow>{denominator}</mrow></mfrac>;}
+   if(!command&&index<value.length){
+    const esc=value[index++];
+    if(esc===','||esc===';'||esc===':'||esc===' ')node=<mspace key={start} width="0.2em"/>;
+    else if(esc!=='!')node=<mo key={start}>{esc}</mo>;
+    if(node!==undefined)nodes.push(node);
+    continue;
+   }
+   if(command==='frac'||command==='tfrac'||command==='dfrac'){const numerator=group();const denominator=group();node=<mfrac key={start}><mrow>{numerator}</mrow><mrow>{denominator}</mrow></mfrac>;}
    else if(command==='sqrt')node=<msqrt key={start}><mrow>{group()}</mrow></msqrt>;
-   else if(command==='text')node=<mtext key={start}>{textGroup()}</mtext>;
+   else if(command==='text'||command==='mathrm'||command==='operatorname')node=<mtext key={start}>{textGroup()}</mtext>;
    else if(command==='mathbb')node=<mi key={start} mathvariant="double-struck">{textGroup()}</mi>;
    else if(command==='left'||command==='right')continue;
    else if(command==='quad'||command==='qquad')node=<mspace key={start} width="1em"/>;
-   else {const symbols:Record<string,string>={Delta:'Δ',delta:'δ',alpha:'α',beta:'β',gamma:'γ',pi:'π',theta:'θ',lambda:'λ',mu:'μ',sigma:'σ',omega:'ω',phi:'φ',varphi:'φ',epsilon:'ε',varepsilon:'ε',infty:'∞',neq:'≠',leq:'≤',leqslant:'≤',le:'≤',geq:'≥',geqslant:'≥',ge:'≥',approx:'≈',pm:'±',mp:'∓',in:'∈',notin:'∉',subset:'⊂',subseteq:'⊆',cup:'∪',cap:'∩',mathbb:'',cdot:'·',times:'×',div:'÷',partial:'∂',nabla:'∇',sum:'∑',prod:'∏',int:'∫',to:'→',rightarrow:'→',Rightarrow:'⇒',leftarrow:'←',leftrightarrow:'↔',searrow:'↘',nearrow:'↗',ldots:'…',cdots:'⋯',ast:'∗',arctan:'arctan',arcsin:'arcsin',arccos:'arccos',sin:'sin',cos:'cos',tan:'tan',ln:'ln',log:'log',exp:'exp',lim:'lim'};node=<mo key={start}>{symbols[command]??command??'\\'}</mo>;}
+   else {const symbols:Record<string,string>={Delta:'Δ',delta:'δ',alpha:'α',beta:'β',gamma:'γ',pi:'π',theta:'θ',lambda:'λ',mu:'μ',sigma:'σ',omega:'ω',phi:'φ',varphi:'φ',epsilon:'ε',varepsilon:'ε',infty:'∞',neq:'≠',leq:'≤',leqslant:'≤',le:'≤',geq:'≥',geqslant:'≥',ge:'≥',approx:'≈',sim:'∼',equiv:'≡',propto:'∝',forall:'∀',exists:'∃',pm:'±',mp:'∓',in:'∈',notin:'∉',subset:'⊂',subseteq:'⊆',cup:'∪',cap:'∩',mathbb:'',cdot:'·',times:'×',div:'÷',partial:'∂',nabla:'∇',sum:'∑',prod:'∏',int:'∫',to:'→',rightarrow:'→',Rightarrow:'⇒',leftarrow:'←',leftrightarrow:'↔',searrow:'↘',nearrow:'↗',ldots:'…',cdots:'⋯',dots:'…',ast:'∗',arctan:'arctan',arcsin:'arcsin',arccos:'arccos',sin:'sin',cos:'cos',tan:'tan',ln:'ln',log:'log',exp:'exp',lim:'lim'};node=<mo key={start}>{symbols[command]??command??'\\'}</mo>;}
   }else if(c==='{' ){node=<mrow key={start}>{parse('}')}</mrow>;if(value[index]==='}')index++;}
   else if(c==='^'||c==='_'){const previous=nodes.pop()??<mrow/>;const script=group();node=c==='^'?<msup key={start}><mrow>{previous}</mrow><mrow>{script}</mrow></msup>:<msub key={start}><mrow>{previous}</mrow><mrow>{script}</mrow></msub>;}
   else if(/\s/.test(c)){continue;}
@@ -30,19 +37,20 @@ export function MathFormula({value}:{value:string}){
  function textGroup(){if(value[index]!=='{')return value[index++]??'';index++;let text='';let depth=1;while(index<value.length&&depth){const c=value[index++];if(c==='{')depth++;else if(c==='}')depth--;if(depth)text+=c;}return text;}
  return <math xmlns="http://www.w3.org/1998/Math/MathML" className="reader-math" aria-label={mathText(value)}><mrow>{parse()}</mrow></math>;
 }
-export function mathText(value:string):string{return value.replace(/\\left|\\right/g,'').replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g,'($1)/($2)').replace(/\\Delta/g,'Δ').replace(/\\neq/g,'≠').replace(/\\mathbb\{R\}/g,'ℝ').replace(/\\(?:quad|qquad)/g,' ').replace(/\\text\{([^{}]*)\}/g,'$1').replace(/\\searrow/g,'↘').replace(/\\nearrow/g,'↗').replace(/[{}]/g,'');}
+export function mathText(value:string):string{return value.replace(/\\left|\\right/g,'').replace(/\\(?:t|d)?frac\{([^{}]*)\}\{([^{}]*)\}/g,'($1)/($2)').replace(/\\Delta/g,'Δ').replace(/\\neq/g,'≠').replace(/\\mathbb\{R\}/g,'ℝ').replace(/\\(?:quad|qquad)/g,' ').replace(/\\[,;: ]/g,' ').replace(/\\!/g,'').replace(/\\(?:text|mathrm|operatorname)\{([^{}]*)\}/g,'$1').replace(/\\searrow/g,'↘').replace(/\\nearrow/g,'↗').replace(/[{}]/g,'');}
 
 export function cleanReaderParagraph(value:string):string{
  return value.replace(/\s+(?:ch\d+|ss\d+(?:\.\d+)*)\s*$/i,'').replace(/^(?:ch\d+|ss\d+(?:\.\d+)*)\s+/i,'');
 }
 
-const MATH_TOKEN_RE = /\\frac\{[^{}]+\}\{[^{}]+\}|\\sqrt\{[^{}]+\}|\\mathbb\{[^{}]+\}|\\text\{[^{}]+\}|\\[A-Za-z]+|\([A-Za-z0-9+\-*/\s]+\)\^\{[^{}]+\}|[A-Za-z0-9]*(?:\^\{[^{}]+\}|_\{[^{}]+\})+[A-Za-z0-9+\-']*/g;
+const MATH_TOKEN_RE = /\\(?:frac|tfrac|dfrac)\{(?:[^{}]|\{[^{}]*\})+\}\{(?:[^{}]|\{[^{}]*\})+\}|\\sqrt\{(?:[^{}]|\{[^{}]*\})+\}|\\mathbb\{[^{}]+\}|\\(?:text|mathrm)\{[^{}]+\}|\\[A-Za-z]+|\([A-Za-z0-9+\-*/\s]+\)\^\{(?:[^{}]|\{[^{}]*\})+\}|[A-Za-z0-9]*(?:\^\{(?:[^{}]|\{[^{}]*\})+\}|_\{(?:[^{}]|\{[^{}]*\})+\})+[A-Za-z0-9+\-']*/g;
 
 function renderMathRuns(segment:string,keyPrefix:string):ReactNode[]{
  const parts:ReactNode[]=[];let last=0;let idx=0;
- MATH_TOKEN_RE.lastIndex=0;
+ const tokenRe=new RegExp(MATH_TOKEN_RE.source,'g');
  let match:RegExpExecArray|null;
- while((match=MATH_TOKEN_RE.exec(segment))!==null){
+ while((match=tokenRe.exec(segment))!==null){
+  if(match[0].length===0){tokenRe.lastIndex+=1;continue;}
   if(match.index>last)parts.push(segment.slice(last,match.index));
   parts.push(<MathFormula key={`${keyPrefix}-m-${idx++}`} value={match[0]}/>);
   last=match.index+match[0].length;

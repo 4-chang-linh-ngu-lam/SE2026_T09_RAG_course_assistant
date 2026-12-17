@@ -14,7 +14,6 @@ import { draftStore, getAttemptDraft, setAttemptDraft, clearAttemptDraft } from 
 const STUDENT_LOGIN = { username: 'minh.anh10a1', password: 'ValidPassword123!' };
 const SECOND_STUDENT_LOGIN = { username: 'quan.tran10a1', password: 'ValidPassword123!' };
 const TEACHER1_LOGIN = { email: 'ha.nguyen@lumi.example', password: 'ValidPassword123!' };
-const TEACHER2_LOGIN = { email: 'minh.tran@lumi.example', password: 'ValidPassword123!' };
 
 const CLASS_101_ID = '00000000-0000-4000-8000-000000000101';
 const CLASS_104_ID = '00000000-0000-4000-8000-000000000104';

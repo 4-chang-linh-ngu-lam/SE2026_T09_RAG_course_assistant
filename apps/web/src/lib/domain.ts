@@ -324,12 +324,25 @@ export type CitationItem = {
   excerpt: string;
   readerHref: string;
   isAccessible: boolean;
+  /** BUSINESS_RULES C7: the excerpt is a machine reading of a figure, never printed document text. */
+  kind?: 'figure_reading';
+  figure?: { documentVersionId: string; blockId: string };
+};
+
+/** A document figure shown with a tutor answer (reference only; Document serves it under the viewer's grant). */
+export type TutorMedia = QuestionImageBlock & {
+  /** Why the figure belongs to the answer: its reading was cited, the cited text refers to it, its caption was quoted, or (last resort) it is on the cited page. */
+  via: 'reading' | 'anchor' | 'caption' | 'page';
 };
 
 export type TutorClaim = {
   text: string;
   basis: 'source' | 'general';
   label?: string;
+  /** BUSINESS_RULES C7: the claim rests on a machine reading of a figure. */
+  figureReading?: boolean;
+  /** Figures that go with this claim. */
+  media?: TutorMedia[];
 };
 
 export type TutorMessage = {
@@ -353,6 +366,8 @@ export type TutorMessage = {
   pedagogicalHint?: string;
   knowledgeType?: 'CLASS_SOURCE' | 'GENERAL_KNOWLEDGE';
   citations?: CitationItem[];
+  /** Figures not tied to any displayed claim. */
+  media?: TutorMedia[];
   isStreaming?: boolean;
   isFailed?: boolean;
   isIncomplete?: boolean;
@@ -461,7 +476,41 @@ export const QUIZ_FLAG_LABELS: Record<string, string> = {
   latex_math_syntax_issue: 'Công thức không in được (sai cú pháp, lệnh ngoài danh sách hoặc ký hiệu ngoài $…$)',
   thpt_4char_numeric_invalid: 'Đáp án Phần III vượt quá 4 ký tự (-, 0-9)',
   non_self_contained_reference: 'Câu hỏi còn tham chiếu tài liệu/hình vẽ ngoài',
+  equivalent_numeric_options: 'Có 2 phương án trùng giá trị số học',
+  true_false_trivial_negation_pair: 'Cặp mệnh đề Đúng/Sai chỉ đảo phủ định máy móc',
+  essay_rubric_copies_model_answer: 'Rubric giáo viên bị trùng nguyên văn đáp án mẫu',
+  visual_requested_missing: 'Thiếu hình minh họa theo yêu cầu ma trận',
+  visual_key_unverified: 'Chưa đối chiếu được đáp án với hình',
 };
+export type QuizRejectReason =
+  | 'wrong_key'
+  | 'ambiguous'
+  | 'off_curriculum'
+  | 'too_easy'
+  | 'too_hard'
+  | 'language'
+  | 'duplicate'
+  | 'unsupported_by_source'
+  | 'other';
+
+export const QUIZ_REJECT_REASON_LABELS: Record<QuizRejectReason, string> = {
+  wrong_key: 'Sai đáp án / lời giải',
+  ambiguous: 'Câu hỏi mơ hồ, có thể hiểu nhiều nghĩa',
+  off_curriculum: 'Ngoài phạm vi kiến thức / ma trận',
+  too_easy: 'Quá dễ so với mức độ mục tiêu',
+  too_hard: 'Quá khó / vượt mức độ mục tiêu',
+  language: 'Lỗi diễn đạt, chính tả hoặc ký hiệu toán',
+  duplicate: 'Trùng hoặc quá giống câu khác',
+  unsupported_by_source: 'Không đủ căn cứ từ tài liệu lớp',
+  other: 'Lý do khác',
+};
+
+export function isValidThpt4CharNumeric(raw: string): boolean {
+  const val = raw.trim().replace(/\./g, ',');
+  if (!val || val.length > 4) return false;
+  if (!/^-?\d+(?:,\d+)?$/.test(val)) return false;
+  return Number.isFinite(Number(val.replace(',', '.')));
+}
 export type QuizDraftStatus =
   | 'GENERATED'
   | 'PASSED'
@@ -529,10 +578,68 @@ export function summarizeQuizShortages(shortages: QuizShortage[]): string {
 /** Content printed with a question: an evidence table copied by the AI service or written by the teacher. */
 /** Figure printed with a question: a reference to a document figure, loaded with the viewer's own access. */
 export type QuestionImageBlock = { kind: 'image'; caption: string; documentId: string; documentVersionId: string; blockId: string; page?: number };
+export type VisualPlacement = 'stem' | 'option' | 'solution';
+export type VisualOrigin = 'ai_spec' | 'teacher' | 'teacher_manual';
+export type VariationTablePos = 'bottom' | 'mid' | 'top';
+export type VariationTableYCell =
+  | { kind: 'value' | 'inf'; v: string; pos: VariationTablePos }
+  | { kind: 'jump'; left: { v: string; pos: VariationTablePos }; right: { v: string; pos: VariationTablePos } };
+export type VariationTableComputed = {
+  xs: Array<{ tex: string; exact: string }>;
+  d_marks: Array<'' | '0' | 'd'>;
+  signs: Array<'+' | '-'>;
+  arrows: Array<'up' | 'down'>;
+  /** Empty when `rows` is `['sign']` (bảng xét dấu đạo hàm). */
+  ys: VariationTableYCell[];
+  /** Row labels: y'/y (default), f'(x)/f(x) or g'(x)/g(x). */
+  fn?: 'y' | 'f' | 'g';
+  /** `['sign']` = sign table of the derivative only; absent = full variation table. */
+  rows?: ['sign'];
+};
+export type FunctionPlotAsymptote =
+  | { type: 'v'; x: number }
+  | { type: 'h'; y: number }
+  | { type: 'oblique'; slope: number; intercept: number };
+export type FunctionPlotComputed = {
+  window: { x0: number; x1: number; y0: number; y1: number };
+  segments: Array<Array<[number, number]>>;
+  asymptotes: FunctionPlotAsymptote[];
+  points: Array<{ x: number; y: number; label: string; guides: boolean }>;
+  ticks: { x: number[]; y: number[] };
+  axis_labels: { x: string; y: string; origin: string };
+};
+export type ChemStructureComputed = {
+  atoms: Array<{ id: number; el: string; x: number; y: number; charge: number; h: number }>;
+  bonds: Array<{ a: number; b: number; order: 1 | 2 | 3; aromatic: boolean }>;
+  viewBox: [number, number, number, number];
+  formula: string;
+  style: 'condensed_2d' | 'expanded' | 'skeletal';
+  name: string;
+};
+export type VisualBlockEnvelope<K extends 'variation_table' | 'function_plot' | 'chem_structure', C> = {
+  id: string;
+  kind: K;
+  schema_version: 1;
+  origin: VisualOrigin;
+  placement: VisualPlacement;
+  /** With `placement: 'option'`: the id of the answer option this figure illustrates. */
+  option_id?: string;
+  computed: C;
+  spec_hash: string;
+  caption: string;
+  alt: string;
+  spec?: Record<string, unknown>;
+  engine?: { name: string; version: string };
+};
+export type VariationTableBlock = VisualBlockEnvelope<'variation_table', VariationTableComputed>;
+export type FunctionPlotBlock = VisualBlockEnvelope<'function_plot', FunctionPlotComputed>;
+export type ChemStructureBlock = VisualBlockEnvelope<'chem_structure', ChemStructureComputed>;
+export type VisualQuestionBlock = VariationTableBlock | FunctionPlotBlock | ChemStructureBlock;
 export type QuestionBlock =
   | QuestionImageBlock
   | { kind: 'table'; caption: string; headers: string[]; rows: string[][] }
-  | { kind: 'note'; caption: string; text: string };
+  | { kind: 'note'; caption: string; text: string }
+  | VisualQuestionBlock;
 
 export type SingleChoiceOption = { id: string; label: string; text: string };
 export type SingleChoiceQuestion = {

@@ -21,6 +21,7 @@ import type {
   TeacherTutorInstructionConfig,
   TutorClaim,
   TutorConversation,
+  TutorMedia,
   TutorMessage,
   WorkspaceData,
 } from '../domain';
@@ -49,6 +50,48 @@ function sourceLocator(location: Record<string, unknown> | undefined) {
   return optional(location?.section, text) ?? '';
 }
 
+const TUTOR_MEDIA_VIA = ['reading', 'anchor', 'caption', 'page'] as const;
+
+/**
+ * `rendered.media`: figure references chosen by the AI service. Optional and advisory, so
+ * a malformed item is skipped rather than failing the whole conversation.
+ */
+export function decodeTutorMedia(value: unknown): { media: TutorMedia; claimIndexes: number[] }[] {
+  if (!Array.isArray(value)) return [];
+  const out: { media: TutorMedia; claimIndexes: number[] }[] = [];
+  const seen = new Set<string>();
+  for (const item of value.slice(0, 20)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const row = item as Record<string, unknown>;
+    const documentId = typeof row.document_id === 'string' && learningUuid.test(row.document_id) ? row.document_id.toLowerCase() : null;
+    const documentVersionId = typeof row.document_version_id === 'string' && learningUuid.test(row.document_version_id)
+      ? row.document_version_id.toLowerCase() : null;
+    const blockId = typeof row.block_id === 'string' && /^[\w.:-]{1,128}$/.test(row.block_id) ? row.block_id : null;
+    if (row.kind !== 'image' || !documentId || !documentVersionId || !blockId) continue;
+    const key = `${documentVersionId}:${blockId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const page = typeof row.page === 'number' && Number.isInteger(row.page) && row.page >= 1 ? row.page : undefined;
+    const via = TUTOR_MEDIA_VIA.find(v => v === row.via) ?? 'page';
+    const claimIndexes = Array.isArray(row.claim_indexes)
+      ? row.claim_indexes.filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0)
+      : [];
+    out.push({
+      media: {
+        kind: 'image',
+        caption: typeof row.caption === 'string' ? row.caption.trim().slice(0, 300) : '',
+        documentId,
+        documentVersionId,
+        blockId,
+        ...(page ? { page } : {}),
+        via,
+      },
+      claimIndexes,
+    });
+  }
+  return out;
+}
+
 function decodeMessage(
   value: unknown,
   classId: string,
@@ -73,7 +116,10 @@ function decodeMessage(
       const sourceId = optional(cite.source_id, text) ?? '';
       const location = optional(cite.location, record);
       const isAccessible = cite.masked !== true && location !== undefined;
-      const locator = sourceLocator(location);
+      const figureReading = cite.kind === 'figure_reading';
+      const figureMeta = figureReading ? optional(cite.figure, record) : undefined;
+      const baseLocator = sourceLocator(location);
+      const locator = figureReading ? (baseLocator ? `${baseLocator} · hình` : 'Hình') : baseLocator;
       const quote = optional(cite.quote, text) ?? '';
       const excerpt = isAccessible ? quote : '';
       const rawDocumentId = optional(cite.document_id, text) ?? optional(location?.document_id, text);
@@ -85,7 +131,8 @@ function decodeMessage(
       const readerQuery = new URLSearchParams();
       if (version !== undefined) readerQuery.set('version', String(version));
       if (pageNumber !== undefined) readerQuery.set('page', String(pageNumber));
-      if (isAccessible && excerpt.trim()) readerQuery.set('quote', excerpt.trim().slice(0, 140));
+      // A figure reading is not text printed in the document: never search the reader for it.
+      if (isAccessible && excerpt.trim() && !figureReading) readerQuery.set('quote', excerpt.trim().slice(0, 140));
       const queryString = readerQuery.toString();
       const readerHref = !isAccessible ? '#'
         : baseReaderHref ? (queryString ? `${baseReaderHref}?${queryString}` : baseReaderHref)
@@ -95,7 +142,7 @@ function decodeMessage(
       const documentTitle = locationTitle && locationTitle !== 'Tài liệu lớp học'
         ? locationTitle
         : titleFromClass ?? locationTitle ?? 'Tài liệu lớp học';
-      const key = JSON.stringify([sourceId, documentTitle, location?.page, location?.slide, location?.section, quote, isAccessible]);
+      const key = JSON.stringify([sourceId, documentTitle, location?.page, location?.slide, location?.section, quote, isAccessible, figureReading]);
       if (seen.has(key)) continue;
       seen.add(key);
       citations.push({
@@ -108,20 +155,39 @@ function decodeMessage(
         isAccessible,
         pageNumber,
         readerHref,
+        ...(figureReading ? { kind: 'figure_reading' as const } : {}),
+        ...(figureReading && figureMeta && typeof figureMeta.document_version_id === 'string' && typeof figureMeta.block_id === 'string'
+          ? { figure: { documentVersionId: figureMeta.document_version_id, blockId: figureMeta.block_id } }
+          : {}),
       });
     }
   }
   const decodedClaims: TutorClaim[] = [];
-  for (const claim of claims) {
+  const decodedIndex = new Map<number, number>();
+  claims.forEach((claim, rawIndex) => {
     const claimBody = optional(claim.text, text)?.trim();
-    if (!claimBody) continue;
+    if (!claimBody) return;
     const basis = enumeration(claim.basis, 'source', 'general');
     const label = optional(claim.label, text)?.trim();
+    const figureReading = basis === 'source'
+      && list(claim.citations ?? [], record).some(cite => cite.kind === 'figure_reading' && cite.masked !== true);
+    decodedIndex.set(rawIndex, decodedClaims.length);
     decodedClaims.push({
       text: claimBody,
       basis,
       ...(label ? { label } : {}),
+      ...(figureReading ? { figureReading: true } : {}),
     });
+  });
+  const looseMedia: TutorMedia[] = [];
+  for (const raw of decodeTutorMedia(rendered?.media)) {
+    const target = raw.claimIndexes.map(index => decodedIndex.get(index)).find(index => index !== undefined);
+    if (target === undefined) {
+      looseMedia.push(raw.media);
+      continue;
+    }
+    const claim = decodedClaims[target];
+    claim.media = [...(claim.media ?? []), raw.media];
   }
   const answerStatus = optional(rendered?.status, value =>
     enumeration(value, 'answered', 'partially_answered', 'insufficient_evidence', 'source_access_revoked'),
@@ -145,6 +211,7 @@ function decodeMessage(
       : undefined;
   return {
     ...base, role: 'assistant', content: claimText || notice || fallback, citations,
+    ...(looseMedia.length > 0 ? { media: looseMedia } : {}),
     ...(decodedClaims.length > 0 ? { claims: decodedClaims } : {}),
     ...(answerStatus ? { answerStatus } : {}),
     ...(notice ? { notice } : {}),

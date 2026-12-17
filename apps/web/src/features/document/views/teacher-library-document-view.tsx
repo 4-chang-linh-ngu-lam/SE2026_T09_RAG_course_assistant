@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, useTransition } from 'react';
 import Link from 'next/link';
 import {useGuardedRouter as useRouter} from '@/components/unsaved-changes';
 import type { RouteDefinition } from '@/config/routes';
-import type { ClassDocumentGrant, DocumentItem, DocumentVersion, WorkspaceData } from '@/lib/domain';
+import type { ClassDocumentGrant, WorkspaceData } from '@/lib/domain';
 import { adapter } from '@/lib/data';
 import { StatePanel, Icon, Dialog, ErrorNotice } from '@/components/ui';
 import { useDocumentGrantAction } from '../use-document-grant-action';

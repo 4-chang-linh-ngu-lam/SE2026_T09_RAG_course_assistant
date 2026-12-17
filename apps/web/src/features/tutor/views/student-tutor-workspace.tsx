@@ -33,6 +33,7 @@ import {
   type GroupedCitation,
 } from '../tutor-state';
 import { TutorMessageContent } from '../components/tutor-message-content';
+import { CitationExcerpt, FIGURE_READING_LABEL, TutorFigures, isFigureReading } from '../components/tutor-figures';
 import {
   TutorDocumentPreviewPane,
   type TutorPreviewTarget,
@@ -114,6 +115,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
   identityRef.current = JSON.stringify([userId, activeClassId, selectedConvId]);
 
   const loadedConvIdsRef = useRef<Set<string>>(new Set());
+  const failedLoadConvIdsRef = useRef<Set<string>>(new Set());
   const loadMessagesAbortRef = useRef<{ convId: string; controller: AbortController } | null>(null);
   const lastTutorDataRef = useRef<StudentTutorWorkspaceData | undefined>(undefined);
   const streamContainerRef = useRef<HTMLDivElement | null>(null);
@@ -137,6 +139,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       loadMessagesAbortRef.current?.controller.abort();
       loadMessagesAbortRef.current = null;
       loadedConvIdsRef.current = new Set();
+      failedLoadConvIdsRef.current = new Set();
       setLoadingConvId(null);
       setStreamingStage(null);
       setPendingUserMessage(null);
@@ -245,7 +248,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
     if (!activeClassId || !selectedConvId || !tutorData || tutorData.isOfficialAssessmentActive) return;
     const targetConv = conversations.find(c => c.id === selectedConvId);
     if (!targetConv) return;
-    if (loadedConvIdsRef.current.has(selectedConvId)) return;
+    if (loadedConvIdsRef.current.has(selectedConvId) || failedLoadConvIdsRef.current.has(selectedConvId)) return;
     if (activeStreamRef.current?.convId === selectedConvId) return;
 
     const listMessages = adapter.tutor.listMessages;
@@ -268,6 +271,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
     void listMessages(capturedClassId, capturedConvId, controller.signal)
       .then(messages => {
         if (controller.signal.aborted || scopeIdRef.current !== capturedScopeId) return;
+        failedLoadConvIdsRef.current.delete(capturedConvId);
         loadedConvIdsRef.current.add(capturedConvId);
         setConvStore(prev => {
           if (prev.scopeId !== capturedScopeId) return prev;
@@ -279,6 +283,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       })
       .catch(err => {
         if (controller.signal.aborted || scopeIdRef.current !== capturedScopeId) return;
+        failedLoadConvIdsRef.current.add(capturedConvId);
         setActionError(errorMessage(err));
         if (
           err instanceof ApiError &&
@@ -307,6 +312,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       setPendingUserMessage(null);
     }
     setActionError(null);
+    failedLoadConvIdsRef.current.delete(convId);
     instantScrollRef.current = true;
     setSelectedConvId(convId);
     if (typeof window !== 'undefined') {
@@ -698,8 +704,9 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
       version: group.primary.version ?? docMeta?.currentVersion,
       versionId: docMeta?.activeVersionId,
       pageNumber: group.primary.pageNumber,
-      quote: group.quotes[0] ?? group.primary.excerpt,
-      quotes: group.quotes,
+      // A figure reading is not printed text: open the page without searching for it.
+      quote: isFigureReading(group.primary) ? undefined : (group.quotes[0] ?? group.primary.excerpt),
+      quotes: isFigureReading(group.primary) ? [] : group.quotes,
       readerHref: group.primary.readerHref,
       format: docMeta?.format,
       siblings,
@@ -1452,14 +1459,26 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                                         </span>
                                         <TutorMessageContent content={claim.text} />
                                       </div>
+                                    ) : claim.figureReading ? (
+                                      <div key={claimIndex} className="tutor-figure-reading-claim">
+                                        <span className="tutor-figure-reading-badge">
+                                          {claim.label || FIGURE_READING_LABEL}
+                                        </span>
+                                        <TutorMessageContent content={claim.text} />
+                                        <TutorFigures media={claim.media} />
+                                      </div>
                                     ) : (
-                                      <TutorMessageContent key={claimIndex} content={claim.text} />
+                                      <div key={claimIndex} className="tutor-source-claim">
+                                        <TutorMessageContent content={claim.text} />
+                                        <TutorFigures media={claim.media} />
+                                      </div>
                                     ),
                                   )}
                                 </div>
                               ) : (
                                 <TutorMessageContent content={msg.content} />
                               )}
+                              <TutorFigures media={msg.media} />
                               {msg.notice && msg.claims && msg.claims.length > 0 && (
                                 <div className="tutor-partial-notice" role="note">
                                   {msg.notice}
@@ -1551,9 +1570,11 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                                       className={`citation-pill-link ${isActiveInPreview ? 'is-active' : ''}`}
                                       aria-pressed={isActiveInPreview}
                                       title={
-                                        group.quotes[0]
-                                          ? `Xem bên phải: “${group.quotes[0]}”`
-                                          : `Xem ${c.documentTitle} bên cạnh`
+                                        isFigureReading(c)
+                                          ? `Xem hình trong ${c.documentTitle} bên cạnh (${FIGURE_READING_LABEL})`
+                                          : group.quotes[0]
+                                            ? `Xem bên phải: “${group.quotes[0]}”`
+                                            : `Xem ${c.documentTitle} bên cạnh`
                                       }
                                       onClick={() => openCitationPreview(group, msgGroups)}
                                     >
@@ -1574,7 +1595,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                                     key={group.key}
                                     href={c.readerHref}
                                     className="citation-pill-link"
-                                    title={c.excerpt}
+                                    title={isFigureReading(c) ? FIGURE_READING_LABEL : c.excerpt}
                                   >
                                     <Icon name="file" />
                                     <span>
@@ -1855,27 +1876,27 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                       const previewable = isPreviewableCitation(cite);
                       const tabHref = buildCitationReaderHref(cite.readerHref, {
                         pageNumber: cite.pageNumber,
-                        quote: group.quotes[0] ?? cite.excerpt,
+                        quote: isFigureReading(cite) ? undefined : (group.quotes[0] ?? cite.excerpt),
                         version: cite.version,
                       });
                       return (
                         <div key={group.key} className="citation-card card">
                           <div className="citation-card-top">
                             <span className={`badge ${cite.isAccessible ? 'primary' : 'secondary'}`}>
-                              {cite.isAccessible
-                                ? group.count > 1
-                                  ? `Trích dẫn ×${group.count}`
-                                  : 'Trích dẫn'
-                                : 'Trích dẫn cũ'}
+                              {!cite.isAccessible
+                                ? 'Trích dẫn cũ'
+                                : isFigureReading(cite)
+                                  ? 'Đọc từ hình'
+                                  : group.count > 1
+                                    ? `Trích dẫn ×${group.count}`
+                                    : 'Trích dẫn'}
                             </span>
                             <span className="citation-locator-label">{cite.locator}</span>
                           </div>
                           <strong className="citation-doc-name">{cite.documentTitle}</strong>
                           {cite.isAccessible ? (
                             <>
-                              {group.quotes[0] && (
-                                <blockquote className="citation-quote">“{group.quotes[0]}”</blockquote>
-                              )}
+                              <CitationExcerpt cite={cite} quote={group.quotes[0]} />
                               <div className="citation-card-actions">
                                 {previewable ? (
                                   <button
@@ -2142,7 +2163,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
             const previewable = isPreviewableCitation(cite);
             const tabHref = buildCitationReaderHref(cite.readerHref, {
               pageNumber: cite.pageNumber,
-              quote: group.quotes[0] ?? cite.excerpt,
+              quote: isFigureReading(cite) ? undefined : (group.quotes[0] ?? cite.excerpt),
               version: cite.version,
             });
             return (
@@ -2152,9 +2173,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                 </strong>
                 {cite.isAccessible ? (
                   <>
-                    {group.quotes[0] && (
-                      <blockquote className="citation-quote">“{group.quotes[0]}”</blockquote>
-                    )}
+                    <CitationExcerpt cite={cite} quote={group.quotes[0]} />
                     <div className="citation-card-actions">
                       {previewable ? (
                         <button

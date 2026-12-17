@@ -44,6 +44,9 @@ export const aiOperations = {
   reviewQuizItem: operation('POST', quiz + '/items/:draftId/review'),
   regenerateQuizItem: operation('POST', quiz + '/items/:draftId/regenerate'),
   exportQuizItem: operation('POST', quiz + '/items/:draftId/export'),
+  getVisualBlockCatalog: operation('GET', quiz + '/visual-blocks/catalog'),
+  buildVisualBlock: operation('POST', quiz + '/visual-blocks/build'),
+  buildVisualVariants: operation('POST', quiz + '/visual-blocks/variants'),
 } as const;
 
 export type AiOperationId = keyof typeof aiOperations;

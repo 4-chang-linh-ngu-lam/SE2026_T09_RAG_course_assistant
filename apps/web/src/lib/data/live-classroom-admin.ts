@@ -2,9 +2,7 @@ import { ApiError } from '../api/errors';
 import type { HttpRequest } from '../api/http';
 import type { ClassSummary, Page, Role, User } from '../domain';
 import type {
-  AdminReason,
   CatalogEntry,
-  CatalogKind,
   ClassMember,
   ClassroomAdminPort,
   ClassroomAdminWorkspace,
@@ -293,16 +291,13 @@ export function createLiveClassroomAdminPort(session: LiveIdentitySession): Clas
     return decodeRoster(await request('adminHomeroomRoster', { pathParams: { homeroomId }, signal }));
   }
 
-  function homeroomImpact(sourceId: string, targetIds: string[], sourceCurrentIds: string[], destination?: { id: string; currentIds: string[]; targetIds: string[] }) {
+  function homeroomImpact(sourceId: string, targetIds: string[], destination?: { id: string; targetIds: string[] }) {
     const base = requireWorkspace();
     const affectedIds = new Set([sourceId, ...(destination ? [destination.id] : [])]);
     return base.classes.filter(item => item.mode === 'AUTO' && item.homeroomId && affectedIds.has(item.homeroomId)).map(item => {
       const roomIds = item.homeroomId === sourceId
         ? targetIds
         : destination?.targetIds ?? [];
-      const currentRoomIds = item.homeroomId === sourceId
-        ? sourceCurrentIds
-        : destination?.currentIds ?? [];
       const members = item.members.map(member => member.userId);
       const targetSet = new Set(roomIds);
       const addedIds = [...targetSet].filter(id => !members.includes(id));
@@ -352,7 +347,7 @@ export function createLiveClassroomAdminPort(session: LiveIdentitySession): Clas
           const destinationNext = [...destination.studentIds, moved];
           const sourceNext = source.studentIds.filter(studentId => studentId !== moved);
           return {
-            preview: { id, kind: 'HOMEROOM' as const, resourceId: current.id, revision: source.version, currentCount: source.studentIds.length, projectedCount: sourceNext.length, addedIds: [moved], endedIds: [moved], status: 'PREVIEW' as const, impact: homeroomImpact(current.id, sourceNext, source.studentIds, { id: target.id, currentIds: destination.studentIds, targetIds: destinationNext }), policyNote: 'Học sinh được chuyển nguyên tử giữa hai lớp cùng năm học và khối. Các lớp AUTO của nguồn và đích đồng bộ trong cùng thao tác; lịch sử lớp môn học được giữ.' },
+            preview: { id, kind: 'HOMEROOM' as const, resourceId: current.id, revision: source.version, currentCount: source.studentIds.length, projectedCount: sourceNext.length, addedIds: [moved], endedIds: [moved], status: 'PREVIEW' as const, impact: homeroomImpact(current.id, sourceNext, { id: target.id, targetIds: destinationNext }), policyNote: 'Học sinh được chuyển nguyên tử giữa hai lớp cùng năm học và khối. Các lớp AUTO của nguồn và đích đồng bộ trong cùng thao tác; lịch sử lớp môn học được giữ.' },
             change: { kind: 'HOMEROOM' as const, preview: undefined, sourceId: current.id, sourceVersion: source.version, sourceIds: source.studentIds, targetIds: sourceNext, destinationId: target.id, destinationVersion: destination.version, destinationIds: destination.studentIds, transferStudentId: moved },
           };
         }
@@ -361,7 +356,7 @@ export function createLiveClassroomAdminPort(session: LiveIdentitySession): Clas
         const addedIds = targetIds.filter(studentId => !source.studentIds.includes(studentId));
         const endedIds = source.studentIds.filter(studentId => !targetSet.has(studentId));
         return {
-          preview: { id, kind: 'HOMEROOM' as const, resourceId: current.id, revision: source.version, currentCount: source.studentIds.length, projectedCount: targetIds.length, addedIds, endedIds, status: 'PREVIEW' as const, impact: homeroomImpact(current.id, targetIds, source.studentIds), policyNote: 'Danh sách sẽ được thay trong một transaction. Các lớp AUTO đồng bộ theo roster mới; lớp MANUAL giữ nguyên danh sách. Học sinh bỏ khỏi roster sẽ kết thúc ghi danh AUTO, lịch sử được giữ.' },
+          preview: { id, kind: 'HOMEROOM' as const, resourceId: current.id, revision: source.version, currentCount: source.studentIds.length, projectedCount: targetIds.length, addedIds, endedIds, status: 'PREVIEW' as const, impact: homeroomImpact(current.id, targetIds), policyNote: 'Danh sách sẽ được thay trong một transaction. Các lớp AUTO đồng bộ theo roster mới; lớp MANUAL giữ nguyên danh sách. Học sinh bỏ khỏi roster sẽ kết thúc ghi danh AUTO, lịch sử được giữ.' },
           change: { kind: 'HOMEROOM' as const, preview: undefined, sourceId: current.id, sourceVersion: source.version, sourceIds: source.studentIds, targetIds },
         };
       });

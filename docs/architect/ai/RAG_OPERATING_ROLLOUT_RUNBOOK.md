@@ -1,153 +1,139 @@
-# RAG operating and rollout runbook
+# RAG Operating and Blue/Green Rollout Runbook (Lumi AI + Document Services)
 
-## Verification evidence
+> **Scope:** Operational procedures for Lumi's split microservices architecture (`services/ai`, `services/document`, and shared library `services/rag`) per ADR-001 and ADR-002. Telemetry never includes `user_id`, `class_id`, `school_id`, raw source text, or secrets.
 
-The final related suites passed 47 unit tests and 15 integration tests on real
-PostgreSQL, RustFS and Qdrant. They include subprocess timeout termination, queue
-backpressure, review, fencing, publication guards, recovery, generation-scoped
-rebuild and shadow/canary/switch/contract/rollback. A separate isolated staging
-smoke completed upload, publication and audit with scoped credentials before its
-volumes were deleted.
+---
 
-Prometheus reports the RAG scrape target `up`; Grafana provisions the
-`Lumi RAG Runtime` dashboard. The final API readiness check is healthy and the
-reconciler reports no missing artifacts. These results cover the local/staging
-implementation, not production SLO, capacity, legal retention or semantic quality.
+## 1. Architecture Boundaries in Operations
 
-## Local baseline
+- **Document Service (`services/document` & `document-worker`):** owns `document.*` PostgreSQL schema, `lumi-documents` S3 bucket (`rustfs-document` in Compose), IDP extraction, canonical projection, and outbox relay (`document.version.published`, `document.grant.changed`, `document.deleted`).
+- **AI Service (`services/ai` & `ai-worker`):** owns `ai.*` PostgreSQL schema, `lumi-ai-index` S3 bucket (`rustfs-ai` in Compose), Qdrant per-generation collections (`lumi_<gen_hex>`), `redis-cache`, `redis-quota`, online Tutor/Quiz runtime, and asynchronous indexing workers.
+- **No cross-service DB or bucket access:** `services/document` never queries `ai.*` or `lumi-ai-index`; `services/ai` never queries `document.*` or `lumi-documents`.
 
-The same four-document workload (two Markdown, two two-page digital PDFs) was run
-with fresh resources and cleanup:
+---
 
-| Workers | Wall seconds | Throughput docs/s | Coverage | Upload-to-published p95 Markdown/PDF |
-|---|---:|---:|---:|---:|
-| 1 | 69.70 | 0.0574 | 100% | 60.31 / 68.47 s |
-| 2 | 43.61 | 0.0917 | 100% | 42.82 / 42.86 s |
+## 2. Observability Stack (`compose.observability.yaml`)
 
-Two workers reduced wall time about 37.4%, but aggregate IDP time increased under
-contention. Local Compose therefore defaults to two workers only. This small synthetic
-run is not an SLO, production capacity plan or semantic-quality result. Do not infer
-that more workers, separate large pools, Kafka or Kubernetes are justified.
-
-A larger run used four tenants and eight documents, including four eight-page PDFs.
-Two workers completed all eight in 46.99 seconds with full coverage and no retries.
-A controlled Qdrant outage then produced `QDRANT_UNAVAILABLE` on two documents; after
-recovery both retried and published successfully. A separate longer outage exhausted
-one document's three attempts, demonstrating that retries are bounded rather than an
-availability guarantee. Recovery still needs an approved SLO and downstream capacity
-review before changing attempts or worker counts.
-
-Reproduce on disposable data with the real API stopped:
+Start Prometheus, Grafana, Alertmanager, and the local verification `alert-sink` alongside the full stack:
 
 ```bash
-docker compose stop rag-api
-docker compose --profile test run --rm rag-test \
-  python -m services.rag.ingestion.loadgen \
-  --documents-per-type 2 --pdf-pages 2 --workers 1
-# Repeat with --workers 2, then restore the API.
-docker compose up -d rag-api
+docker compose -f compose.yaml -f compose.full.yaml -f compose.observability.yaml up -d
 ```
 
-Incomplete coverage makes the load CLI exit nonzero. Cost fields are estimates only
-when the operator supplies rates.
-
-## Metrics, alerts and traces
-
-Start only observability dependencies after `rag-api` is healthy:
+Validate stack syntax before startup:
 
 ```bash
-docker compose --profile observability up -d --no-deps prometheus grafana
+docker compose -f compose.yaml -f compose.full.yaml -f compose.observability.yaml config --quiet
 ```
 
-Local endpoints are loopback-only: Prometheus `:9090`, Grafana `:3002`, RAG
-`/metrics`, `/metrics.prom` and `/alerts` on `:8010`. Replace the local scrape token
-and Grafana credentials outside local development.
+### Internal Scrape & Alert Endpoints
 
-Alerts cover queue age, lease reclaim, retry ratio, missing artifacts and incomplete
-coverage. `services/rag/docker/alertmanager.yml` routes them through Alertmanager to
-`alert-sink`; a real drill delivered both `RagIncompleteCoverage` and `RagLeaseExpiry`
-through the webhook. This sink is only a local verification channel, not an on-call
-integration. Replace it with the approved production receiver and credentials.
-JSON stage spans include `trace_id`, `span_id`, stage, duration and outcome.
-The same job ID links raw upload, IDP, canonical, corpus, artifact, Qdrant and
-publication stages. Trace logs never include source text or credentials.
+| Service | Endpoint | Auth Header | Format |
+|---|---|---|---|
+| `ai` | `GET /metrics.prom` | `X-Service-Key: <AI_INTERNAL_SERVICE_SECRET>` | Prometheus 0.0.4 |
+| `ai` | `GET /alerts` | `X-Service-Key: <AI_INTERNAL_SERVICE_SECRET>` | JSON alerts + advisory |
+| `document` | `GET /metrics.prom` | `X-Service-Key: <INTERNAL_SERVICE_SECRET>` | Prometheus 0.0.4 |
 
-`ScalingAdvisor` is advisory only: high queue age can increase workers only below the
-saturation guard; saturation takes precedence. Automatic action is disabled. External
-controllers need representative saturation measurements before enabling automation.
+Local loopback UIs (local development only — replace tokens and Grafana passwords outside `local_dev`):
 
-## Retry and review
+- Prometheus: `http://127.0.0.1:9090`
+- Grafana (`Lumi RAG Runtime` dashboard): `http://127.0.0.1:3002`
+- Alertmanager: `http://127.0.0.1:9093`
 
-Use `WRITE` for retry and `ADMIN` for review. A review retries IDP after source
-correction; it cannot approve incomplete content or bypass the quality gate.
+### Alert Rules (`services/rag/docker/prometheus-rules.yml`)
 
-```text
-POST /v1/jobs/{job_id}/retry       {"indexing": false}
-POST /v1/jobs/{job_id}/review      {"decision":"RETRY_IDP", "reviewed_by":"...", "reason_code":"..."}
-```
+| Alert | Expression | Severity | Meaning |
+|---|---|---|---|
+| `RagQueueAge` | `rag_oldest_queued_seconds > 300` | `warning` | Oldest queued index build waits > 5 minutes |
+| `RagLeaseExpiry` | `increase(rag_worker_events_total{event="lease_reclaimed"}[5m]) > 0` | `warning` | Indexing leases expired and were reclaimed |
+| `RagRetryStorm` | `rag_retry_ratio > 0.2` | `warning` | Indexing failure retries exceed 20% |
+| `RagMissingArtifacts` | `rag_missing_artifacts > 0` | `critical` | Referenced S3 bundle manifest missing |
+| `RagIncompleteCoverage` | `rag_index_coverage < 1` | `critical` | Active generation has non-verified failures |
+| `RagCircuitBreakerOpen` | `rag_circuit_breaker_open > 0` | `critical` | Upstream LLM/embedding/reranker circuit open |
 
-Queue overflow returns `429` with `Retry-After`. Do not raise queue limits during a
-retry storm without inspecting downstream saturation.
+### Advisory-Only Scaling Policy (`ScalingAdvisor`)
 
-## Manual fencing
+`GET /alerts` includes `scaling_advisory` computed by `rag.worker.scaling_advisor.ScalingAdvisor`:
 
-Get the exact `job_id` and current `attempt_token`, then run:
+- `automatic_action` is always `false`; human operators or approved controllers decide before scaling `ai-worker`.
+- **Saturation overrides queue age:** when `retry_ratio >= 0.15`, `stage_p95_seconds >= 60`, or critical/saturation alerts are active, `action` is `hold_saturated` even if queue age is high.
+
+---
+
+## 3. Blue/Green Generation Rollout (`G1 -> G2`)
+
+Do **not** mutate `configuration`, embedding model, `CHUNKING_VERSION`, or `PROJECTION_VERSION` in place on the `ACTIVE` generation. Follow the 5 Blue/Green steps using `app.modules.indexing.rollout_cli`:
+
+1. **Inspect current state:**
 
 ```bash
-docker compose --profile ops run --rm rag-backup \
-  python -m services.rag.worker.admin_cli fence \
-  --job-id JOB_ID --attempt-token ATTEMPT_TOKEN \
-  --reason-code INCIDENT_ID
+docker compose -f compose.yaml -f compose.full.yaml exec ai \
+  python -m app.modules.indexing.rollout_cli status
 ```
 
-The default requeues; `--fail` marks the job failed. Fencing invalidates only that
-attempt and checks the publication guard before indexing/publication. It does not
-promise to stop already-issued I/O and is not a hard-delete cancellation mechanism.
-Delete jobs are rejected by this command.
-
-## Staging and generation rollout
-
-Use an isolated project, ports, volumes, buckets and scoped secrets:
+2. **Prepare new `BUILDING` generation (`G2`):**
 
 ```bash
-export STAGING_RAG_API_READ_TOKEN='replace-with-staging-read-secret'
-export STAGING_RAG_API_WRITE_TOKEN='replace-with-staging-write-secret'
-export STAGING_RAG_API_ADMIN_TOKEN='replace-with-staging-admin-secret'
-docker compose -f compose.yaml -f compose.staging.yaml up -d --build rag-api
+docker compose -f compose.yaml -f compose.full.yaml exec ai \
+  python -m app.modules.indexing.rollout_cli prepare --name G2-bge-m3-v2 --config-json '{"embedding":"baai/bge-m3"}'
 ```
 
-Do not copy local/production data into staging. Use synthetic representative fixtures.
-Keep the previous code artifact available through the deployment process; do not use
-an ad-hoc destructive Git operation as a rollback mechanism.
+3. **Expand & Verify (`lumi_<G2>` + `ai/corpora/<G2>/...`):** index all active document versions into `G2` and inspect progress with `status --generation-id <G2_UUID>`. All expected `(document_version_id, canonical_sha256, indexing_identity_hash)` tuples must reach `VERIFIED`.
 
-Run these steps against the staging data plane with the rollout CLI in the operator
-image:
+4. **Quality / Parity Gate & Atomic Switch:** supply `--expected-file` (all expected version keys) and `--parity-file` (must have `"passed": true` and meet `--min-parity`):
 
-1. `prepare`: build a shadow generation without changing Document publication. Supply
-   `--document-id` for a small canary.
-2. `parity`: compare source/shadow retrieval IDs and scores for the canary.
-3. `expand`: backfill/replay all active source documents, preserving publication.
-4. `parity` without a subset: require complete coverage before switch.
-5. `switch --confirm-target-id`: activate only after parity and retire the source in
-   the same transaction.
-6. `contract`: verify the target is active and source is retired but retained. No
-   generation objects are deleted automatically.
-7. `rollback`: run the same coverage/parity guards and switch back to the retained
-   generation. Rollback requires the current and target generation IDs explicitly.
+```bash
+docker compose -f compose.yaml -f compose.full.yaml exec ai \
+  python -m app.modules.indexing.rollout_cli activate \
+  --generation-id <G2_UUID> \
+  --retire-generation-id <G1_UUID> \
+  --expected-file /tmp/expected_keys.json \
+  --parity-file /tmp/parity_report.json \
+  --min-parity 0.8
+```
 
-Every command needs `--allow-test-encoder` with the current infrastructure encoder.
-Production rollout requires the exact versioned encoder adapter and separate staging
-validation. Freeze or replay concurrent publication during the final switch; the CLI
-does not pretend that an offline backfill alone proves dual-write correctness.
+5. **Zero-Rebuild Rollback (if regression detected):** atomically reactivates `<G1_UUID>` inside one PostgreSQL transaction while `RETIRED` S3 objects and Qdrant `lumi_<G1>` remain retained throughout the ≥24h grace window:
 
-## Alert response
+```bash
+docker compose -f compose.yaml -f compose.full.yaml exec ai \
+  python -m app.modules.indexing.rollout_cli rollback --generation-id <G1_UUID>
+```
 
-- **Lease expiry:** inspect worker liveness and downstream stalls; do not publish from
-  a stale attempt. Use fencing only with the expected token.
-- **Retry storm:** inspect error taxonomy, queue age and downstream saturation before
-  changing workers or queue limits.
-- **Missing artifacts/incomplete coverage:** stop generation activation and follow
-  `RAG_RECOVERY_SECURITY_RUNBOOK.md`; an empty retrieval result is not evidence that
-  a source has no answer.
-- **Rollback:** preserve both generations until the reviewed observation window and
-  retention decision complete. No automatic cleanup is part of this runbook.
+6. **Contract (only after ≥24h grace window has elapsed):**
+
+```bash
+# Dry-run first:
+python -m app.modules.indexing.rollout_cli contract --generation-id <G1_UUID> --grace-seconds 86400
+# Apply when verified safe:
+python -m app.modules.indexing.rollout_cli contract --generation-id <G1_UUID> --grace-seconds 86400 --apply
+```
+
+---
+
+## 4. Service-Isolated Reconciliation (Dry-Run First)
+
+Both reconcilers default to **dry-run** and enforce **2 passes + 24h (`86400s`) grace period** + pre-delete DB re-checks.
+
+### Document Service Reconciler (`lumi-documents` <-> `document.*`)
+
+```bash
+docker compose -f compose.yaml -f compose.full.yaml exec document \
+  python -m app.modules.versions.reconcile --state-file /tmp/doc_reconcile.json
+
+# Pass 2+ after grace window with explicit apply:
+docker compose -f compose.yaml -f compose.full.yaml exec document \
+  python -m app.modules.versions.reconcile --state-file /tmp/doc_reconcile.json --apply
+```
+
+### AI Service Reconciler (`lumi-ai-index` + Qdrant `lumi_*` <-> `ai.*`)
+
+```bash
+docker compose -f compose.yaml -f compose.full.yaml exec ai-worker \
+  python -m app.modules.indexing.reconcile --state-file /var/lib/lumi-ai-index/.reconcile_state.json
+
+# Pass 2+ after grace window with explicit apply:
+docker compose -f compose.yaml -f compose.full.yaml exec ai-worker \
+  python -m app.modules.indexing.reconcile --state-file /var/lib/lumi-ai-index/.reconcile_state.json --apply
+```
+
+Any non-empty `missing_artifacts` exits with code `1` so alerts/operators halt destructive cleanup and trigger recovery or rebuild from Document Canonical storage.

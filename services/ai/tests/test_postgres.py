@@ -109,14 +109,15 @@ def test_online_migration_and_readiness(postgres):
             [
                 "alembic_version",
                 "conversations",
-                "external_ai_budget_reservations",
-                "external_ai_budget_state",
+                "document_indexing_runs",
+                "figure_readings",
                 "generation_provenance",
                 "indexed_document_versions",
                 "messages",
                 "quiz_item_drafts",
                 "quiz_jobs",
                 "quiz_unit_fact_cache",
+                "retrieval_generations",
                 "tutor_configs",
             ]
         )
@@ -572,8 +573,6 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch):
                         "active_official_assessment": flags["assessment"],
                     },
                 )
-            if path == "/internal/v1/bank/coverage":
-                return httpx.Response(404)
             exported.append(request.headers["Idempotency-Key"])
             return httpx.Response(
                 201,

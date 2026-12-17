@@ -13,8 +13,10 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from functools import lru_cache
 from threading import Event
+from typing import Any
 from uuid import UUID
 
+import httpx
 from rag.citations.source_quotes import (
     MAX_QUOTED_CHARS,
     MAX_SENTENCE_UNITS,
@@ -26,12 +28,16 @@ from rag.citations.source_quotes import (
 )
 from rag.generation.contracts.evidence import evidence_items, slice_record
 from rag.indexing.canonical_text import canonical_to_markdown
+from rag.retrieval.multihop import (
+    interleave_multi_query_records as _rag_interleave_multi_query_records,
+)
 from rag.search.retrieval_lexical import accent_fold
 from rag.search.retrieval_plan import terms
 from starlette.concurrency import run_in_threadpool
 
 import app.modules.indexing.corpora as corpora_mod
 from app.common.db import Database
+from app.common.errors import AppError
 from app.common.logging import logger
 from app.integrations.document_client import ActiveGrant, GrantSnapshot
 from app.modules.indexing.corpora import active_corpora
@@ -177,9 +183,23 @@ _FRAMING_PHRASES = (
     "cho em biet",
     "cho biet",
     "noi ngan gon",
+    "ngan gon hon",
     "ngan gon",
+    "de hieu hon",
     "de hieu",
+    "don gian hon",
+    "don gian",
+    "kho hieu",
+    "chua hieu",
+    "khong hieu",
+    "noi lai",
+    "chi tiet hon",
     "chi tiet",
+    "ro hon",
+    "them vi du",
+    "vi du khac",
+    "hoi thu",
+    "tu kiem tra",
     "cu the",
     "khai niem",
     "dinh nghia",
@@ -383,18 +403,86 @@ def _section_at_offset(sections: list[tuple[int, str]], offset: int) -> str | No
 
 
 # Same filter as Document's figure endpoint (services/document/.../versions/figures.py):
-# only these blocks can be rendered, so only these may be offered to a quiz item.
+# only these blocks can be rendered (a PDF crop by bbox, or a stored extracted picture),
+# so only these may be offered to a quiz item.
 _FIGURE_BLOCK_TYPES = frozenset({"Picture", "PictureGroup", "Diagram", "Chart"})
 _MIN_FIGURE_SIDE = 40.0
-_MAX_FIGURES_PER_PAGE = 6
+# Figures offered with one evidence record (quiz items show at most a few of them).
+_MAX_FIGURES_PER_RECORD = 6
+# Safety bound on the index only; a DOCX is a single "page" and may hold many pictures.
+_MAX_INDEXED_FIGURES_PER_PAGE = 500
 
 
 def _figure_text(value: object, limit: int) -> str:
     return " ".join(str(value).split())[:limit] if isinstance(value, str) else ""
 
 
-def _page_figures(grant: ActiveGrant, artifact: dict) -> dict[int, list[dict]]:
+def _has_stored_picture(block: dict) -> bool:
+    """A DOCX/Markdown/HTML picture has no page bbox but a file stored under the version's ``assets/``."""
+    for raw in block.get("asset_paths") or ():
+        if not isinstance(raw, str):
+            continue
+        parts = raw.replace("\\", "/").split("/")
+        if "assets" in parts and parts[-1] and all(p not in ("", ".", "..") for p in parts[parts.index("assets") + 1 :]):
+            return True
+    return False
+
+
+def _figure_anchors(page_ranges: list[dict] | None) -> dict[str, list[list[int]]]:
+    """Projected-text spans that belong to each figure.
+
+    The projection puts a figure's printed caption under the figure's own ``block_id`` and
+    marks body text that refers to a figure ("như hình bên", "xem Hình 2.3") with
+    ``figure_refs``. Evidence overlapping one of these spans is about that figure.
+    """
+    anchors: dict[str, list[list[int]]] = {}
+    for entry in page_ranges or ():
+        for block in entry.get("blocks") or () if isinstance(entry, dict) else ():
+            start, end = block.get("start"), block.get("end")
+            if not (isinstance(start, int) and isinstance(end, int) and end > start):
+                continue
+            owners = list(block.get("figure_refs") or ())
+            if block.get("figure_caption") and isinstance(block.get("block_id"), str):
+                owners.append(block["block_id"])
+            for owner in owners:
+                if isinstance(owner, str) and owner:
+                    anchors.setdefault(owner, []).append([start, end])
+    return anchors
+
+
+def figures_for_spans(figures: list[dict] | tuple, spans: list[tuple[int, int]]) -> list[dict]:
+    """Figures that belong with evidence covering ``spans`` on the figures' page.
+
+    A figure anchored in the text (caption or reference) goes with evidence overlapping
+    an anchor. A figure with a page position (``paged``: PDF/PPTX bbox) also goes with any
+    evidence of its page, as before. A figure without a page position (DOCX/HTML, where
+    the whole file is one "page") goes only where it is anchored: by page it would attach
+    every picture of the file to every passage.
+    """
+    anchored: list[dict] = []
+    by_page: list[dict] = []
+    for fig in figures or ():
+        if not isinstance(fig, dict):
+            continue
+        hit = any(
+            max(a_start, s_start) < min(a_end, s_end)
+            for a_start, a_end in (fig.get("anchors") or ())
+            for s_start, s_end in spans
+        )
+        if hit:
+            anchored.append(fig)
+        elif fig.get("paged", True):
+            by_page.append(fig)
+    return (anchored + by_page)[:_MAX_FIGURES_PER_RECORD]
+
+
+def _page_figures(
+    grant: ActiveGrant, artifact: dict, page_ranges: list[dict] | None = None
+) -> dict[int, list[dict]]:
     """Renderable figure blocks per page, as references (never image bytes)."""
+    if page_ranges is None:
+        _, page_ranges = canonical_to_markdown(artifact)
+    anchors = _figure_anchors(page_ranges)
     by_page: dict[int, list[dict]] = {}
     for index, page in enumerate(artifact.get("pages") or [], start=1):
         if not isinstance(page, dict):
@@ -405,17 +493,23 @@ def _page_figures(grant: ActiveGrant, artifact: dict) -> dict[int, list[dict]]:
                 continue
             if block.get("excluded") or block.get("excluded_from_content"):
                 continue
+            if block.get("figure_kind") == "decorative":
+                continue
             block_id, box = block.get("block_id"), block.get("bbox")
-            if not isinstance(block_id, str) or not block_id or not isinstance(box, (list, tuple)) or len(box) != 4:
+            if not isinstance(block_id, str) or not block_id:
                 continue
-            try:
-                x1, y1, x2, y2 = (float(v) for v in box)
-            except (TypeError, ValueError):
-                continue
-            if x2 - x1 < _MIN_FIGURE_SIDE or y2 - y1 < _MIN_FIGURE_SIDE:
+            paged = isinstance(box, (list, tuple)) and len(box) == 4
+            if paged:
+                try:
+                    x1, y1, x2, y2 = (float(v) for v in box)
+                except (TypeError, ValueError):
+                    continue
+                if x2 - x1 < _MIN_FIGURE_SIDE or y2 - y1 < _MIN_FIGURE_SIDE:
+                    continue
+            elif not _has_stored_picture(block):
                 continue
             figures = by_page.setdefault(number, [])
-            if len(figures) < _MAX_FIGURES_PER_PAGE:
+            if len(figures) < _MAX_INDEXED_FIGURES_PER_PAGE:
                 figures.append(
                     {
                         "document_id": str(grant.document_id),
@@ -424,9 +518,87 @@ def _page_figures(grant: ActiveGrant, artifact: dict) -> dict[int, list[dict]]:
                         "page": number,
                         "caption": _figure_text(block.get("caption"), 300),
                         "description": _figure_text(block.get("description"), 400),
+                        "paged": paged,
+                        "anchors": [list(span) for span in anchors.get(block_id, ())],
                     }
                 )
     return by_page
+
+
+def figure_index_from_records(records: list[dict]) -> dict[str, Any]:
+    """Build compact ``{by_page, page_ranges}`` metadata from parsed canonical records."""
+    by_page: dict[int, list[dict]] = {}
+    seen_figs: set[tuple[int, str, str]] = set()
+    bounds_by_page: dict[int, list[int]] = {}
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        for span in record.get("source_spans") or ():
+            if not isinstance(span, dict):
+                continue
+            page_num = span.get("page")
+            start = span.get("source_start")
+            end = span.get("source_end")
+            if (
+                isinstance(page_num, int)
+                and isinstance(start, int)
+                and isinstance(end, int)
+                and end > start
+            ):
+                pair = bounds_by_page.get(page_num)
+                if pair is None:
+                    bounds_by_page[page_num] = [start, end]
+                else:
+                    pair[0] = min(pair[0], start)
+                    pair[1] = max(pair[1], end)
+        for fig in record.get("figures") or ():
+            if not isinstance(fig, dict):
+                continue
+            page_num = fig.get("page")
+            version_id = fig.get("document_version_id")
+            block_id = fig.get("block_id")
+            if (
+                not isinstance(page_num, int)
+                or not isinstance(version_id, str)
+                or not isinstance(block_id, str)
+                or not version_id
+                or not block_id
+            ):
+                continue
+            key = (page_num, version_id, block_id)
+            if key in seen_figs:
+                continue
+            seen_figs.add(key)
+            bucket = by_page.setdefault(page_num, [])
+            if len(bucket) < _MAX_INDEXED_FIGURES_PER_PAGE:
+                bucket.append(dict(fig))
+    if not by_page:
+        return {}
+    page_ranges = [
+        {"page": page_num, "start": bounds[0], "end": bounds[1]}
+        for page_num, bounds in sorted(bounds_by_page.items())
+    ]
+    return {"by_page": by_page, "page_ranges": page_ranges}
+
+
+def figure_index_from_artifact(grant: ActiveGrant, artifact: dict) -> dict[str, Any]:
+    """Build compact ``{by_page, page_ranges}`` metadata from one Canonical JSON artifact."""
+    if not isinstance(artifact, dict):
+        return {}
+    _, raw_ranges = canonical_to_markdown(artifact)
+    by_page = _page_figures(grant, artifact, raw_ranges)
+    if not by_page:
+        return {}
+    page_ranges = [
+        {"page": entry["page"], "start": entry["start"], "end": entry["end"]}
+        for entry in (raw_ranges or ())
+        if isinstance(entry, dict)
+        and isinstance(entry.get("page"), int)
+        and isinstance(entry.get("start"), int)
+        and isinstance(entry.get("end"), int)
+        and entry["end"] > entry["start"]
+    ]
+    return {"by_page": by_page, "page_ranges": page_ranges}
 
 
 def parse_canonical_records(
@@ -438,7 +610,7 @@ def parse_canonical_records(
     if not page_ranges:
         return []
     titles = _page_titles(artifact)
-    figures_by_page = _page_figures(grant, artifact)
+    figures_by_page = _page_figures(grant, artifact, page_ranges)
     sections = sorted(
         (sec["start"], sec["title"])
         for entry in page_ranges
@@ -474,8 +646,8 @@ def parse_canonical_records(
                         }
                     ],
                     **(
-                        {"figures": [dict(f) for f in figures_by_page[page_num]]}
-                        if figures_by_page.get(page_num)
+                        {"figures": [dict(f) for f in attached]}
+                        if (attached := figures_for_spans(figures_by_page.get(page_num) or (), [(doc_start, doc_end)]))
                         else {}
                     ),
                 }
@@ -1012,9 +1184,19 @@ def fuse_multi_query_records(
     return kept
 
 
-def rank_canonical_records(records: list[dict], question: str, limit: int = 4) -> list[dict]:
-    """Rank one document's canonical windows (see ``rank_canonical_scope``)."""
-    return rank_canonical_scope([records], question, per_source=limit, limit=limit)
+def interleave_multi_query_records(
+    query_results: list[list[dict]],
+    *,
+    per_source: int = 6,
+    limit: int = 10,
+) -> list[dict]:
+    """Interleave already-gated per-query rankings round-robin across query facets."""
+    return _rag_interleave_multi_query_records(
+        query_results,
+        per_source=per_source,
+        limit=limit,
+        overlaps_fn=_overlaps,
+    )
 
 
 def resolve_canonical_page(
@@ -1376,3 +1558,103 @@ async def ensure_canonical_cache(
     else:
         await fetch_all
     return turn_records
+
+
+async def ensure_page_figures(
+    runtime: RagRuntime,
+    document: object,
+    grants: GrantSnapshot | list[ActiveGrant] | tuple[ActiveGrant, ...],
+    correlation_id: str,
+    *,
+    canonical_records: dict[UUID, list[dict]] | None = None,
+    deadline: float | None = None,
+    cancelled: Event | None = None,
+) -> dict[UUID, dict[str, Any]]:
+    """Resolve and cache reference-only figure maps for active grants (fail-open).
+
+    Used by Quiz read paths so indexed corpora inherit page figure metadata
+    without rebuilding Qdrant/S3 indexes or exposing raw image bytes.
+    """
+    snapshot = grants if isinstance(grants, GrantSnapshot) else None
+    grant_list = list(grants.grants) if snapshot is not None else list(grants)
+    resolved: dict[UUID, dict[str, Any]] = {}
+    pending_grants: list[ActiveGrant] = []
+    seen_versions: set[UUID] = set()
+
+    for grant in grant_list:
+        vid = grant.document_version_id
+        if vid in seen_versions:
+            continue
+        seen_versions.add(vid)
+        expected_sha256 = (
+            snapshot.canonical_sha256(vid)
+            if snapshot is not None
+            else getattr(grant, "canonical_sha256", None)
+        )
+        if hasattr(runtime, "page_figures"):
+            cached = runtime.page_figures(vid, expected_sha256)
+            if cached is not None:
+                resolved[vid] = cached
+                continue
+        cached_records = (canonical_records or {}).get(vid)
+        if not cached_records and hasattr(runtime, "canonical_records"):
+            cached_records = runtime.canonical_records(vid, expected_sha256)
+        if cached_records:
+            index = figure_index_from_records(cached_records)
+            resolved[vid] = index
+            if hasattr(runtime, "store_page_figures"):
+                runtime.store_page_figures(vid, index, expected_sha256)
+            continue
+        pending_grants.append(grant)
+
+    if (
+        not pending_grants
+        or not hasattr(document, "canonical_artifact")
+        or (cancelled is not None and cancelled.is_set())
+    ):
+        return resolved
+
+    sem = asyncio.Semaphore(4)
+
+    async def fetch_one(grant: ActiveGrant) -> None:
+        if cancelled is not None and cancelled.is_set():
+            return
+        vid = grant.document_version_id
+        expected_sha256 = (
+            snapshot.canonical_sha256(vid)
+            if snapshot is not None
+            else getattr(grant, "canonical_sha256", None)
+        )
+        try:
+            async with sem:
+                if cancelled is not None and cancelled.is_set():
+                    return
+                if hasattr(runtime, "page_figures"):
+                    existing = runtime.page_figures(vid, expected_sha256)
+                    if existing is not None:
+                        resolved[vid] = existing
+                        return
+                artifact = await document.canonical_artifact(grant, correlation_id)
+            if (cancelled is not None and cancelled.is_set()) or not isinstance(artifact, dict):
+                return
+            index = await run_in_threadpool(figure_index_from_artifact, grant, artifact)
+            resolved[vid] = index
+            if hasattr(runtime, "store_page_figures"):
+                runtime.store_page_figures(vid, index, expected_sha256)
+        except (httpx.HTTPError, AppError, TimeoutError, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            logger.warning(
+                "page_figures_fetch_failed version_id=%s error=%s",
+                vid,
+                type(exc).__name__,
+            )
+
+    fetch_all = asyncio.gather(*(fetch_one(grant) for grant in pending_grants))
+    if deadline is not None:
+        fetch_budget = max(0.5, deadline - time.monotonic() - 2.0)
+        try:
+            await asyncio.wait_for(fetch_all, timeout=fetch_budget)
+        except TimeoutError:
+            logger.warning("page_figures_fetch_timeout")
+    else:
+        await fetch_all
+    return resolved

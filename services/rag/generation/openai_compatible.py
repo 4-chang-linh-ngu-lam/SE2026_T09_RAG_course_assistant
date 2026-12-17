@@ -8,31 +8,24 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Mapping
-from decimal import Decimal
-from typing import Any, ClassVar, Protocol, Self
+from typing import Any
 from urllib.parse import urlsplit
-
-from .contracts.errors import TransientGenerationError
-from .runtime.deadline import current_deadline, remaining
 
 try:
     import httpx
 except ImportError:
     httpx = None  # type: ignore[assignment]
 
+from ..serving.circuit_breaker import (
+    CircuitOpenError,
+    ServingCircuitBreaker,
+    is_breaker_failure_status,
+)
+from .contracts.errors import TransientGenerationError
+from .runtime.deadline import current_deadline, remaining
+
 _TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
 _RETRY_BACKOFF_SECONDS = (1.0, 2.5, 5.0)
-
-
-class InferenceBudgetGuard(Protocol):
-    def reserve(self, *, max_prompt_tokens: int, max_completion_tokens: int,
-                model: str, provider: str,
-                prompt_price_per_million: Decimal | str | float | None = None,
-                completion_price_per_million: Decimal | str | float | None = None) -> str: ...
-    def settle(self, reservation_id: str, usage: Mapping, *, provider: str | None) -> None: ...
-    def reject(self, reservation_id: str, *, status_code: int) -> None: ...
-    def mark_unknown(self, reservation_id: str, *, reason: str) -> None: ...
 
 
 def _retry_delay_seconds(resp, attempt: int) -> float:
@@ -390,12 +383,35 @@ def _inject_schema_prompt(
 class _ApproxTokenCounter:
     """Character-based token counter matching count_messages for external API models."""
 
-    identity: ClassVar = {"unit": "approx_tokens", "adapter": "openai-compatible-generator-1"}
+    identity = {"unit": "approx_tokens", "adapter": "openai-compatible-generator-1"}
 
     def count(self, text: str) -> int:
         if not text:
             return 0
         return max(1, (len(text) + 1) // 2)
+
+
+def _validate_openrouter_provider(
+    provider: str | None, *, is_openrouter: bool, label: str
+) -> str | None:
+    if provider is None:
+        return None
+    if not isinstance(provider, str) or not provider.strip():
+        raise ValueError(f"{label} must be a nonempty string")
+    if not is_openrouter:
+        raise ValueError("Provider routing requires an OpenRouter URL")
+    return provider.strip()
+
+
+def _is_fallback_eligible(exc: BaseException) -> bool:
+    if isinstance(exc, (TransientGenerationError, CircuitOpenError, TimeoutError)):
+        return True
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in _TRANSIENT_HTTP_STATUSES
+    if isinstance(exc, OSError):
+        msg = str(exc)
+        return msg.startswith(("HTTP 429", "HTTP 502", "HTTP 503", "HTTP 504"))
+    return False
 
 
 class OpenAICompatibleGenerator:
@@ -413,48 +429,29 @@ class OpenAICompatibleGenerator:
         timeout: float = 60.0,
         disable_reasoning: bool | None = None,
         openrouter_provider: str | None = None,
-        openrouter_service_tier: str | None = None,
-        openrouter_max_price: Mapping[str, float] | None = None,
-        budget_guard: InferenceBudgetGuard | None = None,
+        fallback_model: str | None = None,
+        fallback_openrouter_provider: str | None = None,
+        circuit_breaker: ServingCircuitBreaker | None = None,
+        fallback_circuit_breaker: ServingCircuitBreaker | None = None,
     ) -> None:
         clean_base = str(base_url).strip().rstrip("/")
         if not clean_base.startswith(("https://", "http://")):
             raise ValueError("base_url must be http or https")
         clean_base = clean_base.removesuffix("/chat/completions")
         is_openrouter = urlsplit(clean_base).hostname == "openrouter.ai"
-        if openrouter_provider is not None:
-            if not isinstance(openrouter_provider, str) or not openrouter_provider.strip():
-                raise ValueError("openrouter_provider must be a nonempty string")
-            if not is_openrouter:
-                raise ValueError("Provider routing requires an OpenRouter URL")
-            clean_provider: str | None = openrouter_provider.strip()
-        else:
-            clean_provider = None
-        if openrouter_service_tier is not None and (
-            not is_openrouter
-            or openrouter_service_tier not in {"auto", "default", "flex", "priority", "scale"}
+        clean_provider = _validate_openrouter_provider(
+            openrouter_provider, is_openrouter=is_openrouter, label="openrouter_provider"
+        )
+        clean_fallback_provider = _validate_openrouter_provider(
+            fallback_openrouter_provider,
+            is_openrouter=is_openrouter,
+            label="fallback_openrouter_provider",
+        )
+        if fallback_model is not None and (
+            not isinstance(fallback_model, str) or not fallback_model.strip()
         ):
-            raise ValueError("OpenRouter service tier is invalid for this endpoint")
-        clean_prices = None
-        if openrouter_max_price is not None:
-            if not is_openrouter or clean_provider is None:
-                raise ValueError("OpenRouter price ceilings require pinned provider routing")
-            prompt_price = openrouter_max_price.get("prompt")
-            completion_price = openrouter_max_price.get("completion")
-            if any(
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                or value <= 0
-                for value in (prompt_price, completion_price)
-            ):
-                raise ValueError("OpenRouter price ceilings must be finite and positive")
-            clean_prices = {
-                "prompt": float(prompt_price),
-                "completion": float(completion_price),
-            }
-        if budget_guard is not None and (clean_provider is None or clean_prices is None):
-            raise ValueError("Budgeted inference requires pinned OpenRouter routing and price ceilings")
+            raise ValueError("fallback_model must be a nonempty string")
+        clean_fallback_model = fallback_model.strip() if fallback_model is not None else None
         if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("api_key is required")
         if not isinstance(model, str) or not model.strip():
@@ -482,12 +479,12 @@ class OpenAICompatibleGenerator:
             raise ValueError("timeout must be in (0, 600]")
 
         self.base_url = clean_base
+        self.is_openrouter = is_openrouter
         self._api_key = api_key.strip()
         self.model = model.strip()
         self.openrouter_provider = clean_provider
-        self.openrouter_service_tier = openrouter_service_tier
-        self.openrouter_max_price = clean_prices
-        self.budget_guard = budget_guard
+        self.fallback_model = clean_fallback_model
+        self.fallback_openrouter_provider = clean_fallback_provider
         self.context_tokens = context_tokens
         self.max_new_tokens = max_new_tokens
         self.output_ceiling = output_ceiling
@@ -495,6 +492,8 @@ class OpenAICompatibleGenerator:
         self.disable_reasoning = (
             is_openrouter if disable_reasoning is None else bool(disable_reasoning)
         )
+        self.circuit_breaker = circuit_breaker
+        self.fallback_circuit_breaker = fallback_circuit_breaker
         self.counter = _ApproxTokenCounter()
         self._default_opener = urllib.request.build_opener(_NoRedirect())
         self.opener = self._default_opener
@@ -521,12 +520,8 @@ class OpenAICompatibleGenerator:
         }
         if self.openrouter_provider is not None:
             self.identity["openrouter_provider"] = self.openrouter_provider
-        if self.openrouter_service_tier is not None:
-            self.identity["openrouter_service_tier"] = self.openrouter_service_tier
-        if self.openrouter_max_price is not None:
-            self.identity["openrouter_max_price"] = dict(self.openrouter_max_price)
 
-    def __enter__(self) -> Self:
+    def __enter__(self) -> OpenAICompatibleGenerator:
         return self
 
     def __exit__(self, *_args) -> None:
@@ -628,15 +623,9 @@ class OpenAICompatibleGenerator:
             "response_format": {"type": "json_object"},
             "stream": False,
         }
-        if self.openrouter_provider is not None:
-            provider = {"only": [self.openrouter_provider], "allow_fallbacks": False}
-            if self.openrouter_max_price is not None:
-                provider["max_price"] = self.openrouter_max_price
-            payload["provider"] = provider
-        if self.openrouter_service_tier is not None:
-            payload["service_tier"] = self.openrouter_service_tier
-        if self.budget_guard is not None:
-            payload["usage"] = {"include": True}
+        preferences = self._provider_preferences(self.openrouter_provider)
+        if preferences is not None:
+            payload["provider"] = preferences
         if self.disable_reasoning:
             payload["reasoning"] = {"enabled": False}
         if top_p is not None and 0 < top_p <= 1:
@@ -646,7 +635,6 @@ class OpenAICompatibleGenerator:
         if seed is not None:
             payload["seed"] = seed
 
-        data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self._api_key}",
@@ -663,40 +651,227 @@ class OpenAICompatibleGenerator:
         using_default_opener = self.opener is self._default_opener
         if closed and using_default_opener:
             raise OSError("generator client is closed")
-        if self.budget_guard is not None and (
-            not using_default_opener or client is None or httpx is None
-        ):
-            raise OSError("Budgeted inference requires the guarded HTTP transport")
-        reservation_id: str | None = None
+        has_fallback = bool(
+            (self.fallback_model is not None and self.fallback_model != self.model)
+            or (
+                self.fallback_openrouter_provider is not None
+                and self.fallback_openrouter_provider != self.openrouter_provider
+            )
+        )
+        try:
+            raw = self._execute_http(
+                payload,
+                headers,
+                client=client,
+                using_default_opener=using_default_opener,
+                breaker=self.circuit_breaker,
+                call_deadline=call_deadline,
+                retry_transient=retry_transient,
+                transient_attempt=transient_attempt,
+            )
+        except (
+            TransientGenerationError,
+            CircuitOpenError,
+            TimeoutError,
+            OSError,
+            urllib.error.HTTPError,
+        ) as exc:
+            if (
+                not has_fallback
+                or not _is_fallback_eligible(exc)
+                or (call_deadline is not None and call_deadline - time.monotonic() <= 0.25)
+            ):
+                raise
+            fb_payload = dict(payload)
+            fb_payload["model"] = self.fallback_model or self.model
+            fb_preferences = self._provider_preferences(self.fallback_openrouter_provider)
+            if fb_preferences is not None:
+                fb_payload["provider"] = fb_preferences
+            else:
+                fb_payload.pop("provider", None)
+            raw = self._execute_http(
+                fb_payload,
+                headers,
+                client=client,
+                using_default_opener=using_default_opener,
+                breaker=self.fallback_circuit_breaker,
+                call_deadline=call_deadline,
+                retry_transient=False,
+                transient_attempt=transient_attempt,
+            )
+        seconds = time.perf_counter() - started
+        if len(raw) > 2_000_000:
+            raise ValueError("generation response byte limit")
+        body = json.loads(raw)
+        choices = body.get("choices") if isinstance(body, dict) else None
+        if not isinstance(choices, list) or not choices:
+            raise ValueError("missing choices in completion response")
+        first = choices[0]
+        message = first.get("message") if isinstance(first, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str):
+            raise ValueError(
+                "missing message content in completion response"
+                if content is None
+                else "invalid message content type"
+            )
+        return {
+            "text": _normalize_response_json(content, schema),
+            "finish_reason": first.get("finish_reason"),
+            "usage": body.get("usage"),
+            "seconds": seconds,
+            "max_new_tokens": effective_budget,
+        }
+
+    def _provider_preferences(self, pinned: str | None) -> dict[str, Any] | None:
+        """OpenRouter routing for one request; None when the endpoint is not OpenRouter.
+
+        Prompts carry students' questions and chat history, so every request,
+        fallback included, refuses providers that keep prompts
+        (``data_collection: deny``) and goes only to ``pinned`` when one is set.
+        """
+        if not getattr(self, "is_openrouter", False):
+            return None
+        preferences: dict[str, Any] = {"data_collection": "deny"}
+        if pinned is not None:
+            preferences.update({"only": [pinned], "allow_fallbacks": False})
+        return preferences
+
+    def generate_with_image(
+        self,
+        system: str,
+        text: str,
+        image: bytes,
+        *,
+        mime_type: str = "image/png",
+        model: str | None = None,
+        max_new_tokens: int = 700,
+        timeout: float | None = None,
+        provider: str | None = None,
+    ) -> dict[str, Any]:
+        """One JSON completion over a single image (figure reading).
+
+        On OpenRouter the image goes only to ``provider`` when given, else to the
+        pinned text provider when the image model is the text model, and never to a
+        provider that keeps prompts (``data_collection: deny``).
+
+        Uses its own model name when given, never the fallback model (which may not
+        read images), and no circuit breaker: a vision failure must not open the
+        breaker that guards text answers. Transient HTTP statuses are retried with the
+        same backoff as text generation, all within ``timeout``.
+        """
+        if not isinstance(image, (bytes, bytearray)) or not image:
+            raise ValueError("image bytes required")
+        if mime_type not in {"image/png", "image/jpeg", "image/webp"}:
+            raise ValueError("unsupported image type")
+        if type(max_new_tokens) is not int or not 1 <= max_new_tokens <= self.output_ceiling:
+            raise ValueError("invalid max_new_tokens")
+        call_deadline = None
+        if timeout is not None:
+            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0:
+                raise ValueError("invalid timeout")
+            call_deadline = time.monotonic() + float(timeout)
+        scope_left = remaining(current_deadline())
+        if scope_left is not None:
+            if scope_left <= 0:
+                raise TimeoutError("generation deadline exhausted")
+            scope_deadline = time.monotonic() + scope_left
+            call_deadline = scope_deadline if call_deadline is None else min(call_deadline, scope_deadline)
+        import base64
+
+        data_url = f"data:{mime_type};base64,{base64.b64encode(bytes(image)).decode('ascii')}"
+        payload: dict[str, Any] = {
+            "model": model or self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": text},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                },
+            ],
+            "max_tokens": max_new_tokens,
+            "temperature": 0.0,
+            "response_format": {"type": "json_object"},
+            "stream": False,
+        }
+        if getattr(self, "is_openrouter", False):
+            pinned = _validate_openrouter_provider(
+                provider, is_openrouter=True, label="provider"
+            ) or (self.openrouter_provider if model in (None, self.model) else None)
+            payload["provider"] = self._provider_preferences(pinned)
+        if self.disable_reasoning:
+            payload["reasoning"] = {"enabled": False}
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._api_key}"}
+        lock = getattr(self, "_client_lock", None)
+        if lock is not None:
+            with lock:
+                closed = getattr(self, "_closed", False)
+                client = getattr(self, "_http_client", None)
+        else:
+            closed = getattr(self, "_closed", False)
+            client = getattr(self, "_http_client", None)
+        using_default_opener = self.opener is self._default_opener
+        if closed and using_default_opener:
+            raise OSError("generator client is closed")
+        started = time.perf_counter()
+        raw = self._execute_http(
+            payload,
+            headers,
+            client=client,
+            using_default_opener=using_default_opener,
+            breaker=None,
+            call_deadline=call_deadline,
+            retry_transient=True,
+            transient_attempt=0,
+        )
+        body = json.loads(raw)
+        choices = body.get("choices") if isinstance(body, dict) else None
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ValueError("missing choices in completion response")
+        message = choices[0].get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str):
+            raise ValueError("missing message content in completion response")
+        return {
+            "text": _strip_code_fence(content),
+            "finish_reason": choices[0].get("finish_reason"),
+            "usage": body.get("usage"),
+            "seconds": time.perf_counter() - started,
+            "model": payload["model"],
+        }
+
+    def _execute_http(
+        self,
+        payload: dict[str, Any],
+        headers: dict[str, str],
+        *,
+        client: Any,
+        using_default_opener: bool,
+        breaker: ServingCircuitBreaker | None,
+        call_deadline: float | None,
+        retry_transient: bool,
+        transient_attempt: int,
+    ) -> bytes:
+        data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         if using_default_opener and client is not None and httpx is not None:
             raw: bytes | None = None
             last_status: int | None = None
-            max_tries = (
-                len(_RETRY_BACKOFF_SECONDS) + 1
-                if self.budget_guard is None and retry_transient
-                else 1
-            )
+            max_tries = (len(_RETRY_BACKOFF_SECONDS) + 1) if retry_transient else 1
             for attempt in range(max_tries):
+                if breaker is not None:
+                    breaker.before_call()
                 delay: float | None = None
                 request_timeout = self.timeout
                 if call_deadline is not None:
                     request_timeout = min(self.timeout, call_deadline - time.monotonic())
                     if request_timeout <= 0:
                         raise TimeoutError("generation deadline exhausted")
-                attempt_deadline = call_deadline if call_deadline is not None else (time.monotonic() + request_timeout)
-                if self.budget_guard is not None:
-                    reservation_id = self.budget_guard.reserve(
-                        max_prompt_tokens=self.context_tokens,
-                        max_completion_tokens=effective_budget,
-                        model=self.model,
-                        provider=self.openrouter_provider,
-                        prompt_price_per_million=Decimal(
-                            str(self.openrouter_max_price["prompt"])
-                        ),
-                        completion_price_per_million=Decimal(
-                            str(self.openrouter_max_price["completion"])
-                        ),
-                    )
+                attempt_deadline = (
+                    call_deadline if call_deadline is not None else (time.monotonic() + request_timeout)
+                )
                 try:
                     with client.stream(
                         "POST",
@@ -706,30 +881,11 @@ class OpenAICompatibleGenerator:
                         timeout=request_timeout,
                     ) as resp:
                         if 300 <= resp.status_code < 400:
-                            if reservation_id is not None:
-                                self.budget_guard.mark_unknown(
-                                    reservation_id, reason="redirect_response"
-                                )
                             raise OSError(f"redirect blocked ({resp.status_code})")
-                        if resp.status_code >= 400 and self.budget_guard is not None:
-                            if reservation_id is not None:
-                                if resp.status_code in {400, 401, 402, 403, 404, 422}:
-                                    self.budget_guard.reject(
-                                        reservation_id, status_code=resp.status_code
-                                    )
-                                else:
-                                    self.budget_guard.mark_unknown(
-                                        reservation_id, reason=f"http_{resp.status_code}"
-                                    )
-                            if resp.status_code in _TRANSIENT_HTTP_STATUSES and not retry_transient:
-                                raise TransientGenerationError(
-                                    f"HTTP {resp.status_code}",
-                                    retry_after=_retry_delay_seconds(resp, transient_attempt),
-                                    status_code=resp.status_code,
-                                )
-                            raise OSError(f"HTTP {resp.status_code}; inference budget held")
                         if resp.status_code in _TRANSIENT_HTTP_STATUSES:
                             if not retry_transient:
+                                if breaker is not None:
+                                    breaker.record_failure()
                                 raise TransientGenerationError(
                                     f"HTTP {resp.status_code}",
                                     retry_after=_retry_delay_seconds(resp, transient_attempt),
@@ -739,145 +895,83 @@ class OpenAICompatibleGenerator:
                                 last_status = resp.status_code
                                 delay = _retry_delay_seconds(resp, attempt)
                             else:
+                                if breaker is not None:
+                                    breaker.record_failure()
                                 raise OSError(f"HTTP {resp.status_code}")
                         elif resp.status_code >= 400:
+                            if breaker is not None:
+                                if is_breaker_failure_status(resp.status_code):
+                                    breaker.record_failure()
+                                else:
+                                    breaker.record_success()
                             raise OSError(f"HTTP {resp.status_code}")
                         else:
                             chunks = bytearray()
                             for chunk in resp.iter_bytes():
                                 if time.monotonic() >= attempt_deadline:
-                                    if reservation_id is not None:
-                                        self.budget_guard.mark_unknown(
-                                            reservation_id, reason="request_timeout"
-                                        )
                                     raise TimeoutError("generation deadline exhausted")
                                 chunks.extend(chunk)
                                 if len(chunks) > 2_000_000:
-                                    if reservation_id is not None:
-                                        self.budget_guard.mark_unknown(
-                                            reservation_id, reason="response_size_limit"
-                                        )
                                     raise ValueError("generation response byte limit")
                             raw = bytes(chunks)
+                            if breaker is not None:
+                                breaker.record_success()
                             break
+                except CircuitOpenError:
+                    raise
                 except TransientGenerationError:
                     raise
                 except httpx.TimeoutException as exc:
-                    if reservation_id is not None:
-                        self.budget_guard.mark_unknown(
-                            reservation_id, reason="request_timeout"
-                        )
+                    if breaker is not None:
+                        breaker.record_failure()
                     raise TimeoutError(str(exc)) from exc
                 except (httpx.HTTPError, RuntimeError) as exc:
-                    if reservation_id is not None:
-                        self.budget_guard.mark_unknown(
-                            reservation_id, reason="transport_error"
-                        )
+                    if breaker is not None:
+                        breaker.record_failure()
                     raise OSError(str(exc)) from exc
                 if delay is not None:
                     if call_deadline is not None and time.monotonic() + delay >= call_deadline:
                         raise TimeoutError("generation deadline exhausted")
                     time.sleep(delay)
             if raw is None:
+                if breaker is not None:
+                    breaker.record_failure()
                 raise OSError(f"HTTP {last_status or 429}")
-        else:
-            request = urllib.request.Request(
-                f"{self.base_url}/chat/completions",
-                data=data,
-                headers=headers,
-                method="POST",
-            )
-            request_timeout = self.timeout
-            if call_deadline is not None:
-                request_timeout = min(self.timeout, call_deadline - time.monotonic())
-                if request_timeout <= 0:
-                    raise TimeoutError("generation deadline exhausted")
-            try:
-                with self.opener.open(request, timeout=request_timeout) as response:
-                    raw = response.read(2_000_001)
-            except urllib.error.URLError as exc:
-                if isinstance(exc.reason, TimeoutError):
-                    raise TimeoutError(str(exc.reason)) from exc
-                raise
-        seconds = time.perf_counter() - started
-        if len(raw) > 2_000_000:
-            if reservation_id is not None:
-                self.budget_guard.mark_unknown(reservation_id, reason="response_size_limit")
-            raise ValueError("generation response byte limit")
+            return raw
+
+        if breaker is not None:
+            breaker.before_call()
+        request = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=data,
+            headers=headers,
+            method="POST",
+        )
+        request_timeout = self.timeout
+        if call_deadline is not None:
+            request_timeout = min(self.timeout, call_deadline - time.monotonic())
+            if request_timeout <= 0:
+                raise TimeoutError("generation deadline exhausted")
         try:
-            body = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            if reservation_id is not None:
-                self.budget_guard.mark_unknown(reservation_id, reason="invalid_json_response")
-            raise ValueError("invalid completion response") from None
-        if not isinstance(body, dict):
-            if reservation_id is not None:
-                self.budget_guard.mark_unknown(reservation_id, reason="invalid_response_shape")
-            raise ValueError("invalid completion response")  # noqa: TRY004 -- malformed provider payload.
-        usage = body.get("usage") if isinstance(body, dict) else None
-        response_provider = body.get("provider") if isinstance(body, dict) else None
-        if not isinstance(response_provider, str) or not response_provider:
-            response_provider = self.openrouter_provider
-        if self.budget_guard is not None:
-            reported_provider = response_provider.casefold()
-            pinned_provider = self.openrouter_provider.casefold()
-            provider_matches = reported_provider == pinned_provider or (
-                pinned_provider == "openai/flex"
-                and self.openrouter_service_tier == "flex"
-                and reported_provider == "openai"
-            )
-            if not provider_matches:
-                if reservation_id is not None:
-                    self.budget_guard.mark_unknown(reservation_id, reason="provider_mismatch")
-                raise ValueError("OpenRouter provider differs from the pinned route")
-            prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
-            completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
-            if (
-                reservation_id is None
-                or type(prompt_tokens) is not int
-                or prompt_tokens < 0
-                or type(completion_tokens) is not int
-                or completion_tokens < 0
-            ):
-                if reservation_id is not None:
-                    self.budget_guard.mark_unknown(reservation_id, reason="usage_missing")
-                raise ValueError("Inference usage unavailable; reservation held for reconciliation")
-            cost = usage.get("cost")
-            if cost is None:
-                cost = str(
-                    (
-                        Decimal(prompt_tokens) * Decimal(str(self.openrouter_max_price["prompt"]))
-                        + Decimal(completion_tokens)
-                        * Decimal(str(self.openrouter_max_price["completion"]))
-                    )
-                    / Decimal(1_000_000)
-                )
-            self.budget_guard.settle(
-                reservation_id,
-                {**usage, "cost": cost},
-                provider=response_provider,
-            )
-            usage = {**usage, "cost": cost}
-        if self.budget_guard is not None and body.get("model") != self.model:
-            raise ValueError("completion response model differs from the pinned model")
-        choices = body.get("choices") if isinstance(body, dict) else None
-        if not isinstance(choices, list) or not choices:
-            raise ValueError("missing choices in completion response")
-        first = choices[0]
-        message = first.get("message") if isinstance(first, dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str):
-            raise ValueError(  # noqa: TRY004 -- malformed provider payload remains a parse error.
-                "missing message content in completion response"
-                if content is None
-                else "invalid message content type"
-            )
-        return {
-            "text": _normalize_response_json(content, schema),
-            "finish_reason": first.get("finish_reason"),
-            "usage": usage,
-            "cost_usd": usage.get("cost") if isinstance(usage, dict) else None,
-            "provider": response_provider,
-            "seconds": seconds,
-            "max_new_tokens": effective_budget,
-        }
+            with self.opener.open(request, timeout=request_timeout) as response:
+                raw = response.read(2_000_001)
+            if breaker is not None:
+                breaker.record_success()
+            return raw
+        except urllib.error.HTTPError as exc:
+            if breaker is not None:
+                if is_breaker_failure_status(exc.code):
+                    breaker.record_failure()
+                else:
+                    breaker.record_success()
+            raise
+        except urllib.error.URLError as exc:
+            if breaker is not None:
+                breaker.record_failure()
+            if isinstance(exc.reason, TimeoutError):
+                raise TimeoutError(str(exc.reason)) from exc
+            raise
+        except (TimeoutError, OSError):
+            if breaker is not None:
+                breaker.record_failure()
+            raise

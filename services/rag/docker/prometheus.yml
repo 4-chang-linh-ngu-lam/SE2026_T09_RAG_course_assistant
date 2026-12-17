@@ -8,11 +8,20 @@ alerting:
     - static_configs:
         - targets: ["alertmanager:9093"]
 scrape_configs:
-  - job_name: lumi-rag-worker
+  # Local-dev scrape credentials below; override Prometheus config with production secrets before staging/prod deploy.
+  - job_name: lumi-ai-runtime
     metrics_path: /metrics.prom
     scheme: http
     http_headers:
-      X-Internal-Token:
-        values: ["local-rag-token"]
+      X-Service-Key:
+        values: ["local-ai-internal-secret"]
     static_configs:
-      - targets: ["rag-api:8010"]
+      - targets: ["ai:8001"]
+  - job_name: lumi-document-runtime
+    metrics_path: /metrics.prom
+    scheme: http
+    http_headers:
+      X-Service-Key:
+        values: ["local-internal-secret"]
+    static_configs:
+      - targets: ["document:8001"]

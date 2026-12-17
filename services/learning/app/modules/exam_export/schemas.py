@@ -61,10 +61,6 @@ class CreateExamExportRequest(InputModel):
         return seen
 
 
-class LintQuestionItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
-
 class LintExamLatexRequest(InputModel):
     questions: list[dict[str, Any]] = Field(min_length=1, max_length=200)
     question_groups: list[dict[str, Any]] = Field(default_factory=list, max_length=50)

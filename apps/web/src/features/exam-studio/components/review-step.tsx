@@ -1,13 +1,28 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { QUIZ_FLAG_LABELS, QUIZ_LEVEL_LABELS, type EvidenceQuote, type QuizDraftStatus } from '@/lib/domain';
+import {
+  isValidThpt4CharNumeric,
+  QUIZ_FLAG_LABELS,
+  QUIZ_LEVEL_LABELS,
+  QUIZ_REJECT_REASON_LABELS,
+  type EvidenceQuote,
+  type QuizDraftStatus,
+  type QuizRejectReason,
+} from '@/lib/domain';
 import type { ExamDraftItem, ExamQuizJob, ExamQuizSource } from '@/lib/exam-studio';
 import { QuestionEvidenceBox, type SourcePreviewRequest } from '@/features/document/class-source-preview';
 import { MathText } from '@/components/math-text';
 import { QuestionBlocks } from '@/components/question-blocks';
-import { asQuestionBlocks } from '@/lib/question-blocks';
+import { VisualBlockEditor } from '@/components/visual-block-editor';
+import { asQuestionBlocks, draftOptionRefs, dropDraftOptionRef, type OptionRef } from '@/lib/question-blocks';
 import { hasMath } from '@/lib/math-text';
+import {
+  buildEditedItemPayload,
+  initDraftEditState,
+  validateDraftEditState,
+  type DraftEditState,
+} from '../review-edit';
 
 type Props = {
   classId: string;
@@ -18,7 +33,7 @@ type Props = {
   onCancelJob(): void;
   onRefresh(): void;
   onReviewBatchAccept(draftIds: string[]): void;
-  onReviewDraft(draftId: string, decision: 'accept' | 'edit' | 'reject' | 'regenerate', opts?: { reason?: string; editedItem?: Record<string, unknown> }): void;
+  onReviewDraft(draftId: string, decision: 'accept' | 'edit' | 'reject' | 'regenerate', opts?: { reason?: string; editedItem?: Record<string, unknown> }): Promise<boolean> | void;
   onRegenerateDraft(draftId: string, instruction?: string): void;
   onRegenerateCell(rowIndex: number, instruction?: string): void;
   onPreviewSource(req: SourcePreviewRequest): void;
@@ -32,6 +47,8 @@ const WARNING_LABELS: Record<string, string> = {
   cross_part_fact_overlap: 'Phát hiện trùng ý kiến thức giữa các phần thi.',
   latex_math_syntax_issues: 'Có công thức máy in đề không đọc được (sai cú pháp, lệnh ngoài danh sách hoặc ký hiệu ngoài $…$); cần sửa trước khi xuất PDF.',
   thpt_4char_numeric_issues: 'Có câu Phần III vượt quá định dạng 4 ký tự (-, 0–9).',
+  trivial_true_false_pairs: 'Có câu Đúng/Sai chứa cặp mệnh đề chỉ thêm/bỏ từ phủ định máy móc.',
+  visual_requested_missing: 'Có câu hỏi ở hàng ma trận yêu cầu hình minh họa nhưng AI chưa dựng được hình phù hợp (đã chuyển sang rà soát kỹ).',
 };
 
 const DRAFT_STATUS_BADGE: Record<QuizDraftStatus, { label: string; tone: string }> = {
@@ -92,6 +109,27 @@ function draftEvidence(item: Record<string, unknown> | null, sources: ExamQuizSo
   return { source: matched, quotes };
 }
 
+/** Options of the draft being edited, as refs a figure can be bound to (answer:i / distractor:i). */
+function editOptionRefs(state: DraftEditState): OptionRef[] {
+  return draftOptionRefs({
+    type: String(state.qtype),
+    correct_answer: state.correctAnswer,
+    correct_answers: state.correctAnswers,
+    distractors: state.distractors,
+  });
+}
+
+/** Removing an option also removes its figure and renumbers the later options' figures. */
+function withoutOptionFigure(
+  state: DraftEditState,
+  kind: 'answer' | 'distractor',
+  index: number,
+): Partial<DraftEditState> {
+  const blocks = dropDraftOptionRef(state.blocks, kind, index);
+  if (blocks.length === state.blocks.length && blocks.every((b, i) => b === state.blocks[i])) return {};
+  return { blocks, blocksModified: true, hasBlocks: blocks.length > 0 };
+}
+
 export function ReviewStep({
   classId,
   job,
@@ -110,15 +148,11 @@ export function ReviewStep({
   const [sectionFilter, setSectionFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editPrompt, setEditPrompt] = useState('');
-  const [editExplanation, setEditExplanation] = useState('');
-  const [editCorrectAnswer, setEditCorrectAnswer] = useState('');
-  const [editModelAnswer, setEditModelAnswer] = useState('');
-  const [editRubric, setEditRubric] = useState('');
+  const [editState, setEditState] = useState<DraftEditState | null>(null);
   const [regenId, setRegenId] = useState<string | null>(null);
   const [regenNote, setRegenNote] = useState('');
   const [rejectId, setRejectId] = useState<string | null>(null);
-  const [rejectReason, setRejectReason] = useState('');
+  const [rejectReason, setRejectReason] = useState<QuizRejectReason | ''>('');
   const [cellRowIndex, setCellRowIndex] = useState<number | ''>('');
   const [cellInstruction, setCellInstruction] = useState('');
 
@@ -158,40 +192,32 @@ export function ReviewStep({
   const inProgress = job.status === 'QUEUED' || job.status === 'RUNNING';
   const progressPct = job.totalItems > 0 ? Math.min(100, Math.round((job.completedItems / job.totalItems) * 100)) : 0;
 
+  const editValidation = useMemo(
+    () => (editState ? validateDraftEditState(editState) : { errors: [], warnings: [] }),
+    [editState],
+  );
+
   function beginEdit(draft: ExamDraftItem) {
-    if (!draft.item) return;
+    const initial = initDraftEditState(draft);
+    if (!initial) return;
     setEditingId(draft.id);
-    setEditPrompt(draftPrompt(draft));
-    setEditExplanation(String(draft.item.explanation ?? ''));
-    setEditModelAnswer(String(draft.item.model_answer ?? draft.item.expected_answer ?? ''));
-    setEditRubric(String(draft.item.rubric ?? ''));
-    const qtype = String(draft.item.type ?? '');
-    if (qtype === 'single_choice') setEditCorrectAnswer(String(draft.item.correct_answer ?? ''));
-    else if (qtype === 'short_answer' && draft.item.answer && typeof draft.item.answer === 'object') {
-      setEditCorrectAnswer(String((draft.item.answer as Record<string, unknown>).value ?? ''));
-    } else {
-      setEditCorrectAnswer('');
-    }
+    setEditState(initial);
   }
 
-  function saveEdit(draft: ExamDraftItem) {
-    if (!draft.item) return;
-    const nextItem: Record<string, unknown> = { ...draft.item };
-    const qtype = String(nextItem.type ?? '');
-    if (qtype === 'true_false_4') nextItem.context = editPrompt;
-    else nextItem.stem = editPrompt;
-    nextItem.explanation = editExplanation;
-    if (qtype === 'short_essay') {
-      nextItem.model_answer = editModelAnswer;
-      nextItem.rubric = editRubric;
+  function updateEditState(updater: (prev: DraftEditState) => DraftEditState) {
+    setEditState(prev => (prev ? updater(prev) : prev));
+  }
+
+  async function saveEdit(draft: ExamDraftItem) {
+    if (!draft.item || !editState) return;
+    const { errors } = validateDraftEditState(editState);
+    if (errors.length > 0) return;
+    const nextItem = buildEditedItemPayload(draft.item, editState);
+    const saved = await onReviewDraft(draft.id, 'edit', { editedItem: nextItem });
+    if (saved !== false) {
+      setEditingId(null);
+      setEditState(null);
     }
-    if (qtype === 'single_choice') nextItem.correct_answer = editCorrectAnswer;
-    if (qtype === 'short_answer') {
-      const prevAns = nextItem.answer && typeof nextItem.answer === 'object' ? (nextItem.answer as Record<string, unknown>) : { kind: 'text' };
-      nextItem.answer = { ...prevAns, value: editCorrectAnswer };
-    }
-    onReviewDraft(draft.id, 'edit', { editedItem: nextItem });
-    setEditingId(null);
   }
 
   return (
@@ -427,55 +453,461 @@ export function ReviewStep({
                 </div>
               )}
 
-              {editingId === draft.id && item ? (
+              {editingId === draft.id && item && editState ? (
                 <div className="exam-studio-card">
                   <label>
-                    Nội dung câu hỏi
-                    <textarea className="input" rows={3} value={editPrompt} onChange={e => setEditPrompt(e.target.value)} />
-                    {hasMath(editPrompt) && <MathText as="div" className="math-preview" text={editPrompt} />}
+                    {qtype === 'true_false_4' ? 'Ngữ cảnh / Dẫn đề chung' : 'Nội dung câu hỏi'}
+                    <textarea
+                      className="input"
+                      rows={3}
+                      value={editState.prompt}
+                      onChange={e => updateEditState(prev => ({ ...prev, prompt: e.target.value }))}
+                    />
+                    {hasMath(editState.prompt) && <MathText as="div" className="math-preview" text={editState.prompt} />}
                   </label>
-                  {(qtype === 'single_choice' || qtype === 'short_answer') && (
-                    <label>
-                      Đáp án đúng
-                      <input className="input" value={editCorrectAnswer} onChange={e => setEditCorrectAnswer(e.target.value)} />
-                    </label>
+
+                  <div className="exam-edit-group">
+                    <VisualBlockEditor
+                      classId={classId}
+                      options={editOptionRefs(editState)}
+                      blocks={editState.dropBlocks ? [] : editState.blocks}
+                      onChange={nextBlocks =>
+                        updateEditState(prev => ({
+                          ...prev,
+                          blocks: nextBlocks,
+                          blocksModified: true,
+                          hasBlocks: nextBlocks.length > 0,
+                          dropBlocks: false,
+                        }))
+                      }
+                      maxBlocks={3 + editOptionRefs(editState).length}
+                      allowRemoveNonVisual
+                    />
+                    {editState.hasBlocks && (
+                      <label className="exam-artifact-check">
+                        <input
+                          type="checkbox"
+                          checked={editState.dropBlocks}
+                          onChange={e => updateEditState(prev => ({ ...prev, dropBlocks: e.target.checked }))}
+                        />
+                        <span>Gỡ bỏ tất cả bảng/hình đính kèm khỏi câu hỏi này</span>
+                      </label>
+                    )}
+                  </div>
+
+                  {qtype === 'single_choice' && (
+                    <>
+                      <label>
+                        Đáp án đúng
+                        <input
+                          className="input"
+                          value={editState.correctAnswer}
+                          onChange={e => updateEditState(prev => ({ ...prev, correctAnswer: e.target.value }))}
+                        />
+                        {hasMath(editState.correctAnswer) && <MathText as="div" className="math-preview" text={editState.correctAnswer} />}
+                      </label>
+                      <div className="exam-edit-group">
+                        <div className="exam-draft-header">
+                          <strong>Phương án nhiễu ({editState.distractors.length}/4)</strong>
+                          {1 + editState.distractors.length < 5 && (
+                            <button
+                              type="button"
+                              className="button small"
+                              onClick={() =>
+                                updateEditState(prev => ({
+                                  ...prev,
+                                  distractors: [...prev.distractors, { text: '', misconception: '' }],
+                                }))
+                              }
+                            >
+                              + Thêm phương án nhiễu
+                            </button>
+                          )}
+                        </div>
+                        {editState.distractors.map((dist, idx) => (
+                          <div key={idx} className="exam-edit-group">
+                            <div className="exam-edit-row">
+                              <input
+                                className="input"
+                                placeholder={`Phương án nhiễu ${idx + 1}`}
+                                value={dist.text}
+                                onChange={e =>
+                                  updateEditState(prev => ({
+                                    ...prev,
+                                    distractors: prev.distractors.map((row, i) =>
+                                      i === idx ? { ...row, text: e.target.value } : row,
+                                    ),
+                                  }))
+                                }
+                              />
+                              {editState.distractors.length > 2 && (
+                                <button
+                                  type="button"
+                                  className="button small danger"
+                                  onClick={() =>
+                                    updateEditState(prev => ({
+                                      ...prev,
+                                      distractors: prev.distractors.filter((_, i) => i !== idx),
+                                      ...withoutOptionFigure(prev, 'distractor', idx),
+                                    }))
+                                  }
+                                >
+                                  Xóa
+                                </button>
+                              )}
+                            </div>
+                            {hasMath(dist.text) && <MathText as="div" className="math-preview" text={dist.text} />}
+                            <input
+                              className="input"
+                              placeholder="Lỗi tư duy học sinh (tùy chọn)"
+                              value={dist.misconception}
+                              onChange={e =>
+                                updateEditState(prev => ({
+                                  ...prev,
+                                  distractors: prev.distractors.map((row, i) =>
+                                    i === idx ? { ...row, misconception: e.target.value } : row,
+                                  ),
+                                }))
+                              }
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </>
                   )}
+
+                  {qtype === 'multiple_choice' && (
+                    <>
+                      <div className="exam-edit-group">
+                        <div className="exam-draft-header">
+                          <strong>Đáp án đúng ({editState.correctAnswers.length})</strong>
+                          {editState.correctAnswers.length + editState.distractors.length < 5 && (
+                            <button
+                              type="button"
+                              className="button small"
+                              onClick={() =>
+                                updateEditState(prev => ({
+                                  ...prev,
+                                  correctAnswers: [...prev.correctAnswers, ''],
+                                }))
+                              }
+                            >
+                              + Thêm đáp án đúng
+                            </button>
+                          )}
+                        </div>
+                        {editState.correctAnswers.map((ans, idx) => (
+                          <div key={idx}>
+                            <div className="exam-edit-row">
+                              <input
+                                className="input"
+                                placeholder={`Đáp án đúng ${idx + 1}`}
+                                value={ans}
+                                onChange={e =>
+                                  updateEditState(prev => ({
+                                    ...prev,
+                                    correctAnswers: prev.correctAnswers.map((row, i) =>
+                                      i === idx ? e.target.value : row,
+                                    ),
+                                  }))
+                                }
+                              />
+                              {editState.correctAnswers.length > 2 && (
+                                <button
+                                  type="button"
+                                  className="button small danger"
+                                  onClick={() =>
+                                    updateEditState(prev => ({
+                                      ...prev,
+                                      correctAnswers: prev.correctAnswers.filter((_, i) => i !== idx),
+                                      ...withoutOptionFigure(prev, 'answer', idx),
+                                    }))
+                                  }
+                                >
+                                  Xóa
+                                </button>
+                              )}
+                            </div>
+                            {hasMath(ans) && <MathText as="div" className="math-preview" text={ans} />}
+                          </div>
+                        ))}
+                      </div>
+                      <div className="exam-edit-group">
+                        <div className="exam-draft-header">
+                          <strong>Phương án nhiễu ({editState.distractors.length})</strong>
+                          {editState.correctAnswers.length + editState.distractors.length < 5 && (
+                            <button
+                              type="button"
+                              className="button small"
+                              onClick={() =>
+                                updateEditState(prev => ({
+                                  ...prev,
+                                  distractors: [...prev.distractors, { text: '', misconception: '' }],
+                                }))
+                              }
+                            >
+                              + Thêm phương án nhiễu
+                            </button>
+                          )}
+                        </div>
+                        {editState.distractors.map((dist, idx) => (
+                          <div key={idx} className="exam-edit-group">
+                            <div className="exam-edit-row">
+                              <input
+                                className="input"
+                                placeholder={`Phương án nhiễu ${idx + 1}`}
+                                value={dist.text}
+                                onChange={e =>
+                                  updateEditState(prev => ({
+                                    ...prev,
+                                    distractors: prev.distractors.map((row, i) =>
+                                      i === idx ? { ...row, text: e.target.value } : row,
+                                    ),
+                                  }))
+                                }
+                              />
+                              {editState.distractors.length > 1 && (
+                                <button
+                                  type="button"
+                                  className="button small danger"
+                                  onClick={() =>
+                                    updateEditState(prev => ({
+                                      ...prev,
+                                      distractors: prev.distractors.filter((_, i) => i !== idx),
+                                      ...withoutOptionFigure(prev, 'distractor', idx),
+                                    }))
+                                  }
+                                >
+                                  Xóa
+                                </button>
+                              )}
+                            </div>
+                            {hasMath(dist.text) && <MathText as="div" className="math-preview" text={dist.text} />}
+                            <input
+                              className="input"
+                              placeholder="Lỗi tư duy học sinh (tùy chọn)"
+                              value={dist.misconception}
+                              onChange={e =>
+                                updateEditState(prev => ({
+                                  ...prev,
+                                  distractors: prev.distractors.map((row, i) =>
+                                    i === idx ? { ...row, misconception: e.target.value } : row,
+                                  ),
+                                }))
+                              }
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+
+                  {qtype === 'true_false_4' && (
+                    <div className="exam-edit-group">
+                      <strong>4 mệnh đề Đúng/Sai</strong>
+                      {editState.statements.map((stmt, idx) => (
+                        <div key={idx} className="exam-edit-group">
+                          <div className="exam-edit-row">
+                            <textarea
+                              className="input"
+                              rows={2}
+                              placeholder={`Mệnh đề ${String.fromCharCode(97 + idx)})`}
+                              value={stmt.text}
+                              onChange={e =>
+                                updateEditState(prev => ({
+                                  ...prev,
+                                  statements: prev.statements.map((row, i) =>
+                                    i === idx ? { ...row, text: e.target.value } : row,
+                                  ),
+                                }))
+                              }
+                            />
+                            <label className="exam-artifact-check">
+                              <input
+                                type="checkbox"
+                                checked={stmt.truth}
+                                onChange={e =>
+                                  updateEditState(prev => ({
+                                    ...prev,
+                                    statements: prev.statements.map((row, i) =>
+                                      i === idx ? { ...row, truth: e.target.checked } : row,
+                                    ),
+                                  }))
+                                }
+                              />
+                              <span>{stmt.truth ? 'Đúng' : 'Sai'}</span>
+                            </label>
+                          </div>
+                          {hasMath(stmt.text) && <MathText as="div" className="math-preview" text={stmt.text} />}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {qtype === 'short_answer' && (
+                    editState.shortAnswerKind === 'number' ? (
+                      <div className="exam-edit-grid-3">
+                        <label>
+                          Đáp án số
+                          <input
+                            className="input"
+                            value={editState.shortAnswerValue}
+                            onChange={e => updateEditState(prev => ({ ...prev, shortAnswerValue: e.target.value }))}
+                          />
+                        </label>
+                        <label>
+                          Đơn vị (tùy chọn)
+                          <input
+                            className="input"
+                            value={editState.shortAnswerUnit}
+                            onChange={e => updateEditState(prev => ({ ...prev, shortAnswerUnit: e.target.value }))}
+                          />
+                        </label>
+                        <label>
+                          Sai số cho phép (±)
+                          <input
+                            className="input"
+                            value={editState.shortAnswerTolerance}
+                            onChange={e => updateEditState(prev => ({ ...prev, shortAnswerTolerance: e.target.value }))}
+                          />
+                        </label>
+                      </div>
+                    ) : (
+                      <div className="exam-edit-group">
+                        <label>
+                          Đáp án văn bản ngắn
+                          <input
+                            className="input"
+                            maxLength={80}
+                            value={editState.shortAnswerValue}
+                            onChange={e => updateEditState(prev => ({ ...prev, shortAnswerValue: e.target.value }))}
+                          />
+                        </label>
+                        <label>
+                          Các biến thể chấp nhận thêm (mỗi dòng một đáp án, tối đa 5)
+                          <textarea
+                            className="input"
+                            rows={2}
+                            value={editState.shortAnswerAccepted.join('\n')}
+                            onChange={e =>
+                              updateEditState(prev => ({
+                                ...prev,
+                                shortAnswerAccepted: e.target.value.split('\n').slice(0, 5),
+                              }))
+                            }
+                          />
+                        </label>
+                      </div>
+                    )
+                  )}
+
                   {qtype === 'short_essay' && (
                     <>
                       <label>
                         Đáp án mẫu (học sinh tự đối chiếu, tùy chọn)
-                        <textarea className="input" rows={2} value={editModelAnswer} onChange={e => setEditModelAnswer(e.target.value)} />
-                        {hasMath(editModelAnswer) && <MathText as="div" className="math-preview" text={editModelAnswer} />}
+                        <textarea
+                          className="input"
+                          rows={2}
+                          value={editState.modelAnswer}
+                          onChange={e => updateEditState(prev => ({ ...prev, modelAnswer: e.target.value }))}
+                        />
+                        {hasMath(editState.modelAnswer) && <MathText as="div" className="math-preview" text={editState.modelAnswer} />}
                       </label>
                       <label>
                         Hướng dẫn chấm / Rubric (chỉ giáo viên xem)
-                        <textarea className="input" rows={2} value={editRubric} onChange={e => setEditRubric(e.target.value)} />
-                        {hasMath(editRubric) && <MathText as="div" className="math-preview" text={editRubric} />}
+                        <textarea
+                          className="input"
+                          rows={2}
+                          value={editState.rubric}
+                          onChange={e => updateEditState(prev => ({ ...prev, rubric: e.target.value }))}
+                        />
+                        {hasMath(editState.rubric) && <MathText as="div" className="math-preview" text={editState.rubric} />}
                       </label>
                     </>
                   )}
+
                   <label>
-                    Lời giải thích
-                    <textarea className="input" rows={2} value={editExplanation} onChange={e => setEditExplanation(e.target.value)} />
-                    {hasMath(editExplanation) && <MathText as="div" className="math-preview" text={editExplanation} />}
+                    Lời giải thích{editState.requireExplanation && qtype !== 'short_essay' ? ' (bắt buộc)' : ''}
+                    <textarea
+                      className="input"
+                      rows={2}
+                      value={editState.explanation}
+                      onChange={e => updateEditState(prev => ({ ...prev, explanation: e.target.value }))}
+                    />
+                    {hasMath(editState.explanation) && <MathText as="div" className="math-preview" text={editState.explanation} />}
                   </label>
+
+                  {editValidation.warnings.length > 0 && (
+                    <ul className="exam-edit-warnings">
+                      {editValidation.warnings.map((w, i) => <li key={i}>{w}</li>)}
+                    </ul>
+                  )}
+                  {editValidation.errors.length > 0 && (
+                    <ul className="exam-edit-errors">
+                      {editValidation.errors.map((err, i) => <li key={i}>{err}</li>)}
+                    </ul>
+                  )}
+
                   <div className="actions">
-                    <button type="button" className="button small primary" disabled={busy} onClick={() => saveEdit(draft)}>
+                    <button
+                      type="button"
+                      className="button small primary"
+                      disabled={busy || editValidation.errors.length > 0}
+                      onClick={() => void saveEdit(draft)}
+                    >
                       Lưu chỉnh sửa &amp; Duyệt
                     </button>
-                    <button type="button" className="button small" onClick={() => setEditingId(null)}>Hủy</button>
+                    <button
+                      type="button"
+                      className="button small"
+                      onClick={() => {
+                        setEditingId(null);
+                        setEditState(null);
+                      }}
+                    >
+                      Hủy
+                    </button>
                   </div>
                 </div>
               ) : (
                 <>
                   <p><strong><MathText text={draftPrompt(draft)} /></strong></p>
-                  <QuestionBlocks blocks={asQuestionBlocks(item?.blocks)} />
+                  <QuestionBlocks
+                    blocks={asQuestionBlocks(item?.blocks)}
+                    options={draftOptionRefs(item as Parameters<typeof draftOptionRefs>[0])}
+                  />
                   {qtype === 'single_choice' && item && (
                     <ul className="exam-option-list">
                       <li className="exam-option-correct">✓ <MathText text={String(item.correct_answer ?? '')} /></li>
-                      {Array.isArray(item.distractors) && item.distractors.map((d, i) => (
-                        <li key={i}><MathText text={typeof d === 'string' ? d : String((d as Record<string, unknown>).text ?? '')} /></li>
+                      {Array.isArray(item.distractors) && item.distractors.map((d, i) => {
+                        const obj = d && typeof d === 'object' ? (d as Record<string, unknown>) : null;
+                        const text = obj ? String(obj.text ?? '') : String(d ?? '');
+                        const misc = obj && obj.misconception ? String(obj.misconception) : '';
+                        return (
+                          <li key={i}>
+                            <MathText text={text} />
+                            {misc && <span className="muted"> — (Nhiễu: {misc})</span>}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                  {qtype === 'multiple_choice' && item && (
+                    <ul className="exam-option-list">
+                      {Array.isArray(item.correct_answers) && item.correct_answers.map((c, i) => (
+                        <li key={`c-${i}`} className="exam-option-correct">✓ <MathText text={String(c ?? '')} /></li>
                       ))}
+                      {Array.isArray(item.distractors) && item.distractors.map((d, i) => {
+                        const obj = d && typeof d === 'object' ? (d as Record<string, unknown>) : null;
+                        const text = obj ? String(obj.text ?? '') : String(d ?? '');
+                        const misc = obj && obj.misconception ? String(obj.misconception) : '';
+                        return (
+                          <li key={`d-${i}`}>
+                            <MathText text={text} />
+                            {misc && <span className="muted"> — (Nhiễu: {misc})</span>}
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                   {qtype === 'true_false_4' && item && Array.isArray(item.statements) && (
@@ -488,12 +920,27 @@ export function ReviewStep({
                       ))}
                     </ul>
                   )}
-                  {qtype === 'short_answer' && item && (
-                    <p>
-                      <strong>Đáp án đối chiếu:</strong>{' '}
-                      {String(((item.answer as Record<string, unknown> | undefined)?.value ?? item.expected_answer ?? ''))}
-                    </p>
-                  )}
+                  {qtype === 'short_answer' && item && (() => {
+                    const ansObj = item.answer && typeof item.answer === 'object' ? (item.answer as Record<string, unknown>) : null;
+                    const valStr = String(ansObj?.value ?? item.expected_answer ?? '');
+                    const unitStr = ansObj?.unit ? ` ${String(ansObj.unit)}` : '';
+                    const tolVal = typeof ansObj?.tolerance === 'number' && ansObj.tolerance > 0 ? ` (±${ansObj.tolerance})` : '';
+                    const accepted = Array.isArray(ansObj?.accepted) ? ansObj.accepted.map(a => String(a ?? '')).filter(Boolean) : [];
+                    const thptWarn =
+                      draft.answerFormat === 'thpt_4char_numeric' &&
+                      (ansObj?.kind !== 'number' || !isValidThpt4CharNumeric(valStr));
+                    return (
+                      <div>
+                        <p>
+                          <strong>Đáp án đối chiếu:</strong> {valStr}{unitStr}{tolVal}
+                          {thptWarn && <span className="badge warning"> Chưa đạt chuẩn 4 ký tự Phần III</span>}
+                        </p>
+                        {accepted.length > 0 && (
+                          <p className="muted">Chấp nhận thêm: {accepted.join(' · ')}</p>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {qtype === 'short_essay' && item && (
                     <>
                       {Boolean(item.model_answer ?? item.expected_answer) && (
@@ -553,19 +1000,24 @@ export function ReviewStep({
 
               {rejectId === draft.id && (
                 <div className="actions">
-                  <input
+                  <select
                     className="input"
-                    maxLength={128}
-                    placeholder="Lý do loại câu này (bắt buộc)"
+                    aria-label="Lý do loại câu hỏi"
                     value={rejectReason}
-                    onChange={e => setRejectReason(e.target.value)}
-                  />
+                    onChange={e => setRejectReason(e.target.value as QuizRejectReason | '')}
+                  >
+                    <option value="">-- Chọn lý do loại câu hỏi (bắt buộc) --</option>
+                    {(Object.entries(QUIZ_REJECT_REASON_LABELS) as [QuizRejectReason, string][]).map(([key, label]) => (
+                      <option key={key} value={key}>{label}</option>
+                    ))}
+                  </select>
                   <button
                     type="button"
                     className="button small danger"
-                    disabled={busy || !rejectReason.trim()}
+                    disabled={busy || !rejectReason}
                     onClick={() => {
-                      onReviewDraft(draft.id, 'reject', { reason: rejectReason.trim() });
+                      if (!rejectReason) return;
+                      onReviewDraft(draft.id, 'reject', { reason: rejectReason });
                       setRejectId(null);
                       setRejectReason('');
                     }}

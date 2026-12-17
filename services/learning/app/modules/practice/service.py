@@ -17,6 +17,8 @@ from app.integrations.document_client import optional_grants as _optional_grants
 from app.modules.assessment import service as assessment_service
 from app.modules.bank.grading_engine import (
     canonical_content_sha256,
+    check_option_bindings,
+    check_visual_blocks,
     grade_question,
     mask_current_source,
     normalize_question_type,
@@ -97,6 +99,8 @@ def _sanitize_editor_question(q: dict[str, Any]) -> dict[str, Any]:
         raise AppError(422, "INVALID_POINTS")
     cleaned["points"] = points
     cleaned["isReviewed"] = bool(q.get("isReviewed", False))
+    if isinstance(cleaned.get("blocks"), list):
+        cleaned["blocks"] = check_visual_blocks(cleaned["blocks"])  # 422 on a bad visual
     if qtype in {"single_choice", "multiple_choice"}:
         raw_opts = cleaned.get("options") or []
         if not isinstance(raw_opts, list):
@@ -107,6 +111,9 @@ def _sanitize_editor_question(q: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(raw_stmts, list) or len(raw_stmts) > 4:
             raise AppError(422, "INVALID_STATEMENTS")
         cleaned["statements"] = [dict(stmt) for stmt in raw_stmts if isinstance(stmt, dict)]
+    check_option_bindings(
+        cleaned.get("blocks"), [opt.get("id") for opt in cleaned.get("options") or []]
+    )
     return cleaned
 
 
@@ -900,7 +907,9 @@ async def get_practice_attempt_detail(
     grants = await _optional_grants(document, class_id, school_id, correlation_id)
     public_questions = []
     for raw_q in version.content_snapshot_json or []:
-        pub = with_visible_blocks(strip_answer_keys(raw_q), grants)
+        pub = with_visible_blocks(
+            strip_answer_keys(raw_q, audience="student"), grants, audience="student"
+        )
         if pub.get("sourceRef"):
             masked = mask_current_source(pub["sourceRef"], grants)
             pub["sourceRef"] = masked

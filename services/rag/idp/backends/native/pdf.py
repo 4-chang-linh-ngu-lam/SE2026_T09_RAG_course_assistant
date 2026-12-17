@@ -6,8 +6,10 @@ import re
 import unicodedata
 from pathlib import Path
 
+from idp.backends.native.text_sanitize import is_hidden_pdf_span, strip_invisible_unicode
 from idp.input.validation import encoding_issues, needs_ocr, open_fitz_doc, repeated_watermark_tokens
 from idp.processing.figure import prepare_page_figures
+from idp.processing.vector_figure import page_vector_figures
 from idp.processing.formula import decode_omx_char, reconstruct_page_math
 from idp.processing.reading_order import column_reading_order, native_reading_order
 from idp.processing.table import (
@@ -193,8 +195,15 @@ def extract_pdf_page_raw(
     tables: str = "auto",
     table_engine: str = "auto",
     plumber_page=None,
+    image_assets: dict[int, Path] | None = None,
 ) -> tuple[dict, list[float]]:
-    """Extract raw PyMuPDF text spans, native tables, and embedded images for one page."""
+    """Extract raw PyMuPDF text spans, native tables, and embedded images for one page.
+
+    ``image_assets`` maps image xrefs to files already written for this document;
+    pass the same dict for every page so the assets folder is scanned only once.
+    """
+    if image_assets is None:
+        image_assets = _image_asset_index(assets)
     entries: list[dict] = []
     table_rects: list = []
     attempts: list[dict] = []
@@ -304,7 +313,10 @@ def extract_pdf_page_raw(
             previous = None
             horizontal = line.get("dir") == (1.0, 0.0)
             for span in line.get("spans", []):
+                if is_hidden_pdf_span(span):
+                    continue
                 txt = _pdf_span_text(span, horizontal=horizontal)
+                txt, _ = strip_invisible_unicode(txt)
                 if txt:
                     if horizontal and previous is not None and _pdf_span_gap(previous, span):
                         parts.append(" ")
@@ -349,6 +361,7 @@ def extract_pdf_page_raw(
         })
 
     seen = set()
+    image_failures: list[dict] = []
     for img in page.get_images(full=True):
         xref = img[0]
         if xref in seen:
@@ -356,25 +369,50 @@ def extract_pdf_page_raw(
         seen.add(xref)
         try:
             rects = page.get_image_rects(xref)
-        except Exception:
+        except Exception as error:  # noqa: BLE001 - recorded as a review flag below.
+            image_failures.append({"xref": xref, "stage": "rects", "error": type(error).__name__})
             rects = []
         if not rects:
             continue
-        try:
-            info = doc.extract_image(xref)
-        except Exception:
-            continue
-        ext = info.get("ext", "png")
-        target = assets / f"p{page_index + 1:04d}_img{xref}.{ext}"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(info["image"])
+        target = image_assets.get(xref)
+        if target is None:
+            try:
+                info = doc.extract_image(xref)
+            except Exception as error:  # noqa: BLE001 - recorded as a review flag below.
+                image_failures.append({"xref": xref, "stage": "extract", "error": type(error).__name__})
+                continue
+            data = info.get("image") or b""
+            if not data or len(data) > _MAX_IMAGE_BYTES:
+                image_failures.append({"xref": xref, "stage": "size", "bytes": len(data)})
+                continue
+            ext = info.get("ext", "png")
+            # One file per image for the whole document: a logo on every page is
+            # stored once, under the first page that draws it.
+            target = assets / f"p{page_index + 1:04d}_img{xref}.{ext}"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            image_assets[xref] = target
         for rect in rects:
             entries.append({
                 "kind": "image",
                 "bbox": list(rect),
                 "asset": str(target),
                 "caption": "",
+                "xref": xref,
             })
+
+    # Figures drawn with vector paths (graphs, geometry, variation-table arrows); their axis
+    # labels move into the figure instead of becoming stray text lines.
+    text_indexes = [i for i, e in enumerate(entries) if e.get("kind") == "text"]
+    figures, label_positions = page_vector_figures(
+        page,
+        [entries[i] for i in text_indexes],
+        exclude=[e["bbox"] for e in entries if e.get("kind") == "image"],
+    )
+    if figures:
+        labels = {text_indexes[pos] for pos in label_positions}
+        entries = [e for i, e in enumerate(entries) if i not in labels]
+        entries.extend({"kind": "vector_figure", **figure} for figure in figures)
 
     entries = column_reading_order(native_reading_order(entries), float(page.rect.width))
     watermark_tokens = repeated_watermark_tokens([
@@ -389,8 +427,44 @@ def extract_pdf_page_raw(
         "table_attempts": attempts,
         "table_engine": chosen_engine,
         "watermark_tokens": watermark_tokens,
+        "image_failures": image_failures,
     }
     return raw_page, sizes
+
+
+_MAX_IMAGE_BYTES = 32 * 1024 * 1024
+
+
+_IMAGE_ASSET_NAME = re.compile(r"p.*_img(\d+)\..+")
+
+
+def _image_asset_index(assets: Path) -> dict[int, Path]:
+    """xref -> the file an earlier page (or an earlier run) wrote for that image."""
+    index: dict[int, Path] = {}
+    if assets.is_dir():
+        for path in sorted(assets.iterdir()):
+            match = _IMAGE_ASSET_NAME.fullmatch(path.name)
+            if match:
+                index.setdefault(int(match.group(1)), path)
+    return index
+
+
+_REPEATED_IMAGE_MIN_PAGES = 3
+_MARGIN_BAND = 0.06
+
+
+def _repeated_image_xrefs(pages_raw: list[dict]) -> set[int]:
+    """Images drawn on at least ``_REPEATED_IMAGE_MIN_PAGES`` pages: logos, banners, watermarks."""
+    counts: dict[int, int] = {}
+    for item in pages_raw:
+        seen = {e.get("xref") for e in item["entries"] if e.get("kind") == "image" and e.get("xref") is not None}
+        for xref in seen:
+            counts[xref] = counts.get(xref, 0) + 1
+    return {xref for xref, count in counts.items() if count >= _REPEATED_IMAGE_MIN_PAGES}
+
+
+def _in_margin_band(bbox: list[float], page_height: float) -> bool:
+    return bbox[3] <= _MARGIN_BAND * page_height or bbox[1] >= (1 - _MARGIN_BAND) * page_height
 
 
 def build_native_pdf_pages(
@@ -402,6 +476,7 @@ def build_native_pdf_pages(
     """Convert raw PyMuPDF page entries into structured canonical-ready page dicts."""
     median_size = sorted(all_sizes)[len(all_sizes) // 2] if all_sizes else 10.0
     running_lines = _running_line_entries(pages_raw)
+    repeated_images = _repeated_image_xrefs(pages_raw)
     pages: list[dict] = []
     for item in pages_raw:
         page_no = item["index"] + 1
@@ -432,7 +507,20 @@ def build_native_pdf_pages(
                     section_path=list(section_path),
                 )
                 img_block["source"] = "pymupdf"
+                if e.get("xref") in repeated_images or _in_margin_band(bbox, item["height"]):
+                    # A logo/banner repeated on many pages or sitting in the header/footer band.
+                    img_block["figure_kind"] = "decorative"
                 blocks.append(img_block)
+                continue
+            if e["kind"] == "vector_figure":
+                fig_block = make_block(bid, "Picture", bbox, "", "", section_path=list(section_path))
+                # Deterministic native extraction; no asset file: Document crops the PDF by bbox.
+                fig_block["source"] = "pymupdf"
+                fig_block["figure_kind"] = "content"
+                fig_block["visual_labels"] = [
+                    {"text": label["text"], "bbox": list(label["bbox"])} for label in e.get("labels") or ()
+                ]
+                blocks.append(fig_block)
                 continue
             text = e["text"]
             size = e["size"]
@@ -496,6 +584,18 @@ def build_native_pdf_pages(
             "engine": item.get("table_engine"),
             "attempts": item.get("table_attempts", []),
         }
+        for failure in item.get("image_failures") or ():
+            # An image drawn on the page that could not be read: the figure is lost,
+            # so the page must not publish as if it were complete.
+            page_obj["review"].append({
+                "page": page_no,
+                "block_id": None,
+                "block_type": "Picture",
+                "bbox": None,
+                "code": "IMAGE_EXTRACTION_FAILED",
+                "severity": "warning",
+                **failure,
+            })
         tokens = item.get("watermark_tokens") or []
         if tokens:
             page_obj["watermark_candidates"] = tokens
@@ -548,6 +648,7 @@ def extract_pdf_native_pages(
         with open_fitz_doc(path) as doc:
             all_sizes: list[float] = []
             pages_raw: list[dict] = []
+            image_assets = _image_asset_index(assets)
             for page_index in range(doc.page_count):
                 if page_indices is not None and page_index not in page_indices:
                     continue
@@ -562,6 +663,7 @@ def extract_pdf_native_pages(
                     tables=tables,
                     table_engine=table_engine,
                     plumber_page=plumber_page,
+                    image_assets=image_assets,
                 )
                 all_sizes.extend(sizes)
                 pages_raw.append(raw_page)
@@ -575,8 +677,3 @@ def extract_pdf_native_pages(
             plumber.close()
 
 
-# Compatibility aliases
-_block = make_block
-_page = make_page
-_encoding_issues = encoding_issues
-_markdown_for_page = markdown_for_page

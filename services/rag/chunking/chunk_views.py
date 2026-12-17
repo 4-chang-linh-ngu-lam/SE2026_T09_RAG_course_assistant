@@ -7,6 +7,7 @@ before reading its text.
 from __future__ import annotations
 
 import hashlib
+import re
 
 from .token_budget import contextualize
 
@@ -233,8 +234,21 @@ def index_parts(child, parents) -> tuple[str, str]:
         else:
             parts.append("\n\n")
     parts.append(own)
-    body = "".join(parts)
+    body = _without_unavailable_markers("".join(parts))
     return contextualize(child.get("context_path", child.get("section_path", [])), body), body
+
+
+# "⟦Phần tài liệu chưa dùng được: công thức⟧" tells the tutor a part is missing; it is
+# not content, so it stays out of what is embedded and matched (the child text keeps it).
+_UNAVAILABLE_MARKER_IN_INDEX_RE = re.compile(
+    "[ \t]*\u27e6Phần tài liệu chưa dùng được: [^\u27e6\u27e7]*\u27e7[ \t]*"
+)
+
+
+def _without_unavailable_markers(text: str) -> str:
+    if "\u27e6" not in text:
+        return text
+    return re.sub(r"\n{3,}", "\n\n", _UNAVAILABLE_MARKER_IN_INDEX_RE.sub(" ", text)).strip()
 
 
 def index_text(child, parents) -> str:

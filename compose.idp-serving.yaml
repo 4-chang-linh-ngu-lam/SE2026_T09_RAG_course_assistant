@@ -3,8 +3,10 @@
 #
 # Usage:
 #   docker compose -f compose.yaml -f compose.idp-serving.yaml up -d
-# Optional layout serving profile:
+# Optional layout serving profile (needs IDP_LAYOUT_MODEL_DIR and
+# IDP_LAYOUT_URL=http://layout-server:8112):
 #   docker compose -f compose.yaml -f compose.idp-serving.yaml --profile layout up -d
+# The layout image is built from services/rag/Dockerfile.paddle-gpu.
 networks:
   idp_serving:
     internal: true
@@ -50,7 +52,11 @@ services:
 
   layout-server:
     profiles: ["layout"]
-    image: ${IDP_LAYOUT_IMAGE:-lumi-layout-server:local}
+    image: ${IDP_LAYOUT_IMAGE:-lumi-rag-paddle:gpu}
+    build:
+      context: ./services/rag
+      dockerfile: Dockerfile.paddle-gpu
+    working_dir: /srv
     command:
       - python
       - -m
@@ -60,12 +66,22 @@ services:
       - --port
       - "8112"
       - --allow-non-loopback
+      - --model-dir
+      - /models/PP-DocLayoutV3
       - --layout-policy
       - ${IDP_LAYOUT_POLICY:-v3_vl16}
       - --revision
       - ${IDP_LAYOUT_REVISION:-pp-doclayoutv3-1}
+      - --device
+      - ${IDP_LAYOUT_DEVICE:-gpu:0}
     environment:
+      PYTHONPATH: /srv
+      PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
       IDP_MODEL_SERVICE_KEY: ${IDP_MODEL_SERVICE_KEY:-}
+    volumes:
+      - ./services/rag/idp:/srv/idp:ro
+      - ./services/rag/tools:/srv/tools:ro
+      - ${IDP_LAYOUT_MODEL_DIR:-./models/PP-DocLayoutV3}:/models/PP-DocLayoutV3:ro
     networks:
       - idp_serving
     deploy:
@@ -76,11 +92,11 @@ services:
               count: 1
               capabilities: [gpu]
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8112/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8112/health', timeout=4)"]
       interval: 15s
-      timeout: 5s
+      timeout: 6s
       retries: 10
-      start_period: 20s
+      start_period: 60s
     restart: unless-stopped
 
   document-worker:

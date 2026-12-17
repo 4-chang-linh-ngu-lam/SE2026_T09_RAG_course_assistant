@@ -73,6 +73,7 @@ Mọi ID là UUID. `school_id`, `owner_user_id`, `class_id`, `user_id` là **ID 
 - Key được kiểm từng phần (regex, không `..`, không tên thiết bị Windows, không symlink/junction, phải nằm trong root).
 - `staged_upload`: lưu blob **trước** transaction. Transaction lỗi thì xóa blob. Riêng khi mất kết nối DB lúc commit (kết quả không xác định) thì **giữ** blob, để version đã commit không bị mất file gốc.
 - `/health/ready` ghi rồi xóa một key `health/{uuid}` để kiểm volume.
+- **Lộ trình [ADR-002](../ADR-002.md) *(Planned Phase 1)*:** bổ sung `S3VolumeStorage` triển khai đúng Protocol `StorageBackend` trên bucket riêng `lumi-documents` (`DOCUMENT_STORAGE_MODE=local|s3`), dùng `put_stream` và credential tách biệt khỏi `services/ai`, đồng thời tách outbox `document.deleted` tới AI `/index/delete`.
 
 ---
 
@@ -114,7 +115,7 @@ Upload là `multipart/form-data` chứa bytes gốc. Không tin MIME từ trình
 |---|---|
 | Tên file | Lấy phần cuối đường dẫn, ≤ 255 ký tự, in được |
 | Định dạng theo đuôi | `.pdf` PDF, `.pptx` PPTX, `.docx` DOCX, `.txt` TXT, `.md`/`.markdown` MARKDOWN |
-| Kích thước | ≤ `DOCUMENT_MAX_SIZE_BYTES` (mặc định 20 MiB), không rỗng |
+| Kích thước | ≤ `DOCUMENT_MAX_SIZE_BYTES` (mặc định 100 MiB), không rỗng |
 | PDF | Bắt đầu bằng `%PDF-`, mở bằng PyMuPDF, không mã hóa (`ENCRYPTED_PDF`), 1 ≤ trang ≤ `DOCUMENT_MAX_PAGES` (300) |
 | DOCX/PPTX | Chữ ký ZIP `PK\x03\x04`. ≤ 2000 entry, tổng giải nén ≤ 100 MiB, tỉ lệ nén ≤ 200. Không tên rỗng, `..`, `\`, `:`, NUL, trùng tên (không phân biệt hoa thường), symlink hay entry mã hóa. Chỉ STORED/DEFLATED. Có đúng part chính (`word/document.xml` hoặc `ppt/presentation.xml`). Số slide ≤ giới hạn. Mọi XML/`.rels` được parse bằng `defusedxml` với `forbid_dtd=True`. Mọi entry được đọc hết để kiểm CRC. |
 | TXT/MD | UTF-8 (có/không BOM) hoặc UTF-16 theo BOM. Không ký tự điều khiển. Không rỗng. |
@@ -230,7 +231,7 @@ Nếu Core từ chối `read_document_source`, grant đã bị thu hồi hoặc 
 |---|---|---|
 | Trích xuất | pypdf / XML, không OCR | IDP Adaptive Hybrid (native + Tesseract + PP-DocLayoutV3 + PaddleOCR-VL tùy chọn) |
 | Trạng thái | `PENDING/PROCESSING/READY/FAILED` | `PENDING/PROCESSING/SUCCESS/NEEDS_REVIEW/FAILED` (+ alias lọc `READY`) |
-| Giới hạn | 50 MiB, ZIP 128 MiB | 20 MiB, 300 trang/slide, ZIP 100 MiB / 2000 entry / tỉ lệ 200 |
+| Giới hạn | 50 MiB, ZIP 128 MiB | 100 MiB, 300 trang/slide, ZIP 100 MiB / 2000 entry / tỉ lệ 200 |
 | Định danh người dùng | `GET /api/v1/users/me` | `POST /internal/v1/auth/introspect` |
 | Idempotency upload | `upload_receipts` | **Chưa có**. Retry upload sau timeout có thể tạo phiên bản trùng. |
 | Đồng thời | `expected_revision` cho sửa/xóa/revoke | **Chưa có**. Dùng khóa hàng và grant idempotent. |

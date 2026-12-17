@@ -114,9 +114,19 @@ def build_outbox_publisher(
                     },
                     correlation_id,
                 )
-        elif (
-            event.event_type == "document.grant.changed" and payload.get("is_active") is False
-        ) or event.event_type == "document.deleted":
+        elif event.event_type == "document.deleted":
+            document_id_raw = payload.get("document_id")
+            if document_id_raw:
+                document_id = UUID(str(document_id_raw))
+                with session_factory() as session:
+                    version_ids = list_success_version_ids(session, document_id)
+                for vid in version_ids:
+                    _post(
+                        f"/internal/v1/document-versions/{vid}/index/delete",
+                        None,
+                        correlation_id,
+                    )
+        elif event.event_type == "document.grant.changed" and payload.get("is_active") is False:
             document_id_raw = payload.get("document_id")
             if document_id_raw:
                 document_id = UUID(str(document_id_raw))

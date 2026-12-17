@@ -16,7 +16,7 @@ class StageExecutionError(RuntimeError):
 def _invoke(function, args, kwargs, queue):
     try:
         queue.put({"status": "ok", "value": function(*args, **kwargs)})
-    except Exception as error:  # noqa: BLE001 - transport a bounded worker failure
+    except Exception as error:  # noqa: BLE001 - transport bounded worker failure
         queue.put(
             {
                 "status": "error",

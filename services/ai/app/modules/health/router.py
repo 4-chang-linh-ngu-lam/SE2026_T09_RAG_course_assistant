@@ -47,6 +47,8 @@ async def ready(request: Request) -> ReadinessResponse:
         if state.database is None:
             raise AppError(503)
         await run_in_threadpool(state.database.ping)
+        if hasattr(state.runtime, "probe_data_plane"):
+            await run_in_threadpool(state.runtime.probe_data_plane)
         llama = await state.runtime.probe_llama(state.http, use_cache=True)
     except (AppError, SQLAlchemyError):
         logger.warning("dependency_unready")

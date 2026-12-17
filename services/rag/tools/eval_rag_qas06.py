@@ -19,7 +19,6 @@ from rag.generation.grounding.lexical import quote_contradiction
 from rag.generation.openai_compatible import OpenAICompatibleGenerator
 from rag.generation.pipeline import GroundedTaskPipeline
 from rag.generation.policy.config import TutorConfig
-from rag.generation.rag_generation import LlamaGenerator
 from rag.generation.tasks.qa.quick import answer_quick
 from rag.indexing.canonical_text import canonical_to_markdown
 from rag.retrieval.canonical_harness import LexicalTokenBudget
@@ -62,18 +61,18 @@ def build_canonical_retriever(canonical_path: Path, *, top_k: int = 5) -> Callab
 def build_corpus_retriever(
     corpus_dir: Path,
     *,
-    model_path: Path,
-    tokenizer_path: Path,
-    repo: str,
-    revision: str,
-    variant: str,
+    api_url: str,
+    model: str,
+    api_key: str | None = None,
+    dimension: int = 1024,
 ) -> Callable[[str], list[dict]]:
-    from rag.embedding.bge_embedding import OnnxBgeM3
+    from rag.embedding.http_embedding import HttpEmbeddingEncoder
 
-    encoder = OnnxBgeM3(
-        model_path,
-        tokenizer_path,
-        provenance={"repo": repo, "revision": revision, "variant": variant},
+    encoder = HttpEmbeddingEncoder(
+        endpoint_url=api_url,
+        model=model,
+        api_key=api_key,
+        dimension=dimension,
     )
     retriever, _, _ = load_retriever(corpus_dir, encoder=encoder)
     allowed = set(retriever.children)
@@ -267,20 +266,13 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--canonical", type=Path, help="Path to Canonical JSON file.")
     source.add_argument("--corpus", type=Path, help="Path to built corpus directory.")
     parser.add_argument("--cases", type=Path, required=True, help="Path to evaluation JSONL file.")
-    parser.add_argument("--api-base", help="OpenAI-compatible API base URL.")
+    parser.add_argument("--api-base", required=True, help="OpenAI-compatible API base URL.")
     parser.add_argument("--api-key-env", default="LLM_API_KEY", help="Env var holding API key.")
     parser.add_argument("--model", default="deepseek-chat", help="OpenAI-compatible model name.")
-    parser.add_argument("--llama-url", help="Loopback llama.cpp HTTP origin.")
-    parser.add_argument("--llama-model-path", type=Path)
-    parser.add_argument("--llama-server-path", type=Path)
-    parser.add_argument("--llama-model-repo")
-    parser.add_argument("--llama-model-revision")
-    parser.add_argument("--llama-model-variant")
-    parser.add_argument("--embedding-model", type=Path)
-    parser.add_argument("--embedding-tokenizer", type=Path)
-    parser.add_argument("--embedding-repo")
-    parser.add_argument("--embedding-revision")
-    parser.add_argument("--embedding-variant")
+    parser.add_argument("--embedding-api-url", help="HTTP /v1/embeddings URL when using --corpus.")
+    parser.add_argument("--embedding-api-key-env", default="AI_EMBEDDING_API_KEY")
+    parser.add_argument("--embedding-model", default="baai/bge-m3")
+    parser.add_argument("--embedding-dimension", type=int, default=1024)
     parser.add_argument("--context-tokens", type=int, default=8192)
     parser.add_argument("--max-new-tokens", type=int, default=768)
     parser.add_argument("--judge", action="store_true")
@@ -295,55 +287,28 @@ def main(argv: list[str] | None = None) -> int:
     if args.canonical is not None:
         retrieve_fn = build_canonical_retriever(args.canonical)
     else:
-        if not all(
-            (
-                args.embedding_model,
-                args.embedding_tokenizer,
-                args.embedding_repo,
-                args.embedding_revision,
-                args.embedding_variant,
-            )
-        ):
-            parser.error("--corpus requires all --embedding-* arguments")
+        if not args.embedding_api_url:
+            parser.error("--corpus requires --embedding-api-url")
         retrieve_fn = build_corpus_retriever(
             args.corpus,
-            model_path=args.embedding_model,
-            tokenizer_path=args.embedding_tokenizer,
-            repo=args.embedding_repo,
-            revision=args.embedding_revision,
-            variant=args.embedding_variant,
+            api_url=args.embedding_api_url,
+            model=args.embedding_model,
+            api_key=os.environ.get(args.embedding_api_key_env, "").strip() or None,
+            dimension=args.embedding_dimension,
         )
 
-    if args.api_base:
-        api_key = os.environ.get(args.api_key_env, "")
-        if not api_key.strip():
-            parser.error(f"Environment variable {args.api_key_env} is empty")
-        generator = OpenAICompatibleGenerator(
-            args.api_base,
-            api_key,
-            model=args.model,
-            context_tokens=args.context_tokens,
-            max_new_tokens=args.max_new_tokens,
-            output_ceiling=max(768, args.max_new_tokens),
-        )
-        mode = "openai_compatible"
-    elif args.llama_url:
-        generator = LlamaGenerator(
-            args.llama_url,
-            model_path=args.llama_model_path,
-            server_path=args.llama_server_path,
-            provenance={
-                "repo": args.llama_model_repo or "local",
-                "revision": args.llama_model_revision or "local",
-                "variant": args.llama_model_variant or "local",
-            },
-            context_tokens=args.context_tokens,
-            max_new_tokens=args.max_new_tokens,
-            output_ceiling=max(768, args.max_new_tokens),
-        )
-        mode = "local_llama"
-    else:
-        parser.error("Specify either --api-base or --llama-url")
+    api_key = os.environ.get(args.api_key_env, "")
+    if not api_key.strip():
+        parser.error(f"Environment variable {args.api_key_env} is empty")
+    generator = OpenAICompatibleGenerator(
+        args.api_base,
+        api_key,
+        model=args.model,
+        context_tokens=args.context_tokens,
+        max_new_tokens=args.max_new_tokens,
+        output_ceiling=max(768, args.max_new_tokens),
+    )
+    mode = "openai_compatible"
 
     pipeline = GroundedTaskPipeline(generator)
     report = run_evaluation(

@@ -1086,3 +1086,180 @@ def test_cell_regenerate_keeps_going_when_one_draft_fails_and_paper_keeps_bank_l
                 assert row.status == DraftStatus.EXPORTED
                 assert str(row.learning_item_id) in receipt_ids
         client.portal.call(ctx.http.aclose)
+
+
+def test_generic_section_placeholder_matches_real_content_units():
+    from rag.generation.tasks.quiz.blueprint import parse_quiz_spec
+    from rag.generation.tasks.quiz.knowledge_units import KnowledgeUnit
+
+    from app.modules.quiz.service import _match_matrix_rows
+
+    def _unit(uid: str, path: tuple[str, ...], *, exercise: bool = False) -> KnowledgeUnit:
+        return KnowledgeUnit(
+            id=uid,
+            source_id="src-1",
+            document_version_id="ver-1",
+            section_path=path,
+            text=f"Nội dung {uid}",
+            record={"source_id": "src-1", "section_path": list(path), "text": f"Nội dung {uid}"},
+            token_count=40,
+            exercise=exercise,
+        )
+
+    cover = _unit("ku-cover", ("Nội dung tài liệu",))
+    ch1 = _unit("ku-ch1", ("Chương 1", "Đa thức"))
+    ch2 = _unit("ku-ch2", ("Chương 2", "Hàm số"))
+    ex1 = _unit("ku-ex1", ("Chương 1", "Bài tập"), exercise=True)
+
+    spec_generic = parse_quiz_spec(
+        {
+            "class_id": "cls-1",
+            "purpose": "ASSESSMENT_DRAFT",
+            "grade": 10,
+            "subject": "Toán",
+            "language": "vi",
+            "scope": [{"document_version_id": "ver-1", "section_paths": []}],
+            "matrix": [
+                {"section": "Nội dung tài liệu", "type": "single_choice", "level": "biet", "count": 2},
+                {
+                    "section": "Nội dung trọng tâm tài liệu",
+                    "type": "single_choice",
+                    "level": "hieu",
+                    "count": 2,
+                },
+            ],
+        }
+    )
+    by_row, union = _match_matrix_rows(spec_generic, [cover, ch1, ch2, ex1])
+    assert [u.id for u in by_row[0]] == ["ku-ch1", "ku-ch2"]
+    assert [u.id for u in by_row[1]] == ["ku-ch1", "ku-ch2"]
+    assert [u.id for u in union] == ["ku-ch1", "ku-ch2"]
+
+    # Plain document without headings falls back to all theory units cleanly.
+    by_row_plain, _ = _match_matrix_rows(spec_generic, [cover])
+    assert [u.id for u in by_row_plain[0]] == ["ku-cover"]
+
+    # Explicit chapter name remains strictly scoped.
+    spec_specific = parse_quiz_spec(
+        {
+            "class_id": "cls-1",
+            "purpose": "ASSESSMENT_DRAFT",
+            "grade": 10,
+            "subject": "Toán",
+            "language": "vi",
+            "scope": [{"document_version_id": "ver-1", "section_paths": []}],
+            "matrix": [{"section": "Hàm số", "type": "single_choice", "level": "biet", "count": 1}],
+        }
+    )
+    by_row_spec, _ = _match_matrix_rows(spec_specific, [cover, ch1, ch2, ex1])
+    assert [u.id for u in by_row_spec[0]] == ["ku-ch2"]
+
+
+def test_visual_mode_flows_through_preflight_jobs_proposals_and_regenerate(
+    sqlite_db, monkeypatch
+):
+    from rag.generation.pipeline import GroundedTaskPipeline
+    from rag.generation.runtime.scheduler import SlotScheduler
+
+    ctx = _setup_app(sqlite_db)
+    units = _build_units(ctx.version_id)
+    monkeypatch.setattr(quiz_service, "load_quiz_units", lambda *_a, **_kw: units)
+    generator = _FactGenerator()
+    pipeline = GroundedTaskPipeline(generator, scheduler=SlotScheduler(2))
+    items = _ItemStub()
+    monkeypatch.setattr(quiz_service.rag_job, "generate_item", items)
+    base = f"/api/v1/classes/{ctx.class_id}/quiz"
+
+    with TestClient(ctx.app) as client:
+        _attach(ctx, sqlite_db)
+        runtime = ctx.app.state.runtime
+        monkeypatch.setattr(runtime, "pipeline", lambda: pipeline)
+        headers = ctx.teacher_headers
+
+        req_matrix = [
+            {
+                "section": "Chương 1",
+                "type": "single_choice",
+                "level": "biet",
+                "count": 1,
+                "section_key": "PART_1",
+                "points": 0.25,
+                "visual_mode": "required",
+            },
+            {
+                "section": "Chương 1",
+                "type": "short_essay",
+                "level": "van_dung",
+                "count": 1,
+                "section_key": "PART_4",
+                "points": 1.5,
+                "visual_mode": "off",
+            },
+        ]
+
+        # 1) Invalid visual_mode (like removed options_4) is rejected with 422.
+        bad_job = client.post(
+            f"{base}/jobs",
+            headers=headers,
+            json={
+                "purpose": "ASSESSMENT_DRAFT",
+                "subject": "Toán học",
+                "scope": [{"document_version_id": str(ctx.version_id)}],
+                "matrix": [{**req_matrix[0], "visual_mode": "options_4"}],
+            },
+        )
+        assert bad_job.status_code == 422
+
+        # 2) Preflight accepts visual_mode and estimates planner call for required Toán rows.
+        pf = client.post(
+            f"{base}/preflight",
+            headers=headers,
+            json={
+                "purpose": "ASSESSMENT_DRAFT",
+                "subject": "Toán học",
+                "scope": [{"document_version_id": str(ctx.version_id)}],
+                "matrix": req_matrix,
+            },
+        )
+        assert pf.status_code == 200, pf.text
+        pf_rows = pf.json()["rows"]
+        assert [r["visual_mode"] for r in pf_rows] == ["required", "off"]
+
+        # 3) Submit job, verify persisted visual_mode in QuizJob.spec_json and regenerated slots.
+        job_resp = client.post(
+            f"{base}/jobs",
+            headers=headers,
+            json={
+                "purpose": "ASSESSMENT_DRAFT",
+                "subject": "Toán học",
+                "scope": [{"document_version_id": str(ctx.version_id)}],
+                "matrix": req_matrix,
+                "job_mode": "THPT_EXAM",
+            },
+        )
+        assert job_resp.status_code == 202, job_resp.text
+        job_id = job_resp.json()["id"]
+        assert client.get(f"{base}/jobs/{job_id}", headers=headers).json()["status"] == "COMPLETED"
+        assert items.calls[0]["slot"]["visual_mode"] == "required"
+        assert items.calls[1]["slot"]["visual_mode"] == "off"
+
+        # Proposals omit visual_mode when default ("auto") for strict backward compatibility.
+        prop = client.post(
+            f"{base}/proposals",
+            headers=headers,
+            json={
+                "purpose": "PRACTICE",
+                "subject": "Toán học",
+                "scope": [{"document_version_id": str(ctx.version_id)}],
+                "total": 2,
+            },
+        )
+        assert prop.status_code == 200, prop.text
+        assert all("visual_mode" not in cell for cell in prop.json())
+
+        # Regenerating cell 0 keeps visual_mode="required" on the slot.
+        regen = client.post(f"{base}/jobs/{job_id}/cells/0/regenerate", headers=headers)
+        assert regen.status_code == 200, regen.text
+        assert items.calls[-1]["slot"]["visual_mode"] == "required"
+
+        client.portal.call(ctx.http.aclose)

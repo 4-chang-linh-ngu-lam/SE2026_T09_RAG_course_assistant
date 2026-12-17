@@ -1,10 +1,16 @@
-from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from rag.embedding.http_embedding import (
+    DEFAULT_EMBEDDING_MODEL,
+)
+from rag.embedding.http_embedding import (
+    _validate_endpoint_url as validate_embedding_endpoint_url,
+)
+from rag.worker.secret_loader import require_non_default_secret, runtime_secret
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
@@ -19,100 +25,72 @@ class Settings(BaseSettings):
     ai_database_connect_timeout_seconds: int = Field(default=3, ge=1, le=15)
     ai_cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
     ai_environment: Literal["service", "local_dev"] = "service"
-    ai_require_external_inference: bool = False
 
     core_api_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8000")
     core_service_key: SecretStr | None = Field(default=None, min_length=1)
-    service_jwt_identity: str = "ai"
-    service_jwt_issuer: str | None = None
-    service_jwt_key_id: str | None = None
-    service_jwt_private_key_file: Path | None = None
-    service_jwt_trusted_keys_json: str | None = None
-    service_jwt_expected_audience: str = "ai"
-    service_jwt_issued_audiences: list[str] = Field(
-        default_factory=lambda: ["core", "document", "learning"]
-    )
-    service_jwt_issued_scopes: list[str] = Field(
-        default_factory=lambda: [
-            "core:auth:introspect",
-            "core:check_access",
-            "document:rag_scope:read",
-            "document:rag_scope:validate",
-            "document:file:read",
-            "learning:assessment-policy:check",
-        ]
-    )
-    service_jwt_ttl_seconds: int = Field(default=300, ge=1, le=300)
-    service_jwt_clock_skew_seconds: int = Field(default=30, ge=0, le=30)
-    cloud_run_iam_auth_enabled: bool = False
     ai_internal_service_secret: SecretStr | None = Field(default=None, min_length=1)
     ai_analytics_service_secret: SecretStr | None = Field(default=None, min_length=1)
     ai_index_root: Path | None = None
-    ai_embedding_backend: Literal["local", "external"] = "local"
-    ai_embedding_model_path: Path | None = None
-    ai_embedding_tokenizer_path: Path | None = None
-    ai_embedding_tokenizer_encoding: Literal["cl100k_base"] | None = None
-    ai_embedding_repo: str | None = None
-    ai_embedding_revision: str | None = None
-    ai_embedding_variant: str | None = None
-    ai_embedding_threads: int = Field(default=2, ge=1, le=16)
+    ai_storage_mode: Literal["local", "s3"] = "local"
+    ai_s3_endpoint_url: AnyHttpUrl | None = None
+    ai_s3_bucket: str | None = Field(default=None, min_length=1, max_length=128)
+    ai_s3_access_key: SecretStr | None = Field(default=None, min_length=1)
+    ai_s3_secret_key: SecretStr | None = Field(default=None, min_length=1)
+    ai_s3_read_access_key: SecretStr | None = Field(default=None, min_length=1)
+    ai_s3_read_secret_key: SecretStr | None = Field(default=None, min_length=1)
+    ai_s3_region: str = Field(default="us-east-1", min_length=1, max_length=64)
+    ai_s3_sse: Literal["AES256", "aws:kms"] | None = None
+    ai_s3_sse_kms_key_id: str | None = Field(default=None, min_length=1, max_length=256)
+    ai_bundle_cache_root: Path | None = None
+    ai_embedding_mode: Literal["http"] = "http"
+    ai_embedding_api_url: str | None = None
+    ai_embedding_api_key: SecretStr | None = None
+    ai_embedding_model: str = Field(default=DEFAULT_EMBEDDING_MODEL, min_length=1, max_length=256)
+    ai_embedding_dimension: int = Field(default=1024, ge=32, le=8192)
+    ai_embedding_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    ai_embedding_max_retries: int = Field(default=3, ge=0, le=10)
+    ai_embedding_send_input_type: bool | None = None
+    ai_embedding_query_prefix: str = ""
+    ai_embedding_passage_prefix: str = ""
     ai_embedding_max_tokens: int = Field(default=512, ge=8, le=8192)
-    ai_embedding_external_endpoint: AnyHttpUrl | None = None
-    ai_embedding_external_api_key: SecretStr | None = None
-    ai_embedding_external_api_key_file: Path | None = None
-    ai_embedding_external_model: str | None = None
-    ai_embedding_external_provider: str | None = None
-    ai_embedding_external_openrouter_provider: Literal["openai"] | None = None
-    ai_embedding_external_dimensions: int | None = Field(default=None, ge=1, le=65536)
-    ai_embedding_external_max_request_tokens: int | None = Field(default=None, ge=1)
-    ai_embedding_external_price_per_million: Decimal | None = Field(default=None, gt=0)
-    ai_embedding_batch_size: int = Field(default=4, ge=1, le=32)
-    ai_reranker_model_path: Path | None = None
-    ai_reranker_tokenizer_path: Path | None = None
-    ai_reranker_repo: str | None = None
-    ai_reranker_revision: str | None = None
-    ai_reranker_variant: str | None = None
-    ai_reranker_threads: int = Field(default=2, ge=1, le=16)
+    ai_embedding_batch_size: int = Field(default=4, ge=1, le=128)
+    ai_qdrant_url: str | None = None
+    ai_qdrant_api_key: SecretStr | None = None
+    ai_qdrant_timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+    ai_qdrant_max_groups: int = Field(default=256, ge=1, le=1024)  # ADR-002 §2.4
+    ai_qdrant_overfetch_factor: int = Field(default=2, ge=1, le=20)
+    ai_qdrant_exact_threshold: int = Field(default=10000, ge=0, le=100000)
+    ai_corpus_isolation_timeout_seconds: float | None = Field(default=None, gt=0, le=3600)
+    ai_indexing_lease_seconds: int = Field(default=60, ge=15, le=600)
+    ai_reranker_mode: Literal["disabled", "http"] = "disabled"
+    ai_reranker_api_url: str | None = None
+    ai_reranker_api_key: SecretStr | None = None
+    ai_reranker_model: str = Field(
+        default="nvidia/nemotron-3.5-rerank-1b", min_length=1, max_length=256
+    )
+    ai_reranker_api_format: Literal["nim", "standard"] = "nim"
+    ai_reranker_timeout_seconds: float = Field(default=8.0, gt=0, le=60)
+    ai_reranker_max_pairs: int = Field(default=64, ge=1, le=256)
     ai_reranker_max_tokens: int = Field(default=512, ge=8, le=8192)
-    ai_reranker_backend: Literal["local", "external"] = "local"
-    ai_reranker_external_endpoint: AnyHttpUrl | None = None
-    ai_reranker_external_api_key: SecretStr | None = None
-    ai_reranker_external_api_key_file: Path | None = None
-    ai_reranker_external_model: str | None = None
-    ai_reranker_external_provider: str | None = None
-    ai_reranker_external_openrouter_provider: Literal["cohere"] | None = None
-    ai_reranker_external_max_request_tokens: int | None = Field(default=None, ge=1)
-    ai_reranker_external_max_documents: int = Field(default=32, ge=1, le=1000)
-    ai_reranker_external_price_per_million: Decimal | None = Field(default=None, gt=0)
-    ai_ocr_backend: Literal["disabled", "external"] = "disabled"
-    ai_ocr_external_endpoint: AnyHttpUrl | None = None
-    ai_ocr_external_api_key: SecretStr | None = None
-    ai_ocr_external_api_key_file: Path | None = None
-    ai_ocr_external_model: str | None = None
-    ai_ocr_external_provider: Literal["openrouter"] | None = None
-    ai_ocr_external_openrouter_provider: str = "DeepInfra"
-    ai_ocr_external_languages: list[str] = Field(default_factory=lambda: ["vie", "eng"])
-    ai_ocr_external_max_image_bytes: int = Field(default=20_000_000, ge=1, le=50_000_000)
-    ai_ocr_external_max_prompt_tokens: int = Field(default=20_000, ge=1)
-    ai_ocr_external_max_completion_tokens: int = Field(default=4096, ge=1)
-    ai_ocr_external_prompt_price_per_million: Decimal = Field(
-        default=Decimal("0.075"), gt=0, le=Decimal("2.50")
-    )
-    ai_ocr_external_completion_price_per_million: Decimal = Field(
-        default=Decimal("0.20"), gt=0, le=Decimal("15.00")
-    )
-    ai_openrouter_budget_usd: Decimal = Field(default=Decimal("2.50"), gt=0, le=Decimal("2.50"))
-    ai_openrouter_budget_path: Path | None = None
-    ai_budget_ledger_backend: Literal["postgres", "sqlite"] = "postgres"
-    lumi_environment: Literal["local_dev", "testing", "production"] = "testing"
-    ai_openrouter_max_concurrent_requests: int = Field(default=1, ge=1, le=8)
-    ai_openrouter_max_requests_per_minute: int = Field(default=1, ge=1, le=60)
-    ai_openrouter_provider_quota_verified: bool = False
-    ai_openrouter_local_rate_limits_enforced: bool = False
-    ai_openrouter_provider_rpm_limit: int | None = Field(default=None, ge=1)
-    ai_openrouter_provider_tpm_limit: int | None = Field(default=None, ge=1)
-    ai_openrouter_billing_safety_confirmed: bool = False
-    ai_external_provider_approved: bool = False
+    ai_redis_cache_url: str | None = None
+    ai_redis_quota_url: str | None = None
+    ai_cache_enabled: bool = False
+    ai_cache_ttl_seconds: int = Field(default=1800, ge=10, le=86400)
+    ai_cache_share_within_class: bool = False
+    ai_quota_enabled: bool = False
+    ai_quota_user_rpm: int = Field(default=20, ge=0, le=10000)
+    ai_quota_tenant_rpm: int = Field(default=120, ge=0, le=100000)
+    ai_quota_tenant_daily: int = Field(default=5000, ge=0, le=10000000)
+    ai_llm_cb_failure_threshold: int = Field(default=5, ge=1, le=50)
+    ai_llm_cb_cooldown_seconds: float = Field(default=30.0, gt=0, le=600)
+    ai_shorthand_probe_enabled: bool = True
+    ai_multihop_enabled: bool = True
+    ai_multidoc_synthesis_enabled: bool = True
+    ai_multidoc_synthesis_min_docs: int = Field(default=6, ge=2, le=32)
+    ai_multidoc_synthesis_max_docs: int = Field(default=12, ge=4, le=24)
+    ai_compaction_enabled: bool = True
+    ai_compaction_min_messages: int = Field(default=8, ge=4, le=100)
+    ai_compaction_every_messages: int = Field(default=4, ge=2, le=50)
     ai_quiz_external_verify: Literal["basic", "solver", "batched", "full"] = "batched"
 
     document_mode: Literal["disabled", "http", "local_dev"] = "disabled"
@@ -128,27 +106,18 @@ class Settings(BaseSettings):
     learning_exam_paper_import_path: str = "/internal/v1/exam-papers/import"
     ai_dependency_timeout_seconds: float = Field(default=3, gt=0, le=30)
 
-    llama_mode: Literal["disabled", "local", "openai_compatible"] = "disabled"
-    llama_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8080")
+    llama_mode: Literal["disabled", "openai_compatible"] = "disabled"
     llm_api_base: AnyHttpUrl | None = None
     llm_api_key: SecretStr | None = None
-    llm_api_key_file: Path | None = None
     llm_model: str = Field(default="deepseek-chat", min_length=1, max_length=128)
     llm_openrouter_provider: str | None = Field(
         default=None, max_length=128, pattern=r"^[a-z0-9-]+(?:/[a-z0-9-]+)*$"
     )
-    llm_openrouter_service_tier: Literal["auto", "default", "flex", "priority", "scale"] | None = None
-    llm_openrouter_max_prompt_price: Decimal | None = Field(default=None, gt=0, le=Decimal("2.50"))
-    llm_openrouter_max_completion_price: Decimal | None = Field(
-        default=None, gt=0, le=Decimal("15.00")
+    llm_fallback_model: str | None = Field(default=None, min_length=1, max_length=128)
+    llm_fallback_openrouter_provider: str | None = Field(
+        default=None, max_length=128, pattern=r"^[a-z0-9-]+(?:/[a-z0-9-]+)*$"
     )
     llm_context_tokens: int | None = Field(default=None, ge=833, le=131072)
-    llama_model_path: Path | None = None
-    llama_server_path: Path | None = None
-    llama_model_repo: str | None = Field(default=None, min_length=1)
-    llama_model_revision: str | None = Field(default=None, min_length=1)
-    llama_model_variant: str | None = Field(default=None, min_length=1)
-    llama_model_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     llama_context_tokens: int = Field(default=4096, ge=833, le=32768)
     llama_output_ceiling: int = Field(default=768, ge=768, le=2048)
     llama_timeout_seconds: float = Field(default=180, gt=0, le=600)
@@ -165,6 +134,16 @@ class Settings(BaseSettings):
     ai_sync_quiz_deadline_seconds: float = Field(default=90.0, gt=5, le=300)
     ai_qa_judge_enabled: bool = True
     ai_sentence_id_citations: bool = True
+    ai_tutor_max_media: int = Field(default=4, ge=0, le=20)
+    # BUSINESS_RULES C7: figures read by an image-capable model become labelled evidence.
+    # Off until AI_FIGURE_READING_MODEL names an image-capable model: figure crops then
+    # leave the deployment, so the text model is never used for them by default.
+    ai_tutor_figure_reading_max: int = Field(default=2, ge=0, le=4)
+    ai_figure_reading_model: str | None = Field(default=None, min_length=1, max_length=128)
+    ai_figure_reading_openrouter_provider: str | None = Field(
+        default=None, max_length=128, pattern=r"^[a-z0-9-]+(?:/[a-z0-9-]+)*$"
+    )
+    ai_figure_reading_timeout_seconds: float = Field(default=12.0, gt=1, le=60)
     ai_step_v2_enabled: bool = True
     ai_soft_landing_enabled: bool = True
     ai_global_bm25_enabled: bool = True
@@ -175,13 +154,6 @@ class Settings(BaseSettings):
     ai_internal_deadline_seconds: float = Field(default=20.0, ge=3, le=60)
     ai_worker_poll_seconds: float = Field(default=2.0, gt=0, le=60)
     ai_stale_operation_seconds: int = Field(default=300, ge=30, le=3600)
-    ai_ingestion_max_file_bytes: int = Field(default=52_428_800, ge=1, le=104_857_600)
-    ai_ingestion_timeout_seconds: float = Field(default=120, gt=0, le=300)
-    ai_ingestion_backoff_min_seconds: int = Field(default=5, gt=0, le=300)
-    ai_ingestion_backoff_max_seconds: int = Field(default=300, gt=0, le=3600)
-    ai_ingestion_allow_review_assisted_partial_publish: bool = False
-    ai_ingestion_relax_quality_gate: bool = False
-    ai_ocr_visual_pages: bool = False
     ai_index_gc_grace_seconds: int = Field(default=86400, ge=600, le=2_592_000)
     ai_index_gc_interval_seconds: int = Field(default=600, ge=60, le=86400)
     ai_max_cached_retrievers: int = Field(default=32, ge=1, le=256)
@@ -202,7 +174,7 @@ class Settings(BaseSettings):
                 raise ValueError("AI_DATABASE_URL must be a psycopg PostgreSQL URL")
         return secret
 
-    @field_validator("core_api_url", "document_api_url", "learning_api_url", "llama_url")
+    @field_validator("core_api_url", "document_api_url", "learning_api_url")
     @classmethod
     def origin_only(cls, url: AnyHttpUrl | None) -> AnyHttpUrl | None:
         if url and (url.username or url.password or url.path != "/" or url.query or url.fragment):
@@ -241,147 +213,47 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def check_modes(self) -> "Settings":
-        if self.ai_ingestion_backoff_min_seconds > self.ai_ingestion_backoff_max_seconds:
-            raise ValueError("AI ingestion backoff minimum must not exceed its maximum")
-        for service, backend in (
-            ("embedding", self.ai_embedding_backend),
-            ("reranker", self.ai_reranker_backend),
-        ):
-            if backend != "external":
-                continue
-            key = getattr(self, f"ai_{service}_external_api_key")
-            key_file = getattr(self, f"ai_{service}_external_api_key_file")
-            if key_file is not None:
-                if key is not None:
-                    raise ValueError(f"Configure only one external {service} key source")
-                try:
-                    value = key_file.read_text(encoding="ascii").strip()
-                except (OSError, UnicodeError):
-                    raise ValueError(f"External {service} key file is unreadable") from None
-                if not value:
-                    raise ValueError(f"External {service} key file is empty")
-                setattr(self, f"ai_{service}_external_api_key", SecretStr(value))
-
-            endpoint = getattr(self, f"ai_{service}_external_endpoint")
-            model = getattr(self, f"ai_{service}_external_model")
-            provider = getattr(self, f"ai_{service}_external_provider")
-            price = getattr(self, f"ai_{service}_external_price_per_million")
-            max_tokens = getattr(self, f"ai_{service}_external_max_request_tokens")
-            openrouter_provider = getattr(self, f"ai_{service}_external_openrouter_provider")
-            required = (endpoint, getattr(self, f"ai_{service}_external_api_key"), model,
-                        provider, price, max_tokens)
-            if not all(required):
-                raise ValueError(f"External {service} requires explicit endpoint, key, model and limits")
-            if endpoint.scheme != "https" or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment:
-                raise ValueError(f"External {service} endpoint must be credential-free HTTPS")
-            if endpoint.host == "openrouter.ai":
-                expected = {
-                    "embedding": ("openai/text-embedding-3-small", "openai"),
-                    "reranker": ("cohere/rerank-5-fast", "cohere"),
-                }[service]
-                if (model, openrouter_provider) != expected:
-                    raise ValueError(f"OpenRouter {service} model/provider must be explicitly pinned")
-            elif openrouter_provider is not None:
-                raise ValueError(f"OpenRouter routing is invalid for non-OpenRouter {service}")
-            if not self.ai_external_provider_approved:
-                raise ValueError("External AI provider approval is required")
-            if not self.ai_openrouter_billing_safety_confirmed:
-                raise ValueError("External AI billing safety confirmation is required")
-            if not (self.ai_openrouter_provider_quota_verified
-                    or self.ai_openrouter_local_rate_limits_enforced):
-                raise ValueError("External AI requires verified provider quota or enforced local limits")
-            if (self.ai_openrouter_provider_rpm_limit is None
-                    or self.ai_openrouter_provider_tpm_limit is None
-                    or self.ai_openrouter_max_requests_per_minute > self.ai_openrouter_provider_rpm_limit
-                    or self.ai_openrouter_max_requests_per_minute * max_tokens > self.ai_openrouter_provider_tpm_limit):
-                raise ValueError("External AI rate limits exceed verified provider limits")
-
-        if self.ai_embedding_backend == "external":
-            if self.ai_embedding_tokenizer_encoding != "cl100k_base":
-                raise ValueError("External OpenAI embeddings require cl100k_base tokenization")
-            if self.ai_embedding_external_endpoint.host == "openrouter.ai" and (
-                self.ai_embedding_external_dimensions != 1024
-            ):
-                raise ValueError("OpenRouter embedding dimension must be pinned to 1024")
-        if self.ai_reranker_backend == "external" and (
-            self.ai_reranker_external_max_documents > 100
-        ):
-            raise ValueError("External reranker max documents cannot exceed 100")
-
-        if self.ai_ocr_backend == "external":
-            if self.ai_ocr_external_api_key_file is not None:
-                if self.ai_ocr_external_api_key is not None:
-                    raise ValueError("Configure only one external OCR key source")
-                try:
-                    value = self.ai_ocr_external_api_key_file.read_text(encoding="ascii").strip()
-                except (OSError, UnicodeError):
-                    raise ValueError("External OCR key file is unreadable") from None
-                if not value:
-                    raise ValueError("External OCR key file is empty")
-                self.ai_ocr_external_api_key = SecretStr(value)
-            if not all((
-                self.ai_ocr_external_endpoint,
-                self.ai_ocr_external_api_key,
-                self.ai_ocr_external_model,
-                self.ai_ocr_external_provider,
-                self.ai_ocr_external_openrouter_provider,
-            )):
-                raise ValueError("External OCR requires an endpoint, key, model and provider")
-            if self.ai_ocr_external_endpoint != AnyHttpUrl(
-                "https://openrouter.ai/api/v1/chat/completions"
-            ):
-                raise ValueError("External OCR must use the pinned OpenRouter endpoint")
-            if self.ai_ocr_external_model not in {
-                "mistralai/mistral-small-3.2-24b-instruct",
-                "mistralai/mistral-large-2512",
-                "mistralai/mistral-large-4-0",
-                "mistralai/mistral-medium-3-5",
-                "google/gemini-3.8-flash",
-                "google/gemini-3.7-flash",
-            }:
-                raise ValueError("External OCR model must match an approved OCR model")
-            if self.ai_ocr_external_openrouter_provider not in {
-                "DeepInfra",
-                "Mistral",
-                "Amazon Bedrock",
-                "Google",
-                "Google AI Studio",
-            }:
-                raise ValueError("External OCR route must use an approved OpenRouter provider")
-            if not self.ai_ocr_external_languages or (
-                set(self.ai_ocr_external_languages) - {"vie", "eng"}
-                or len(set(self.ai_ocr_external_languages)) != len(self.ai_ocr_external_languages)
-            ):
-                raise ValueError("External OCR language allowlist must use unique vie/eng codes")
-            if not self.ai_external_provider_approved or not self.ai_openrouter_billing_safety_confirmed:
-                raise ValueError("External OCR provider and billing approval are required")
-            if not (self.ai_openrouter_provider_quota_verified
-                    or self.ai_openrouter_local_rate_limits_enforced):
-                raise ValueError("External OCR requires verified quota or enforced local limits")
-            if (self.ai_openrouter_provider_rpm_limit is None
-                    or self.ai_openrouter_provider_tpm_limit is None
-                    or self.ai_openrouter_max_requests_per_minute > self.ai_openrouter_provider_rpm_limit
-                    or self.ai_openrouter_max_requests_per_minute * (
-                        self.ai_ocr_external_max_prompt_tokens
-                        + self.ai_ocr_external_max_completion_tokens
-                    ) > self.ai_openrouter_provider_tpm_limit):
-                raise ValueError("External OCR rate limits exceed provider limits")
-
-        if self.llm_api_key_file is not None:
-            if self.llm_api_key is not None:
-                raise ValueError("Configure only one of LLM_API_KEY or LLM_API_KEY_FILE")
-            try:
-                api_key = self.llm_api_key_file.read_text(encoding="utf-8").strip()
-            except (OSError, UnicodeError):
-                raise ValueError("LLM_API_KEY_FILE must reference a readable UTF-8 secret file") from None
-            if not api_key:
-                raise ValueError("LLM_API_KEY_FILE must reference a non-empty secret file")
-            self.llm_api_key = SecretStr(api_key)
-
         if self.ai_inline_quiz_execution is None:
             self.ai_inline_quiz_execution = self.ai_environment == "local_dev"
         if self.document_mode == "local_dev" and self.ai_environment != "local_dev":
             raise ValueError("Local Document fixtures require AI_ENVIRONMENT=local_dev")
+        if self.ai_storage_mode == "s3":
+            if not self.ai_s3_bucket:
+                raise ValueError("AI_S3_BUCKET is required when AI_STORAGE_MODE=s3")
+            allow_local = self.ai_environment == "local_dev"
+            if self.ai_s3_access_key is None and not runtime_secret("AI_S3_ACCESS_KEY"):
+                raise ValueError("AI_S3_ACCESS_KEY is required when AI_STORAGE_MODE=s3")
+            secret_val = (
+                self.ai_s3_secret_key.get_secret_value()
+                if self.ai_s3_secret_key is not None
+                else None
+            )
+            if secret_val is None:
+                require_non_default_secret(
+                    "AI_S3_SECRET_KEY", allow_local_default=allow_local
+                )
+            elif not allow_local and "change-me" in secret_val.lower():
+                raise ValueError(
+                    "AI_S3_SECRET_KEY placeholder value is forbidden outside local_dev"
+                )
+        if self.ai_embedding_api_url is not None:
+            validate_embedding_endpoint_url(self.ai_embedding_api_url)
+        if self.ai_qdrant_url is not None:
+            parsed_qdrant = urlsplit(self.ai_qdrant_url.strip())
+            if parsed_qdrant.scheme not in {"http", "https"} or not parsed_qdrant.netloc:
+                raise ValueError("AI_QDRANT_URL must be a valid http(s) URL")
+            self.ai_qdrant_url = self.ai_qdrant_url.strip()
+        if self.ai_reranker_api_url is not None:
+            self.ai_reranker_api_url = validate_embedding_endpoint_url(
+                self.ai_reranker_api_url
+            )
+        for field_name in ("ai_redis_cache_url", "ai_redis_quota_url"):
+            raw_url = getattr(self, field_name)
+            if raw_url is not None:
+                parsed_redis = urlsplit(raw_url.strip())
+                if parsed_redis.scheme not in {"redis", "rediss"} or not parsed_redis.netloc:
+                    raise ValueError(f"{field_name.upper()} must be a valid redis(s) URL")
+                setattr(self, field_name, raw_url.strip())
         if self.llama_mode == "openai_compatible" and (
             self.llm_api_base is None
             or self.llm_api_key is None
@@ -390,69 +262,10 @@ class Settings(BaseSettings):
             raise ValueError(
                 "LLM_API_BASE and LLM_API_KEY are required when LLAMA_MODE=openai_compatible"
             )
-        if self.llama_mode == "openai_compatible":
-            if self.llm_api_base.host != "openrouter.ai":
-                raise ValueError("External LLM inference must use the approved OpenRouter endpoint")
-            if not all((
-                self.llm_openrouter_provider,
-                self.llm_openrouter_service_tier,
-                self.llm_openrouter_max_prompt_price,
-                self.llm_openrouter_max_completion_price,
-            )):
-                raise ValueError("OpenRouter LLM requires a pinned provider and price ceilings")
-        if self.llama_mode == "local":
-            if self.ai_llm_slots is not None and self.ai_llm_slots > 1:
-                raise ValueError("LLAMA_MODE=local supports only 1 slot")
-            if self.ai_worker_llm_slots is not None and self.ai_worker_llm_slots > 1:
-                raise ValueError("LLAMA_MODE=local supports only 1 slot")
-            origin = self.llama_url
-            if (
-                origin.scheme != "http"
-                or origin.host not in {"localhost", "127.0.0.1", "[::1]"}
-                or urlsplit(str(origin)).port is None
-            ):
-                raise ValueError("LLAMA_URL must be a loopback HTTP origin with an explicit port")
-            if not all(
-                (
-                    self.llama_model_path,
-                    self.llama_server_path,
-                    self.llama_model_repo,
-                    self.llama_model_revision,
-                    self.llama_model_variant,
-                    self.llama_model_sha256,
-                )
-            ):
-                raise ValueError("Local llama mode requires pinned model and executable paths")
-            if self.llama_output_ceiling + 64 >= self.llama_context_tokens:
-                raise ValueError(
-                    "LLAMA_CONTEXT_TOKENS is too small for the configured output ceiling"
-                )
-        if self.ai_require_external_inference:
-            if not all((
-                self.llama_mode == "openai_compatible",
-                self.ai_embedding_backend == "external",
-                self.ai_reranker_backend == "external",
-                self.ai_ocr_backend in {"external", "disabled"},
-                self.ai_budget_ledger_backend == "postgres",
-                self.ai_database_url is not None,
-                self.ai_index_root is not None,
-            )):
-                raise ValueError("Demo inference must use external APIs and the PostgreSQL budget ledger")
-            if any((
-                self.llama_model_path,
-                self.llama_server_path,
-                self.ai_embedding_model_path,
-                self.ai_embedding_tokenizer_path,
-                self.ai_reranker_model_path,
-                self.ai_reranker_tokenizer_path,
-            )):
-                raise ValueError("Local neural model artifacts are forbidden in external-only demo mode")
         return self
 
     @property
     def effective_llm_slots(self) -> int:
-        if self.llama_mode == "local":
-            return 1
         if self.ai_llm_slots is not None:
             return self.ai_llm_slots
         if self.llama_mode == "openai_compatible":
@@ -461,8 +274,6 @@ class Settings(BaseSettings):
 
     @property
     def effective_worker_llm_slots(self) -> int:
-        if self.llama_mode == "local":
-            return 1
         if self.ai_worker_llm_slots is not None:
             return self.ai_worker_llm_slots
         if self.llama_mode == "openai_compatible":

@@ -3,7 +3,7 @@ import { useState, useRef, useTransition } from 'react';
 import Link from 'next/link';
 import type { RouteDefinition } from '@/config/routes';
 import { routeHref } from '@/config/routes';
-import type { DocumentCapabilityPolicy, DocumentFormat, DocumentItem, ProcessingStatus, WorkspaceData } from '@/lib/domain';
+import type { WorkspaceData } from '@/lib/domain';
 import { adapter } from '@/lib/data';
 import { documentFileError, documentFileSelection, documentUploadLimits } from '@/lib/document-upload';
 import { StatePanel, Icon, Dialog } from '@/components/ui';

@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager, suppress
 import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from lumi_service_auth import cloud_run_iam_auth
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -16,7 +15,7 @@ from app.common.errors import (
     UnexpectedErrorMiddleware,
     register_error_handlers,
 )
-from app.common.logging import error_fields, logger
+from app.common.logging import logger
 from app.config import Settings
 from app.integrations.core_client import CoreClient
 from app.integrations.document_client import (
@@ -27,15 +26,12 @@ from app.integrations.document_client import (
 from app.integrations.learning_client import HttpLearningClient
 from app.modules.analytics_export.router import router as analytics_router
 from app.modules.health.router import router as health_router
-from app.modules.idp_ocr.router import router as idp_ocr_router
-from app.modules.indexing.ingestion_router import router as ingestion_router
 from app.modules.indexing.router import router as indexing_router
 from app.modules.quiz.router import router as quiz_router
 from app.modules.tutor.learning_internal import router as learning_internal_router
 from app.modules.tutor.router import router as tutor_router
-from app.runtime.openrouter_budget import create_openrouter_budget
+from app.runtime.metrics import ops_router
 from app.runtime.rag_runtime import RagRuntime
-from app.runtime.task_dispatch import AICloudTasksSettings, install_ingestion_wakeup_hooks
 
 
 def create_app(
@@ -50,14 +46,10 @@ def create_app(
         app.state.settings = config
         try:
             database = Database(config) if config.ai_database_url else None
-        except (ImportError, ValueError) as exc:
-            logger.error(
-                "startup_failed",
-                extra={**error_fields(exc), "failure_stage": "startup_database"},
-            )
+        except (ImportError, ValueError):
+            logger.error("startup_failed")
             raise
         if database is not None:
-            install_ingestion_wakeup_hooks(database.SessionLocal, AICloudTasksSettings())
             try:
                 await run_in_threadpool(
                     recover_stale_state,
@@ -65,38 +57,16 @@ def create_app(
                     config.ai_stale_operation_seconds,
                     max_job_recoveries=config.ai_max_job_recoveries,
                 )
-            except SQLAlchemyError as exc:
+            except SQLAlchemyError:
                 database.close()
-                logger.error(
-                    "startup_failed",
-                    extra={**error_fields(exc), "failure_stage": "startup_recovery"},
-                )
+                logger.error("startup_failed")
                 raise
-        try:
-            external_budget = create_openrouter_budget(config, database=database)
-        except (OSError, ValueError, SQLAlchemyError) as exc:
-            if database is not None:
-                database.close()
-            logger.error(
-                "startup_failed",
-                extra={**error_fields(exc), "failure_stage": "startup_budget"},
-            )
-            raise
-        runtime = RagRuntime(
-            config,
-            database=database,
-            process_role="api",
-            external_budget=external_budget,
-        )
+        runtime = RagRuntime(config, database=database, process_role="api")
         try:
             async with httpx.AsyncClient(
                 timeout=config.ai_dependency_timeout_seconds,
                 follow_redirects=False,
                 trust_env=False,
-                auth=cloud_run_iam_auth(
-                    config.cloud_run_iam_auth_enabled,
-                    [config.core_api_url, config.document_api_url, config.learning_api_url],
-                ),
             ) as http:
                 app.state.http = http
                 app.state.database = database
@@ -146,12 +116,11 @@ def create_app(
     app.add_middleware(CorrelationMiddleware)
     register_error_handlers(app)
     app.include_router(health_router)
-    app.include_router(idp_ocr_router)
     app.include_router(tutor_router)
     app.include_router(learning_internal_router)
     app.include_router(quiz_router)
     app.include_router(indexing_router)
-    app.include_router(ingestion_router)
+    app.include_router(ops_router)
     if config.ai_legacy_topic_summary_enabled:
         app.include_router(analytics_router)
     return app

@@ -39,6 +39,11 @@ _ACTION_PRIORITY = {
 VLM_ACTIONS = {RegionAction.VLM_FORMULA, RegionAction.VLM_TABLE, RegionAction.VLM_TEXT}
 
 
+# Layout classes that are pictures but never lesson content (logos, page banners, stamps).
+DECORATIVE_LAYOUT_KINDS = frozenset({"header_image", "footer_image", "seal"})
+DECORATIVE_FIGURE_REASON = "decorative_layout_kind"
+
+
 @dataclass(frozen=True)
 class RegionTask:
     region_id: str
@@ -525,9 +530,12 @@ class RegionRouter:
                     continue
                 if kind in {"Picture", "Diagram", "Chart", "PictureGroup"}:
                     covered_by_structure.append(box)
+                    reasons = ["layout_figure"]
+                    if item.get("raw_kind") in DECORATIVE_LAYOUT_KINDS:
+                        reasons.append(DECORATIVE_FIGURE_REASON)
                     raw_tasks.append(RegionTask(
                         region_id=f"lay_{idx:03d}", kind=kind, bbox=box,
-                        action=RegionAction.FIGURE_PRESERVE, reasons=["layout_figure"],
+                        action=RegionAction.FIGURE_PRESERVE, reasons=reasons,
                         layout_score=item["layout_score"], priority=1,
                         layout_order=item.get("layout_order"),
                     ))

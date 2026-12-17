@@ -1,4 +1,5 @@
-"""Online serving production layer for Lumi RAG."""
+"""Shared resilience, answer caching, and quota primitives for remote serving adapters."""
+
 from .cache_quota import (
     AnswerCache,
     InMemoryQuotaLimiter,
@@ -8,43 +9,25 @@ from .cache_quota import (
     RedisAnswerCache,
     RedisQuotaLimiter,
     build_answer_cache_key,
+    normalize_cache_query,
 )
-from .core_access import CoreAccessClient, CoreAccessDecision, build_core_access_client
-from .resilience import (
-    CircuitBreaker,
+from .circuit_breaker import (
     CircuitOpenError,
-    GeneratorOverloadedError,
-    ResilientGenerator,
-)
-from .state_store import (
-    ConversationStateStore,
-    InMemoryTTLStateStore,
-    RedisConversationStateStore,
-)
-from .service import OnlineRagService, QueryRequestPayload
-from .live_loader import (
-    LiveOnlineRagService,
-    PublishedCorpusCache,
-    build_live_query_service,
-    build_resilient_generator,
-    build_state_store,
-    resolve_runtime_encoder,
+    ServingCircuitBreaker,
+    is_breaker_failure_status,
 )
 
 __all__ = [
-    "CircuitBreaker",
+    "AnswerCache",
     "CircuitOpenError",
-    "ConversationStateStore",
-    "GeneratorOverloadedError",
-    "InMemoryTTLStateStore",
-    "LiveOnlineRagService",
-    "OnlineRagService",
-    "PublishedCorpusCache",
-    "QueryRequestPayload",
-    "RedisConversationStateStore",
-    "ResilientGenerator",
-    "build_live_query_service",
-    "build_resilient_generator",
-    "build_state_store",
-    "resolve_runtime_encoder",
+    "InMemoryQuotaLimiter",
+    "InMemoryTTLAnswerCache",
+    "QuotaExceededError",
+    "QuotaLimiter",
+    "RedisAnswerCache",
+    "RedisQuotaLimiter",
+    "ServingCircuitBreaker",
+    "build_answer_cache_key",
+    "is_breaker_failure_status",
+    "normalize_cache_query",
 ]

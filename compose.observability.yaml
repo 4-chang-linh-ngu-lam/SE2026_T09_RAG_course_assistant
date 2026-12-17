@@ -1,0 +1,100 @@
+services:
+  prometheus:
+    image: prom/prometheus:v3.3.0
+    volumes:
+      - ./services/rag/docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./services/rag/docker/prometheus-rules.yml:/etc/prometheus/rules.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      ai:
+        condition: service_healthy
+      document:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - default
+      - data_plane
+
+  grafana:
+    image: grafana/grafana:12.0.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me-grafana-local-only}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./services/rag/docker/grafana/datasources.yml:/etc/grafana/provisioning/datasources/lumi.yml:ro
+      - ./services/rag/docker/grafana/dashboards.yml:/etc/grafana/provisioning/dashboards/lumi.yml:ro
+      - ./services/rag/docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3002}:3000"
+    depends_on:
+      prometheus:
+        condition: service_started
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - default
+      - data_plane
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    volumes:
+      - ./services/rag/docker/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    depends_on:
+      prometheus:
+        condition: service_started
+      alert-sink:
+        condition: service_started
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - default
+      - data_plane
+
+  alert-sink:
+    image: rag-course-ai:local
+    build:
+      context: ./services
+      dockerfile: ai/Dockerfile
+    command: ["python", "-m", "rag.worker.webhook_receiver"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - data_plane
+
+volumes:
+  prometheus_data:
+  grafana_data:
+  alertmanager_data:

@@ -2,23 +2,31 @@ from __future__ import annotations
 
 import re
 import shutil
-import sys
-from datetime import UTC, datetime
+import time
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from rag.chunking.chunking import CHUNKING_VERSION
 from rag.citations.source_quotes import unavailable_parts
+from rag.embedding.contracts import compatible_encoder_identity
 from rag.indexing.canonical_text import PROJECTION_VERSION, canonical_to_markdown
+from rag.indexing.persistent import PersistentCorpusIndexer
+from rag.indexing.store_errors import QdrantStoreError
+from rag.storage.s3 import StorageError
 from rag.indexing.rag_corpus import TextDocument, build_corpus
 from rag.retrieval.corpus import corpus_is_compatible
-from sqlalchemy import update
+from rag.worker.spans import trace_span
 from starlette.concurrency import run_in_threadpool
 
 from app.common.db import Database
 from app.common.errors import AppError
 from app.common.logging import logger
 from app.integrations.document_client import ActiveGrant, DocumentPort
+from app.modules.indexing.generations import (
+    IndexingAttemptConflict,
+    IndexingRunRepository,
+)
 from app.modules.indexing.models import IndexedDocumentVersion, IndexStatus
 from app.modules.indexing.service import (
     claim_rebuild,
@@ -36,29 +44,6 @@ from app.runtime.executor import operation_heartbeat
 from app.runtime.rag_runtime import RagRuntime, trim_process_memory
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-
-
-def _complete_ingestion_fence(session, fence: tuple[UUID, UUID], index_ref: str) -> None:
-    from app.modules.indexing.ingestion_models import IngestionJob, IngestionJobStatus
-
-    completed = session.execute(
-        update(IngestionJob)
-        .where(
-            IngestionJob.id == fence[0],
-            IngestionJob.status == IngestionJobStatus.PROCESSING,
-            IngestionJob.run_id == fence[1],
-        )
-        .values(
-            status=IngestionJobStatus.SUCCEEDED,
-            run_id=None,
-            heartbeat_at=datetime.now(UTC),
-            index_ref=index_ref,
-            error_code=None,
-            updated_at=datetime.now(UTC),
-        )
-    )
-    if completed.rowcount != 1:
-        raise AppError(409)
 
 
 class _DeterministicBuildError(AppError):
@@ -92,6 +77,63 @@ def _mark_unconfigured(
     runtime.mark_index_needs_rebuild(document_version_id, document_id, reason="INDEX_UNCONFIGURED")
 
 
+def _expand_building_generations(
+    database: Database,
+    runtime: RagRuntime,
+    *,
+    resolved_root: Path,
+    source_id: str,
+    full_text: str,
+    canonical_digest: str,
+    encoder,
+    chunk_max_tokens: int,
+    batch_size: int,
+    correlation_id: str,
+) -> int:
+    """Index the version into every BUILDING generation (blue/green expand phase).
+
+    The served pointer is not touched: activation re-points versions once the
+    target covers them. A failure here leaves the target incomplete, which the
+    activation gate reports; it never fails the build that serves students now.
+    """
+    store = runtime.corpus_store()
+    if store is None:
+        return 0
+    repo = IndexingRunRepository(database.SessionLocal)
+    expanded = 0
+    for target in repo.building_generations():
+        indexer = PersistentCorpusIndexer(
+            store=store,
+            repository=repo,
+            work_root=resolved_root / ".staging",
+            lease_seconds=getattr(runtime.settings, "ai_indexing_lease_seconds", 60),
+            qdrant_index=runtime.qdrant_index(),
+            corpus_timeout_seconds=getattr(
+                runtime.settings, "ai_corpus_isolation_timeout_seconds", None
+            ),
+            trace_id=correlation_id,
+        )
+        try:
+            result = indexer.index(
+                TextDocument(source_id=source_id, text=full_text, format="markdown"),
+                generation_id=UUID(target["id"]),
+                canonical_sha256=canonical_digest,
+                encoder=encoder,
+                max_tokens=chunk_max_tokens,
+                batch_size=batch_size,
+                source_projection=PROJECTION_VERSION,
+                embedding_cache_dir=resolved_root / ".embedding_cache",
+            )
+        except (IndexingAttemptConflict, OSError, RuntimeError, ValueError, StorageError):
+            logger.warning("index_expand_failed")
+            continue
+        directory = result.get("directory")
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
+        expanded += 1
+    return expanded
+
+
 async def request_index_build(
     database: Database,
     runtime: RagRuntime,
@@ -106,7 +148,11 @@ async def request_index_build(
     the request made Document time out, retry and start a duplicate build.
     """
     runtime.evict_canonical_records(document_version_id)
-    configured = runtime.settings.ai_index_root is not None and runtime.has_embedding_config()
+    use_s3 = getattr(runtime.settings, "ai_storage_mode", "local") == "s3"
+    configured_root = (
+        runtime.bundle_cache_root() if use_s3 else runtime.settings.ai_index_root
+    )
+    configured = configured_root is not None and runtime.has_embedding_config()
 
     def record() -> None:
         with database.SessionLocal.begin() as session:
@@ -136,14 +182,14 @@ async def build_and_publish_version(
     document_version_id: UUID,
     correlation_id: str,
     canonical_sha256: str | None = None,
-    ingestion_fence: tuple[UUID, UUID] | None = None,
     cache_retriever: bool = True,
     load_reranker: bool = True,
     record_failure: bool = True,
 ) -> str:
     """Fetch Canonical artifact, build versioned embedding corpus, and publish READY pointer."""
     runtime.evict_canonical_records(document_version_id)
-    root = runtime.settings.ai_index_root
+    use_s3 = getattr(runtime.settings, "ai_storage_mode", "local") == "s3"
+    root = runtime.bundle_cache_root() if use_s3 else runtime.settings.ai_index_root
     if (
         root is None
         or not runtime.has_embedding_config()
@@ -168,10 +214,7 @@ async def build_and_publish_version(
     if artifact is None:
         raise AppError(404)
     try:
-        include_held = bool(getattr(runtime.settings, "ai_ingestion_relax_quality_gate", False))
-        full_text, _ = await run_in_threadpool(
-            lambda: canonical_to_markdown(artifact, include_held=include_held)
-        )
+        full_text, _ = await run_in_threadpool(canonical_to_markdown, artifact)
     except ValueError:
         del artifact
         raise _DeterministicBuildError() from None
@@ -187,7 +230,38 @@ async def build_and_publish_version(
         source_id = str(document_version_id)
         source_sha256 = sha256(full_text.encode("utf-8")).hexdigest()
         encoder = runtime.encoder()
-        with database.SessionLocal.begin() as session:
+        batch_size = getattr(runtime.settings, "ai_embedding_batch_size", 4)
+        enc_max = (getattr(encoder, "identity", None) or {}).get("max_input_tokens")
+        chunk_max_tokens = (
+            min(384, enc_max)
+            if isinstance(enc_max, int) and not isinstance(enc_max, bool) and enc_max >= 8
+            else 384
+        )
+        canonical_digest = (
+            canonical_sha256.lower()
+            if isinstance(canonical_sha256, str)
+            and _SHA256_RE.fullmatch(canonical_sha256.lower())
+            else source_sha256
+        )
+
+        def _expand_after() -> None:
+            try:
+                expand_root = Path(root).resolve(strict=True)
+            except OSError:
+                return
+            _expand_building_generations(
+                database,
+                runtime,
+                resolved_root=expand_root,
+                source_id=source_id,
+                full_text=full_text,
+                canonical_digest=canonical_digest,
+                encoder=encoder,
+                chunk_max_tokens=chunk_max_tokens,
+                batch_size=batch_size,
+                correlation_id=correlation_id,
+            )
+        with database.SessionLocal() as session:
             existing = session.get(IndexedDocumentVersion, document_version_id)
             # A corpus from an older chunker or different encoder no longer loads;
             # rebuild it from source instead of reporting it ready.
@@ -205,13 +279,9 @@ async def build_and_publish_version(
                     directory, encoder=encoder, projection_version=PROJECTION_VERSION
                 )
             ):
-                if ingestion_fence is not None:
-                    if existing.corpus_generation_id is None:
-                        raise AppError(409)
-                    _complete_ingestion_fence(
-                        session, ingestion_fence, str(existing.corpus_generation_id)
-                    )
                 runtime.clear_index_needs_rebuild(document_version_id)
+                if use_s3:
+                    _expand_after()
                 return "already_ready"
             expected_gen_id = (
                 existing.corpus_generation_id
@@ -226,38 +296,110 @@ async def build_and_publish_version(
         generation_id = uuid4()
         target_dir = resolved_root / str(generation_id)
         try:
-            batch_size = getattr(runtime.settings, "ai_embedding_batch_size", 4)
-            enc_max = (getattr(encoder, "identity", None) or {}).get("max_input_tokens")
-            chunk_max_tokens = (
-                min(384, enc_max)
-                if isinstance(enc_max, int) and not isinstance(enc_max, bool) and enc_max >= 8
-                else 384
-            )
-            build_corpus(
-                [TextDocument(source_id=source_id, text=full_text, format="markdown")],
-                target_dir,
-                encoder=encoder,
-                max_tokens=chunk_max_tokens,
-                batch_size=batch_size,
-                source_projection=PROJECTION_VERSION,
-                embedding_cache_dir=resolved_root / ".embedding_cache",
-            )
-            with database.SessionLocal.begin() as session:
-                loaded_retriever = publish_generation(
-                    session,
-                    artifact_root=resolved_root,
-                    document_version_id=document_version_id,
-                    generation_id=generation_id,
-                    source_id=source_id,
-                    source_sha256=source_sha256,
-                    expected_generation_id=expected_gen_id,
-                    encoder=encoder,
-                    reranker=runtime.try_reranker() if load_reranker else None,
+            if use_s3:
+                store = runtime.corpus_store()
+                if store is None:
+                    raise AppError(503)
+                repo = IndexingRunRepository(database.SessionLocal)
+                active_gen = repo.ensure_active_generation(
+                    "default",
+                    configuration={
+                        "embedding": compatible_encoder_identity(encoder.identity),
+                        "chunking_version": CHUNKING_VERSION,
+                        "projection_version": PROJECTION_VERSION,
+                    },
                 )
-                if ingestion_fence is not None:
-                    _complete_ingestion_fence(session, ingestion_fence, str(generation_id))
-        except AppError as exc:
-            print(f"BUILDER_APP_ERR status={exc.status_code} type={type(exc).__name__} msg={str(exc)[:250]}", file=sys.stderr, flush=True)
+                indexer = PersistentCorpusIndexer(
+                    store=store,
+                    repository=repo,
+                    work_root=resolved_root / ".staging",
+                    lease_seconds=getattr(runtime.settings, "ai_indexing_lease_seconds", 60),
+                    qdrant_index=runtime.qdrant_index(),
+                    corpus_timeout_seconds=getattr(
+                        runtime.settings, "ai_corpus_isolation_timeout_seconds", None
+                    ),
+                    trace_id=correlation_id,
+                )
+                encoder_factory, encoder_factory_kwargs = (
+                    runtime.encoder_factory_spec()
+                    if hasattr(runtime, "encoder_factory_spec")
+                    else (None, None)
+                )
+                result = indexer.index(
+                    TextDocument(source_id=source_id, text=full_text, format="markdown"),
+                    generation_id=UUID(active_gen["id"]),
+                    canonical_sha256=canonical_digest,
+                    encoder=encoder,
+                    max_tokens=chunk_max_tokens,
+                    batch_size=batch_size,
+                    source_projection=PROJECTION_VERSION,
+                    embedding_cache_dir=resolved_root / ".embedding_cache",
+                    encoder_factory=encoder_factory,
+                    encoder_factory_kwargs=encoder_factory_kwargs,
+                )
+                run = result["run"]
+                if result["status"] == "already_verified":
+                    ref = store.reference_from_manifest(
+                        run["manifest_key"], run["manifest_sha256"]
+                    )
+                else:
+                    ref = result["artifact"]
+                    if result.get("directory") is not None:
+                        target_dir = Path(result["directory"])
+                hydrated_dir = store.hydrate_to_cache(ref, resolved_root)
+                shutil.rmtree(target_dir, ignore_errors=True)
+                with database.SessionLocal.begin() as session:
+                    loaded_retriever = publish_generation(
+                        session,
+                        artifact_root=resolved_root,
+                        document_version_id=document_version_id,
+                        generation_id=generation_id,
+                        source_id=source_id,
+                        source_sha256=source_sha256,
+                        expected_generation_id=expected_gen_id,
+                        encoder=encoder,
+                        reranker=runtime.try_reranker() if load_reranker else None,
+                        storage_backend="s3",
+                        artifact_manifest_key=ref.manifest_key,
+                        artifact_manifest_sha256=ref.manifest_sha256,
+                        indexing_run_id=UUID(run["id"]),
+                        validated_directory=hydrated_dir,
+                    )
+            else:
+                build_corpus(
+                    [TextDocument(source_id=source_id, text=full_text, format="markdown")],
+                    target_dir,
+                    encoder=encoder,
+                    max_tokens=chunk_max_tokens,
+                    batch_size=batch_size,
+                    source_projection=PROJECTION_VERSION,
+                    embedding_cache_dir=resolved_root / ".embedding_cache",
+                )
+                with database.SessionLocal.begin() as session:
+                    loaded_retriever = publish_generation(
+                        session,
+                        artifact_root=resolved_root,
+                        document_version_id=document_version_id,
+                        generation_id=generation_id,
+                        source_id=source_id,
+                        source_sha256=source_sha256,
+                        expected_generation_id=expected_gen_id,
+                        encoder=encoder,
+                        reranker=runtime.try_reranker() if load_reranker else None,
+                    )
+        except IndexingAttemptConflict:
+            raise AppError(503) from None
+        except (QdrantStoreError, StorageError):
+            # Store state, not the corpus, is wrong: retry with the attempt budget
+            # instead of marking the version permanently INDEX_BUILD_INVALID.
+            shutil.rmtree(target_dir, ignore_errors=True)
+            if record_failure:
+                with database.SessionLocal.begin() as session:
+                    record_failed_build(
+                        session, document_version_id, source_sha256, document_id=document_id
+                    )
+            raise AppError(503) from None
+        except AppError:
             shutil.rmtree(target_dir, ignore_errors=True)
             if record_failure:
                 with database.SessionLocal.begin() as session:
@@ -265,8 +407,7 @@ async def build_and_publish_version(
                         session, document_version_id, source_sha256, document_id=document_id
                     )
             raise
-        except ValueError as exc:
-            print(f"BUILDER_VAL_ERR msg={str(exc)[:250]}", file=sys.stderr, flush=True)
+        except ValueError:
             shutil.rmtree(target_dir, ignore_errors=True)
             if record_failure:
                 with database.SessionLocal.begin() as session:
@@ -274,8 +415,7 @@ async def build_and_publish_version(
                         session, document_version_id, source_sha256, document_id=document_id
                     )
             raise _DeterministicBuildError() from None
-        except (OSError, RuntimeError) as exc:
-            print(f"BUILDER_RT_ERR type={type(exc).__name__} msg={str(exc)[:250]}", file=sys.stderr, flush=True)
+        except (OSError, RuntimeError):
             shutil.rmtree(target_dir, ignore_errors=True)
             if record_failure:
                 with database.SessionLocal.begin() as session:
@@ -284,6 +424,8 @@ async def build_and_publish_version(
                     )
             raise AppError(503) from None
 
+        if use_s3:
+            _expand_after()
         if expected_gen_id is not None and expected_gen_id != generation_id:
             runtime.evict_retriever(expected_gen_id)
         runtime.clear_index_needs_rebuild(document_version_id)
@@ -302,7 +444,23 @@ async def build_and_publish_version(
             raise _DeterministicBuildError() from None
 
     executor = getattr(runtime, "index_executor", runtime.background_executor)
-    return await executor.run(run_build)
+    started = time.perf_counter()
+    with trace_span(
+        trace_id=correlation_id,
+        stage="index_build",
+        document_id=str(document_id),
+        version_id=str(document_version_id),
+    ):
+        outcome = await executor.run(run_build)
+    if outcome == "published":
+        metrics = getattr(runtime, "metrics", None)
+        if metrics is not None and hasattr(metrics, "record_event"):
+            metrics.record_event(
+                "index_succeeded",
+                stage="index_build",
+                seconds=time.perf_counter() - started,
+            )
+    return outcome
 
 
 def _noop_ctx():
@@ -337,6 +495,7 @@ async def retry_next_index(
         return True
 
     try:
+        started = time.perf_counter()
         async with operation_heartbeat(lease_seconds, refresh_lease):
             outcome = await build_and_publish_version(
                 database,
@@ -350,6 +509,8 @@ async def retry_next_index(
                 record_failure=False,
             )
     except AppError as exc:
+        elapsed = time.perf_counter() - started
+        metrics = getattr(runtime, "metrics", None)
         if exc.status_code == 404:
             await run_in_threadpool(
                 finish_unbuildable,
@@ -359,6 +520,8 @@ async def retry_next_index(
                 "INDEX_SOURCE_UNAVAILABLE",
                 requested_at,
             )
+            if metrics is not None and hasattr(metrics, "record_event"):
+                metrics.record_event("index_failed", stage="index_build", seconds=elapsed)
         else:
             permanent = isinstance(exc, _DeterministicBuildError)
             exhausted = await run_in_threadpool(
@@ -371,6 +534,12 @@ async def retry_next_index(
                 permanent=permanent,
                 error_code="INDEX_BUILD_INVALID" if permanent else "INDEX_BUILD_FAILED",
             )
+            if metrics is not None and hasattr(metrics, "record_event"):
+                metrics.record_event(
+                    "index_failed" if exhausted else "index_retry_scheduled",
+                    stage="index_build",
+                    seconds=elapsed,
+                )
             if exhausted:
                 logger.warning("index_build_exhausted")
     else:

@@ -6,7 +6,6 @@ from app.integrations.document_client import ActiveGrant
 from app.modules.tutor.canonical_fallback import (
     fit_quotable_evidence,
     parse_canonical_records,
-    rank_canonical_records,
     rank_canonical_scope,
 )
 
@@ -76,7 +75,12 @@ def test_ranking_matches_whole_terms_not_substrings():
         [{"type": "Text", "text": "Tam giác có ba cạnh bằng nhau gọi là tam giác đều."}],
     )
     records = parse_canonical_records(_grant("s"), artifact)
-    ranked = rank_canonical_records(records, "Tam giác có ba cạnh bằng nhau gọi là gì?", limit=1)
+    ranked = rank_canonical_scope(
+        [records],
+        "Tam giác có ba cạnh bằng nhau gọi là gì?",
+        per_source=1,
+        limit=1,
+    )
     assert ranked[0]["page"] == 2
 
 
@@ -136,8 +140,11 @@ def test_requested_page_is_offered_first():
         [{"type": "Text", "text": "Bài tập cuối chương."}],
     )
     records = parse_canonical_records(_grant("s"), artifact)
-    ranked = rank_canonical_records(
-        records, "Giải thích giúp mình trang 2 về phương trình vi phân", limit=2
+    ranked = rank_canonical_scope(
+        [records],
+        "Giải thích giúp mình trang 2 về phương trình vi phân",
+        per_source=2,
+        limit=2,
     )
     assert ranked[0]["page"] == 2
 
@@ -947,6 +954,7 @@ def test_records_carry_renderable_figures_of_their_page_as_references():
     )
     records = parse_canonical_records(grant, artifact)
     first = next(r for r in records if "Hình 2" in r["text"])
+    anchors = first["figures"][0].pop("anchors")
     assert first["figures"] == [
         {
             "document_id": str(grant.document_id),
@@ -955,6 +963,10 @@ def test_records_carry_renderable_figures_of_their_page_as_references():
             "page": 1,
             "caption": "Hình 2",
             "description": "",
+            "paged": True,
         }
     ]
+    # The printed caption is projected under the figure's block: that span anchors it.
+    source = first["source_spans"][0]
+    assert anchors and all(source["source_start"] <= a < b <= source["source_end"] for a, b in anchors)
     assert all("figures" not in r for r in records if "Trang sau" in r["text"])

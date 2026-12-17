@@ -141,6 +141,7 @@ _CODES = frozenset(
         "unknown_figure",
         "unknown_item_type",
         "unknown_table",
+        "visual_key_unverified",
     }
 )
 

@@ -17,6 +17,11 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from app.common.errors import AppError
+from app.modules.exam_export.visual_contract import (
+    VISUAL_KINDS,
+    public_visual_block,
+    validate_visual_block,
+)
 
 if TYPE_CHECKING:
     from app.integrations.document_client import GrantSnapshot
@@ -110,6 +115,8 @@ def _safe_eval_number(raw: str) -> float | None:
 
 
 MAX_ITEM_BLOCKS = 3
+# Figures bound to an answer option come on top: at most one per option (five options).
+MAX_OPTION_BLOCKS = 5
 MAX_BLOCK_HEADERS = 12
 MAX_BLOCK_ROWS = 50
 MAX_BLOCK_CELL_CHARS = 300
@@ -145,8 +152,40 @@ def _image_ref(block: dict) -> dict[str, Any]:
     return ref
 
 
+def public_block(block: object, *, audience: str = "student") -> dict[str, Any] | None:
+    """One content block as ``audience`` may see it; ``None`` means "do not show" (fail closed).
+
+    Dual-Target visuals (``variation_table`` / ``function_plot`` / ``chem_structure``) always go
+    through ``public_visual_block``: a student never gets ``spec``/``engine`` nor a block placed
+    in ``solution``, and a block that no longer validates is dropped. ``table``/``note``/``image``
+    are unchanged (image access is decided by ``visible_blocks``); a student never receives a
+    kind this service does not know.
+    """
+    if audience not in {"student", "teacher"}:
+        raise ValueError(f"invalid_audience:{audience}")
+    if not isinstance(block, dict):
+        return None
+    kind = block.get("kind")
+    if kind in VISUAL_KINDS:
+        return public_visual_block(block, audience=audience)
+    if audience == "student" and kind not in ("table", "note", "image"):
+        return None
+    return block
+
+
+def _public_blocks(blocks: object, audience: str) -> list[dict[str, Any]]:
+    if not isinstance(blocks, list):
+        return []
+    shown = (public_block(block, audience=audience) for block in blocks)
+    return [block for block in shown if block is not None]
+
+
 def visible_blocks(
-    blocks: object, grants: GrantSnapshot | None, *, include_library: bool = False
+    blocks: object,
+    grants: GrantSnapshot | None,
+    *,
+    include_library: bool = False,
+    audience: str = "student",
 ) -> list[dict[str, Any]]:
     """``blocks`` a viewer may see now: a figure is kept only while its document is shared.
 
@@ -154,6 +193,9 @@ def visible_blocks(
     (and student-safe prints) see it only while the document is granted to the class
     (CLASS_GRANT); teacher views may also show the teacher's own library
     (``include_library``). Revoked or unknown → the block is removed, ids included.
+
+    ``audience="student"`` (default, fail closed) also strips ``spec``/``engine`` from visuals and
+    removes ``placement == "solution"`` visuals; teacher views and exports pass ``"teacher"``.
     """
     if not isinstance(blocks, list):
         return []
@@ -162,40 +204,95 @@ def visible_blocks(
         for grant in (grants.grants if grants else ())
         if include_library or getattr(grant, "access_scope", "CLASS_GRANT") == "CLASS_GRANT"
     }
-    return [
-        block
-        for block in blocks
-        if isinstance(block, dict)
-        and (block.get("kind") != "image" or str(block.get("document_id")) in allowed)
-    ]
+    return _public_blocks(
+        [
+            block
+            for block in blocks
+            if isinstance(block, dict)
+            and (block.get("kind") != "image" or str(block.get("document_id")) in allowed)
+        ],
+        audience,
+    )
 
 
 def with_visible_blocks(
-    question: dict, grants: GrantSnapshot | None, *, include_library: bool = False
+    question: dict,
+    grants: GrantSnapshot | None,
+    *,
+    include_library: bool = False,
+    audience: str = "student",
 ) -> dict:
     if "blocks" not in question:
         return question
-    blocks = visible_blocks(question["blocks"], grants, include_library=include_library)
+    blocks = visible_blocks(
+        question["blocks"], grants, include_library=include_library, audience=audience
+    )
     out = {k: v for k, v in question.items() if k != "blocks"}
     if blocks:
         out["blocks"] = blocks
     return out
 
 
-def normalize_ai_blocks(raw: object) -> list[dict[str, Any]]:
-    """Validate AI ``item.blocks``: evidence tables copied verbatim and figure references.
+def _checked_visual(block: dict) -> dict[str, Any]:
+    """A visual block that passed the shared contract (spec optional), else ``422``."""
+    try:
+        return validate_visual_block(block, require_spec=False)
+    except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+        raise AppError(422) from exc
 
-    Shape matches ``assessment.schemas.ContentBlock`` (kinds ``table`` / ``image``); anything
+
+def check_visual_blocks(blocks: list[Any]) -> list[Any]:
+    """Validate (and normalize) the visual blocks of a teacher-edited list; others pass through."""
+    return [
+        _checked_visual(block)
+        if isinstance(block, dict) and block.get("kind") in VISUAL_KINDS
+        else block
+        for block in blocks
+    ]
+
+
+def check_option_bindings(blocks: object, option_ids: object) -> None:
+    """422 when a visual bound to an option (``option_id``) names no option of the question.
+
+    ``option_ids`` are the question's choice ids (empty for a question without options).
+    """
+    known = {str(o) for o in option_ids} if isinstance(option_ids, (list, tuple, set)) else set()
+    seen: set[str] = set()
+    for block in blocks if isinstance(blocks, list) else []:
+        if isinstance(block, dict) and block.get("option_id") is not None:
+            if block["option_id"] not in known or block["option_id"] in seen:
+                raise AppError(422, "INVALID_VISUAL_OPTION")
+            seen.add(block["option_id"])
+
+
+# AI drafts name options before Learning gives them ids: ``answer:<i>`` is the i-th correct
+# answer (``correct_answer`` is ``answer:0``) and ``distractor:<i>`` the i-th entry of
+# ``distractors``, both counted in the AI item as sent.
+def _ai_option_ref(kind: str, index: int) -> str:
+    return f"{kind}:{index}"
+
+
+def normalize_ai_blocks(raw: object) -> list[dict[str, Any]]:
+    """Validate AI ``item.blocks``: evidence tables, figure references and visual blocks.
+
+    Shape matches ``assessment.schemas.ContentBlock`` (kinds ``table`` / ``image`` and the
+    Dual-Target visuals ``variation_table`` / ``function_plot`` / ``chem_structure``); anything
     else is refused rather than silently dropped, so a question never loses its data.
     """
     if raw in (None, []):
         return []
-    if not isinstance(raw, list) or len(raw) > MAX_ITEM_BLOCKS:
+    if not isinstance(raw, list):
+        raise AppError(422)
+    bound = sum(1 for b in raw if isinstance(b, dict) and b.get("option_id") is not None)
+    if len(raw) - bound > MAX_ITEM_BLOCKS or bound > MAX_OPTION_BLOCKS:
         raise AppError(422)
     blocks: list[dict[str, Any]] = []
     for block in raw:
         if isinstance(block, dict) and block.get("kind") == "image":
             blocks.append(_image_ref(block))
+            continue
+        if isinstance(block, dict) and block.get("kind") in VISUAL_KINDS:
+            blocks.append(_checked_visual(block))
             continue
         if not isinstance(block, dict) or block.get("kind") != "table":
             raise AppError(422)
@@ -242,6 +339,7 @@ def normalize_ai_item_to_bank(payload: dict[str, Any]) -> dict[str, Any]:
 
     body_json: dict[str, Any] = {}
     key_json: dict[str, Any] = {}
+    option_refs: dict[str, str] = {}
     seed_bytes = hashlib.sha256(
         f"{payload.get('idempotency_key') or ''}|{prompt}".encode()
     ).digest()
@@ -256,14 +354,19 @@ def normalize_ai_item_to_bank(payload: dict[str, Any]) -> dict[str, Any]:
             (
                 str(d.get("text") if isinstance(d, dict) else d).strip(),
                 str(d.get("misconception") or "") if isinstance(d, dict) else "",
+                _ai_option_ref("distractor", i),
             )
-            for d in raw_distractors
+            for i, d in enumerate(raw_distractors)
         ]
-        valid_distractors = [(t, m) for t, m in valid_distractors if t]
+        valid_distractors = [(t, m, r) for t, m, r in valid_distractors if t]
         if not valid_distractors:
             raise AppError(422)
-        entries = [(correct, True, ""), *((t, False, m) for t, m in valid_distractors)]
-        rng.shuffle(entries)
+        entries = [(correct, True, ""), *((t, False, m) for t, m, _ in valid_distractors)]
+        refs = [_ai_option_ref("answer", 0), *(r for _, _, r in valid_distractors)]
+        order = list(range(len(entries)))
+        rng.shuffle(order)
+        entries = [entries[i] for i in order]
+        option_refs = {refs[i]: f"opt-{pos + 1}" for pos, i in enumerate(order)}
         options = [
             {"id": f"opt-{i + 1}", "label": chr(ord("A") + i), "text": t}
             for i, (t, _, _) in enumerate(entries)
@@ -285,15 +388,26 @@ def normalize_ai_item_to_bank(payload: dict[str, Any]) -> dict[str, Any]:
         raw_distractors = item.get("distractors") or []
         if not isinstance(raw_corrects, list) or not isinstance(raw_distractors, list):
             raise AppError(422)
-        valid_corrects = [str(c).strip() for c in raw_corrects if str(c).strip()]
-        valid_distractors = [
-            str(d.get("text") if isinstance(d, dict) else d).strip() for d in raw_distractors
+        corrects_mc = [
+            (str(c).strip(), _ai_option_ref("answer", i)) for i, c in enumerate(raw_corrects)
         ]
-        valid_distractors = [t for t in valid_distractors if t]
-        if len(valid_corrects) < 2 or not valid_distractors:
+        corrects_mc = [(t, r) for t, r in corrects_mc if t]
+        distractors_mc = [
+            (
+                str(d.get("text") if isinstance(d, dict) else d).strip(),
+                _ai_option_ref("distractor", i),
+            )
+            for i, d in enumerate(raw_distractors)
+        ]
+        distractors_mc = [(t, r) for t, r in distractors_mc if t]
+        if len(corrects_mc) < 2 or not distractors_mc:
             raise AppError(422)
-        entries_mc = [(t, True) for t in valid_corrects] + [(t, False) for t in valid_distractors]
-        rng.shuffle(entries_mc)
+        entries_mc = [(t, True) for t, _ in corrects_mc] + [(t, False) for t, _ in distractors_mc]
+        refs = [r for _, r in corrects_mc] + [r for _, r in distractors_mc]
+        order = list(range(len(entries_mc)))
+        rng.shuffle(order)
+        entries_mc = [entries_mc[i] for i in order]
+        option_refs = {refs[i]: f"opt-{pos + 1}" for pos, i in enumerate(order)}
         options = [
             {"id": f"opt-{i + 1}", "label": chr(ord("A") + i), "text": t}
             for i, (t, _) in enumerate(entries_mc)
@@ -412,6 +526,10 @@ def normalize_ai_item_to_bank(payload: dict[str, Any]) -> dict[str, Any]:
             source_ref["access_scope"] = first["access_scope"]
 
     blocks = normalize_ai_blocks(item.get("blocks"))
+    check_option_bindings(blocks, list(option_refs))  # AI refs, before they become ids
+    for block in blocks:
+        if block.get("option_id") is not None:
+            block["option_id"] = option_refs[block["option_id"]]
     if blocks:
         body_json["blocks"] = blocks
 
@@ -427,8 +545,12 @@ def normalize_ai_item_to_bank(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def strip_answer_keys(question: dict[str, Any]) -> dict[str, Any]:
-    """Produce a student-safe question snapshot without answer keys, solutions, or rubrics."""
+def strip_answer_keys(question: dict[str, Any], *, audience: str = "student") -> dict[str, Any]:
+    """Produce a student-safe question snapshot without answer keys, solutions, or rubrics.
+
+    ``blocks`` are filtered by ``public_block(..., audience)``: by default (student) visuals lose
+    ``spec``/``engine`` and ``placement == "solution"`` visuals are removed.
+    """
     qtype = normalize_question_type(str(question["type"]))
     base: dict[str, Any] = {
         "id": str(question["id"]),
@@ -453,12 +575,15 @@ def strip_answer_keys(question: dict[str, Any]) -> dict[str, Any]:
         "topic_path",
         "answerFormat",
         "answer_format",
-        "blocks",
         "lockOptionOrder",
         "lock_option_order",
     ):
         if question.get(field) is not None:
             base[field] = question[field]
+    if question.get("blocks") is not None:
+        shown = _public_blocks(question["blocks"], audience)
+        if shown or not question["blocks"]:
+            base["blocks"] = shown
 
     if qtype in {"single_choice", "multiple_choice"}:
         base["options"] = [

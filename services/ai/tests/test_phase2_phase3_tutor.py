@@ -30,7 +30,7 @@ from app.modules.tutor.models import (
     MessageStatus,
     TutorMode,
 )
-from app.modules.tutor.service import build_condense_history
+from app.modules.tutor.service import build_condense_history_with_sources
 from app.modules.tutor.streaming import TurnResult, stream_turn
 from app.modules.tutor.telemetry import TutorTelemetry
 from app.runtime.executor import RagExecutor
@@ -211,7 +211,7 @@ def test_build_condense_history_skips_transient_refusals_and_paired_user_turn(sq
         session.add_all(rows)
 
     with sqlite_db.SessionLocal() as session:
-        turns = build_condense_history(session, conv_id, frozenset({"src-ok"}))
+        turns, _ = build_condense_history_with_sources(session, conv_id, frozenset({"src-ok"}))
 
     assert turns == [
         {"role": "user", "content": "Sóng cơ là gì?"},
@@ -392,11 +392,9 @@ def test_runtime_try_reranker_backoff_and_degraded_retriever_recovery(tmp_path, 
         source_projection=PROJECTION_VERSION,
     )
     settings = _base_settings(
-        ai_reranker_model_path=tmp_path / "rerank.onnx",
-        ai_reranker_tokenizer_path=tmp_path / "tok.json",
-        ai_reranker_repo="BAAI/bge-reranker-v2-m3",
-        ai_reranker_revision="main",
-        ai_reranker_variant="fp32",
+        ai_reranker_mode="http",
+        ai_reranker_api_url="https://reranker.example.com/v1/reranking",
+        ai_reranker_model="nvidia/nemotron-3.5-rerank-1b",
     )
     runtime = RagRuntime(settings)
     gen_id = uuid4()

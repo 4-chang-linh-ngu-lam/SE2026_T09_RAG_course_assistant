@@ -41,10 +41,6 @@ class GrantSnapshot(BaseModel):
     def source_ids(self) -> frozenset[str]:
         return frozenset(grant.source_id for grant in self.grants)
 
-    @property
-    def document_ids(self) -> frozenset[UUID]:
-        return frozenset(grant.document_id for grant in self.grants)
-
 
 class _DocumentActiveGrantItem(BaseModel):
     document_id: UUID

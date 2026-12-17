@@ -1,23 +1,28 @@
 'use client';
-import React, { type ReactNode } from 'react';
+import React, { memo, type ReactNode } from 'react';
 import { MathFormula } from '@/features/document/reader-content';
 
 const VIETNAMESE_DIACRITICS_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+const CURRENCY_PROSE_RE = /^\d+(?:[.,]\d+)?(?:\s+[A-Za-z]{2,})*$/;
 
-const INLINE_TOKEN_RE =
-  /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\$([^\s$][^$\n]*?[^\s$]|[^\s$])\$|\\\(([^\n]+?)\\\)|\\frac\{[^{}]+\}\{[^{}]+\}|\\sqrt\{[^{}]+\}|\\mathbb\{[^{}]+\}|\\text\{[^{}]+\}|\\[A-Za-z]+|\([A-Za-z0-9+\-*/\s]+\)\^\{[^{}]+\}|[A-Za-z0-9)\]}]+(?:\^\{[^{}]+\}|_\{[^{}]+\})+)/g;
+const INLINE_TOKEN_PATTERN =
+  '(\\*\\*[^*\\n]+?\\*\\*|`[^`\\n]+?`|\\$\\$[^$\\n]+?\\$\\$|\\$(?!\\d+(?:[.,]\\d+)?\\$)[^$\\n]+?\\$|\\\\\\([^\\n]+?\\\\\\)|\\\\(?:frac|tfrac|dfrac)\\{(?:[^{}]|\\{[^{}]*\\})+\\}\\{(?:[^{}]|\\{[^{}]*\\})+\\}|\\\\sqrt\\{(?:[^{}]|\\{[^{}]*\\})+\\}|\\\\mathbb\\{[^{}]+\\}|\\\\(?:text|mathrm)\\{[^{}]+\\}|\\\\[A-Za-z]+|\\([A-Za-z0-9+\\-*/\\s]+\\)\\^\\{(?:[^{}]|\\{[^{}]*\\})+\\}|[A-Za-z0-9)\\]}]+(?:\\^\\{(?:[^{}]|\\{[^{}]*\\})+\\}|_\\{(?:[^{}]|\\{[^{}]*\\})+\\})+)';
 
-function renderInlineSegment(segment: string, keyPrefix: string): ReactNode[] {
+const MAX_INLINE_DEPTH = 4;
+
+function renderInlineSegment(segment: string, keyPrefix: string, depth = 0): ReactNode[] {
+  if (depth >= MAX_INLINE_DEPTH) {
+    return [segment];
+  }
   const nodes: ReactNode[] = [];
   let last = 0;
   let tokenIdx = 0;
-  // Use a fresh RegExp per call so recursive bold rendering never resets the outer cursor.
-  const tokenRe = new RegExp(INLINE_TOKEN_RE.source, 'g');
+  const tokenRe = new RegExp(INLINE_TOKEN_PATTERN, 'g');
 
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(segment)) !== null) {
     const raw = match[0];
-    if (!raw.length) {
+    if (raw.length === 0) {
       tokenRe.lastIndex += 1;
       continue;
     }
@@ -28,22 +33,29 @@ function renderInlineSegment(segment: string, keyPrefix: string): ReactNode[] {
 
     const key = `${keyPrefix}-${tokenIdx++}`;
     if (raw.startsWith('**') && raw.endsWith('**')) {
-      nodes.push(<strong key={key}>{renderInlineSegment(raw.slice(2, -2), `${key}-b`)}</strong>);
+      nodes.push(<strong key={key}>{renderInlineSegment(raw.slice(2, -2), `${key}-b`, depth + 1)}</strong>);
     } else if (raw.startsWith('`') && raw.endsWith('`')) {
       nodes.push(
         <code key={key} className="tutor-inline-code">
           {raw.slice(1, -1)}
         </code>,
       );
+    } else if (raw.startsWith('$$') && raw.endsWith('$$') && raw.length > 4) {
+      const inner = raw.slice(2, -2).trim();
+      if (!inner || VIETNAMESE_DIACRITICS_RE.test(inner) || CURRENCY_PROSE_RE.test(inner)) {
+        nodes.push(raw);
+      } else {
+        nodes.push(<MathFormula key={key} value={inner} />);
+      }
     } else if (raw.startsWith('$') && raw.endsWith('$')) {
-      const inner = match[2] ?? raw.slice(1, -1);
-      if (VIETNAMESE_DIACRITICS_RE.test(inner)) {
+      const inner = raw.slice(1, -1).trim();
+      if (!inner || VIETNAMESE_DIACRITICS_RE.test(inner) || CURRENCY_PROSE_RE.test(inner)) {
         nodes.push(raw);
       } else {
         nodes.push(<MathFormula key={key} value={inner} />);
       }
     } else if (raw.startsWith('\\(') && raw.endsWith('\\)')) {
-      const inner = match[3] ?? raw.slice(2, -2);
+      const inner = raw.slice(2, -2).trim();
       nodes.push(<MathFormula key={key} value={inner} />);
     } else {
       nodes.push(<MathFormula key={key} value={raw} />);
@@ -70,7 +82,7 @@ function renderLinesWithBreaks(lines: string[], keyPrefix: string): ReactNode[] 
 const BULLET_LINE_RE = /^\s*(?:[-*•])\s+(.+)$/;
 const ORDERED_LINE_RE = /^\s*(\d+)[.)]\s+(.+)$/;
 
-export function TutorMessageContent({ content }: { content: string }) {
+export const TutorMessageContent = memo(function TutorMessageContent({ content }: { content: string }) {
   const normalized = content.replace(/\r\n/g, '\n').trim();
   if (!normalized) return null;
 
@@ -127,4 +139,4 @@ export function TutorMessageContent({ content }: { content: string }) {
       })}
     </div>
   );
-}
+});

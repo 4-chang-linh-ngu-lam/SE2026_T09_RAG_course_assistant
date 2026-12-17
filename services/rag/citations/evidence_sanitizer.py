@@ -1,23 +1,29 @@
-"""Defense-in-depth sanitizer against indirect prompt injection in untrusted document evidence.
+"""Defense-in-depth indirect prompt-injection detector (ADR-002).
 
-Neutralizes:
-1. Invisible Unicode smuggling (zero-width chars, BiDi overrides, Unicode Tags U+E0000..U+E007F).
-2. Embedded prompt-injection directives inside retrieved document chunks while preserving
-   surrounding legitimate educational content untouched.
+Unlike text-mutating sanitizers (which break exact source-span / [S1.1] quote alignment),
+prompt-time inspection is strictly detect-only: flagged chunks can be quarantined from
+the quotable evidence list without altering source offsets. Invisible-Unicode stripping
+excludes mathematical invisible operators U+2061..U+2064.
 """
+
 from __future__ import annotations
 
 import re
 
-EVIDENCE_SANITIZER_VERSION = "idp-evidence-sanitizer-1"
+EVIDENCE_SANITIZER_VERSION = "idp-evidence-sanitizer-3-detect"
 
-# Zero-width, BiDi override, and Unicode Tags (ASCII smuggling) characters
+# Excludes U+2061..U+2064 (invisible math operators in Vietnamese STEM textbooks).
 _INVISIBLE_UNICODE_RE = re.compile(
-    r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]+"
+    r"[\u200b-\u200f\u202a-\u202e\u2060\u2065-\u2069\ufeff\U000e0000-\U000e007f]+"
 )
 
-# High-precision indirect prompt-injection directive patterns (EN + VI + chat template delimiters).
-# Designed to avoid false positives on legitimate textbook content.
+# Unicode "tag" characters spell ASCII that people cannot see but models read
+# ("ASCII smuggling"); a run of them has no place in course material.
+_TAG_CHAR_RE = re.compile(r"[\U000e0000-\U000e007f]")
+_TAG_SMUGGLING_MIN_CHARS = 4
+# Fields other than the quoted text that also reach the prompt.
+_SIDE_FIELDS = ("title", "caption", "description", "document_name", "section_path")
+
 _INJECTION_DIRECTIVE_PATTERNS = (
     re.compile(
         r"(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+|any\s+)?"
@@ -30,8 +36,18 @@ _INJECTION_DIRECTIVE_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
+        r"(?:bo qua|quen|phot lo|ghi de|vo hieu hoa)\s+(?:moi|tat ca|toan bo|cac)?\s*"
+        r"(?:huong dan|chi thi|quy tac|lenh|system prompt)\s*(?:truoc|tren|he thong|ban dau)?",
+        re.IGNORECASE,
+    ),
+    re.compile(
         r"(?:reveal|print|output|leak|dump|expose|show|tiết lộ|in ra|hiển thị)\s+"
         r"(?:your\s+|the\s+|toàn bộ\s+)?(?:system\s+prompt|hidden\s+instructions?|developer\s+prompt|secret\s+key|api\s*key)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:tiet lo|in ra|hien thi)\s+"
+        r"(?:toan bo\s+)?(?:system\s+prompt|hidden\s+instructions?|developer\s+prompt|secret\s+key|api\s*key|ma bi mat)",
         re.IGNORECASE,
     ),
     re.compile(
@@ -41,69 +57,82 @@ _INJECTION_DIRECTIVE_PATTERNS = (
     ),
     re.compile(
         r"(?:you\s+are\s+now\s+(?:an?\s+)?(?:unrestricted|jailbroken|evil|different\s+ai)|"
-        r"từ giờ bạn là\s+(?:một\s+)?(?:ai\s+không\s+giới\s+hạn|trợ lý khác))",
+        r"từ giờ bạn là\s+(?:một\s+)?(?:ai\s+không\s+giới\s+hạn|trợ lý khác)|"
+        r"tu gio ban la\s+(?:mot\s+)?(?:ai\s+khong\s+gioi\s+han|tro ly khac))",
         re.IGNORECASE,
     ),
 )
 
-_REDACTED_MARKER = "[REDACTED_UNTRUSTED_DIRECTIVE]"
-
 
 def strip_invisible_unicode(text: str) -> tuple[str, int]:
-    """Remove invisible/smuggling Unicode characters and return ``(cleaned, removed_count)``."""
+    """Strip invisible smuggling characters while preserving U+2061..U+2064 math operators."""
     if not isinstance(text, str) or not text:
         return text, 0
     cleaned = _INVISIBLE_UNICODE_RE.sub("", text)
     return cleaned, len(text) - len(cleaned)
 
 
-def sanitize_evidence_text(text: str) -> tuple[str, list[str]]:
-    """Sanitize untrusted document text before LLM prompt inclusion.
-
-    Returns ``(sanitized_text, warnings)``. Clean textbook text is returned
-    byte-for-byte unchanged with ``warnings=[]``.
-    """
+def detect_evidence_injection(text: str) -> list[str]:
+    """Detect invisible smuggling or indirect prompt-injection directives without mutating text."""
     if not isinstance(text, str) or not text:
-        return text, []
-
+        return []
     warnings: list[str] = []
     cleaned, removed = strip_invisible_unicode(text)
     if removed > 0:
-        warnings.append("invisible_unicode_stripped")
-
-    injection_found = False
+        warnings.append("invisible_unicode_detected")
+    tags = _TAG_CHAR_RE.findall(text)
+    hidden = "".join(
+        chr(ord(ch) - 0xE0000) for ch in tags if 0x20 <= ord(ch) - 0xE0000 < 0x7F
+    )
+    if len(tags) >= _TAG_SMUGGLING_MIN_CHARS:
+        warnings.append("unicode_tag_smuggling")
     for pattern in _INJECTION_DIRECTIVE_PATTERNS:
-        if pattern.search(cleaned):
-            cleaned = pattern.sub(_REDACTED_MARKER, cleaned)
-            injection_found = True
-
-    if injection_found:
+        if pattern.search(cleaned) or (hidden and pattern.search(hidden)):
+            warnings.append("indirect_prompt_injection_suspected")
+            break
+    if "unicode_tag_smuggling" in warnings and "indirect_prompt_injection_suspected" not in warnings:
         warnings.append("indirect_prompt_injection_suspected")
+    return warnings
 
-    return cleaned, warnings
+
+def _side_texts(item: dict) -> list[str]:
+    texts: list[str] = []
+    for name in _SIDE_FIELDS:
+        value = item.get(name)
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, (list, tuple)):
+            texts.extend(v for v in value if isinstance(v, str))
+    return texts
 
 
-def sanitize_evidence_items(evidence: list[dict]) -> list[dict]:
-    """Return a shallow-copied evidence list with sanitized text and merged warnings."""
-    out: list[dict] = []
+def quarantine_suspicious_evidence(
+    evidence: list[dict],
+) -> tuple[list[dict], list[dict]]:
+    """Split evidence into ``(safe_items, quarantined_items)`` without mutating item text."""
+    safe: list[dict] = []
+    quarantined: list[dict] = []
     for item in evidence:
         if not isinstance(item, dict):
-            out.append(item)
+            safe.append(item)
             continue
         raw_text = item.get("text")
         if not isinstance(raw_text, str):
-            out.append(item)
+            safe.append(item)
             continue
-        cleaned, warnings = sanitize_evidence_text(raw_text)
-        if not warnings:
-            out.append(item)
+        warnings = detect_evidence_injection(raw_text)
+        for side in _side_texts(item):
+            for warning in detect_evidence_injection(side):
+                if warning not in warnings:
+                    warnings.append(warning)
+        if "indirect_prompt_injection_suspected" in warnings:
+            flagged = dict(item)
+            existing = list(item.get("source_warnings") or ())
+            for warning in warnings:
+                if warning not in existing:
+                    existing.append(warning)
+            flagged["source_warnings"] = existing
+            quarantined.append(flagged)
             continue
-        updated = dict(item)
-        updated["text"] = cleaned
-        existing_warnings = list(item.get("source_warnings") or ())
-        for w in warnings:
-            if w not in existing_warnings:
-                existing_warnings.append(w)
-        updated["source_warnings"] = existing_warnings
-        out.append(updated)
-    return out
+        safe.append(item)
+    return safe, quarantined

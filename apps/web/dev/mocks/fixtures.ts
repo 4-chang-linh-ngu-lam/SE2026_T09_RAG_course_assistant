@@ -2,7 +2,6 @@ import type {
   BookmarkItem,
   CalendarEvent,
   ClassDocumentGrant,
-  ClassOverviewData,
   ClassSummary,
   DocumentCapabilityPolicy,
   DocumentItem,
@@ -14,9 +13,6 @@ import type {
   PersonalNoteItem,
   PracticeActivity,
   PracticeAttemptDetail,
-  PracticeHistoryItem,
-  PracticeQuestion,
-  PracticeQuestionFeedback,
   PracticeResultDetail,
   PublishedPracticeVersion,
   StudentHomeOverview,
@@ -25,7 +21,6 @@ import type {
   TeacherPracticeEditorModel,
   TeacherTutorInstructionConfig,
   TutorConversation,
-  TutorMessage,
   User,
 } from '../../src/lib/domain';
 
@@ -104,12 +99,6 @@ export const classes: ClassSummary[] = [
     studentCount: 41,
     membershipStatus: 'ENDED',
   },
-];
-
-export const rows = [
-  { id: '00000000-0000-4000-8000-000000000201', title: 'Hàm số bậc hai.pdf', detail: 'Nguyễn Thu Hà · PDF · 12 trang', status: 'Sẵn sàng' },
-  { id: '00000000-0000-4000-8000-000000000202', title: 'Đồ thị parabol.pptx', detail: 'Trần Đức Minh · PPTX · Phiên bản 1', status: 'Sẵn sàng' },
-  { id: '00000000-0000-4000-8000-000000000203', title: 'Bài tập tự luyện hàm số bậc hai.docx', detail: 'Nguyễn Thu Hà · DOCX · Cập nhật 12/10', status: 'Sẵn sàng' },
 ];
 
 export const initialFeedPosts: FeedPost[] = [
@@ -440,78 +429,6 @@ export const teacherHomeOverview: TeacherHomeOverview = {
     totalStudents: 82,
     pendingGrading: 5,
   },
-};
-
-export const classOverviewData: ClassOverviewData = {
-  summary: classes[0],
-  announcement: {
-    id: 'anno-1',
-    authorName: 'Cô Nguyễn Thu Hà',
-    authorRole: 'Giáo viên phụ trách',
-    authorInitials: 'TH',
-    timeAgo: '08:30 hôm nay',
-    title: 'Nhắc nhở học tập: Ôn tập Hàm số bậc hai & Nộp bài tập tuần 6',
-    content: 'Chào cả lớp, các em lưu ý hoàn thành việc đọc kỹ tài liệu bài học về hàm số bậc hai trước buổi học tới. Đồng thời, các em cần hoàn thành và nộp đúng hạn bài tập: "Bài tập: Vận dụng hàm số bậc hai".',
-    deadlineNotice: 'Hạn chót nộp bài: 23:59 ngày 18/10/2026 (Chủ Nhật)',
-  },
-  recentMaterials: [
-    {
-      id: 'mat-1',
-      title: 'Hàm số bậc hai.pdf',
-      format: 'PDF',
-      detail: 'PDF · 12 trang · Cập nhật 15/10/2026',
-      href: '/student/classes/00000000-0000-4000-8000-000000000101/documents',
-    },
-    {
-      id: 'mat-2',
-      title: 'Đồ thị parabol.pptx',
-      format: 'PPTX',
-      detail: 'PPTX · 18 slide · Cập nhật 14/10/2026',
-      href: '/student/classes/00000000-0000-4000-8000-000000000101/documents',
-      sourceMeta: 'Chủ sở hữu: Trần Đức Minh · Phiên bản 1 · Đã chia sẻ 14/10/2026',
-    },
-    {
-      id: 'mat-3',
-      title: 'Bài tập tự luyện hàm số bậc hai.docx',
-      format: 'DOCX',
-      detail: 'DOCX · Cập nhật 12/10/2026',
-      href: '/student/classes/00000000-0000-4000-8000-000000000101/documents',
-    },
-  ],
-  upcomingActivities: [
-    {
-      id: 'act-1',
-      type: 'ASSIGNMENT',
-      title: 'Vận dụng hàm số bậc hai',
-      dueDetail: 'Hạn chót: 23:59 ngày 18/10/2026',
-      badgeLabel: 'Chưa nộp · Còn 2 ngày',
-      badgeStyle: 'bg-amber-50 text-amber-800 border-amber-200',
-      href: '/student/classes/00000000-0000-4000-8000-000000000101/assignments',
-      actionLabel: 'Xem chi tiết',
-    },
-    {
-      id: 'act-2',
-      type: 'PRACTICE',
-      title: 'Đỉnh và trục đối xứng',
-      dueDetail: 'Bản hiện hành · 4 câu · Đã trả lời 4/4 · Đang xem Câu 2',
-      badgeLabel: 'Không tính điểm chính thức',
-      badgeStyle: 'bg-teal-50 text-teal-800 border-teal-200',
-      href: '/student/classes/00000000-0000-4000-8000-000000000101/practice',
-      actionLabel: 'Tiếp tục Câu 2',
-    },
-    {
-      id: 'act-3',
-      type: 'EXAM',
-      title: 'Kiểm tra 45 phút: Hàm số bậc hai',
-      dueDetail: 'Thời gian: Thứ Ba, 20/10/2026 · 08:00 – 08:45',
-      badgeLabel: 'Kiểm tra chính thức',
-      badgeStyle: 'bg-purple-50 text-purple-800 border-purple-200',
-      href: '/student/classes/00000000-0000-4000-8000-000000000101/assessments',
-      actionLabel: 'Xem chi tiết',
-      isOfficial: true,
-      duration: '45 phút',
-    },
-  ],
 };
 
 export const historyData10A2: HistoryClassData = {

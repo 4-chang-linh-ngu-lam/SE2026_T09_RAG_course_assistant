@@ -5,9 +5,8 @@ import fnmatch
 import json
 import logging
 import time
-from collections import deque
 from pathlib import Path
-from threading import Event, Lock, Thread
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -16,13 +15,7 @@ import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from rag.generation.pipeline import GenerationCancelled, GroundedTaskPipeline, TaskResult
-from rag.generation.runtime.scheduler import (
-    P0_INTERACTIVE,
-    P2_BACKGROUND,
-    SchedulerBusy,
-    SlotCancelled,
-)
+from rag.generation.pipeline import GroundedTaskPipeline
 from rag.indexing.canonical_text import PROJECTION_VERSION
 from rag.indexing.rag_corpus import TextDocument, build_corpus
 from sqlalchemy import select
@@ -31,9 +24,9 @@ import app.background_worker as worker
 from app.common.errors import AppError
 from app.common.logging import RedactionFilter
 from app.config import Settings
-from app.integrations.core_client import ClassAction, CoreClient, CurrentUser
+from app.integrations.core_client import CoreClient, CurrentUser
 from app.integrations.document_client import ActiveGrant, GrantSnapshot, HttpDocumentClient
-from app.integrations.learning_client import HttpLearningClient, QuizExportReceipt
+from app.integrations.learning_client import HttpLearningClient
 from app.main import create_app
 from app.modules.indexing import corpora
 from app.modules.indexing.builder import retry_next_index
@@ -52,7 +45,6 @@ from app.modules.tutor.canonical_fallback import (
     _record_term_stats,
     ensure_canonical_cache,
 )
-from app.runtime.distributed_scheduler import DistributedSlotScheduler
 from app.runtime.models import GenerationProvenance
 from app.runtime.rag_runtime import RagRuntime
 
@@ -277,110 +269,6 @@ def test_settings_inline_execution_default_and_worker_llm_slots():
         ).effective_worker_llm_slots
         == 4
     )
-    with pytest.raises(ValueError, match="only 1 slot"):
-        Settings(
-            llama_mode="local",
-            llama_url="http://127.0.0.1:8080",
-            llama_model_path="m.gguf",
-            llama_server_path="llama-server",
-            llama_model_repo="org/repo",
-            llama_model_revision="r1",
-            llama_model_variant="q4",
-            llama_model_sha256="a" * 64,
-            ai_worker_llm_slots=2,
-        )
-
-
-def test_distributed_slot_scheduler_cross_process_priority_timeout_and_cancel():
-    class InMemoryBackend:
-        def __init__(self):
-            self.lock = Lock()
-            self.gate_count = 0
-            self.held_slots: set[int] = set()
-
-        def acquire_interactive_gate(self) -> None:
-            with self.lock:
-                self.gate_count += 1
-
-        def release_interactive_gate(self) -> None:
-            with self.lock:
-                self.gate_count = max(0, self.gate_count - 1)
-
-        def is_interactive_gate_free(self) -> bool:
-            with self.lock:
-                return self.gate_count == 0
-
-        def try_acquire_slot(self, slot_index: int) -> bool:
-            with self.lock:
-                if slot_index in self.held_slots:
-                    return False
-                self.held_slots.add(slot_index)
-                return True
-
-        def release_slot(self, slot_index: int) -> None:
-            with self.lock:
-                self.held_slots.discard(slot_index)
-
-        def close(self) -> None:
-            pass
-
-    backend = InMemoryBackend()
-    api_sched = DistributedSlotScheduler(1, backend, poll_interval=0.01)
-    worker_sched = DistributedSlotScheduler(1, backend, poll_interval=0.01)
-
-    order: list[str] = []
-    p2_holding = Event()
-    p0_queued = Event()
-    p2_second_queued = Event()
-    release_p2 = Event()
-
-    def run_p2_first():
-        with worker_sched.slot(P2_BACKGROUND, timeout=2.0):
-            order.append("p2_first")
-            p2_holding.set()
-            release_p2.wait(2.0)
-
-    def run_p2_second():
-        p2_holding.wait(2.0)
-        p0_queued.wait(2.0)
-        p2_second_queued.set()
-        with worker_sched.slot(P2_BACKGROUND, timeout=2.0):
-            order.append("p2_second")
-
-    def run_p0():
-        p2_holding.wait(2.0)
-        # Signal before entering slot so worker's second P2 is guaranteed to contest P0.
-        p0_queued.set()
-        with api_sched.slot(P0_INTERACTIVE, timeout=2.0):
-            order.append("p0")
-
-    t1 = Thread(target=run_p2_first)
-    t2 = Thread(target=run_p2_second)
-    t3 = Thread(target=run_p0)
-    t1.start()
-    t2.start()
-    t3.start()
-    assert p2_second_queued.wait(2.0)
-    time.sleep(0.05)  # allow both waiters to enqueue before releasing slot 0
-    release_p2.set()
-    for t in (t1, t2, t3):
-        t.join(timeout=3.0)
-    assert order == ["p2_first", "p0", "p2_second"]
-    assert backend.held_slots == set()
-    assert backend.is_interactive_gate_free()
-
-    # Timeout and cancellation checks.
-    with worker_sched.slot(P2_BACKGROUND, timeout=1.0):
-        with pytest.raises(SchedulerBusy):
-            with api_sched.slot(P0_INTERACTIVE, timeout=0.03):
-                pass
-        cancel_ev = Event()
-        cancel_ev.set()
-        with pytest.raises(SlotCancelled):
-            with api_sched.slot(P0_INTERACTIVE, timeout=1.0, cancelled=cancel_ev):
-                pass
-    assert backend.held_slots == set()
-    assert backend.is_interactive_gate_free()
 
 
 def test_recover_stale_state_caps_oom_retries(sqlite_db):
@@ -569,11 +457,9 @@ def test_index_build_backoff_exhaustion_deterministic_lease_and_put_eviction(sql
         ai_environment="local_dev",
         ai_index_root=tmp_path,
         document_mode="http",
-        ai_embedding_model_path=tmp_path / "m.onnx",
-        ai_embedding_tokenizer_path=tmp_path / "t.json",
-        ai_embedding_repo="r",
-        ai_embedding_revision="1",
-        ai_embedding_variant="v",
+        ai_embedding_mode="http",
+        ai_embedding_api_url="https://embed.example.com/v1/embeddings",
+        ai_embedding_model="baai/bge-m3",
     )
     runtime = RagRuntime(settings)
     runtime.encoder = lambda: StubEnc()  # type: ignore[method-assign]
@@ -965,13 +851,9 @@ def test_ensure_canonical_cache_holds_models_explain_bounds_and_source_cache(
     app = create_app(
         Settings(
             ai_internal_service_secret="learn-int",
-            llama_mode="local",
-            llama_model_path="m.gguf",
-            llama_server_path="llama-server",
-            llama_model_repo="r",
-            llama_model_revision="1",
-            llama_model_variant="q",
-            llama_model_sha256="a" * 64,
+            llama_mode="openai_compatible",
+            llm_api_base="https://llm.example.com/v1",
+            llm_api_key="sk-test",
         )
     )
     gen_dir = tmp_path / str(uuid4())
@@ -1007,13 +889,9 @@ def test_ensure_canonical_cache_holds_models_explain_bounds_and_source_cache(
         app.state.runtime.settings = Settings(
             ai_internal_service_secret="learn-int",
             ai_index_root=tmp_path,
-            llama_mode="local",
-            llama_model_path="m.gguf",
-            llama_server_path="llama-server",
-            llama_model_repo="r",
-            llama_model_revision="1",
-            llama_model_variant="q",
-            llama_model_sha256="a" * 64,
+            llama_mode="openai_compatible",
+            llm_api_base="https://llm.example.com/v1",
+            llm_api_key="sk-test",
         )
         # Skip manifest file check on disk so fake_load_bundle is exercised cleanly.
         monkeypatch.setattr(corpora, "corpus_is_compatible", lambda *_a, **_k: True)

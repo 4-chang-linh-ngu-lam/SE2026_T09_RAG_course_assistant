@@ -10,9 +10,8 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import httpx
-from lumi_service_auth import cloud_run_iam_auth
+from rag.worker.spans import trace_span
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from app.common.db import Database
@@ -27,15 +26,16 @@ from app.integrations.document_client import (
 )
 from app.integrations.learning_client import HttpLearningClient, LearningPort
 from app.modules.indexing.builder import retry_next_index
-from app.modules.indexing.ingestion import (
-    process_next_ingestion_job,
-    recover_stale_ingestion_jobs,
+from app.modules.indexing.generations import IndexingRunRepository
+from app.modules.indexing.reconcile import AiArtifactReconciler
+from app.modules.indexing.service import (
+    collect_unreferenced_generations,
+    purge_deleted_run_artifacts,
 )
-from app.modules.indexing.service import collect_unreferenced_generations
 from app.modules.quiz.models import JobStatus, QuizJob
 from app.modules.quiz.service import retry_pending_exports, run_queued_job
-from app.modules.tutor.models import Message, MessageRole, MessageStatus
-from app.runtime.openrouter_budget import create_openrouter_budget
+from app.modules.tutor.compaction import compact_conversation_with_scope
+from app.modules.tutor.models import Conversation, Message, MessageRole, MessageStatus
 from app.runtime.rag_runtime import RagRuntime
 
 
@@ -187,16 +187,116 @@ async def run_index_step(
     document: DocumentPort,
     correlation_id: str,
 ) -> None:
-    await retry_next_index(
-        database,
-        runtime,
-        document,
-        correlation_id,
-        cache_retriever=False,
-        load_reranker=False,
-    )
-    if await run_index_gc(database, runtime):
-        logger.info("index_generations_collected")
+    metrics = getattr(runtime, "metrics", None)
+    with trace_span(trace_id=correlation_id, stage="index_step"):
+        if hasattr(database, "SessionLocal") and runtime is not None:
+            def _reclaim_and_purge() -> tuple[int, int]:
+                repo = IndexingRunRepository(database.SessionLocal)
+                reclaimed = len(repo.requeue_expired_indexing())
+                purged = purge_deleted_run_artifacts(database, runtime)["runs_purged"]
+                return reclaimed, purged
+
+            reclaimed_count, purged_count = await run_in_threadpool(_reclaim_and_purge)
+            if reclaimed_count and metrics is not None and hasattr(metrics, "record_event"):
+                metrics.record_event("lease_reclaimed", count=reclaimed_count)
+            if purged_count:
+                logger.info("deleted_run_artifacts_purged")
+        await retry_next_index(
+            database,
+            runtime,
+            document,
+            correlation_id,
+            cache_retriever=False,
+            load_reranker=False,
+        )
+        if await run_index_gc(database, runtime):
+            logger.info("index_generations_collected")
+
+
+async def run_compaction_step(
+    database: Database,
+    runtime: RagRuntime,
+    document: DocumentPort,
+    correlation_id: str,
+    *,
+    limit: int = 3,
+) -> int:
+    """Compact dirty conversation memories asynchronously under current Document grants."""
+    if runtime is None or document is None or not hasattr(database, "SessionLocal"):
+        return 0
+    if not bool(getattr(runtime.settings, "ai_compaction_enabled", True)):
+        return 0
+
+    def _find_dirty() -> list[tuple[UUID, UUID, UUID]]:
+        with database.SessionLocal() as session:
+            is_postgres = (
+                session.bind is not None and session.bind.dialect.name == "postgresql"
+            )
+            if is_postgres:
+                rows = session.scalars(
+                    select(Conversation)
+                    .where(Conversation.memory_state_json["dirty"].astext == "true")
+                    .order_by(Conversation.updated_at.desc())
+                    .limit(limit)
+                ).all()
+                return [(row.id, row.class_id, row.school_id) for row in rows]
+            rows = session.scalars(
+                select(Conversation)
+                .where(Conversation.memory_state_json.isnot(None))
+                .order_by(Conversation.updated_at.desc())
+                .limit(200)
+            ).all()
+            dirty: list[tuple[UUID, UUID, UUID]] = []
+            for row in rows:
+                mem = row.memory_state_json
+                if isinstance(mem, dict) and mem.get("dirty") is True:
+                    dirty.append((row.id, row.class_id, row.school_id))
+                if len(dirty) >= limit:
+                    break
+            return dirty
+
+    targets = await run_in_threadpool(_find_dirty)
+    loop = asyncio.get_running_loop()
+    compacted = 0
+    for conv_id, class_id, school_id in targets:
+        try:
+            snapshot = await document.active_grants(class_id, school_id, correlation_id)
+        except (AppError, httpx.HTTPError) as exc:
+            logger.warning("conversation_compaction_grants_skipped", extra=error_fields(exc))
+            continue
+
+        def _recheck_grants(
+            _class_id: UUID = class_id,
+            _school_id: UUID = school_id,
+        ) -> frozenset[str] | None:
+            try:
+                latest = asyncio.run_coroutine_threadsafe(
+                    document.active_grants(_class_id, _school_id, correlation_id),
+                    loop,
+                ).result(timeout=10.0)
+                return latest.source_ids
+            except Exception as exc:  # noqa: BLE001 - fail closed if grant recheck fails
+                logger.warning(
+                    "conversation_compaction_grant_recheck_failed",
+                    extra=error_fields(exc),
+                )
+                return None
+
+        try:
+            updated = await run_in_threadpool(
+                compact_conversation_with_scope,
+                database,
+                runtime,
+                conv_id,
+                snapshot.source_ids,
+                recheck_allowed_source_ids=_recheck_grants,
+            )
+        except Exception as exc:  # noqa: BLE001 - isolate per-conversation worker errors.
+            logger.error("conversation_compaction_failed", extra=error_fields(exc))
+            continue
+        if updated:
+            compacted += 1
+    return compacted
 
 
 async def run_worker_cycle(
@@ -210,7 +310,6 @@ async def run_worker_cycle(
     stale_after_seconds: int = 300,
     export_limit: int = 20,
     max_job_recoveries: int = 2,
-    http: httpx.AsyncClient | None = None,
 ) -> dict[str, int]:
     recovered = await run_in_threadpool(
         recover_stale_state,
@@ -221,26 +320,14 @@ async def run_worker_cycle(
     jobs_completed, jobs_failed = await run_quiz_step(
         database, runtime, core, document, learning, correlation_id
     )
-    ingestion_recovered = await run_in_threadpool(
-        recover_stale_ingestion_jobs, database, stale_after_seconds
-    )
-    ingestion_counts = {
-        "ingestion_completed": 0,
-        "ingestion_failed": 0,
-        "ingestion_retried": 0,
-    }
-    if http is not None and runtime.settings.document_mode == "http":
-        ingestion_counts = await process_next_ingestion_job(
-            database, runtime, runtime.settings, http, correlation_id
-        )
     export_counts = await run_export_step(
         database, core, document, learning, correlation_id, export_limit=export_limit
     )
     await run_index_step(database, runtime, document, correlation_id)
+    if await run_compaction_step(database, runtime, document, correlation_id):
+        logger.info("conversations_compacted")
     return {
         **recovered,
-        "ingestion_recovered": ingestion_recovered,
-        **ingestion_counts,
         "jobs_completed": jobs_completed,
         "jobs_failed": jobs_failed,
         **export_counts,
@@ -248,10 +335,42 @@ async def run_worker_cycle(
 
 
 _GC_STATE_FILENAME = ".gc_seen.json"
+_GC_ORPHAN_STATE_FILENAME = ".gc_orphans_seen.json"
 
 
-def _new_correlation_id() -> str:
-    return str(uuid4())
+def _load_gc_orphans(root: Path, seen: dict[str, float]) -> None:
+    try:
+        resolved = Path(root).resolve(strict=True)
+        raw = json.loads((resolved / _GC_ORPHAN_STATE_FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(raw, dict):
+        return
+    for key, val in raw.items():
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+            seen.setdefault(str(key), float(val))
+
+
+def _save_gc_orphans(root: Path, seen: dict[str, float]) -> None:
+    try:
+        resolved = Path(root).resolve(strict=True)
+        if not resolved.is_dir():
+            return
+        state_path = resolved / _GC_ORPHAN_STATE_FILENAME
+        if not seen:
+            if state_path.exists():
+                state_path.unlink()
+            return
+        payload = json.dumps(
+            {str(k): float(v) for k, v in seen.items()},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        tmp_path = resolved / f".gc_orphans_seen.{uuid4().hex}.tmp"
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, state_path)
+    except OSError:
+        return
 
 
 def _load_gc_seen(root: Path, seen: dict[UUID, float]) -> None:
@@ -305,6 +424,7 @@ def _run_gc_pass(
     *,
     grace_seconds: float,
     now: float,
+    runtime: RagRuntime | None = None,
 ) -> int:
     _load_gc_seen(root, seen)
     removed = collect_unreferenced_generations(
@@ -315,11 +435,54 @@ def _run_gc_pass(
         now=now,
     )
     _save_gc_seen(root, seen)
+
+    if runtime is not None:
+        settings = runtime.settings
+        has_s3 = getattr(settings, "ai_storage_mode", "local") == "s3"
+        has_qdrant = bool(getattr(settings, "ai_qdrant_url", None))
+        if has_s3 or has_qdrant:
+            store = runtime.corpus_store() if has_s3 else None
+            storage = store.storage if store is not None else None
+            qdrant_index = runtime.qdrant_index() if has_qdrant else None
+            orphan_seen = getattr(runtime, "index_gc_orphan_seen", None)
+            if orphan_seen is None:
+                orphan_seen = {}
+            _load_gc_orphans(root, orphan_seen)
+            can_apply = storage is None or (
+                not storage.read_only and {"list", "delete"}.issubset(storage.capabilities)
+            )
+            reconciler = AiArtifactReconciler(
+                database,
+                storage=storage,
+                qdrant_index=qdrant_index,
+                grace_seconds=grace_seconds,
+                now_fn=lambda: now,
+            )
+            result = reconciler.reconcile(
+                dry_run=not can_apply, seen_orphans=orphan_seen
+            )
+            _save_gc_orphans(root, orphan_seen)
+            data_plane_removed = len(result["deleted_s3_keys"]) + len(
+                result["deleted_qdrant_collections"]
+            )
+            removed += data_plane_removed
+            metrics = getattr(runtime, "metrics", None)
+            if metrics is not None:
+                if hasattr(metrics, "set_gauge"):
+                    metrics.set_gauge("missing_artifacts", len(result["missing_artifacts"]))
+                    metrics.set_gauge(
+                        "orphan_artifacts",
+                        len(result["orphan_s3_keys"]) + len(result["orphan_qdrant_collections"]),
+                    )
+                if data_plane_removed and hasattr(metrics, "record_event"):
+                    metrics.record_event("gc_removed", stage="index_gc", count=data_plane_removed)
     return removed
 
 
 async def run_index_gc(database: Database, runtime: RagRuntime, *, now: float | None = None) -> int:
     """Remove unreferenced corpus generations at most once per GC interval."""
+    if runtime is None:
+        return 0
     settings = runtime.settings
     root = getattr(settings, "ai_index_root", None)
     if root is None or not hasattr(database, "SessionLocal"):
@@ -336,6 +499,7 @@ async def run_index_gc(database: Database, runtime: RagRuntime, *, now: float | 
         runtime.index_gc_seen,
         grace_seconds=settings.ai_index_gc_grace_seconds,
         now=now,
+        runtime=runtime,
     )
 
 
@@ -344,26 +508,10 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
     if config.ai_environment != "local_dev" and config.document_mode == "local_dev":
         raise ValueError("DOCUMENT_MODE=local_dev requires AI_ENVIRONMENT=local_dev")
     database = Database(config)
-    try:
-        external_budget = create_openrouter_budget(config, database=database)
-    except (OSError, ValueError, SQLAlchemyError):
-        database.close()
-        logger.error("worker_startup_failed")
-        raise
-    runtime = RagRuntime(
-        config,
-        database=database,
-        process_role="worker",
-        external_budget=external_budget,
-    )
+    runtime = RagRuntime(config, database=database, process_role="worker")
     try:
         async with httpx.AsyncClient(
-            timeout=config.ai_dependency_timeout_seconds,
-            trust_env=False,
-            auth=cloud_run_iam_auth(
-                config.cloud_run_iam_auth_enabled,
-                [config.core_api_url, config.document_api_url, config.learning_api_url],
-            ),
+            timeout=config.ai_dependency_timeout_seconds, trust_env=False
         ) as http:
             core = CoreClient(http, config)
             document: DocumentPort = (
@@ -380,10 +528,9 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
                         core,
                         document,
                         learning,
-                        _new_correlation_id(),
+                        uuid4().hex,
                         stale_after_seconds=config.ai_stale_operation_seconds,
                         max_job_recoveries=config.ai_max_job_recoveries,
-                        http=http,
                     )
                     logger.info("worker_cycle_completed")
                 except Exception as exc:  # noqa: BLE001 - worker supervisor boundary.
@@ -396,7 +543,7 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
                 while True:
                     try:
                         await run_quiz_step(
-                            database, runtime, core, document, learning, _new_correlation_id()
+                            database, runtime, core, document, learning, uuid4().hex
                         )
                         logger.info("worker_cycle_completed")
                     except Exception as exc:  # noqa: BLE001 - worker supervisor boundary.
@@ -406,7 +553,7 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
             async def _index_loop() -> None:
                 while True:
                     try:
-                        await run_index_step(database, runtime, document, _new_correlation_id())
+                        await run_index_step(database, runtime, document, uuid4().hex)
                     except Exception as exc:  # noqa: BLE001 - worker supervisor boundary.
                         logger.error("worker_cycle_failed", extra=error_fields(exc))
                     await asyncio.sleep(config.ai_worker_poll_seconds)
@@ -421,7 +568,10 @@ async def run_worker(settings: Settings | None = None, *, once: bool = False) ->
                             max_job_recoveries=config.ai_max_job_recoveries,
                         )
                         await run_export_step(
-                            database, core, document, learning, _new_correlation_id()
+                            database, core, document, learning, uuid4().hex
+                        )
+                        await run_compaction_step(
+                            database, runtime, document, uuid4().hex
                         )
                     except Exception as exc:  # noqa: BLE001 - worker supervisor boundary.
                         logger.error("worker_cycle_failed", extra=error_fields(exc))

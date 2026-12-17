@@ -6,6 +6,12 @@
 \usepackage{amsmath,amssymb}
 \usepackage[version=4]{mhchem}
 \usepackage{icomma} % Vietnamese decimal comma: $5,85$ prints 5,85; $a, b$ keeps its space
+\BLOCK{if has_visual_blocks}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{tkz-tab}
+\BLOCK{endif}
 \usepackage{fancyhdr,lastpage,needspace}
 
 \setlength{\parindent}{0pt}
@@ -47,6 +53,18 @@
 \BLOCK{if q.explanation}
 \par\textbf{\textit{Hướng dẫn giải:}} \VAR{q.explanation}
 \BLOCK{endif}
+
+\BLOCK{for blk in q.solution_blocks}
+\par\vspace{2pt}
+\begin{center}
+\BLOCK{if blk.is_fallback}
+\textit{\VAR{blk.tex_snippet}}
+\BLOCK{else}
+\VAR{blk.tex_snippet}
+\BLOCK{endif}
+\BLOCK{if blk.caption}\par{\small\textit{\VAR{blk.caption}}}\BLOCK{endif}
+\end{center}
+\BLOCK{endfor}
 
 \BLOCK{if q.rubric}
 \par\textbf{\textit{Thang chấm / Rubric:}} \VAR{q.rubric}

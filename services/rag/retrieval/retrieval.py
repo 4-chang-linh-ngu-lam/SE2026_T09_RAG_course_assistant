@@ -22,7 +22,7 @@ from pathlib import Path
 from ..chunking.chunk_views import eligible_with_context
 from ..chunking.chunking import validate_chunking
 from ..chunking.token_budget import memoize_counter
-from ..embedding.bge_embedding import (
+from ..embedding.contracts import (
     canary_vectors_compatible,
     compute_canary_vectors,
     encoder_identities_compatible,
@@ -41,7 +41,6 @@ from ..search.retrieval_fusion import fuse_rankings
 from ..search.retrieval_lexical import (
     FieldedBM25,
     _accent_fallback_probe_tokens,
-    accent_fold,
     normalize_vi_orthography,
 )
 from ..search.retrieval_plan import (
@@ -53,31 +52,29 @@ from ..search.retrieval_plan import (
     explicit_exercise_query_anchors,
     facet_supported,
     make_plan,
-    terms,
     topic_terms,
 )
 from ..search.retrieval_probes import augment_fused, probe_candidates
 from ..search.text_reranking import PairBudgetError
-from .global_summary import build_global_section_context, is_global_summary_query
 
 RETRIEVAL_VERSION = "idp-text-retrieval-2"
 _QUERY_VECTOR_CACHE_LOCK = threading.Lock()
 _SOLVE_BAI_RE = re.compile(
     r"\b(?:giải|làm|chữa|hướng\s+dẫn(?:\s+giải)?|đáp\s+án|lời\s+giải)\s+bài\s+\d",
-    re.I,
+    re.IGNORECASE,
 )
 _LESSON_CUE_RE = re.compile(
     r"\b(?:lý\s+thuyết|li\s+thuyet|tóm\s+tắt|tom\s+tat|khái\s+niệm|khai\s+niem|"
     r"định\s+nghĩa|dinh\s+nghia|nội\s+dung|noi\s+dung|kiến\s+thức|kien\s+thuc|"
     r"ghi\s+nhớ|ghi\s+nho)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 
 class _LexicalIndexCache:
     """Bounded LRU lexical index cache using a weak owner reference (no ref cycle)."""
 
-    def __init__(self, owner: "TextRetriever", *, maxsize: int = 4) -> None:
+    def __init__(self, owner: TextRetriever, *, maxsize: int = 4) -> None:
         self._owner = weakref.ref(owner)
         self._maxsize = maxsize
         self._cache: OrderedDict[tuple[frozenset[str], bool], FieldedBM25] = OrderedDict()
@@ -120,13 +117,6 @@ class _LexicalIndexCache:
             self._misses = 0
 
 
-def _unaccented_tokens(text: str) -> list[str]:
-    return [
-        tok for tok in terms(text)
-        if any(ch.isalpha() for ch in tok) and accent_fold(tok) == tok.casefold()
-    ]
-
-
 class AccessChangedError(PermissionError):
     """Discard this result; the caller must retry with fresh current grants."""
 
@@ -134,7 +124,6 @@ class AccessChangedError(PermissionError):
 @dataclass(frozen=True)
 class RetrievalConfig:
     arms: tuple[str, ...] = ("dense", "lexical", "structure", "section")
-    enable_global_summary: bool = False
     recall_per_arm: int = 20
     fusion_limit: int = 40
     rerank_limit: int = 20
@@ -161,7 +150,6 @@ class RetrievalConfig:
     passage_window: int = 0
     passage_bigrams: bool = False
     context_expansion: str = "neighbors"
-    section_unit_fallback: bool = False
     compact_seed_reservation: bool = False
     extend_continuations: bool = False
     passage_strategy: str = "bm25"
@@ -211,9 +199,7 @@ class RetrievalConfig:
                 or type(self.seed_limit) is not int or self.probe_seed_limit > self.seed_limit - 1
                 or (self.probe_seed_limit > 0 and self.lexical_probe_limit == 0)):
             raise ValueError("probe_seed_limit must be 0..4, below seed_limit, and enabled by lexical probes")
-        if not isinstance(self.context_expansion, str) or self.context_expansion not in {
-            "neighbors", "parent_then_neighbors", "protected_seeds"
-        }:
+        if not isinstance(self.context_expansion, str) or self.context_expansion not in {"neighbors", "parent_then_neighbors"}:
             raise ValueError("invalid context expansion policy")
         if (not isinstance(self.seed_selection, str) or self.seed_selection not in {"ranked", "mmr"}
                 or type(self.mmr_weight) not in (float, int)
@@ -232,8 +218,7 @@ class RetrievalConfig:
         if not self.seed_limit <= self.rerank_limit <= self.fusion_limit:
             raise ValueError("seed_limit <= rerank_limit <= fusion_limit required")
         for name in ("decompose_comparisons", "balance_facets", "enable_recovery", "accent_fallback",
-                     "section_unit_fallback", "compact_seed_reservation", "extend_continuations",
-                     "enable_global_summary"):
+                     "compact_seed_reservation", "extend_continuations"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} must be bool")
 
@@ -267,22 +252,30 @@ def authorize(callback, known):
 
 class TextRetriever:
     def __init__(self, bundles, *, sources, generation_dir, encoder, chunk_counter,
-                 context_counter=None, config=None, reranker=None, chunk_validation="fast",
-                 dense_backend=None, _copy_bundles: bool = True):
+                 context_counter=None, config=None, reranker=None, dense_backend=None,
+                 load_vectors: bool | None = None, chunk_validation="fast",
+                 _copy_bundles: bool = True):
         # "fast" rechecks every span, hash, partition, reference, real token
         # count and eligibility rule; "full" also re-derives each boundary
         # with the splitter. Corpora are fully validated when they are built.
         import numpy as np
         self.np, self.encoder, self.reranker = np, encoder, reranker
-        self.dense_backend = dense_backend
         if dense_backend is not None and (
             not callable(getattr(dense_backend, "search", None))
             or not isinstance(getattr(dense_backend, "identity", None), dict)
         ):
             raise ValueError("invalid dense backend")
+        self.dense_backend = dense_backend
         self.config = RetrievalConfig() if config is None else config
         if not isinstance(self.config, RetrievalConfig):
             raise ValueError("RetrievalConfig required")
+        effective_load_vectors = (
+            (dense_backend is None or self.config.seed_selection == "mmr")
+            if load_vectors is None
+            else bool(load_vectors)
+        )
+        if not effective_load_vectors and self.config.seed_selection == "mmr":
+            raise ValueError("seed_selection='mmr' requires dense vectors loaded")
         self.counter = context_counter or encoder.counter
         if self.counter.identity.get("unit") != "tokens":
             raise ValueError("real tokenizer required for retrieval context budgets")
@@ -312,7 +305,9 @@ class TextRetriever:
                 children[cid] = child
                 bindings[cid] = {"chunk_id": cid, "source_id": sid,
                     "source_sha256": bundle["source_text_sha256"], "chunk_export_id": bundle["export_id"]}
-        rows, vectors, profile, manifest = load_generation(generation_dir)
+        rows, vectors, profile, manifest = load_generation(
+            generation_dir, load_vectors=effective_load_vectors
+        )
         if not encoder_identities_compatible(profile.get("encoder"), getattr(encoder, "identity", None)):
             raise ValueError("query encoder differs from stored passage profile")
         stored_canaries = None
@@ -362,11 +357,12 @@ class TextRetriever:
         self.position = {cid: i for i, cid in enumerate(self.row_ids)}
         # Reuse only an identical authorized, eligible and scoped row set.
         # _LexicalIndexCache holds only a weakref to self, exposing .cache_info() without a ref cycle.
-        self._lexical_index = _LexicalIndexCache(self, maxsize=2)
+        self._lexical_index = _LexicalIndexCache(self, maxsize=32)
         self._path_anchors = {
             cid: anchors(" > ".join(c.get("context_path", c["section_path"])) + " " + c.get("unit_label", ""))
             for cid, c in children.items()
         }
+        self._child_anchors = self._path_anchors
         self._section_path_anchors = {
             cid: anchors(" > ".join(c["section_path"]))
             for cid, c in children.items()
@@ -378,23 +374,39 @@ class TextRetriever:
             )
             for cid, c in children.items()
         }
+        self._child_section_topics = self._section_terms
         self._exercise_anchors = {cid: exercise_anchors(c) for cid, c in children.items()}
+        self._page_anchors = {}
+        for cid, c in children.items():
+            page_nums: set[int] = set()
+            raw_page = c.get("page")
+            if isinstance(raw_page, int) and not isinstance(raw_page, bool) and raw_page > 0:
+                page_nums.add(raw_page)
+            for span in c.get("source_spans") or ():
+                if isinstance(span, dict):
+                    sp_page = span.get("page")
+                    if isinstance(sp_page, int) and not isinstance(sp_page, bool) and sp_page > 0:
+                        page_nums.add(sp_page)
+            self._page_anchors[cid] = {
+                pair for p in page_nums for pair in (("trang", str(p)), ("page", str(p)))
+            }
         # Children of one logical unit (task, example, definition), in bundle order.
         self._unit_members = defaultdict(list)
         for cid, child in children.items():
-            relation_key = child.get("unit_id") or (
-                child.get("section_id") if self.config.section_unit_fallback else None
-            )
-            if relation_key:
-                self._unit_members[(child["source_id"], relation_key)].append(cid)
-        self.vectors, self.profile = vectors, profile
+            if child.get("unit_id"):
+                self._unit_members[(child["source_id"], child["unit_id"])].append(cid)
+        self._by_source_relation = {k: list(v) for k, v in self._unit_members.items()}
+        self.dimension = int(profile["dimension"])
+        self.vectors = vectors if effective_load_vectors else None
+        self.profile = profile
         self.identity = {"version": RETRIEVAL_VERSION, "profile_id": profile_id(profile),
             "compatibility_profile_id": compatibility_profile_id(profile),
             "ordered_ids_sha256": manifest["ordered_ids_sha256"], "config": asdict(self.config),
             "chunk_counter": copy.deepcopy(chunk_counter.identity),
             "context_counter": copy.deepcopy(self.counter.identity),
-            "reranker": copy.deepcopy(reranker.identity) if reranker else None,
-            "dense_backend": copy.deepcopy(dense_backend.identity) if dense_backend else None}
+            "reranker": copy.deepcopy(reranker.identity) if reranker else None}
+        if dense_backend is not None:
+            self.identity["dense_backend"] = copy.deepcopy(dense_backend.identity)
         if self.config.passage_strategy in {"cross_encoder", "sentence_lexical"}:
             from ..packing.semantic_packing import SEMANTIC_PACKING_VERSION
             self.identity["semantic_packing"] = SEMANTIC_PACKING_VERSION
@@ -409,14 +421,14 @@ class TextRetriever:
             cached = cache.get(key)
         np = self.np
         if cached is not None:
-            if (not isinstance(cached, np.ndarray) or cached.shape != (self.vectors.shape[1],)
+            if (not isinstance(cached, np.ndarray) or cached.shape != (self.dimension,)
                     or cached.dtype != np.float32 or not np.isfinite(cached).all()
                     or not .999 <= np.linalg.norm(cached) <= 1.001):
                 raise ValueError("invalid cached query vector; refusing mismatched/corrupt search")
             return cached
         encoded = self.encoder.encode([text], role="query", batch_size=1)
         vectors, enc_stats = encoded if isinstance(encoded, tuple) else (encoded, {})
-        if (not isinstance(vectors, np.ndarray) or vectors.shape != (1, self.vectors.shape[1])
+        if (not isinstance(vectors, np.ndarray) or vectors.shape != (1, self.dimension)
                 or vectors.dtype != np.float32 or not np.isfinite(vectors).all()
                 or not .999 <= np.linalg.norm(vectors[0]) <= 1.001):
             raise ValueError("invalid query vector; refusing mismatched/corrupt search")
@@ -429,7 +441,7 @@ class TextRetriever:
         with _QUERY_VECTOR_CACHE_LOCK:
             existing = cache.get(key)
             if existing is not None:
-                if (not isinstance(existing, np.ndarray) or existing.shape != (self.vectors.shape[1],)
+                if (not isinstance(existing, np.ndarray) or existing.shape != (self.dimension,)
                         or existing.dtype != np.float32 or not np.isfinite(existing).all()
                         or not .999 <= np.linalg.norm(existing) <= 1.001):
                     raise ValueError("invalid cached query vector; refusing mismatched/corrupt search")
@@ -460,8 +472,11 @@ class TextRetriever:
             raise
 
     def _collect(self, plan, eligible, lexical, request, depth, cache, folded=None, *,
-                 include_trace=True, query_vector_stats=None):
+                 include_trace=True, query_vector_stats=None, dense_backend=None):
         children = [self.children[cid] for cid in self.row_ids if cid in eligible]
+        id_set = {c["id"] for c in children}
+        doc_version_ids = sorted({c["source_id"] for c in children if c.get("source_id")})
+        active_backend = dense_backend if dense_backend is not None else self.dense_backend
         arms = []
         accent_trace = []
         probe_lexical = lexical
@@ -470,20 +485,20 @@ class TextRetriever:
             dense, lex = {}, {}
             if "dense" in self.config.arms:
                 qvec = self._query_vector_for(query, raw_query, cache, stats=query_vector_stats)
-                if self.dense_backend is not None:
-                    authorized_versions = sorted({c["source_id"] for c in children})
-                    results = self.dense_backend.search(
-                        qvec,
-                        document_version_ids=authorized_versions,
-                        limit=depth,
+                if active_backend is not None:
+                    raw_hits = active_backend.search(
+                        qvec, document_version_ids=doc_version_ids, limit=depth
                     )
-                    for chunk_id, score in results:
-                        if chunk_id in eligible:
-                            if not isinstance(score, (int, float)) or not math.isfinite(score):
-                                raise ValueError("dense backend returned an invalid score")
-                            dense[chunk_id] = float(score)
-                    ids = list(dense)
+                    for cid, score in raw_hits:
+                        if cid not in id_set:
+                            continue
+                        fscore = float(score)
+                        if cid not in dense or fscore > dense[cid]:
+                            dense[cid] = fscore
+                    ranked = sorted(dense, key=lambda cid: (-dense[cid], cid))
                 else:
+                    if self.vectors is None:
+                        raise ValueError("dense vectors unloaded without dense_backend")
                     if len(children) == len(self.row_ids):
                         ids = self.row_ids
                         values = self.vectors @ qvec
@@ -492,7 +507,7 @@ class TextRetriever:
                         indices = [self.position[cid] for cid in ids]
                         values = self.vectors[indices] @ qvec
                     dense = dict(zip(ids, (float(x) for x in values)))
-                ranked = sorted(ids, key=lambda cid: (-dense[cid], cid))
+                    ranked = sorted(ids, key=lambda cid: (-dense[cid], cid))
                 arms.append(("dense", qi, [(cid, dense[cid]) for cid in ranked[:depth]]))
             if "lexical" in self.config.arms or "section" in self.config.arms:
                 lex = dict(lexical.rank(query))
@@ -502,9 +517,20 @@ class TextRetriever:
                     probe_text = " ".join(probe_tokens)
                     original_matches = lexical.matched_term_count(probe_text)
                     folded_matches = folded.matched_term_count(probe_text)
+                    probe_set = set(probe_tokens)
+                    has_unmatched_ascii = (
+                        not all_unaccented
+                        and any(
+                            tok in probe_set
+                            and not any(
+                                tok in postings for _, _, postings in lexical.fields.values()
+                            )
+                            for tok in set(lexical.query_terms(raw_query))
+                        )
+                    )
                     used = (
                         folded_matches > original_matches
-                        if all_unaccented
+                        if (all_unaccented or has_unmatched_ascii)
                         else (
                             folded_matches - original_matches >= 2
                             or (
@@ -544,44 +570,63 @@ class TextRetriever:
                     arms.extend(("lexical_bridge", qi, ranking[:depth]) for ranking in rankings)
             if "structure" in self.config.arms:
                 wanted = set(plan["query_anchors"][qi])
-                structural_wanted = {a for a in wanted if a[0] not in _PAGE_ANCHOR_LABELS} or wanted
-                explicit_tasks = explicit_exercise_query_anchors(structural_wanted)
-                all_tasks = exercise_query_anchors(structural_wanted)
-                remaining = {a for a in structural_wanted if not exercise_query_anchors([a])}
-                task_matches = [
-                    cid for cid in eligible
-                    if all_tasks and all_tasks <= self._exercise_anchors[cid]
-                    and remaining <= self._path_anchors[cid]
-                ]
-                path_matches = [
-                    cid for cid in eligible
-                    if structural_wanted and structural_wanted <= self._path_anchors[cid]
-                ]
-                if explicit_tasks or _SOLVE_BAI_RE.search(raw_query):
-                    # Explicit exercise anchors ("Bài tập 3", "Câu 2", "Giải bài 2") prefer exercises.
-                    matches = task_matches or path_matches
-                elif all_tasks:
-                    # Prefer lesson matches only when query carries explicit theory cues or matches
-                    # >=2 section topic words; bare "Bài N" keeps exercise precedence.
-                    lesson_matches = [
-                        cid for cid in eligible
-                        if structural_wanted <= self._section_path_anchors[cid]
-                        and self.children[cid].get("unit_kind") != "exercise"
+                page_wanted = {a for a in wanted if a[0] in _PAGE_ANCHOR_LABELS}
+                structural_wanted = {a for a in wanted if a[0] not in _PAGE_ANCHOR_LABELS}
+                if not structural_wanted and page_wanted:
+                    matches = [
+                        cid
+                        for cid in eligible
+                        if (page_wanted & self._page_anchors[cid])
+                        or (page_wanted <= self._path_anchors[cid])
                     ]
-                    q_topic = {
-                        normalize_vi_orthography(t)
-                        for t in topic_terms(raw_query)
-                        if len(t) >= 2 and not t.isdigit() and t not in {"bài", "bai", "trang", "page"}
-                    }
-                    wants_lesson = bool(lesson_matches) and (
-                        bool(_LESSON_CUE_RE.search(raw_query))
-                        or any(len(q_topic & self._section_terms[cid]) >= 2 for cid in lesson_matches)
-                    )
-                    matches = lesson_matches if wants_lesson else (task_matches or path_matches)
                 else:
-                    matches = path_matches
+                    explicit_tasks = explicit_exercise_query_anchors(structural_wanted)
+                    all_tasks = exercise_query_anchors(structural_wanted)
+                    remaining = {a for a in structural_wanted if not exercise_query_anchors([a])}
+                    task_matches = [
+                        cid for cid in eligible
+                        if all_tasks and all_tasks <= self._exercise_anchors[cid]
+                        and remaining <= self._path_anchors[cid]
+                    ]
+                    path_matches = [
+                        cid for cid in eligible
+                        if structural_wanted and structural_wanted <= self._path_anchors[cid]
+                    ]
+                    if explicit_tasks or _SOLVE_BAI_RE.search(raw_query):
+                        # Explicit exercise anchors ("Bài tập 3", "Câu 2", "Giải bài 2") prefer exercises.
+                        matches = task_matches or path_matches
+                    elif all_tasks:
+                        # Prefer lesson matches only when query carries explicit theory cues or matches
+                        # >=2 section topic words; bare "Bài N" keeps exercise precedence.
+                        lesson_matches = [
+                            cid for cid in eligible
+                            if structural_wanted <= self._section_path_anchors[cid]
+                            and self.children[cid].get("unit_kind") != "exercise"
+                        ]
+                        q_topic = {
+                            normalize_vi_orthography(t)
+                            for t in topic_terms(raw_query)
+                            if len(t) >= 2 and not t.isdigit() and t not in {"bài", "bai", "trang", "page"}
+                        }
+                        wants_lesson = bool(lesson_matches) and (
+                            bool(_LESSON_CUE_RE.search(raw_query))
+                            or any(len(q_topic & self._section_terms[cid]) >= 2 for cid in lesson_matches)
+                        )
+                        matches = lesson_matches if wants_lesson else (task_matches or path_matches)
+                    else:
+                        matches = path_matches
+                    if page_wanted and matches:
+                        page_filtered = [
+                            cid
+                            for cid in matches
+                            if (page_wanted & self._page_anchors[cid])
+                            or (page_wanted <= self._path_anchors[cid])
+                        ]
+                        if page_filtered:
+                            matches = page_filtered
                 matches.sort(key=lambda cid: (-lex.get(cid, 0), -dense.get(cid, 0), cid))
-                arms.append(("structure", qi, [(cid, float(len(structural_wanted))) for cid in matches[:depth]]))
+                effective_count = max(len(structural_wanted), 1 if page_wanted else 0)
+                arms.append(("structure", qi, [(cid, float(effective_count)) for cid in matches[:depth]]))
             if "section" in self.config.arms:
                 raw_wanted = {
                     normalize_vi_orthography(t) for t in topic_terms(raw_query)
@@ -687,7 +732,7 @@ class TextRetriever:
                                 batch_ok = True
                             except PairBudgetError:
                                 batch_ok = False
-                    if batch_ok and time.perf_counter() < deadline:
+                    if batch_ok:
                         if (not isinstance(scores, np.ndarray) or scores.shape != (len(head),)
                                 or not np.isfinite(scores).all()):
                             raise ValueError("invalid reranker output")
@@ -697,12 +742,6 @@ class TextRetriever:
                         rerank_trace = {"status": "applied", "count": len(head), "stats": stats}
                         if used_raw_query:
                             rerank_trace["used_raw_query"] = True
-                    elif batch_ok:
-                        rerank_trace = {
-                            "status": "skipped_soft_deadline",
-                            "count": 0,
-                            "skipped_deadline": len(head),
-                        }
                     else:
                         query_for_single = raw_query if raw_query else query
                         if query_for_single == raw_query and raw_query != query:
@@ -736,18 +775,13 @@ class TextRetriever:
                                             or f_scores.shape != (len(fitting_indices),)
                                             or not np.isfinite(f_scores).all()):
                                         raise ValueError("invalid reranker output")
-                                    if time.perf_counter() >= deadline:
-                                        deadline_hit = True
-                                        skipped_deadline = len(fitting_indices)
-                                        skipped_budget = pre_skipped_budget
-                                    else:
-                                        for pos_i, orig_idx in enumerate(fitting_indices):
-                                            single_scores[orig_idx] = float(f_scores[pos_i])
-                                        skipped_budget = pre_skipped_budget
-                                        single_stats = dict(f_stat) if isinstance(f_stat, dict) else {
-                                            "items": len(fitting_indices),
-                                            "max_pair_tokens_observed": 0,
-                                        }
+                                    for pos_i, orig_idx in enumerate(fitting_indices):
+                                        single_scores[orig_idx] = float(f_scores[pos_i])
+                                    skipped_budget = pre_skipped_budget
+                                    single_stats = dict(f_stat) if isinstance(f_stat, dict) else {
+                                        "items": len(fitting_indices),
+                                        "max_pair_tokens_observed": 0,
+                                    }
                                     batched_prefilter_done = True
                                 except PairBudgetError:
                                     batched_prefilter_done = False
@@ -760,10 +794,6 @@ class TextRetriever:
                                     break
                                 try:
                                     s_arr, s_stat = self.reranker.score(query_for_single, [cand_text])
-                                    if time.perf_counter() >= deadline:
-                                        deadline_hit = True
-                                        skipped_deadline = len(candidate_texts) - idx
-                                        break
                                     if (isinstance(s_arr, np.ndarray) and s_arr.shape == (1,)
                                             and np.isfinite(s_arr).all()):
                                         single_scores[idx] = float(s_arr[0])
@@ -824,8 +854,7 @@ class TextRetriever:
                                     else "failed_fallback_fusion", "count": len(head),
                         "reason": "pair_budget" if isinstance(error, PairBudgetError) else "invalid_output_or_runtime"}
         direct = {row["id"] for row in ranked if any(
-            m.get("arm") == "structure" and m.get("query_index") == 0
-            for m in row.get("matches", ())) }
+            m["arm"] == "structure" and m["query_index"] == 0 for m in row["matches"])}
         if direct:
             ranked.sort(key=lambda row: row["id"] not in direct)
         seed_ids = [c["id"] for c in ranked[:config.seed_limit]]
@@ -881,23 +910,11 @@ class TextRetriever:
         # Related task parts are secondary seeds; never authorize opaque held
         # content, synthesize relationships, or displace fitting primary seeds.
         related = []
-        unit_members = getattr(self, "_unit_members", None)
-        if unit_members is None:
-            unit_members = defaultdict(list)
-            for other_id, other in self.children.items():
-                relation_key = other.get("unit_id") or (
-                    other.get("section_id") if config.section_unit_fallback else None
-                )
-                if relation_key:
-                    unit_members[(other["source_id"], relation_key)].append(other_id)
-        for cid in (seed_ids if config.context_expansion != "protected_seeds" else ()):
+        for cid in seed_ids:
             child = self.children[cid]
-            relation_key = child.get("unit_id") or (
-                child.get("section_id") if config.section_unit_fallback else None
-            )
-            if not relation_key:
+            if not child.get("unit_id"):
                 continue
-            for other in unit_members[(child["source_id"], relation_key)]:
+            for other in self._unit_members[(child["source_id"], child["unit_id"])]:
                 if other in eligible and other not in seed_ids and other not in related:
                     if len(related) < config.linked_unit_limit:
                         related.append(other)
@@ -965,42 +982,6 @@ class TextRetriever:
             i for i, facet in enumerate(plan["facets"])
             if not facet_supported(facet, context["items"], fold_accents=facet_folds(facet))
         ]
-        if (
-            config.context_selection == "passages"
-            and passage_trace.get("status") == "applied"
-            and missing
-        ):
-            missing_before = list(missing)
-            chunk_context = expand_context(
-                self.bundle,
-                seed_ids + related,
-                allowed_child_ids=packing_allowed if packing_allowed is not None else eligible,
-                counter=self.counter,
-                max_tokens=config.context_tokens,
-                mode=config.context_expansion,
-                neighbor_radius=config.neighbor_radius,
-                compact_seed_reservation=config.compact_seed_reservation,
-                child_token_counts=(
-                    self._search_text_tokens
-                    if getattr(self, "_has_matching_child_tokens", False)
-                    else None
-                ),
-            )
-            chunk_missing = [
-                i for i, facet in enumerate(plan["facets"])
-                if not facet_supported(
-                    facet, chunk_context["items"], fold_accents=facet_folds(facet)
-                )
-            ]
-            if len(chunk_missing) <= len(missing):
-                context = chunk_context
-                missing = chunk_missing
-                passage_trace.update(
-                    status="fallback_chunks_missing_facets",
-                    fallback_reason="missing_lexical_facets",
-                    missing_facets_before=missing_before,
-                    missing_facets_after=list(chunk_missing),
-                )
         trace.update(rerank=rerank_trace, passage_selection=passage_trace,
                      ranked=copy.deepcopy(ranked) if include_trace else [],
                      primary_seeds=seed_ids,
@@ -1013,12 +994,18 @@ class TextRetriever:
 
     def retrieve(self, request: SearchRequest, *, authorize, query_vector_cache: dict | None = None,
                  skip_rerank: bool = False, include_trace: bool = True,
-                 soft_deadline_ms: float | None = None):
+                 soft_deadline_ms: float | None = None, dense_backend=None,
+                 expand_shorthand: bool = False, subject_hint: str | None = None):
         started = time.perf_counter()
         if query_vector_cache is not None and not isinstance(query_vector_cache, dict):
             raise ValueError("query_vector_cache must be a dict")
-        if type(skip_rerank) is not bool or type(include_trace) is not bool:
-            raise ValueError("skip_rerank and include_trace must be bool")
+        if type(skip_rerank) is not bool or type(include_trace) is not bool or type(expand_shorthand) is not bool:
+            raise ValueError("skip_rerank, include_trace, and expand_shorthand must be bool")
+        if dense_backend is not None and (
+            not callable(getattr(dense_backend, "search", None))
+            or not isinstance(getattr(dense_backend, "identity", None), dict)
+        ):
+            raise ValueError("invalid dense backend")
         if soft_deadline_ms is not None and (
             isinstance(soft_deadline_ms, bool)
             or not isinstance(soft_deadline_ms, (int, float))
@@ -1037,7 +1024,9 @@ class TextRetriever:
         if asdict(self.config) != self.identity["config"] or self.counter.identity != self.identity["context_counter"]:
             raise ValueError("retrieval configuration/counter changed after index binding")
         plan = make_plan(request, decompose_comparisons=self.config.decompose_comparisons,
-                         accent_fallback=self.config.accent_fallback)
+                         accent_fallback=self.config.accent_fallback,
+                         expand_shorthand=expand_shorthand,
+                         subject_hint=subject_hint)
         allowed = _authorization(authorize, set(self.children))
         raw_eligible = {cid for cid in allowed if self.children[cid]["retrieval_eligible"]
             and (request.scope_source_ids is None or self.children[cid]["source_id"] in request.scope_source_ids)}
@@ -1072,44 +1061,28 @@ class TextRetriever:
         ranked = []
         context = {"context": "", "items": [], "budget_count": self.counter.count(""),
             "budget_unit": "tokens", "seed_child_ids": [], "skipped_budget_child_ids": []}
-        if self.config.enable_global_summary and eligible and is_global_summary_query(request.query):
-            context = build_global_section_context(
-                self.children,
-                self.row_ids,
-                eligible,
-                query=request.query,
-                counter=self.counter,
-                max_tokens=self.config.context_tokens,
-            )
-            ranked = [{"id": cid} for cid in context["seed_child_ids"]]
-            trace["global_section_overview"] = {
-                "applied": True,
-                "sections_covered": context["sections_covered"],
-                "sections_total": context["sections_total"],
-                "chapter_filtered": context["chapter_filtered"],
-            }
-        else:
-            for attempt in range(2 if self.config.enable_recovery else 1):
-                if not eligible:
-                    break
-                depth = min(200, self.config.recall_per_arm * (attempt + 1))
-                begin = time.perf_counter()
-                fused, stage = self._collect(plan, eligible, lexical, request, depth, cache, folded,
-                                             include_trace=include_trace,
-                                             query_vector_stats=query_vector_stats)
-                stage["retrieval_ms"] = (time.perf_counter() - begin) * 1000
-                ranked, context, missing = self._rank_and_pack(
-                    fused, plan, eligible, query=plan["queries"][0], raw_query=plan["raw_queries"][0],
-                    deadline=deadline, trace=stage, packing_allowed=packing_allowed,
-                    skip_rerank=skip_rerank, include_trace=include_trace)
-                trace["passes"].append(stage)
-                anchor_hit = any(any(m.get("arm") == "structure" for m in c.get("matches", ())) for c in ranked)
-                next_depth = min(200, self.config.recall_per_arm * (attempt + 2))
-                can_widen = next_depth > depth and len(eligible) > depth and any(a["count"] >= depth for a in stage["arms"])
-                anchor_retry = bool(plan["anchors"] and not anchor_hit and "structure" not in self.config.arms)
-                needs_recovery = can_widen and (bool(missing) or anchor_retry or not ranked)
-                if not needs_recovery or time.perf_counter() >= deadline:
-                    break
+        for attempt in range(2 if self.config.enable_recovery else 1):
+            if not eligible:
+                break
+            depth = min(200, self.config.recall_per_arm * (attempt + 1))
+            begin = time.perf_counter()
+            fused, stage = self._collect(plan, eligible, lexical, request, depth, cache, folded,
+                                         include_trace=include_trace,
+                                         query_vector_stats=query_vector_stats,
+                                         dense_backend=dense_backend)
+            stage["retrieval_ms"] = (time.perf_counter() - begin) * 1000
+            ranked, context, missing = self._rank_and_pack(
+                fused, plan, eligible, query=plan["queries"][0], raw_query=plan["raw_queries"][0],
+                deadline=deadline, trace=stage, packing_allowed=packing_allowed,
+                skip_rerank=skip_rerank, include_trace=include_trace)
+            trace["passes"].append(stage)
+            anchor_hit = any(any(m["arm"] == "structure" for m in c["matches"]) for c in ranked)
+            next_depth = min(200, self.config.recall_per_arm * (attempt + 2))
+            can_widen = next_depth > depth and len(eligible) > depth and any(a["count"] >= depth for a in stage["arms"])
+            anchor_retry = bool(plan["anchors"] and not anchor_hit and "structure" not in self.config.arms)
+            needs_recovery = can_widen and (bool(missing) or anchor_retry or not ranked)
+            if not needs_recovery or time.perf_counter() >= deadline:
+                break
         # Revocation may occur during CPU inference. Return no payload/trace if
         # authorization changed, instead of leaking stale context or candidate IDs.
         if _authorization(authorize, set(self.children)) != allowed:

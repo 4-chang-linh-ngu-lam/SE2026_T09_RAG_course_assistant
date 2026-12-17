@@ -112,28 +112,21 @@ def test_runtime_respects_configured_cache_limits():
 def test_idle_model_unload_releases_models_and_retrievers_safely(tmp_path, monkeypatch):
     import app.runtime.rag_runtime as rag_runtime_mod
 
-    model_path = tmp_path / "model.onnx"
-    tok_path = tmp_path / "tokenizer.json"
-    model_path.write_bytes(b"stub")
-    tok_path.write_text("{}", encoding="utf-8")
-
     created: list[object] = []
 
-    class _FakeOnnx:
+    class _FakeHttpEncoder:
         def __init__(self, *_args, **_kwargs):
             created.append(self)
 
-    monkeypatch.setattr(rag_runtime_mod, "OnnxBgeM3", _FakeOnnx)
+    monkeypatch.setattr(rag_runtime_mod, "HttpEmbeddingEncoder", _FakeHttpEncoder)
 
     runtime = RagRuntime(
         _base_settings(
             ai_database_url=None,
             ai_index_root=tmp_path,
-            ai_embedding_model_path=model_path,
-            ai_embedding_tokenizer_path=tok_path,
-            ai_embedding_repo="BAAI/bge-m3",
-            ai_embedding_revision="r1",
-            ai_embedding_variant="onnx",
+            ai_embedding_mode="http",
+            ai_embedding_api_url="https://embed.example.com/v1/embeddings",
+            ai_embedding_model="baai/bge-m3",
             ai_model_idle_unload_seconds=60.0,
         )
     )
@@ -228,11 +221,9 @@ def test_worker_retry_next_index_skips_retriever_cache_and_reranker(
         document_api_url="http://document.test",
         document_service_key="doc-secret",
         ai_index_root=tmp_path,
-        ai_embedding_model_path=tmp_path / "model.onnx",
-        ai_embedding_tokenizer_path=tmp_path / "tokenizer.json",
-        ai_embedding_repo="BAAI/bge-m3",
-        ai_embedding_revision="rev1",
-        ai_embedding_variant="onnx",
+        ai_embedding_mode="http",
+        ai_embedding_api_url="https://embed.example.com/v1/embeddings",
+        ai_embedding_model="baai/bge-m3",
         ai_embedding_batch_size=2,
     )
     stub_encoder = _RecordingEncoder()
@@ -292,9 +283,9 @@ def test_lifespan_starts_and_cancels_idle_reaper():
 def test_quiz_and_learning_corpus_reads_never_load_onnx_models(sqlite_db, tmp_path):
     from hashlib import sha256
 
+    from rag.generation.tasks.quiz.blueprint import parse_quiz_spec
     from rag.indexing.canonical_text import PROJECTION_VERSION
     from rag.indexing.rag_corpus import TextDocument, build_corpus
-    from rag.generation.tasks.quiz.blueprint import parse_quiz_spec
 
     from app.integrations.document_client import ActiveGrant, GrantSnapshot
     from app.modules.quiz.service import load_quiz_units
@@ -369,24 +360,17 @@ def test_background_executor_unblocks_idle_unload_and_clears_secondary_caches(tm
     import app.runtime.rag_runtime as rag_runtime_mod
     from app.modules.tutor.canonical_fallback import _record_term_stats, clear_canonical_term_cache
 
-    model_path = tmp_path / "model.onnx"
-    tok_path = tmp_path / "tokenizer.json"
-    model_path.write_bytes(b"stub")
-    tok_path.write_text("{}", encoding="utf-8")
-
-    class _FakeOnnx:
+    class _FakeHttpEncoder:
         pass
 
-    monkeypatch.setattr(rag_runtime_mod, "OnnxBgeM3", lambda *_a, **_kw: _FakeOnnx())
+    monkeypatch.setattr(rag_runtime_mod, "HttpEmbeddingEncoder", lambda *_a, **_kw: _FakeHttpEncoder())
     runtime = RagRuntime(
         _base_settings(
             ai_database_url=None,
             ai_index_root=tmp_path,
-            ai_embedding_model_path=model_path,
-            ai_embedding_tokenizer_path=tok_path,
-            ai_embedding_repo="BAAI/bge-m3",
-            ai_embedding_revision="r1",
-            ai_embedding_variant="onnx",
+            ai_embedding_mode="http",
+            ai_embedding_api_url="https://embed.example.com/v1/embeddings",
+            ai_embedding_model="baai/bge-m3",
             ai_model_idle_unload_seconds=60.0,
         )
     )

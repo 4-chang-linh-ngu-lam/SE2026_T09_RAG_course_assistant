@@ -1,126 +1,96 @@
-# RAG recovery and security runbook
+# RAG Recovery and Security Runbook (Lumi AI + Document Services)
 
-## Scope and approval status
+> **Scope:** Independent backup/verify/restore drills, Qdrant reconstruction, PostgreSQL role separation, S3 least-privilege credential boundaries, and zero-PII enforcement per `AGENTS.md`, `ADR-001`, and `ADR-002`. Legal backup retention/expiration schedules remain disabled until explicitly approved by Product/Legal Owners.
 
-This runbook covers the Document/AI data plane, not Core or Learning. Local drills
-use disposable databases, buckets and Qdrant endpoints. They do not establish an
-approved production RPO/RTO, legal retention period, legal hold, off-site backup,
-or compliance claim. Those decisions require the operator and policy owner.
+---
 
-PostgreSQL is the business-state authority. Raw/canonical/corpus objects and the
-PostgreSQL dumps have independent SHA-256 attestations in the backup manifest.
-Qdrant is derived and is rebuilt from verified canonical text. The backup manifest
-is written last; a missing or mismatched manifest fails the restore.
+## 1. Service-Isolated Backup & Restore Drills
 
-## Verified local baseline
+Backups are strictly separated per microservice. Private tutor conversations and messages (`ai.conversations`, `ai.messages`) are excluded from AI control-plane metadata backups, and `contains_secrets` is always `false`.
 
-The local full-system drill used backup `5f145d81-eea7-49d3-9c78-6dfde8a3d9f2`.
-It copied 152 objects (36,518,888 bytes) and two PostgreSQL schema dumps. The final
-fresh-target restore verified four active publication pointers and four retrieval
-runs, with no missing artifacts or orphans. Measured stages were approximately
-1.09 seconds for PostgreSQL, 26.18 seconds for objects, 1.43 seconds for Qdrant
-rebuild/retrieval verification and 29.83 seconds total. These are small local
-measurements, not a production RTO; `semantic_quality` and `rpo_rto_approved` are
-both `false`.
+### 1.1 Document Service Backup (`document.*` + `lumi-documents`)
 
-The hardened Compose integration run passed 12 integration tests. Separate checks
-verified cross-schema/DDL/audit-update denial, scoped API credentials on a real HTTP
-server and RAG API HTTPS with CA validation. Drill databases, buckets, Qdrant and
-test certificates were removed afterward; the original backup remains local.
-
-A second drill used backup `9aaae639-4693-48fc-8b82-6034d385fa77` from an independent
-RustFS container. The source RustFS was stopped before restore and restarted afterward.
-Restore completed in 15.62 seconds with 152 objects, four active pointers and four
-verified retrieval runs, without missing artifacts. This proves recovery after source
-instance failure. It is not an off-site cloud or whole-host failure guarantee.
-
-## Backup
-
-Use a separate backup bucket and separate credentials in a real deployment:
+1. Optional PostgreSQL dump of the `document` schema (on the DB host / dump container):
 
 ```bash
-docker compose --profile ops run --rm rag-backup
+pg_dump --format=custom --schema=document "$DOCUMENT_MIGRATE_DATABASE_URL" > /tmp/document.dump
 ```
 
-The JSON result contains `backup_id`, object counts, bytes and elapsed time. It
-contains neither source text nor credentials. The default local backup bucket is
-`lumi-rag-backup-local`; `offsite_copy_verified` remains `false`.
-
-Backups are not automatically expired. Retention and deletion of backup generations
-must not be scheduled until the retention policy and legal-hold behavior are approved.
-
-## Restore drill
-
-Use only disposable targets. The restore CLI refuses active database, bucket or
-Qdrant targets and requires the backup ID twice. It currently requires
-`--allow-test-encoder` because no production embedding adapter has been configured.
-A production restore must use the exact versioned encoder from the indexing identity.
-
-1. Create an empty database and bucket, plus a separate Qdrant container on the
-   internal data network. Do not reuse an existing drill resource without reviewing
-   and deleting its data explicitly.
-2. Run the restore with these environment variables:
-
-```text
-RESTORE_DOCUMENT_DATABASE_URL  PostgreSQL superuser URL for the empty drill DB
-RESTORE_RAG_DATABASE_URL       Same host/database with the AI schema
-RESTORE_S3_BUCKET              Empty drill bucket
-RESTORE_S3_ENDPOINT_URL        Independent object-storage endpoint when required
-RESTORE_QDRANT_URL             Empty drill Qdrant endpoint
-```
+2. Create & verify checksummed backup (`documents`, `document_versions`, `class_document_grants`, `outbox_events`, `audit_events` + all raw/canonical objects):
 
 ```bash
-docker compose --profile ops run --rm \
-  -e RESTORE_DOCUMENT_DATABASE_URL="$RESTORE_DOCUMENT_DATABASE_URL" \
-  -e RESTORE_RAG_DATABASE_URL="$RESTORE_RAG_DATABASE_URL" \
-  -e RESTORE_S3_BUCKET=lumi-rag-restore-drill \
-  -e RESTORE_QDRANT_URL=http://lumi-rag-restore-qdrant:6333 \
-  rag-backup python -m services.rag.ingestion.restore_cli \
-  --backup-id BACKUP_ID --confirm-backup-id BACKUP_ID --allow-test-encoder
+python -m ops.backup create --dest /var/backups/lumi-document --dump-file /tmp/document.dump
+python -m ops.backup verify --backup-dir /var/backups/lumi-document/<BACKUP_ID>
 ```
 
-The report separates database, object, Qdrant and total restore times. Reconciliation
-must report no missing referenced artifacts. `rpo_rto_approved` remains `false`.
-Measure larger representative datasets before proposing an RTO.
+3. Restore drill into an **empty disposable target** (requires double confirmation of `--confirm-backup-id`; refuses non-empty databases):
 
-3. Verify active versions and canonical downloads, compare Qdrant point counts and
-   run retrieval parity against the source corpus. Then discard the drill database,
-   bucket and Qdrant data using the operator-reviewed cleanup procedure.
+```bash
+python -m ops.backup restore \
+  --backup-dir /var/backups/lumi-document/<BACKUP_ID> \
+  --confirm-backup-id <BACKUP_ID>
+```
 
-## Failure runbooks
+### 1.2 AI Service Metadata Backup (`ai.*` control plane)
 
-- **Worker lost:** reclaim only expired leases; attempt tokens fence stale completion.
-  Inspect retry spikes and queue age before adding workers.
-- **Qdrant lost:** keep PostgreSQL/canonical publication state, rebuild from verified
-  canonical text and compare point counts before serving the restored generation.
-- **Object storage lost:** restore into a fresh bucket. Missing raw/canonical artifacts
-  must remain unservable; never treat an empty Qdrant result as evidence of absence.
-- **PostgreSQL lost:** stop publication workers, restore both Document and AI schemas
-  into a fresh database, restore objects and reconcile before re-enabling workers.
-- **Whole site lost:** repeat the full drill at the replacement site. A separate bucket
-  on the same RustFS instance is not an off-site or site-failure backup.
-- **Restored lineage differs:** do not switch the active generation. Keep the target
-  isolated and investigate document/version/run identity and canonical hashes.
+Derived vector bundles (`lumi-ai-index`) and Qdrant collections (`lumi_<gen>`) are rebuildable from Document's verified canonical artifacts. Back up control-plane metadata (`retrieval_generations`, `document_indexing_runs`, `indexed_document_versions`, `tutor_configs`, `generation_provenance`):
 
-## Security checks
+```bash
+python -m ops.backup create --dest /var/backups/lumi-ai
+python -m ops.backup verify --backup-dir /var/backups/lumi-ai/<BACKUP_ID>
+python -m ops.backup restore --backup-dir /var/backups/lumi-ai/<BACKUP_ID> --confirm-backup-id <BACKUP_ID>
+```
 
-- `document-migrate` and `rag-migrate` use owner URLs; API/workers use separate runtime
-  roles. Runtime roles cannot create tables or read the other service schema.
-- `document.operation_audit` allows runtime `INSERT`/`SELECT`, not `UPDATE`/`DELETE`.
-  Audit metadata is allowlisted and excludes source keys, source text and credentials.
-- API scopes are `READ`, `WRITE`, `ADMIN`. Non-local environments require scoped
-  secrets of at least 32 characters; the local fallback token is not accepted.
-- Previous scoped secrets can remain during a bounded rotation window. Remove them
-  after all callers use the new secrets. Mounted `*_FILE` variables are supported.
-- Raw input keys must be `uploads/{tenant_id}/...`. This is tenant-prefix enforcement,
-  not a replacement for Core's current user/class authorization.
-- RustFS/Qdrant IAM and server-side TLS must be enforced by the deployment. S3 prefix
-  and capability checks in Python are defense-in-depth, not IAM proof.
-- `RAG_TLS_CERT_FILE` and `RAG_TLS_KEY_FILE` enable HTTPS for the RAG API. PostgreSQL
-  uses the deployment's `sslmode`; S3/Qdrant HTTPS endpoints and credentials are
-  supplied through their runtime configuration. Local HTTP is not a TLS claim.
+---
 
-The data stores and operator jobs use the internal `rag-data` network. Core DB clients
-also attach to that network to reach the Core schema; this grants no Document/AI SQL
-privileges. Published local ports are loopback-only. Public dashboards, public buckets
-and unauthenticated data store endpoints must not be exposed in a real deployment.
+## 2. Failure Recovery Procedures
+
+### A. Document Deletion Consistency (`document.deleted` E2E)
+
+When a lecturer deletes a document, Document's outbox relay calls `POST /internal/v1/document-versions/{vid}/index/delete` on `ai`:
+1. `mark_version_deleted` evicts canonical/retriever caches, marks `ai.document_indexing_runs` as `DELETED`, clears `ai.indexed_document_versions` READY pointers (`error_code = 'DOCUMENT_DELETED'`), and deletes Qdrant points for that version across relevant `lumi_<gen>` collections.
+2. When `ai` runs with read-only S3 credentials (`AI_S3_READ_ACCESS_KEY`), `ai-worker`'s `purge_deleted_run_artifacts` sweep deletes S3 objects under `artifact_prefix` using worker write/delete credentials and clears `artifact_prefix` / `manifest_key`.
+
+### B. Qdrant Collection Loss / Corruption
+
+1. **Do not reset Document state** or serve partial results. Keep `ai.indexed_document_versions` and Document canonical objects intact.
+2. Create a fresh target generation (`rollout_cli prepare --name G_recover-...`).
+3. Re-index all active granted document versions via `ai-worker` (`PersistentCorpusIndexer` builds S3 bundle + upserts `lumi_<new_gen>` using the exact pinned encoder and chunking/projection configuration).
+4. Verify 100% coverage (`rollout_cli status`), run retrieval parity (`GenerationRolloutService.parity`), and atomically switch via `rollout_cli activate`.
+
+### C. Object Storage (`rustfs-ai` or `rustfs-document`) Loss
+
+- **`rustfs-ai` (`lumi-ai-index`) lost:** recreate bucket (`python -m rag.storage.bootstrap`), hydrate missing bundles only by triggering a new Blue/Green rebuild from Document canonical storage (`lumi-documents`), then verify `rag_missing_artifacts == 0`.
+- **`rustfs-document` (`lumi-documents`) lost:** halt ingestion workers, restore database + objects into fresh target using `document` `ops.backup restore`, run `python -m app.modules.versions.reconcile`, verify `missing_artifacts == []`, then resume workers.
+
+### D. Worker Crash Mid-Build
+
+- `ai-worker` holds a lease (`lease_expires_at` on `document_indexing_runs` and `retry_after` on `indexed_document_versions`).
+- Expired leases are reclaimed idempotently by `IndexingRunRepository.requeue_expired_indexing()` and logged as `lease_reclaimed`; fencing tokens (`attempt_token`) block stale workers from completing old runs.
+
+---
+
+## 3. Security & Isolation Checklist
+
+### Database Role Separation (`migrator` vs `runtime`)
+
+- **`services/ai/docker/init-ai-db.sh`:**
+  - `AI_DB_USER` owns schema `ai` and executes Alembic DDL (`ai-migrate`).
+  - When `AI_DB_RUNTIME_USER` is configured separately, it receives DML-only privileges (`SELECT, INSERT, UPDATE, DELETE`) on `ai.*` tables, `REVOKE CREATE` on database and schema `ai`, **`REVOKE UPDATE, DELETE ON TABLE ai.generation_provenance`** (the init script can only do this when the table exists; migration `0011_provenance_append_only` revokes UPDATE/DELETE/TRUNCATE from every non-owner grantee after the table is created, so a fresh database ends up append-only too), and zero privileges on `public`, `core`, `document`, and `learning`.
+- **`services/document/docker/init-document-db.sh`:**
+  - `DOCUMENT_DB_USER` owns schema `document` and executes Alembic DDL (`document-migrate`).
+  - When `DOCUMENT_DB_RUNTIME_USER` is configured separately, it receives DML-only privileges on `document.*`, `REVOKE CREATE` on database and schema `document`, **`REVOKE UPDATE, DELETE ON TABLE document.audit_events`**, and zero privileges on `public`, `core`, `ai`, and `learning`.
+
+### S3 / RustFS Credential & Bucket Separation
+
+- `document` / `document-worker`: `DOCUMENT_S3_ACCESS_KEY` / `DOCUMENT_S3_SECRET_KEY` -> `lumi-documents` only (`rustfs-document` isolated instance in Compose).
+- `ai` API replicas: prefer read/list-only `AI_S3_READ_ACCESS_KEY` / `AI_S3_READ_SECRET_KEY` -> `lumi-ai-index` only (`rustfs-ai` isolated instance in Compose).
+- `ai-worker`: `AI_S3_ACCESS_KEY` / `AI_S3_SECRET_KEY` (read, write, delete, list) -> `lumi-ai-index` only.
+- Backup jobs (`ops/backup.py`): separate backup bucket credentials (`lumi-documents-backup`, `lumi-ai-backup`).
+- Outside `local_dev`, `Settings` fails closed if S3 or internal secrets contain `change-me` placeholders or are missing. Support Docker/Kubernetes `*_FILE` secret mounts via `rag.worker.secret_loader`.
+
+### API Key & Network Hygiene
+
+- External embedding/reranker adapters (`AI_EMBEDDING_API_KEY`, `AI_RERANKER_API_KEY`) strictly reject falling back to `LLM_API_KEY`.
+- Observability endpoints (`/metrics.prom`, `/alerts`) require internal `X-Service-Key` authentication and expose zero PII (`user_id`, `class_id`, `school_id`, raw query text, or source excerpts never appear in metric labels or alert outputs).
+- Internal datastores (`rustfs-*`, `qdrant`, `redis-cache`, `redis-quota`, `alert-sink`) run on the `internal: true` `data_plane` Docker network; host ports in Compose bind exclusively to `127.0.0.1`.

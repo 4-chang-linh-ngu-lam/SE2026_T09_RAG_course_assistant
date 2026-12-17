@@ -15,7 +15,7 @@ from idp.config import NATIVE_TRUSTED_PARSERS, RouterConfig
 from idp.ingest import ingest_file
 from idp.input.filetypes import InputError, InputLimits
 from idp.input.profiler import profile_pdf_document
-from idp.backends.vision_ocr import PaddleVLPrimaryReader
+from idp.backends.vision_ocr import PaddleVisionBackend
 from idp.pipeline import orchestrator as orch_mod
 from idp.pipeline.page_router import PageRoute, PageRouter
 from idp.pipeline.region_router import RegionAction, RegionRouter
@@ -341,7 +341,7 @@ def test_registry_cache_rag_roundtrip_and_document_contract(tmp_path):
     # Check services/document import contract cleanly
     assert issubclass(InputError, Exception)
     assert InputLimits().max_pages >= 1
-    assert PaddleVLPrimaryReader.__name__ in {"PaddleVLPrimaryReader", "PaddleVisionBackend"}
+    assert PaddleVisionBackend.__name__ in {"PaddleVisionBackend", "PaddleVisionBackend"}
 
     reg_db = tmp_path / "registry.sqlite"
     out1 = tmp_path / "out1"
@@ -1018,7 +1018,7 @@ def test_p1_idp_security_cache_native_retrieval_fusion_circuit_and_benchmark(tmp
     import json
     from idp.backends.native.docx import _asset_path
     from idp.backends.native.pdf import make_block
-    from idp.backends.vision_ocr import PaddleGGUFFormulaReader, PaddleGGUFTextReader
+    from idp.backends.vision_ocr import PaddleGGUFTextReader
     from idp.canonical.contract import iter_retrievable_blocks
     from idp.config import NATIVE_TRUSTED_PARSERS
     from idp.evidence.vl_fusion import fuse_vl_regions
@@ -1102,7 +1102,7 @@ def test_p1_idp_security_cache_native_retrieval_fusion_circuit_and_benchmark(tmp
     now = {"t": 0.0}
     monkeypatch.setattr("idp.serving.client.time.monotonic", lambda: now["t"])
     breaker = ServingCircuitBreaker(failure_threshold=2, cooldown_seconds=5.0)
-    formula_reader = PaddleGGUFFormulaReader("http://127.0.0.1:8081", circuit_breaker=breaker)
+    first_reader = PaddleGGUFTextReader("http://127.0.0.1:8081", circuit_breaker=breaker)
     text_reader = PaddleGGUFTextReader("http://127.0.0.1:8081", circuit_breaker=breaker)
 
     def fake_post_fail(*_args, **kwargs):
@@ -1117,7 +1117,7 @@ def test_p1_idp_security_cache_native_retrieval_fusion_circuit_and_benchmark(tmp
     crop = Image.new("RGB", (40, 20), "white")
     for _ in range(2):
         with pytest.raises(OSError):
-            formula_reader(crop)
+            first_reader(crop)
     with pytest.raises(CircuitOpenError):
         text_reader(crop)
 
@@ -1131,7 +1131,7 @@ def test_p1_idp_security_cache_native_retrieval_fusion_circuit_and_benchmark(tmp
 
     now["t"] = 6.0  # past cooldown -> half-open probe must succeed!
     monkeypatch.setattr(vision_ocr, "_post_chat_completion", fake_post_ok)
-    assert formula_reader(crop)["latex"] == "x = 1"
+    assert first_reader(crop) == "x = 1"
     assert breaker.state()["status"] == "closed"
 
     # 6) tools.benchmark_idp._aggregate exists and aggregates ok/err rows.
