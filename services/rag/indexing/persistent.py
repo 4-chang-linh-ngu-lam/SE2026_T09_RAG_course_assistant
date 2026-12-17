@@ -142,125 +142,123 @@ class PersistentCorpusIndexer:
         trace_id = self.trace_id or run_id
         directory = self.work_root / attempt_id.hex
         try:
-            with (
-                trace_span(
+            with LeaseHeartbeat(
+                lambda: self.repository.heartbeat_indexing(
+                    run_id,
+                    attempt_id,
+                    worker_id=self.worker_id,
+                    lease_seconds=self.lease_seconds,
+                ),
+                lease_seconds=self.lease_seconds,
+            ):
+                with trace_span(
                     trace_id=trace_id,
                     stage="corpus_build",
                     version_id=document.source_id,
-                ),
-                LeaseHeartbeat(
-                    lambda: self.repository.heartbeat_indexing(
-                        run_id,
-                        attempt_id,
-                        worker_id=self.worker_id,
-                        lease_seconds=self.lease_seconds,
-                    ),
-                    lease_seconds=self.lease_seconds,
-                ),
-            ):
-                if self.corpus_timeout_seconds is None:
-                    build_corpus(
-                        [document],
-                        directory,
-                        encoder=encoder,
-                        max_tokens=max_tokens,
-                        batch_size=batch_size,
-                        progress=progress,
-                        source_projection=source_projection,
-                        embedding_cache_dir=embedding_cache_dir,
-                    )
-                else:
-                    if progress is not None:
-                        raise ValueError(
-                            "progress callbacks are not supported in isolated stages"
-                        )
-                    if encoder_factory is not None:
-                        run_isolated(
-                            _build_corpus_from_factory,
-                            [document],
-                            directory,
-                            encoder_factory=encoder_factory,
-                            encoder_kwargs=dict(encoder_factory_kwargs or {}),
-                            max_tokens=max_tokens,
-                            batch_size=batch_size,
-                            source_projection=source_projection,
-                            embedding_cache_dir=embedding_cache_dir,
-                            timeout_seconds=self.corpus_timeout_seconds,
-                            stage="corpus",
-                            error_code="EMBEDDING_UNAVAILABLE",
-                        )
-                    else:
-                        run_isolated(
-                            build_corpus,
+                ):
+                    if self.corpus_timeout_seconds is None:
+                        build_corpus(
                             [document],
                             directory,
                             encoder=encoder,
                             max_tokens=max_tokens,
                             batch_size=batch_size,
-                            progress=None,
+                            progress=progress,
                             source_projection=source_projection,
                             embedding_cache_dir=embedding_cache_dir,
-                            timeout_seconds=self.corpus_timeout_seconds,
-                            stage="corpus",
-                            error_code="EMBEDDING_UNAVAILABLE",
                         )
+                    else:
+                        if progress is not None:
+                            raise ValueError(
+                                "progress callbacks are not supported in isolated stages"
+                            )
+                        if encoder_factory is not None:
+                            run_isolated(
+                                _build_corpus_from_factory,
+                                [document],
+                                directory,
+                                encoder_factory=encoder_factory,
+                                encoder_kwargs=dict(encoder_factory_kwargs or {}),
+                                max_tokens=max_tokens,
+                                batch_size=batch_size,
+                                source_projection=source_projection,
+                                embedding_cache_dir=embedding_cache_dir,
+                                timeout_seconds=self.corpus_timeout_seconds,
+                                stage="corpus",
+                                error_code="EMBEDDING_UNAVAILABLE",
+                            )
+                        else:
+                            run_isolated(
+                                build_corpus,
+                                [document],
+                                directory,
+                                encoder=encoder,
+                                max_tokens=max_tokens,
+                                batch_size=batch_size,
+                                progress=None,
+                                source_projection=source_projection,
+                                embedding_cache_dir=embedding_cache_dir,
+                                timeout_seconds=self.corpus_timeout_seconds,
+                                stage="corpus",
+                                error_code="EMBEDDING_UNAVAILABLE",
+                            )
 
-            manifest_path = directory / "manifest.json"
-            manifest = json.loads(manifest_path.read_text("utf-8"))
-            manifest.update(
-                {
-                    "document_version_id": document.source_id,
-                    "canonical_sha256": canonical_sha256,
-                    "generation_id": str(generation_id),
-                    "indexing_run_id": str(run_id),
-                    "attempt_id": str(attempt_id),
-                    "indexing_identity": identity,
-                    "indexing_identity_hash": key.identity_hash,
-                    **(
-                        {
-                            "canonical_assets_count": len(canonical_assets),
-                            "canonical_assets": canonical_assets,
-                        }
-                        if canonical_assets
-                        else {}
-                    ),
-                }
-            )
-            atomic_write_bytes(
-                manifest_path,
-                json.dumps(
-                    manifest, ensure_ascii=False, sort_keys=True, allow_nan=False
-                ).encode(),
-            )
-            with trace_span(
-                trace_id=trace_id,
-                stage="artifact_upload",
-                version_id=document.source_id,
-            ):
-                reference = self.store.upload(
-                    directory,
-                    generation_id=str(generation_id),
-                    document_version_id=document.source_id,
-                    attempt_id=str(attempt_id),
+                manifest_path = directory / "manifest.json"
+                manifest = json.loads(manifest_path.read_text("utf-8"))
+                manifest.update(
+                    {
+                        "document_version_id": document.source_id,
+                        "canonical_sha256": canonical_sha256,
+                        "generation_id": str(generation_id),
+                        "indexing_run_id": str(run_id),
+                        "attempt_id": str(attempt_id),
+                        "indexing_identity": identity,
+                        "indexing_identity_hash": key.identity_hash,
+                        **(
+                            {
+                                "canonical_assets_count": len(canonical_assets),
+                                "canonical_assets": canonical_assets,
+                            }
+                            if canonical_assets
+                            else {}
+                        ),
+                    }
                 )
-            with trace_span(
-                trace_id=trace_id, stage="qdrant_upsert", version_id=document.source_id
-            ):
-                qdrant = (
-                    self.qdrant_index.upload(directory, generation_id=generation_id)
-                    if self.qdrant_index is not None
-                    else None
+                atomic_write_bytes(
+                    manifest_path,
+                    json.dumps(
+                        manifest, ensure_ascii=False, sort_keys=True, allow_nan=False
+                    ).encode(),
                 )
-            with trace_span(
-                trace_id=trace_id, stage="index_metadata", version_id=document.source_id
-            ):
-                verified = self.repository.complete_indexing(
-                    run_id,
-                    attempt_id,
-                    artifact_manifest_key=reference.manifest_key,
-                    artifact_manifest_sha256=reference.manifest_sha256,
-                    qdrant_collection=(qdrant["collection"] if qdrant else None),
-                )
+                with trace_span(
+                    trace_id=trace_id,
+                    stage="artifact_upload",
+                    version_id=document.source_id,
+                ):
+                    reference = self.store.upload(
+                        directory,
+                        generation_id=str(generation_id),
+                        document_version_id=document.source_id,
+                        attempt_id=str(attempt_id),
+                    )
+                with trace_span(
+                    trace_id=trace_id, stage="qdrant_upsert", version_id=document.source_id
+                ):
+                    qdrant = (
+                        self.qdrant_index.upload(directory, generation_id=generation_id)
+                        if self.qdrant_index is not None
+                        else None
+                    )
+                with trace_span(
+                    trace_id=trace_id, stage="index_metadata", version_id=document.source_id
+                ):
+                    verified = self.repository.complete_indexing(
+                        run_id,
+                        attempt_id,
+                        artifact_manifest_key=reference.manifest_key,
+                        artifact_manifest_sha256=reference.manifest_sha256,
+                        qdrant_collection=(qdrant["collection"] if qdrant else None),
+                    )
             return {
                 "status": "verified",
                 "run": verified,

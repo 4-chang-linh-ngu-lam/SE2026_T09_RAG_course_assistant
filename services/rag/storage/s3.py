@@ -247,34 +247,56 @@ class S3Storage:
                     raise StorageConflictError(
                         f"immutable object already differs: {key}"
                     )
-                request = {
-                    "Bucket": self.bucket,
-                    "Key": key,
-                    "Metadata": {"sha256": expected},
-                }
-                if content_type:
-                    request["ContentType"] = content_type
-                request.update(self._sse_params())
-                upload_id = self.client.create_multipart_upload(**request)["UploadId"]
-                spool.seek(0)
-                while True:
-                    payload = spool.read(part_size)
-                    if not payload:
-                        break
-                    result = self.client.upload_part(
+                if total <= part_size:
+                    spool.seek(0)
+                    data = spool.read()
+                    put_request = {
+                        "Bucket": self.bucket,
+                        "Key": key,
+                        "Body": data,
+                        "Metadata": {"sha256": expected},
+                        "ChecksumSHA256": base64.b64encode(digest.digest()).decode(
+                            "ascii"
+                        ),
+                        "IfNoneMatch": "*",
+                    }
+                    if content_type:
+                        put_request["ContentType"] = content_type
+                    put_request.update(self._sse_params())
+                    try:
+                        self.client.put_object(**put_request)
+                    except Exception as error:
+                        if _error_code(error) not in {"412", "PreconditionFailed"}:
+                            raise
+                else:
+                    request = {
+                        "Bucket": self.bucket,
+                        "Key": key,
+                        "Metadata": {"sha256": expected},
+                    }
+                    if content_type:
+                        request["ContentType"] = content_type
+                    request.update(self._sse_params())
+                    upload_id = self.client.create_multipart_upload(**request)["UploadId"]
+                    spool.seek(0)
+                    while True:
+                        payload = spool.read(part_size)
+                        if not payload:
+                            break
+                        result = self.client.upload_part(
+                            Bucket=self.bucket,
+                            Key=key,
+                            UploadId=upload_id,
+                            PartNumber=len(parts) + 1,
+                            Body=payload,
+                        )
+                        parts.append({"ETag": result["ETag"], "PartNumber": len(parts) + 1})
+                    self.client.complete_multipart_upload(
                         Bucket=self.bucket,
                         Key=key,
                         UploadId=upload_id,
-                        PartNumber=len(parts) + 1,
-                        Body=payload,
+                        MultipartUpload={"Parts": parts},
                     )
-                    parts.append({"ETag": result["ETag"], "PartNumber": len(parts) + 1})
-                self.client.complete_multipart_upload(
-                    Bucket=self.bucket,
-                    Key=key,
-                    UploadId=upload_id,
-                    MultipartUpload={"Parts": parts},
-                )
         except Exception:
             if upload_id is not None:
                 self.client.abort_multipart_upload(

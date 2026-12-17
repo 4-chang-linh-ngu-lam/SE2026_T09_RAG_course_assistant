@@ -113,7 +113,7 @@ def evaluate_exam(
         )
         try:
             encoded = embed(unique_texts)
-        except ValueError:
+        except (ValueError, RuntimeError, TimeoutError, OSError):
             encoded = None
         if encoded is not None:
             for txt, vec in zip(unique_texts, encoded):

@@ -1202,19 +1202,23 @@ async def explain_practice_mistake(
         misconception = str((question.get("distractorMisconceptions") or {}).get(chosen_id) or "")
     pinned_evidence = []
     explanation = str(question.get("explanation") or "")
+    question_prompt = str(question.get("prompt") or "")
+    source_ref = question.get("sourceRef")
     fallback = {"explanation": explanation, "citations": [], "fallback": True}
-    if question.get("sourceRef") and isinstance(question["sourceRef"], dict):
+    # Release DB connection back to pool before awaiting Document / AI HTTP calls.
+    session.rollback()
+    if source_ref and isinstance(source_ref, dict):
         grants = await _optional_grants(document, class_id, school_id, correlation_id)
-        source = mask_current_source(question["sourceRef"], grants)
+        source = mask_current_source(source_ref, grants)
         if not source or not source["accessible"]:
             return fallback
-        pinned_evidence = [question["sourceRef"]]
+        pinned_evidence = [source_ref]
     try:
         result = await ai.explain_mistake(
             school_id=school_id,
             class_id=class_id,
             grade_level=grade_level,
-            question=str(question.get("prompt") or ""),
+            question=question_prompt,
             student_choice=outcome.student_answer_text,
             correct_answer=outcome.correct_answer_text,
             misconception=misconception,

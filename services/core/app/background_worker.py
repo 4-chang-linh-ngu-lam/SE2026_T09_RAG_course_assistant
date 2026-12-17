@@ -3,7 +3,7 @@
 import argparse
 import logging
 import signal
-from threading import Event
+from threading import Event, Thread
 
 from app.modules.identity.delivery_worker import drain_pending_deliveries
 from app.modules.notification.worker import drain_outbox
@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     stop = Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
-    while not stop.is_set():
+    if args.once:
         result = run_batch(args.batch_size)
         if result["notification_events"] or result["credential_attempted"]:
             logger.info(
@@ -44,9 +44,37 @@ def main(argv: list[str] | None = None) -> int:
                 result["credential_cancelled"],
                 result["credential_needs_reissue"],
             )
-        if args.once:
-            break
-        stop.wait(args.poll_seconds)
+        return 0
+
+    def _delivery_loop() -> None:
+        while not stop.is_set():
+            try:
+                credentials = drain_pending_deliveries(batch_size=args.batch_size)
+                if credentials.get("attempted"):
+                    logger.info(
+                        "Đã xử lý lượt email tài khoản: thử gửi %s, thành công %s, đang chờ %s, "
+                        "đã hủy %s, cần cấp lại %s.",
+                        credentials["attempted"],
+                        credentials["delivered"],
+                        credentials["pending"],
+                        credentials["cancelled"],
+                        credentials["needs_reissue"],
+                    )
+            except Exception as exc:  # noqa: BLE001 - isolate SMTP worker loop from notification outbox
+                logger.error("Lỗi vòng lặp gửi email tài khoản (%s)", type(exc).__name__)
+            stop.wait(args.poll_seconds)
+
+    delivery_thread = Thread(target=_delivery_loop, name="core-credential-delivery", daemon=True)
+    delivery_thread.start()
+    try:
+        while not stop.is_set():
+            published = drain_outbox(batch_size=args.batch_size)
+            if published:
+                logger.info("Đã xử lý %s sự kiện thông báo trong nền.", published)
+            stop.wait(args.poll_seconds)
+    finally:
+        stop.set()
+        delivery_thread.join(timeout=5)
     return 0
 
 

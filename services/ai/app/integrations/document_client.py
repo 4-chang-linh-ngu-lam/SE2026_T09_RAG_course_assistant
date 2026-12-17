@@ -1,5 +1,6 @@
 from collections import OrderedDict
 from collections.abc import Mapping
+from threading import Lock
 from typing import Annotated, Literal, Protocol
 from urllib.parse import quote
 from uuid import UUID
@@ -121,32 +122,37 @@ class HttpDocumentClient:
     def __init__(self, client: httpx.AsyncClient, settings: Settings):
         self.client = client
         self.settings = settings
+        self._cache_lock = Lock()
         self._document_names: OrderedDict[UUID, str] = OrderedDict()
         self._document_versions: OrderedDict[UUID, int] = OrderedDict()
 
     def _remember_document_name(self, document_version_id: UUID, title: str) -> None:
-        self._document_names[document_version_id] = title
-        self._document_names.move_to_end(document_version_id)
-        while len(self._document_names) > self.MAX_CACHED_NAMES:
-            self._document_names.popitem(last=False)
+        with self._cache_lock:
+            self._document_names[document_version_id] = title
+            self._document_names.move_to_end(document_version_id)
+            while len(self._document_names) > self.MAX_CACHED_NAMES:
+                self._document_names.popitem(last=False)
 
     def _remember_document_version(self, document_version_id: UUID, version_number: int) -> None:
-        self._document_versions[document_version_id] = version_number
-        self._document_versions.move_to_end(document_version_id)
-        while len(self._document_versions) > self.MAX_CACHED_NAMES:
-            self._document_versions.popitem(last=False)
+        with self._cache_lock:
+            self._document_versions[document_version_id] = version_number
+            self._document_versions.move_to_end(document_version_id)
+            while len(self._document_versions) > self.MAX_CACHED_NAMES:
+                self._document_versions.popitem(last=False)
 
     def document_name(self, document_version_id: UUID) -> str | None:
-        name = self._document_names.get(document_version_id)
-        if name is not None:
-            self._document_names.move_to_end(document_version_id)
-        return name
+        with self._cache_lock:
+            name = self._document_names.get(document_version_id)
+            if name is not None:
+                self._document_names.move_to_end(document_version_id)
+            return name
 
     def document_version_number(self, document_version_id: UUID) -> int | None:
-        version_number = self._document_versions.get(document_version_id)
-        if version_number is not None:
-            self._document_versions.move_to_end(document_version_id)
-        return version_number
+        with self._cache_lock:
+            version_number = self._document_versions.get(document_version_id)
+            if version_number is not None:
+                self._document_versions.move_to_end(document_version_id)
+            return version_number
 
     async def active_grants(
         self,

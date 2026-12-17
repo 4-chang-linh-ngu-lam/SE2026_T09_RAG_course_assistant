@@ -96,7 +96,7 @@ def near_duplicates(candidates, existing=(), *, threshold: float = 0.8, embed=No
         if all_items:
             try:
                 encoded = embed([t for _, t in all_items])
-            except ValueError:
+            except (ValueError, RuntimeError, TimeoutError, OSError):
                 embed = None
             else:
                 for (item_id, _), vector in zip(all_items, encoded):

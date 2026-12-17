@@ -68,8 +68,10 @@ def test_s3_corpus_store_preserves_canary_uses_streaming_and_hydrates_cache(tmp_
         document_version_id="doc-ver-1",
         attempt_id="attempt-1",
     )
-    # Non-manifest files streamed via multipart; manifest.json uploaded last via put_object.
-    assert len(client.multipart_requests) >= 6
+    # Small files (<= 5 MiB) use single put_object instead of 3-call multipart;
+    # manifest.json is still uploaded last.
+    assert len(client.multipart_requests) == 0
+    assert len(client.put_requests) >= 7
     assert client.put_requests[-1]["Key"] == ref.manifest_key
     assert ("lumi-ai-index", f"{ref.prefix}/embeddings/canary.json") in client.objects
 

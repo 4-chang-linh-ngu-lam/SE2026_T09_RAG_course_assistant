@@ -31,6 +31,8 @@ services:
       - "${IDP_VL_OCR_PARALLEL:-4}"
       - -c
       - "16384"
+      - --cache-ram
+      - "0"
       - -ngl
       - "99"
     volumes:
@@ -50,6 +52,7 @@ services:
       start_period: 30s
     networks:
       - vl_ocr
+    mem_limit: ${VL_OCR_MEM_LIMIT:-2560m}
     restart: unless-stopped
 
   document-worker:
@@ -61,8 +64,8 @@ services:
       IDP_ALLOWED_MODEL_HOSTS: ${IDP_ALLOWED_MODEL_HOSTS_VL:-["vl-ocr"]}
       IDP_VL_OCR_REVISION: ${IDP_VL_OCR_REVISION:?set IDP_VL_OCR_REVISION to the served weights identity}
       IDP_VL_OCR_PARALLEL: ${IDP_VL_OCR_PARALLEL:-4}
-      # A 100-page scan takes minutes per document with VL; keep one lease.
-      DOCUMENT_WORKER_LEASE_SECONDS: ${DOCUMENT_WORKER_LEASE_SECONDS_VL:-7200}
+      # Heartbeat renews the lease every lease/3 seconds; 600s recovers quickly after crashes.
+      DOCUMENT_WORKER_LEASE_SECONDS: ${DOCUMENT_WORKER_LEASE_SECONDS_VL:-600}
     depends_on:
       vl-ocr:
         condition: service_healthy

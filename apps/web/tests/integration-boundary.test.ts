@@ -147,8 +147,9 @@ test('proxy preserves every multipart byte and the original boundary', async () 
   const proxy = createCoreProxy(origins, async (target, init) => {
     assert.equal(String(target), 'http://document:8001/api/v1/documents');
     assert.equal(new Headers(init?.headers).get('content-type'), type);
-    assert.deepEqual(new Uint8Array(init?.body as ArrayBuffer), new Uint8Array(originalBody));
-    const posted = await new Response(init?.body, { headers: init?.headers }).formData();
+    const forwardedBytes = await new Response(init?.body, { headers: init?.headers }).arrayBuffer();
+    assert.deepEqual(new Uint8Array(forwardedBytes), new Uint8Array(originalBody));
+    const posted = await new Response(forwardedBytes, { headers: init?.headers }).formData();
     assert.deepEqual(new Uint8Array(await (posted.get('file') as File).arrayBuffer()), pdfBytes);
     return Response.json({}, { status: 201 });
   });

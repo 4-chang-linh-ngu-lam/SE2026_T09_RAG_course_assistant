@@ -29,10 +29,13 @@ services:
       - "${IDP_VL_OCR_PARALLEL:-4}"
       - -c
       - "16384"
+      - --cache-ram
+      - "0"
       - -ngl
       - "99"
     networks:
       - idp_serving
+    mem_limit: ${VL_OCR_MEM_LIMIT:-2560m}
     volumes:
       - ${VL_OCR_MODEL_DIR:?set VL_OCR_MODEL_DIR to the PaddleOCR-VL GGUF folder}:/models:ro
     deploy:
@@ -48,6 +51,7 @@ services:
       timeout: 5s
       retries: 30
       start_period: 30s
+    mem_limit: ${LAYOUT_SERVER_MEM_LIMIT:-1536m}
     restart: unless-stopped
 
   layout-server:
@@ -77,6 +81,7 @@ services:
     environment:
       PYTHONPATH: /srv
       PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
+      FLAGS_fraction_of_gpu_memory_to_use: ${IDP_LAYOUT_GPU_FRACTION:-0.28}
       IDP_MODEL_SERVICE_KEY: ${IDP_MODEL_SERVICE_KEY:-}
     volumes:
       - ./services/rag/idp:/srv/idp:ro
@@ -97,6 +102,7 @@ services:
       timeout: 6s
       retries: 10
       start_period: 60s
+    mem_limit: ${LAYOUT_SERVER_MEM_LIMIT:-1536m}
     restart: unless-stopped
 
   document-worker:
@@ -113,7 +119,7 @@ services:
       IDP_LAYOUT_POLICY: ${IDP_LAYOUT_POLICY:-v3_vl16}
       IDP_ALLOWED_MODEL_HOSTS: '["vl-ocr","layout-server"]'
       IDP_MODEL_SERVICE_KEY: ${IDP_MODEL_SERVICE_KEY:-}
-      DOCUMENT_WORKER_LEASE_SECONDS: ${DOCUMENT_WORKER_LEASE_SECONDS_VL:-7200}
+      DOCUMENT_WORKER_LEASE_SECONDS: ${DOCUMENT_WORKER_LEASE_SECONDS_VL:-600}
     depends_on:
       vl-ocr:
         condition: service_healthy

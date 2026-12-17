@@ -6,6 +6,7 @@ from hashlib import file_digest, sha256
 from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Lock
 from typing import Annotated, BinaryIO, Protocol
 from uuid import uuid4
 
@@ -120,29 +121,57 @@ class LocalVolumeStorage:
             return False
 
 
+_STORAGE_CACHE_LOCK = Lock()
+_STORAGE_CACHE: tuple[tuple, StorageBackend] | None = None
+
+
 def get_storage() -> StorageBackend:
+    global _STORAGE_CACHE
     settings = get_settings()
     if settings.document_storage_mode == "s3":
-        from app.common.s3_storage import S3VolumeStorage
-
-        return S3VolumeStorage(
-            settings.document_s3_bucket or "",
-            endpoint_url=settings.document_s3_endpoint_url,
-            access_key_id=(
-                settings.document_s3_access_key.get_secret_value()
-                if settings.document_s3_access_key is not None
-                else None
-            ),
-            secret_access_key=(
-                settings.document_s3_secret_key.get_secret_value()
-                if settings.document_s3_secret_key is not None
-                else None
-            ),
-            region_name=settings.document_s3_region,
-            server_side_encryption=settings.document_s3_sse,
-            sse_kms_key_id=settings.document_s3_sse_kms_key_id,
+        access_key = (
+            settings.document_s3_access_key.get_secret_value()
+            if settings.document_s3_access_key is not None
+            else None
         )
-    return LocalVolumeStorage(settings.document_storage_path)
+        secret_key = (
+            settings.document_s3_secret_key.get_secret_value()
+            if settings.document_s3_secret_key is not None
+            else None
+        )
+        cache_key = (
+            "s3",
+            settings.document_s3_bucket or "",
+            settings.document_s3_endpoint_url,
+            access_key,
+            secret_key,
+            settings.document_s3_region,
+            settings.document_s3_sse,
+            settings.document_s3_sse_kms_key_id,
+        )
+        with _STORAGE_CACHE_LOCK:
+            if _STORAGE_CACHE is not None and _STORAGE_CACHE[0] == cache_key:
+                return _STORAGE_CACHE[1]
+            from app.common.s3_storage import S3VolumeStorage
+
+            backend: StorageBackend = S3VolumeStorage(
+                settings.document_s3_bucket or "",
+                endpoint_url=settings.document_s3_endpoint_url,
+                access_key_id=access_key,
+                secret_access_key=secret_key,
+                region_name=settings.document_s3_region,
+                server_side_encryption=settings.document_s3_sse,
+                sse_kms_key_id=settings.document_s3_sse_kms_key_id,
+            )
+            _STORAGE_CACHE = (cache_key, backend)
+            return backend
+    cache_key = ("local", str(settings.document_storage_path))
+    with _STORAGE_CACHE_LOCK:
+        if _STORAGE_CACHE is not None and _STORAGE_CACHE[0] == cache_key:
+            return _STORAGE_CACHE[1]
+        backend = LocalVolumeStorage(settings.document_storage_path)
+        _STORAGE_CACHE = (cache_key, backend)
+        return backend
 
 
 Storage = Annotated[StorageBackend, Depends(get_storage)]

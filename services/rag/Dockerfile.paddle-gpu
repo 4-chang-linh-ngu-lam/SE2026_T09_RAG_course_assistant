@@ -9,11 +9,12 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-RUN python -m pip install --no-cache-dir \
+RUN python -m pip install --no-cache-dir --default-timeout=300 --retries 10 \
         paddlepaddle-gpu==3.3.1 --index-url https://www.paddlepaddle.org.cn/packages/stable/cu126/ \
-    && python -m pip install --no-cache-dir paddleocr==3.7.0 pillow
+    && python -m pip install --no-cache-dir --default-timeout=300 --retries 10 paddleocr==3.7.0 pillow
 
 ENV PYTHONPATH=/srv \
     PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True \
-    FLAGS_allocator_strategy=auto_growth
+    FLAGS_allocator_strategy=auto_growth \
+    FLAGS_fraction_of_gpu_memory_to_use=0.28
 WORKDIR /srv

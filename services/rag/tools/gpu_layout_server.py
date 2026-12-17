@@ -125,6 +125,11 @@ def create_server(
         protocol_version = "HTTP/1.1"
         server_version = "LumiLayoutServer/1.0"
 
+        def setup(self) -> None:
+            super().setup()
+            if hasattr(self.connection, "settimeout"):
+                self.connection.settimeout(30.0)
+
         def _send_json(self, code: int, body: dict) -> None:
             payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
@@ -202,7 +207,11 @@ def create_server(
                 },
             )
 
-    return ThreadingHTTPServer((host, port), LayoutRequestHandler)
+    class _LayoutHTTPServer(ThreadingHTTPServer):
+        request_queue_size = 64
+        daemon_threads = True
+
+    return _LayoutHTTPServer((host, port), LayoutRequestHandler)
 
 
 def main(argv: list[str] | None = None) -> int:

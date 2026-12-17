@@ -262,14 +262,20 @@ async def grade_hint(
     submission_id: UUID, request: Request, actor: Actor, session: DbSession
 ) -> dict:
     row = service.find_submission(session, school_scope(actor), submission_id)
-    await require_grade_submitted_work(*access_args(request, actor, row.class_id))
-    settings = service.submission_version(session, row).settings_json
+    row_school_id = row.school_id
+    row_class_id = row.class_id
+    row_note = row.note
+    session.rollback()
+    await require_grade_submitted_work(*access_args(request, actor, row_class_id))
+    settings = dict(service.submission_version(session, row).settings_json)
+    # Release DB connection before awaiting AI HTTP call (up to 25s).
+    session.rollback()
     hint = await request.app.state.ai.grade_hint(
-        school_id=row.school_id,
-        class_id=row.class_id,
+        school_id=row_school_id,
+        class_id=row_class_id,
         assignment_title=settings["title"],
         instructions=settings["instructions"],
-        submission_note=row.note,
+        submission_note=row_note,
         correlation_id=request.state.correlation_id,
     )
     return hint.model_dump(include={"feedback", "limitations"})

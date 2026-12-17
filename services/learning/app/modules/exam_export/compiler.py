@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import zipfile
@@ -210,17 +211,28 @@ class XeLaTeXCompiler:
             combined_log = ""
             for _ in range(2):
                 try:
-                    proc = subprocess.run(
+                    proc = subprocess.Popen(
                         cmd,
                         cwd=tmpdir,
                         env=env,
-                        capture_output=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
                         text=True,
                         encoding="utf-8",
                         errors="replace",
-                        timeout=timeout_seconds,
-                        check=False,
+                        start_new_session=(os.name != "nt"),
                     )
+                    try:
+                        stdout, stderr = proc.communicate(timeout=timeout_seconds)
+                    except subprocess.TimeoutExpired:
+                        if os.name != "nt":
+                            try:
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                        proc.kill()
+                        proc.communicate()
+                        raise
                 except subprocess.TimeoutExpired:
                     return CompileResult(
                         ok=False,
@@ -243,7 +255,7 @@ class XeLaTeXCompiler:
                             }
                         ],
                     )
-                combined_log = proc.stdout + "\n" + proc.stderr
+                combined_log = (stdout or "") + "\n" + (stderr or "")
                 log_file = tmpdir / f"{stem}.log"
                 if log_file.is_file():
                     combined_log = log_file.read_text(encoding="utf-8", errors="replace")

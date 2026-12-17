@@ -56,11 +56,25 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
       const value = request.headers.get(name); if (value) headers.set(name, value);
     }
     try {
-      const body = hasRequestBody ? await request.arrayBuffer() : undefined;
-      const upstream = await fetcher(target, {
-        method, headers, body: body?.byteLength ? body : undefined, cache: 'no-store', redirect: 'manual',
-        signal: AbortSignal.timeout(operationTimeoutMs(operation)),
-      });
+      const streamUpload =
+        hasRequestBody &&
+        (operation === 'createDocument' || operation === 'uploadDocumentVersion') &&
+        request.body != null;
+      const body = !hasRequestBody
+        ? undefined
+        : streamUpload
+          ? request.body
+          : await request.arrayBuffer();
+      const requestInit: RequestInit & { duplex?: 'half' } = {
+        method,
+        headers,
+        body: streamUpload ? body : body && (body as ArrayBuffer).byteLength ? body : undefined,
+        cache: 'no-store',
+        redirect: 'manual',
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(operationTimeoutMs(operation))]),
+        ...(streamUpload ? { duplex: 'half' } : {}),
+      };
+      const upstream = await fetcher(target, requestInit);
       if (upstream.status >= 300 && upstream.status < 400) return failure('UPSTREAM_ERROR', 'Dịch vụ chưa sẵn sàng.', 502);
       const responseHeaders = new Headers({ 'Cache-Control': 'no-store' });
       const allowedHeaders = ['content-type', 'x-correlation-id', 'retry-after', 'x-token-delivery-status'];
@@ -125,11 +139,23 @@ export function createLearningProxy(
     }
 
     try {
-      const body = operation.method === 'GET' ? undefined : await request.arrayBuffer();
-      const upstream = await fetcher(target, {
-        method: operation.method, headers, body, cache: 'no-store', redirect: 'manual',
+      const contentLength = Number(request.headers.get('content-length') ?? '0');
+      const streamUpload =
+        operation.method !== 'GET' &&
+        request.body != null &&
+        Number.isFinite(contentLength) &&
+        contentLength > 5 * 1024 * 1024;
+      const body = operation.method === 'GET' ? undefined : streamUpload ? request.body : await request.arrayBuffer();
+      const requestInit: RequestInit & { duplex?: 'half' } = {
+        method: operation.method,
+        headers,
+        body,
+        cache: 'no-store',
+        redirect: 'manual',
         signal: AbortSignal.any([request.signal, AbortSignal.timeout(learningOperationTimeoutMs(operation))]),
-      });
+        ...(streamUpload ? { duplex: 'half' } : {}),
+      };
+      const upstream = await fetcher(target, requestInit);
       if (upstream.status >= 300 && upstream.status < 400) {
         await upstream.body?.cancel();
         return failure('UPSTREAM_ERROR', 'Phản hồi dịch vụ học tập không hợp lệ.', 502);

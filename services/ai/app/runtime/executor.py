@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 from collections.abc import AsyncGenerator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
@@ -97,8 +98,9 @@ class RagExecutor:
         with self._active_lock:
             self._active += 1
         try:
+            ctx = contextvars.copy_context()
             work = asyncio.get_running_loop().run_in_executor(
-                self._pool, partial(function, *args, **kwargs)
+                self._pool, ctx.run, partial(function, *args, **kwargs)
             )
         except BaseException:
             with self._active_lock:

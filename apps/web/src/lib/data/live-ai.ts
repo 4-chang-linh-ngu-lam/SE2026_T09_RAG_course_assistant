@@ -618,7 +618,7 @@ export async function generateQuizDrafts(
     signal,
   }: QuizInput,
   session: LiveIdentitySession,
-  { pollDelayMs = 250 }: QuizOptions = {},
+  { pollDelayMs = 1500 }: QuizOptions = {},
 ) {
   if (!Number.isInteger(count) || count < 1 || count > 100) {
     throw new ApiError('BAD_REQUEST', 'Số câu hỏi AI phải từ 1 đến 100.', 400);

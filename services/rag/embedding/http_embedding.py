@@ -17,6 +17,11 @@ import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
+try:
+    import httpx
+except ImportError:  # pragma: no cover - optional fallback when httpx is absent
+    httpx = None
+
 from ..serving.circuit_breaker import (
     CircuitOpenError,
     ServingCircuitBreaker,
@@ -205,6 +210,15 @@ class HttpEmbeddingEncoder:
         self.circuit_breaker = circuit_breaker or ServingCircuitBreaker()
         self._transport = transport
         self._opener = urllib.request.build_opener(_NoRedirect())
+        self._http_client = (
+            httpx.Client(
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+                follow_redirects=False,
+                trust_env=False,
+            )
+            if (httpx is not None and transport is None)
+            else None
+        )
         self._canary_vectors: list[list[float]] | None = None
         self._canary_vector: list[float] | None = None
         if tokenizer_path is not None and str(tokenizer_path).strip():
@@ -252,6 +266,11 @@ class HttpEmbeddingEncoder:
     def canary_vector(self) -> list[float]:
         return list(self.canary_vectors()[0])
 
+    def close(self) -> None:
+        if self._http_client is not None:
+            self._http_client.close()
+            self._http_client = None
+
     def _send_once(self, payload: dict, timeout_s: float | None = None) -> dict:
         if self._transport is not None:
             return self._transport(self.endpoint_url, payload)
@@ -262,10 +281,28 @@ class HttpEmbeddingEncoder:
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        timeout = self.timeout_s if timeout_s is None else timeout_s
+        if self._http_client is not None:
+            try:
+                resp = self._http_client.post(
+                    self.endpoint_url, content=body, headers=headers, timeout=timeout
+                )
+            except httpx.TimeoutException as err:
+                raise TimeoutError(str(err)) from err
+            except httpx.HTTPError as err:
+                raise OSError(str(err)) from err
+            if 300 <= resp.status_code < 400:
+                raise urllib.error.HTTPError(
+                    self.endpoint_url, resp.status_code, "redirect blocked", resp.headers, None
+                )
+            if resp.status_code >= 400:
+                raise urllib.error.HTTPError(
+                    self.endpoint_url, resp.status_code, resp.reason_phrase, resp.headers, None
+                )
+            return resp.json()
         req = urllib.request.Request(
             self.endpoint_url, data=body, headers=headers, method="POST"
         )
-        timeout = self.timeout_s if timeout_s is None else timeout_s
         with self._opener.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
@@ -296,7 +333,10 @@ class HttpEmbeddingEncoder:
             except urllib.error.HTTPError as err:
                 last_err = err
                 if is_breaker_failure_status(err.code):
-                    if attempt < self.max_retries and self._wait_before_retry(attempt, deadline):
+                    retry_after = self._parse_retry_after(err)
+                    if attempt < self.max_retries and self._wait_before_retry(
+                        attempt, deadline, retry_after=retry_after
+                    ):
                         continue
                     self.circuit_breaker.record_failure()
                     raise RuntimeError(f"embedding HTTP {err.code}") from err
@@ -322,9 +362,27 @@ class HttpEmbeddingEncoder:
         raise RuntimeError(f"embedding failed: {last_err}")
 
     @staticmethod
-    def _wait_before_retry(attempt: int, deadline: float | None) -> bool:
+    def _parse_retry_after(err: urllib.error.HTTPError) -> float | None:
+        headers = getattr(err, "headers", None)
+        if headers is None:
+            return None
+        raw = headers.get("Retry-After") if hasattr(headers, "get") else None
+        if not raw:
+            return None
+        try:
+            value = float(str(raw).strip())
+        except ValueError:
+            return None
+        return value if math.isfinite(value) and value >= 0 else None
+
+    @staticmethod
+    def _wait_before_retry(
+        attempt: int, deadline: float | None, *, retry_after: float | None = None
+    ) -> bool:
         """Sleep the backoff and return True, or return False if it would pass the deadline."""
         delay = min(8.0, 0.5 * (2**attempt))
+        if retry_after is not None:
+            delay = min(30.0, max(delay, retry_after))
         if deadline is not None and time.monotonic() + delay >= deadline:
             return False
         time.sleep(delay)
