@@ -559,7 +559,7 @@ class AdaptiveHybridOrchestrator:
                 for start in range(0, len(adaptive_escalation_ids), batch_size):
                     adaptive_batch = adaptive_escalation_ids[start : start + batch_size]
                     scheduler.run_cpu_batch(run_adaptive_page, adaptive_batch)
-                    render_cache.evict_pages(adaptive_batch)
+                    render_cache.evict_pages(adaptive_batch, remove_files=True)
 
             for start in range(0, len(ocr_decisions), batch_size):
                 batch = ocr_decisions[start : start + batch_size]
@@ -595,7 +595,7 @@ class AdaptiveHybridOrchestrator:
                 results = scheduler.run_cpu_batch(run_scan_page, batch)
                 for page in results:
                     pages_by_id[int(page["page_id"])] = page
-                render_cache.evict_pages([dec.page_id for dec in batch])
+                render_cache.evict_pages([dec.page_id for dec in batch], remove_files=True)
 
             telemetry["render_count"] = render_cache.render_count
             telemetry["rerender_count"] = render_cache.rerender_count

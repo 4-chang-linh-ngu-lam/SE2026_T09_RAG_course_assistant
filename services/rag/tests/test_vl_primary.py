@@ -140,3 +140,30 @@ def test_line_confidence_falls_back_to_symbol_probs_for_equation():
     assert line_confidence([tok("   ", 0.9)], "Equation", "", set()) is None
     assert line_confidence(sym_eq, "Text", "", set()) is None
 
+
+def test_line_confidence_rescues_single_soft_prose_token_but_holds_numbers_and_multi_soft():
+    # Long textbook paragraph with 1 isolated word at 0.42 and the rest >= 0.92 passes >= 0.60.
+    long_good = [
+        tok("Bảng ", 0.99), tok("biểu ", 0.95), tok("diễn ", 0.96), tok("mẫu ", 0.98),
+        tok("số ", 0.99), tok("liệu ", 0.97), tok("ghép ", 0.94), tok("nhóm ", 0.95),
+        tok("về ", 0.96), tok("chiều ", 0.98), tok("cao ", 0.42), tok("của ", 0.97),
+        tok("học ", 0.99), tok("sinh ", 0.98), tok("trường ", 0.96),
+    ]
+    score = line_confidence(long_good, "Text", "", set())
+    assert score is not None and score >= LOW
+
+    # Two doubtful words still hold the paragraph (< LOW).
+    two_soft = list(long_good)
+    two_soft[7] = tok("nhóm ", 0.48)
+    assert line_confidence(two_soft, "Text", "", set()) == 0.42
+
+    # One catastrophic word (< 0.25) still holds.
+    catastrophic = list(long_good)
+    catastrophic[10] = tok("cao ", 0.15)
+    assert line_confidence(catastrophic, "Text", "", set()) == 0.15
+
+    # Doubtful numeric token or unconfirmed math sign always holds strictly at min.
+    clean_prose = [tok(t[0], 0.98) for t in long_good]
+    assert line_confidence(clean_prose + [tok("36", 0.45)], "Text", "", set()) == 0.45
+    assert line_confidence(clean_prose + [tok("+", 0.45)], "Text", "x = 1", set()) == 0.45
+

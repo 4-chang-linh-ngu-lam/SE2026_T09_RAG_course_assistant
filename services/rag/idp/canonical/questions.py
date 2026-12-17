@@ -547,18 +547,30 @@ def analyze_questions(pages: list[dict], *, max_pages: int = 2, max_chars: int =
                 })
     close("document_end")
 
+    _LOWER_SUBPART_WARNING_REASONS = frozenset({
+        "missing_duplicate_or_out_of_order_labels",
+        "possible_source_column_interleave",
+        "spatial_option_order_unverified",
+    })
     page_map = {p["page_id"]: p for p in pages}
     for group in groups:
         group["pages"] = list(dict.fromkeys(group["pages"]))
+        reasons = group["review_reasons"]
+        flag_severity = (
+            "info"
+            if group.get("option_style") == "lower_subparts"
+            and not (set(reasons) & _LOWER_SUBPART_WARNING_REASONS)
+            else "warning"
+        )
         for index in group["indices"]:
             _, block = refs[index]
             block.setdefault("question_group_ids", []).append(group["id"])
-            if group["review_reasons"]:
+            if reasons:
                 block.setdefault("review_flags", []).append({
                     "code": "QUESTION_GROUP_REVIEW",
-                    "severity": "warning",
+                    "severity": flag_severity,
                     "producer": QUESTION_VERSION,
-                    "reasons": group["review_reasons"],
+                    "reasons": reasons,
                 })
         for pid in group["pages"]:
             page_map[pid]["question_groups"].append({k: v for k, v in group.items() if k != "indices"})

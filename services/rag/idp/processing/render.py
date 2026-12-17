@@ -270,13 +270,29 @@ class PageRenderCache:
             crop.save(target)
         return crop, [x0, y0, x1, y1]
 
-    def evict_pages(self, page_ids: Iterable[int]) -> None:
-        """Free in-memory PIL images after a batch finishes (streaming RAM bound)."""
+    def evict_pages(self, page_ids: Iterable[int], *, remove_files: bool = False) -> None:
+        """Free in-memory PIL images (and optionally scratch render/preprocessed files) after a batch finishes."""
+        pids = list(page_ids)
         with self._lock:
-            for pid in page_ids:
+            for pid in pids:
                 img = self._pil_cache.pop(pid, None)
                 if img is not None:
                     img.close()
+                if remove_files:
+                    self._rendered.pop(pid, None)
+        if remove_files:
+            render_dir = self.work_dir / "renders"
+            prep_dir = self.work_dir / "preprocessed"
+            for pid in pids:
+                prefix = f"p{pid:04d}"
+                for folder in (render_dir, prep_dir):
+                    if not folder.is_dir():
+                        continue
+                    for path in folder.glob(f"{prefix}*"):
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
 
     def close(self) -> None:
         with self._lock:

@@ -8,6 +8,11 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+try:
+    cv2.setNumThreads(1)
+except Exception:  # pragma: no cover - defensive for minimal cv2 builds
+    pass
+
 PREPROCESS_VERSION = "idp-preprocess-3"
 DESKEW_SEARCH_LIMIT = 4.0
 

@@ -20,6 +20,7 @@ from idp.evidence.cross_read import (
 )
 from idp.processing.figure import is_structural_section_header, section_level
 from idp.processing.formula import normalize_latex, validate_latex
+from idp.processing.reading_order import order_page_blocks
 from idp.validation.calibration import build_confidence_meta
 
 REPLACED_TYPES = {"Text", "Equation", "ListGroup", "SectionHeader"}
@@ -216,6 +217,16 @@ def fuse_vl_regions(
             continue
         tess_text = _region_tess(page, box)
         tess_words = {w for w, _ in word_probs([(tess_text, 1.0)])}
+        region_ocr_words = _region_words(page, box)
+        if region_ocr_words:
+            repair_tess_words = {
+                w
+                for word_text, word_conf in region_ocr_words
+                if float(word_conf) >= 0.80
+                for w, _ in word_probs([(str(word_text), 1.0)])
+            }
+        else:
+            repair_tess_words = tess_words
         boxes = lines if len(lines) == len(out_lines) else [box] * len(out_lines)
         # Whole-region check against the Tesseract text this read replaces: a number the
         # two readers put in the same slot but read differently cannot be published from
@@ -223,7 +234,7 @@ def fuse_vl_regions(
         disagree: dict[int, list[dict]] = {}
         if tess_text.strip():
             line_texts = ["".join(t[0] for t in lt) for lt in out_lines]
-            for item in numeric_disagreements(line_texts, tess_text, _region_words(page, box)):
+            for item in numeric_disagreements(line_texts, tess_text, region_ocr_words):
                 disagree.setdefault(item["line"], []).append(
                     {"read": item["read"], "ocr": item["ocr"], "ocr_confidence": item["ocr_confidence"]}
                 )
@@ -231,7 +242,7 @@ def fuse_vl_regions(
         for j, (line_tokens, line_box) in enumerate(zip(out_lines, boxes)):
             conf_kind = "Text" if kind == "SectionHeader" else kind
             if scored:
-                line_tokens, repairs = repair_line(line_tokens, tess_words)
+                line_tokens, repairs = repair_line(line_tokens, repair_tess_words)
                 confidence = line_confidence(line_tokens, conf_kind, tess_text, tess_words)
                 if confidence is None:
                     continue
@@ -332,6 +343,11 @@ def fuse_vl_regions(
         page["vl_primary"] = summary
         return summary
 
+    active_new = [
+        (nb, [w for w, _ in word_probs([(nb.get("text") or "", 1.0)])])
+        for nb in new_blocks
+        if not nb.get("excluded_from_content") and nb.get("bbox")
+    ]
     failed_boxes = [r["bbox"] for r in failed_regions]
     keep = []
     for block in page.get("blocks") or []:
@@ -351,15 +367,35 @@ def fuse_vl_regions(
                     for sb in succeeded_boxes
                 )
             )
+            if (
+                not covered_by_succeeded
+                and box
+                and btype in REPLACED_TYPES
+                and not in_table
+                and (block.get("source") or "").startswith("tesseract")
+                and (box[2] - box[0]) >= 0.65 * size[0]
+            ):
+                tess_words_list = [w for w, _ in word_probs([(block.get("text") or "", 1.0)])]
+                if len(tess_words_list) >= 5:
+                    combined_nb_words: set[str] = set()
+                    has_prefix_match = False
+                    for nb, nb_words in active_new:
+                        nbox = nb["bbox"]
+                        y_ov = min(box[3], nbox[3]) - max(box[1], nbox[1])
+                        min_h = max(1.0, min(box[3] - box[1], nbox[3] - nbox[1]))
+                        if y_ov / min_h >= 0.45:
+                            combined_nb_words.update(nb_words)
+                            if len(nb_words) >= 5 and tess_words_list[:5] == nb_words[:5]:
+                                has_prefix_match = True
+                    overlap_hits = sum(1 for w in tess_words_list if w in combined_nb_words)
+                    if has_prefix_match or (
+                        overlap_hits >= 5 and overlap_hits / len(tess_words_list) >= 0.45
+                    ):
+                        covered_by_succeeded = True
             if btype not in REPLACED_TYPES or in_table or in_failed or not covered_by_succeeded:
                 keep.append(block)
 
-    page["blocks"] = sorted(
-        keep + new_blocks,
-        key=lambda b: (b["bbox"][1], b["bbox"][0]) if b.get("bbox") else (float("inf"), float("inf")),
-    )
-    for order, block in enumerate(page["blocks"]):
-        block["order"] = order
+    page["blocks"] = order_page_blocks(keep + new_blocks, float(size[0]))
     enrichment = page.get("structured_enrichment")
     if enrichment:
         size = page.get("page_size") or [0, 0]

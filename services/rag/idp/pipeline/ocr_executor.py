@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import statistics
 from pathlib import Path
 from typing import Callable
@@ -54,6 +55,21 @@ def _median_line_confidence(lines: list[dict]) -> float:
         val = float(raw) / 100.0 if float(raw) > 1.0 else float(raw)
         confs.append(val)
     return statistics.median(confs) if confs else 0.0
+
+
+def _table_cells_to_text(cells: list[dict]) -> str:
+    """Format table cells as newline-separated rows with pipe-delimited columns."""
+    rows: dict[int, list[tuple[int, str]]] = {}
+    for cell in cells or []:
+        r = int(cell.get("row", 0) or 0)
+        c = int(cell.get("column", 0) or 0)
+        val = re.sub(r"\s+", " ", str(cell.get("text") or "")).strip()
+        rows.setdefault(r, []).append((c, val))
+    lines = [
+        " | ".join(val for _, val in sorted(cols, key=lambda item: item[0]))
+        for _, cols in sorted(rows.items(), key=lambda item: item[0])
+    ]
+    return "\n".join(line for line in lines if line.strip()).strip()
 
 
 def _line_yield_score(lines: list[dict]) -> tuple[int, float]:
@@ -727,7 +743,7 @@ def execute_ruled_table_task(
             blk["text"] = agr["text"]
             add_block_flag(blk, agr["code"], severity="info")
         else:
-            blk["text"] = " ".join(c.get("text") or "" for c in parsed["cells"]).strip()
+            blk["text"] = _table_cells_to_text(parsed["cells"])
             add_block_flag(blk, "TABLE_OCR_REVIEW")
         if blk["confidence"] is None:
             add_block_flag(blk, "TABLE_OCR_REVIEW")
@@ -843,7 +859,7 @@ def vlm_structured_ocr_tasks(
             except ValueError:
                 continue
             safe_html = table_html(parsed["cells"])
-            text = " ".join(c.get("text") or "" for c in parsed["cells"]).strip()
+            text = _table_cells_to_text(parsed["cells"])
             blk = make_block(
                 bid,
                 "Table",

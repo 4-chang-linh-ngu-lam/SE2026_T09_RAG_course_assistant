@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import tempfile
 import unicodedata
@@ -510,7 +511,7 @@ def repair_line(tokens, tess_words: set[str]) -> tuple[list[tuple], list[dict]]:
         if prob >= LOW or not alts or not any(_wordchar(c) for c in text):
             continue
         for alt, alt_prob in sorted(alts, key=lambda a: -a[1]):
-            if alt_prob < 0.02 or "\n" in alt:
+            if alt_prob < max(0.02, prob * 0.35) or "\n" in alt:
                 continue
             candidate = tokens[:i] + [(alt, 1.0, [])] + tokens[i + 1:]
             after = words_of(candidate)
@@ -590,9 +591,36 @@ def line_confidence(tokens, kind: str, tess_text: str, tess_words: set[str]) -> 
             if sym_probs:
                 return round(min(sym_probs), 4)
         return None
-    unconfirmed = [p for w, p in words if w not in tess_words]
-    unconfirmed.extend(_unconfirmed_math_sign_probs(rest, tess_text))
-    return round(min(unconfirmed), 4) if unconfirmed else 1.0
+    if kind == "Equation":
+        unconfirmed = [p for w, p in words if w not in tess_words]
+        unconfirmed.extend(_unconfirmed_math_sign_probs(rest, tess_text))
+        return round(min(unconfirmed), 4) if unconfirmed else 1.0
+
+    math_sign_probs = _unconfirmed_math_sign_probs(rest, tess_text)
+    unconfirmed_words = [(w, p) for w, p in words if w not in tess_words]
+    critical_probs = list(math_sign_probs) + [
+        p
+        for w, p in unconfirmed_words
+        if any(c.isdigit() for c in w) or (len(w) == 1 and w.isascii())
+    ]
+    prose_probs = [
+        p
+        for w, p in unconfirmed_words
+        if not any(c.isdigit() for c in w) and not (len(w) == 1 and w.isascii())
+    ]
+    if not critical_probs and not prose_probs:
+        return 1.0
+    if len(words) < 6 or not prose_probs:
+        return round(min([*critical_probs, *prose_probs]), 4)
+
+    low_prose = [p for p in prose_probs if p < LOW]
+    good_words = sum(1 for w, p in words if w in tess_words or p >= 0.80)
+    if len(low_prose) == 1 and low_prose[0] >= 0.25 and good_words / len(words) >= 0.85:
+        all_probs_sorted = sorted(1.0 if w in tess_words else p for w, p in words)
+        prose_score = math.sqrt(low_prose[0] * all_probs_sorted[1])
+    else:
+        prose_score = min(prose_probs)
+    return round(min([*critical_probs, prose_score]), 4)
 
 
 # ---------------------------------------------------------------------------
