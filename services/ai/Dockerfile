@@ -1,7 +1,7 @@
 FROM python:3.12-slim AS builder
 WORKDIR /build
 COPY packages/service-auth ./packages/service-auth
-RUN pip wheel --no-cache-dir --no-deps --wheel-dir /wheels ./packages/service-auth
+RUN pip wheel --no-cache-dir --wheel-dir /wheels ./packages/service-auth
 COPY services/ai/pyproject.toml ./
 COPY services/ai/app ./app
 RUN pip wheel --no-cache-dir --find-links /wheels --wheel-dir /wheels ".[rag]"
@@ -16,7 +16,7 @@ WORKDIR /srv
 COPY services/ai/alembic.ini ./
 COPY services/ai/migrations ./migrations
 COPY services/rag ./rag
-RUN python -c "import idp.ingest"
+RUN python -c "import app.main, rag.storage.bootstrap"
 USER ai
 EXPOSE 8001
 CMD ["python", "-m", "app"]

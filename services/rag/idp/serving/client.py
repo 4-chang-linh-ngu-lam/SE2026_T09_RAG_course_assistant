@@ -115,6 +115,7 @@ def build_serving_headers(
         headers["Content-Type"] = content_type
     if service_key:
         headers["X-Model-Service-Key"] = service_key
+        headers["Authorization"] = f"Bearer {service_key}"
     return headers
 
 

@@ -212,9 +212,9 @@ def run_idp_for_version(
             else:
                 from idp.backends.text_ocr import OCRProviderUnavailable, configure_external_ocr
 
-                # OCR is an API capability in the deployed demo. If it is off,
-                # scanned inputs fail clearly instead of using Tesseract weights.
-                configure_external_ocr(None, required=True)
+                # When external OCR API is not enabled, allow local Tesseract OCR fallback
+                # installed in the worker image instead of hard-failing scanned PDFs.
+                configure_external_ocr(None, required=False)
 
             allowed_hosts = tuple(config.idp_allowed_model_hosts)
             service_key = (

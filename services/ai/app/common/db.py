@@ -12,7 +12,7 @@ from app.common.errors import AppError
 from app.config import Settings
 
 SCHEMA = "ai"
-AI_SCHEMA_REVISION = "0011_provenance_append_only"
+AI_SCHEMA_REVISION = "0012_merge_data_plane_and_ingestion_jobs"
 MIGRATION_LOCK = 41_900_281_055
 
 

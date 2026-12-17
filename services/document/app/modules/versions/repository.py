@@ -96,7 +96,11 @@ def next_available_version(session: Session, now: datetime) -> DocumentVersion |
             DocumentVersion.available_at <= now,
             DocumentVersion.document_id.in_(live_document_ids()),
         )
-        .order_by(DocumentVersion.created_at, DocumentVersion.id)
+        .order_by(
+            func.coalesce(DocumentVersion.page_count, 9999).asc(),
+            DocumentVersion.created_at,
+            DocumentVersion.id,
+        )
         .limit(1)
         .with_for_update(skip_locked=True)
     )

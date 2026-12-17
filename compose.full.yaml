@@ -1,6 +1,8 @@
 x-learning: &learning
   image: rag-course-learning:local
-  build: ./services/learning
+  build:
+    context: .
+    dockerfile: services/learning/Dockerfile
   environment:
     LEARNING_DATABASE_URL: ${LEARNING_DATABASE_URL:-${DATABASE_URL:-postgresql+psycopg://rag_course:change-me-local-only@db:5432/rag_course}}
     CORE_API_URL: http://core:8000
@@ -57,7 +59,7 @@ x-ai-env: &ai-env
   AI_S3_READ_SECRET_KEY: ${AI_S3_READ_SECRET_KEY:-}
   AI_S3_REGION: ${AI_S3_REGION:-us-east-1}
   AI_BUNDLE_CACHE_ROOT: ${AI_BUNDLE_CACHE_ROOT:-/var/lib/lumi-ai-index}
-  AI_EMBEDDING_BATCH_SIZE: ${AI_EMBEDDING_BATCH_SIZE:-2}
+  AI_EMBEDDING_BATCH_SIZE: ${AI_EMBEDDING_BATCH_SIZE:-32}
   AI_EMBEDDING_MODE: ${AI_EMBEDDING_MODE:-http}
   AI_EMBEDDING_API_URL: ${AI_EMBEDDING_API_URL:-}
   AI_EMBEDDING_API_KEY: ${AI_EMBEDDING_API_KEY:-}
@@ -116,8 +118,8 @@ x-ai-env: &ai-env
 x-ai: &ai
   image: rag-course-ai:local
   build:
-    context: ./services
-    dockerfile: ai/Dockerfile
+    context: .
+    dockerfile: services/ai/Dockerfile
   environment:
     <<: *ai-env
   read_only: true
@@ -240,8 +242,25 @@ services:
       qdrant:
         condition: service_started
     restart: unless-stopped
+  clamav:
+    image: clamav/clamav:1.4.7_base-debian
+    expose:
+      - "3310"
+    volumes:
+      - clamav-db:/var/lib/clamav
+    environment:
+      CLAMD_CONF_StreamMaxLength: ${CLAMD_CONF_STREAM_MAX_LENGTH:-110M}
+      CLAMD_CONF_ReadTimeout: ${CLAMD_CONF_READ_TIMEOUT:-180}
+    restart: unless-stopped
+    mem_limit: 4g
+    cpus: 2.0
   document:
     environment:
+      DOCUMENT_MALWARE_SCANNER_MODE: ${DOCUMENT_MALWARE_SCANNER_MODE:-clamd}
+      DOCUMENT_MALWARE_SCANNER_HOST: ${DOCUMENT_MALWARE_SCANNER_HOST:-clamav}
+      DOCUMENT_MALWARE_SCANNER_PORT: ${DOCUMENT_MALWARE_SCANNER_PORT:-3310}
+      DOCUMENT_MALWARE_SCANNER_CONNECT_TIMEOUT_SECONDS: ${DOCUMENT_MALWARE_SCANNER_CONNECT_TIMEOUT_SECONDS:-3}
+      DOCUMENT_MALWARE_SCANNER_READ_TIMEOUT_SECONDS: ${DOCUMENT_MALWARE_SCANNER_READ_TIMEOUT_SECONDS:-180}
       DOCUMENT_STORAGE_MODE: ${DOCUMENT_STORAGE_MODE:-s3}
       DOCUMENT_S3_ENDPOINT_URL: ${DOCUMENT_S3_ENDPOINT_URL:-http://rustfs-document:9000}
       DOCUMENT_S3_BUCKET: ${DOCUMENT_S3_BUCKET:-lumi-documents}
@@ -249,6 +268,8 @@ services:
       DOCUMENT_S3_SECRET_KEY: ${DOCUMENT_S3_SECRET_KEY:-change-me-doc-rustfs-local-only}
       DOCUMENT_S3_REGION: ${DOCUMENT_S3_REGION:-us-east-1}
     depends_on:
+      clamav:
+        condition: service_started
       rustfs-document-init:
         condition: service_completed_successfully
     networks:
@@ -258,6 +279,14 @@ services:
     environment:
       AI_API_URL: ${AI_API_URL:-http://ai:8001}
       AI_INTERNAL_SERVICE_SECRET: ${AI_INTERNAL_SERVICE_SECRET:-local-ai-internal-secret}
+      IDP_CPU_WORKERS: ${IDP_CPU_WORKERS:-4}
+      IDP_PAGE_BATCH_SIZE: ${IDP_PAGE_BATCH_SIZE:-16}
+      IDP_VL_OCR_PARALLEL: ${IDP_VL_OCR_PARALLEL:-4}
+      IDP_REGION_RECOVERY: ${IDP_REGION_RECOVERY:-false}
+      IDP_VL_OCR_URL: ${IDP_VL_OCR_URL:-}
+      IDP_VL_OCR_REVISION: ${IDP_VL_OCR_REVISION:-}
+      IDP_ALLOWED_MODEL_HOSTS: ${IDP_ALLOWED_MODEL_HOSTS:-[]}
+      IDP_MODEL_SERVICE_KEY: ${IDP_MODEL_SERVICE_KEY:-}
       DOCUMENT_STORAGE_MODE: ${DOCUMENT_STORAGE_MODE:-s3}
       DOCUMENT_S3_ENDPOINT_URL: ${DOCUMENT_S3_ENDPOINT_URL:-http://rustfs-document:9000}
       DOCUMENT_S3_BUCKET: ${DOCUMENT_S3_BUCKET:-lumi-documents}
@@ -291,8 +320,8 @@ services:
   rustfs-document-init:
     image: rag-course-ai:local
     build:
-      context: ./services
-      dockerfile: ai/Dockerfile
+      context: .
+      dockerfile: services/ai/Dockerfile
     command: ["python", "-m", "rag.storage.bootstrap"]
     environment:
       S3_ENDPOINT_URL: http://rustfs-document:9000
@@ -334,8 +363,8 @@ services:
   rustfs-ai-init:
     image: rag-course-ai:local
     build:
-      context: ./services
-      dockerfile: ai/Dockerfile
+      context: .
+      dockerfile: services/ai/Dockerfile
     command: ["python", "-m", "rag.storage.bootstrap"]
     environment:
       S3_ENDPOINT_URL: http://rustfs-ai:9000
@@ -419,6 +448,7 @@ services:
 volumes:
   learning_blobs:
   ai_index:
+  clamav-db:
   rustfs_document_data:
   rustfs_ai_data:
   qdrant_data:

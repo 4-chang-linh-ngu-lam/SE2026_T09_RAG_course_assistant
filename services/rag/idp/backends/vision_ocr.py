@@ -294,7 +294,8 @@ class PaddleVisionBackend:
             raise ValueError("parallel must be an integer in 1..16")
         self.parallel = parallel
         self.base_url = base_url.rstrip("/")
-        self.model = model
+        self._is_cloud_model = bool(revision and "/" in revision)
+        self.model = revision if self._is_cloud_model else model
         self.timeout = timeout
         self.max_tokens = max_tokens
         self.alternatives = alternatives
@@ -331,9 +332,10 @@ class PaddleVisionBackend:
             }],
             "temperature": 0,
             "max_tokens": self.max_tokens,
-            "logprobs": True,
-            "top_logprobs": max(1, self.alternatives),
         }
+        if not self._is_cloud_model:
+            payload["logprobs"] = True
+            payload["top_logprobs"] = max(1, self.alternatives)
         result = _post_chat_completion(
             self.base_url,
             payload,
@@ -388,6 +390,8 @@ class PaddleVisionBackend:
                 if aprob is not None:
                     alts.append((a["token"], aprob))
             out.append((tok, prob, alts))
+        if not out and isinstance(msg_content, str) and msg_content.strip():
+            return [(msg_content.strip(), 0.90, [])]
         return out
 
     def read_region_structured(
