@@ -33,6 +33,34 @@ import type {
   WorkspaceData,
 } from '../domain';
 
+export interface DocumentVersionPreviewBlock {
+  blockId: string;
+  kind: string;
+  text: string;
+  held: boolean;
+  reviewApproved: boolean;
+  confidence: number | null;
+  reviewReason: string | null;
+}
+
+export interface DocumentVersionPreviewPage {
+  pageNumber: number;
+  flagged: boolean;
+  blocks: DocumentVersionPreviewBlock[];
+}
+
+export interface DocumentVersionPreview {
+  documentId: string;
+  versionId: string;
+  versionNumber: number;
+  title: string;
+  format: string;
+  processingStatus: string;
+  totalPages: number;
+  flaggedPages: number[];
+  pages: DocumentVersionPreviewPage[];
+}
+
 export interface DataAdapter {
   personalData: PersonalDataPort;
   practiceAuthoring: PracticeAuthoringPort;
@@ -88,6 +116,7 @@ export interface DataAdapter {
     uploadDocument(file: { name: string; size: number; type: string; file?: File | Blob; title: string; description?: string }): Promise<DocumentItem>;
     uploadVersion(documentId: string, file: { name: string; size: number; type: string; file?: File | Blob }): Promise<DocumentVersion>;
     acceptVersion(documentId: string, versionId: string): Promise<DocumentVersion>;
+    previewVersion?(documentId: string, versionId: string): Promise<DocumentVersionPreview>;
     retryProcessing(documentId: string, versionNumber?: number, versionId?: string): Promise<DocumentItem>;
     downloadClassDocument(classId: string, documentId: string, version?: number, versionId?: string, original?: boolean): Promise<{ blob: Blob; filename?: string }>;
     /** PNG of a document figure printed with a question; same access as reading that document in the class. */

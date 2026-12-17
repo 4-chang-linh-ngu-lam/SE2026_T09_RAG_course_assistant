@@ -47,6 +47,14 @@ export function createHttpClient(getToken: () => string | null, fetcher: typeof 
       if (download && response.ok) return await response.blob();
       let json: unknown;
       try { json = await response.json(); } catch {
+        if (response.status === 502 || response.status === 503 || response.status === 504) {
+          throw new ApiError(
+            'SERVICE_UNAVAILABLE',
+            `Dịch vụ tạm thời quá tải hoặc chưa phản hồi (HTTP ${response.status}). Vui lòng thử lại sau.`,
+            response.status,
+            method === 'GET' ? 'rejected' : 'unknown',
+          );
+        }
         throw new ApiError('INVALID_RESPONSE', 'Phản hồi chưa hợp lệ. Vui lòng thử lại sau.', response.status, method === 'GET' ? 'rejected' : 'unknown');
       }
       if (!response.ok) {

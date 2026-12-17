@@ -4,7 +4,8 @@ import Link from 'next/link';
 import {useGuardedRouter as useRouter} from '@/components/unsaved-changes';
 import type { RouteDefinition } from '@/config/routes';
 import type { ClassDocumentGrant, WorkspaceData } from '@/lib/domain';
-import { adapter } from '@/lib/data';
+import { adapter, type DocumentVersionPreview } from '@/lib/data';
+import { RichReaderText } from '../reader-content';
 import { StatePanel, Icon, Dialog, ErrorNotice } from '@/components/ui';
 import { useDocumentGrantAction } from '../use-document-grant-action';
 import { documentFileError, documentFileSelection, documentUploadLimits } from '@/lib/document-upload';
@@ -31,6 +32,11 @@ export function TeacherLibraryDocumentView({ data, reload }: Props) {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [newVersionOpen, setNewVersionOpen] = useState(false);
   const [sourcePreview, setSourcePreview] = useState<SourcePreviewRequest | null>(null);
+  const [reviewPreviewOpen, setReviewPreviewOpen] = useState(false);
+  const [reviewPreviewLoading, setReviewPreviewLoading] = useState(false);
+  const [reviewPreviewError, setReviewPreviewError] = useState<string | null>(null);
+  const [reviewPreviewData, setReviewPreviewData] = useState<DocumentVersionPreview | null>(null);
+  const [reviewPreviewPage, setReviewPreviewPage] = useState<number>(1);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isOtherPending, startTransition] = useTransition();
@@ -142,6 +148,26 @@ export function TeacherLibraryDocumentView({ data, reload }: Props) {
     });
   };
 
+  const openOwnerVersionPreview = (versionId: string) => {
+    const loader = adapter.document.previewVersion;
+    if (!loader) return;
+    setReviewPreviewOpen(true);
+    setReviewPreviewLoading(true);
+    setReviewPreviewError(null);
+    setReviewPreviewData(null);
+    void loader(doc.id, versionId)
+      .then(result => {
+        setReviewPreviewData(result);
+        setReviewPreviewPage(result.flaggedPages[0] ?? result.pages[0]?.pageNumber ?? 1);
+      })
+      .catch(err => {
+        setReviewPreviewError(errorMessage(err));
+      })
+      .finally(() => {
+        setReviewPreviewLoading(false);
+      });
+  };
+
   const handleAcceptVersion = (versionId: string) => {
     if (mutationBlocked || doc.canManageSource === false) return;
     setActionError(null);
@@ -149,7 +175,10 @@ export function TeacherLibraryDocumentView({ data, reload }: Props) {
       const generation = mutationScope.current;
       try {
         await adapter.document.acceptVersion(doc.id, versionId);
-        if (mutationScope.current === generation) reload();
+        if (mutationScope.current === generation) {
+          setReviewPreviewOpen(false);
+          reload();
+        }
       } catch (error) {
         if (mutationScope.current === generation) setActionError(errorMessage(error));
       }
@@ -175,21 +204,83 @@ export function TeacherLibraryDocumentView({ data, reload }: Props) {
         </Link>
       </div>
 
-      <SourceDocumentSummary
-        document={doc}
-        servingVersion={servingVersion}
-        busy={mutationBlocked}
-        canShare={canShare}
-        shareUnavailableReason="Cần một phiên bản xử lý thành công trước khi chia sẻ."
-        onShare={handleOpenShare}
-        onPreview={canPreview && servingVersion && firstSharedGrant ? () => setSourcePreview({ classId: firstSharedGrant.classId, documentId: doc.id, version: servingVersion.versionNumber, format: doc.format }) : undefined}
-        previewUnavailableReason="Cần có phiên bản đang phục vụ và chia sẻ cho ít nhất một lớp để xem trước."
-        onUploadVersion={() => { setNewVersionOpen(true); setSelectedFile(null); setActionError(null); }}
-        onDelete={() => { setDeleteOpen(true); setActionError(null); }}
-      />
+      {(() => {
+        const previewableOwnerVersion =
+          versionState.ordered.find(v => v.status === 'NEEDS_REVIEW' && v.id) ??
+          (servingVersion?.id ? servingVersion : undefined);
+        const handleSummaryPreview =
+          canPreview && servingVersion && firstSharedGrant
+            ? () => setSourcePreview({ classId: firstSharedGrant.classId, documentId: doc.id, version: servingVersion.versionNumber, format: doc.format })
+            : previewableOwnerVersion?.id && adapter.document.previewVersion
+              ? () => openOwnerVersionPreview(previewableOwnerVersion.id!)
+              : undefined;
+        return (
+          <SourceDocumentSummary
+            document={doc}
+            servingVersion={servingVersion}
+            busy={mutationBlocked}
+            canShare={canShare}
+            shareUnavailableReason="Cần một phiên bản xử lý thành công trước khi chia sẻ."
+            onShare={handleOpenShare}
+            onPreview={handleSummaryPreview}
+            previewUnavailableReason="Tài liệu chưa có phiên bản đã trích xuất xong để xem trước."
+            onUploadVersion={() => { setNewVersionOpen(true); setSelectedFile(null); setActionError(null); }}
+            onDelete={() => { setDeleteOpen(true); setActionError(null); }}
+          />
+        );
+      })()}
       {actionError && !shareOpen && !revokeClass && !deleteOpen && !newVersionOpen && (
         <div className="notice error" role="alert">{actionError}</div>
       )}
+      {(() => {
+        const reviewVersion = versionState.ordered.find(v => v.status === 'NEEDS_REVIEW');
+        if (!reviewVersion) return null;
+        const flaggedPages = reviewVersion.reviewSummary?.flaggedPages ?? [];
+        return (
+          <div className="card notice warning" role="region" aria-label="Phiên bản cần rà soát" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+            <div style={{ flex: '1 1 320px' }}>
+              <strong>Phiên bản v{reviewVersion.versionNumber} cần giáo viên rà soát trước khi chia sẻ cho lớp</strong>
+              <p className="muted" style={{ margin: '4px 0 0' }}>
+                Hệ thống phát hiện một số đoạn/công thức scan có độ tin cậy thấp nên tạm giữ an toàn.
+                {flaggedPages.length > 0 ? ` Trang cần chú ý: ${flaggedPages.join(', ')}.` : ''}
+                {' '}Sau khi kiểm tra, bạn có thể chấp nhận để đưa tài liệu vào sử dụng và chia sẻ cho lớp.
+              </p>
+            </div>
+            {doc.canManageSource !== false && (
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {reviewVersion.id && adapter.document.previewVersion && (
+                  <button
+                    type="button"
+                    className="button secondary"
+                    disabled={mutationBlocked}
+                    onClick={() => openOwnerVersionPreview(reviewVersion.id!)}
+                  >
+                    Xem bản trích xuất
+                  </button>
+                )}
+                {reviewVersion.id && (
+                  <button
+                    type="button"
+                    className="button primary"
+                    disabled={mutationBlocked}
+                    onClick={() => handleAcceptVersion(reviewVersion.id!)}
+                  >
+                    Chấp nhận &amp; phát hành v{reviewVersion.versionNumber}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="button secondary"
+                  disabled={mutationBlocked}
+                  onClick={() => handleRetryProcessing(reviewVersion.versionNumber)}
+                >
+                  Thử xử lý lại
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
       {failedVersion && (
         <SourceFailureNotice
           version={failedVersion}
@@ -476,6 +567,85 @@ export function TeacherLibraryDocumentView({ data, reload }: Props) {
         </form>
       </Dialog>
       <ClassSourcePreviewDialog request={sourcePreview} onClose={() => setSourcePreview(null)} />
+      <Dialog
+        open={reviewPreviewOpen}
+        title={reviewPreviewData ? `Bản trích xuất · ${reviewPreviewData.title} (v${reviewPreviewData.versionNumber})` : 'Bản trích xuất tài liệu'}
+        onClose={() => setReviewPreviewOpen(false)}
+        className="class-source-preview"
+      >
+        {reviewPreviewLoading && <StatePanel busy title="Đang tải nội dung đã trích xuất…" />}
+        {reviewPreviewError && <ErrorNotice message={reviewPreviewError} />}
+        {reviewPreviewData && (() => {
+          const activePage =
+            reviewPreviewData.pages.find(p => p.pageNumber === reviewPreviewPage) ??
+            reviewPreviewData.pages[0];
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <label htmlFor="review-preview-page-select" className="muted">Chọn trang:</label>
+                  <select
+                    id="review-preview-page-select"
+                    value={activePage?.pageNumber ?? 1}
+                    onChange={e => setReviewPreviewPage(Number(e.target.value))}
+                  >
+                    {reviewPreviewData.pages.map(page => (
+                      <option key={page.pageNumber} value={page.pageNumber}>
+                        Trang {page.pageNumber}{page.flagged ? ' (Cần chú ý)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="muted">Tổng {reviewPreviewData.totalPages} trang</span>
+                </div>
+                {reviewPreviewData.processingStatus === 'NEEDS_REVIEW' && doc.canManageSource !== false && (
+                  <button
+                    type="button"
+                    className="button small primary"
+                    disabled={mutationBlocked}
+                    onClick={() => handleAcceptVersion(reviewPreviewData.versionId)}
+                  >
+                    Chấp nhận &amp; phát hành v{reviewPreviewData.versionNumber}
+                  </button>
+                )}
+              </div>
+              {activePage && activePage.blocks.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '55vh', overflowY: 'auto', paddingRight: '4px' }}>
+                  {activePage.blocks.map(block => (
+                    <div
+                      key={block.blockId}
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: '8px',
+                        border: block.held && !block.reviewApproved ? '1px solid #f59e0b' : '1px solid var(--border, #e2e8f0)',
+                        background: block.held && !block.reviewApproved ? '#fffbeb' : 'var(--surface-subtle, #f8fafc)',
+                      }}
+                    >
+                      {(block.held || block.confidence !== null) && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px', fontSize: '12px' }}>
+                          {block.held && !block.reviewApproved && (
+                            <span className="badge warning">Cần kiểm tra</span>
+                          )}
+                          {block.confidence !== null && (
+                            <span className="muted">Độ tin cậy: {Math.round(block.confidence * 100)}%</span>
+                          )}
+                          {block.reviewReason && (
+                            <span className="muted">· {block.reviewReason}</span>
+                          )}
+                        </div>
+                      )}
+                      <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.55 }}>
+                        {block.text ? <RichReaderText text={block.text} /> : <span className="muted">(Đoạn trống hoặc ảnh chưa đọc được chữ)</span>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="muted">Trang này chưa có văn bản trích xuất.</p>
+              )}
+            </div>
+          );
+        })()}
+      </Dialog>
     </div>
   );
 }

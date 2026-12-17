@@ -345,6 +345,88 @@ def get_version_tutor_coverage(
     return TutorCoverageDTO.model_validate(canonical_tutor_coverage(artifact))
 
 
+def get_version_preview(
+    session: Session,
+    storage: StorageBackend,
+    actor: CoreUser,
+    document_id: UUID,
+    version_id: UUID,
+) -> dict[str, Any]:
+    document = require_owned_document(session, document_id, actor)
+    version = get_version_by_id(session, document_id, version_id)
+    if version is None:
+        raise AppError(404)
+    if version.processing_status not in {"NEEDS_REVIEW", "SUCCESS"}:
+        raise AppError(409, code="VERSION_NOT_PREVIEWABLE")
+    _, artifact = read_canonical(storage, version)
+    review_summary = version.review_summary_json if isinstance(version.review_summary_json, dict) else {}
+    flagged_pages = [
+        int(p) for p in (review_summary.get("flagged_pages") or []) if isinstance(p, int)
+    ]
+    flagged_set = set(flagged_pages)
+    pages_out: list[dict[str, Any]] = []
+    for raw_page in artifact.get("pages") or []:
+        if not isinstance(raw_page, dict):
+            continue
+        page_num = canonical_page_number(raw_page)
+        blocks_out: list[dict[str, Any]] = []
+        for idx, blk in enumerate(raw_page.get("blocks") or []):
+            if not isinstance(blk, dict):
+                continue
+            text = (
+                blk.get("text")
+                or blk.get("markdown")
+                or blk.get("latex")
+                or blk.get("caption")
+                or ""
+            )
+            if not isinstance(text, str):
+                text = str(text)
+            text = text.strip()
+            held = bool(blk.get("held")) or (
+                isinstance(blk.get("publish_status"), str)
+                and blk.get("publish_status", "").lower() in {"held", "review", "needs_review"}
+            )
+            review_approved = blk.get("review_approved") is True
+            confidence = blk.get("confidence")
+            if not isinstance(confidence, (int, float)):
+                confidence = None
+            reason = blk.get("hold_reason") or blk.get("review_reason") or None
+            if reason is not None and not isinstance(reason, str):
+                reason = str(reason)
+            if not text and not held:
+                continue
+            blocks_out.append(
+                {
+                    "block_id": str(blk.get("id") or blk.get("block_id") or f"p{page_num}-b{idx}"),
+                    "kind": str(blk.get("type") or blk.get("kind") or "text"),
+                    "text": text,
+                    "held": held,
+                    "review_approved": review_approved,
+                    "confidence": float(confidence) if confidence is not None else None,
+                    "review_reason": reason,
+                }
+            )
+        pages_out.append(
+            {
+                "page_number": page_num,
+                "flagged": page_num in flagged_set or any(b["held"] and not b["review_approved"] for b in blocks_out),
+                "blocks": blocks_out,
+            }
+        )
+    return {
+        "document_id": str(document.id),
+        "version_id": str(version.id),
+        "version_number": version.version_number,
+        "title": document.title,
+        "format": version.file_type,
+        "processing_status": version.processing_status,
+        "total_pages": len(pages_out) or (version.page_count or 1),
+        "flagged_pages": flagged_pages,
+        "pages": pages_out,
+    }
+
+
 def approve_version_blocks(
     session: Session,
     storage: StorageBackend,

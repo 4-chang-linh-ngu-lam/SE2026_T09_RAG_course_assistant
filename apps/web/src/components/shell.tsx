@@ -20,11 +20,34 @@ function navigationIcon(id:string):string{
  return icons[id]??'file';
 }
 function ancestors(route:RouteDefinition){const chain:RouteDefinition[]=[];const seen=new Set<string>();let current:RouteDefinition|null=route;while(current&&!seen.has(current.id)){seen.add(current.id);chain.push(current);current=current.fallbackParentRouteId?getRoute(current.fallbackParentRouteId):null;}return chain;}
+const SIDEBAR_GROUPS: Record<Role, readonly { label: string; ids: readonly string[] }[]> = {
+  STUDENT: [
+    { label: 'Học tập', ids: ['s.home', 's.classes', 's.notes'] },
+    { label: 'Lịch & Thông báo', ids: ['account.calendar', 'account.notifications'] },
+    { label: 'Tài khoản', ids: ['account.profile'] },
+  ],
+  LECTURER: [
+    { label: 'Giảng dạy', ids: ['t.home', 't.classes', 't.library'] },
+    { label: 'Lịch & Thông báo', ids: ['account.calendar', 'account.notifications'] },
+    { label: 'Tài khoản', ids: ['account.profile'] },
+  ],
+  ADMIN: [
+    { label: 'Người dùng', ids: ['a.accounts', 'a.importNew'] },
+    { label: 'Tổ chức học vụ', ids: ['a.catalog', 'a.homerooms', 'a.classes'] },
+    { label: 'Kiểm toán & Báo cáo', ids: ['a.dataRequests', 'a.audit', 'a.reports'] },
+    { label: 'Tài khoản', ids: ['account.profile'] },
+  ],
+};
 function Nav({role,route,onNavigate,hideProfile=false}:{role:Role;route:RouteDefinition;onNavigate?():void;hideProfile?:boolean}) {
  const {unreadCount}=useNotificationBadge();
  const active=ancestors(route).find(item=>sidebars[role].some(([,id])=>id===item.id))?.id;
  const items=sidebars[role].filter(([,id])=>isRouteAvailable(id,dataMode)&&(!hideProfile||id!=='account.profile'));
- return <nav aria-label="Điều hướng chính">{items.map(([label,id])=><Link key={id} href={routeHref(id)??'/'} onClick={onNavigate} className={active===id?'nav-link active':'nav-link'} aria-current={active===id?'page':undefined}><Icon name={navigationIcon(id)}/><span>{label}</span>{id==='account.notifications'&&unreadCount>0&&<span className="nav-badge" aria-label={`${unreadCount} chưa đọc`}>{unreadCount>99?'99+':unreadCount}</span>}</Link>)}</nav>;
+ const byId=new Map<string,readonly [string,string]>(items.map(entry=>[entry[1],entry]));
+ const grouped=SIDEBAR_GROUPS[role].map(group=>({label:group.label,entries:group.ids.map(id=>byId.get(id)).filter((v):v is readonly [string,string]=>Boolean(v))})).filter(group=>group.entries.length>0);
+ const assigned=new Set(grouped.flatMap(g=>g.entries.map(([,id])=>id)));
+ const extra=items.filter(([,id])=>!assigned.has(id));
+ if(extra.length>0)grouped.push({label:'Khác',entries:extra});
+ return <nav aria-label="Điều hướng chính">{grouped.map(group=><div key={group.label} className="nav-group"><div className="nav-group-label">{group.label}</div>{group.entries.map(([label,id])=><Link key={id} href={routeHref(id)??'/'} onClick={onNavigate} className={active===id?'nav-link active':'nav-link'} aria-current={active===id?'page':undefined}><Icon name={navigationIcon(id)}/><span>{label}</span>{id==='account.notifications'&&unreadCount>0&&<span className="nav-badge" aria-label={`${unreadCount} chưa đọc`}>{unreadCount>99?'99+':unreadCount}</span>}</Link>)}</div>)}</nav>;
 }
 function Actor({user,role,summary}:{user:User;role:Role;summary?:ClassSummary}){const name=user.display_name??user.username??user.email??'Tài khoản';const detail=role==='ADMIN'?'Quản trị viên':role==='LECTURER'?summary?.teachingRole==='ASSISTING'?'Giáo viên phối hợp':summary?.teachingRole==='PRIMARY'?'Giáo viên chính':'Giáo viên':'Học sinh';const initials=actorInitials(name);return <span className="actor"><span className="avatar" aria-hidden="true">{initials}</span><span className="actor-copy"><strong>{name}</strong><small>{detail}</small></span></span>;}
 export function ClassHeader({role,route,params,summary}:{role:Role;route:RouteDefinition;params:RouteParams;summary?:ClassSummary}){const tabsRef=useCurrentClassTabVisibility(route.contextClassTabRouteId,JSON.stringify([role,summary?.id,summary?.status,summary?.membershipStatus,summary?.teachingRole]));if(!summary)return null;const tabs=role==='LECTURER'?classTabs.LECTURER:classTabs.STUDENT;const status=summary.status==='ARCHIVED'?'Đã lưu trữ':role==='LECTURER'?summary.teachingRole==='ASSISTING'?'Giáo viên phối hợp':'Đang giảng dạy':summary.membershipStatus==='ENDED'?'Đã kết thúc ghi danh':'Đang học';const allowed=summary.status==='ACTIVE'&&(role==='LECTURER'?!!summary.teachingRole:summary.membershipStatus==='ACTIVE');return <header className="class-header"><div className="class-summary"><span className="tag">{summary.code}</span><span className={`status ${summary.status==='ARCHIVED'||summary.membershipStatus==='ENDED'?'inactive':''}`}>{status}</span><strong>{summary.name}</strong><span className="muted">{summary.metadata}</span></div>{allowed&&<nav ref={tabsRef} className="class-tabs" aria-label="Chuyên mục lớp">{tabs.filter(([,id])=>isRouteAvailable(id,dataMode)).map(([label,id])=>{const href=routeHref(id,params);const isActive=route.contextClassTabRouteId===id;const isAiTab=id==='s.tutor'||id==='t.tutor';const tabClass=[isActive?'active':'',isAiTab?'class-tab-ai':''].filter(Boolean).join(' ')||undefined;return href?<Link key={id} href={href} aria-current={isActive?'page':undefined} className={tabClass}><Icon name={navigationIcon(id)}/>{label}</Link>:null;})}</nav>}</header>;}

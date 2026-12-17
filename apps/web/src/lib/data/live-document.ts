@@ -553,6 +553,37 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
         decodeDocumentVersion, await request('acceptDocumentVersion', { pathParams: { documentId, versionId } }),
       ), true);
     },
+    async previewVersion(documentId, versionId) {
+      return session.authenticated(async request => {
+        const raw = record(await request('documentVersionPreview', { pathParams: { documentId, versionId } }));
+        const rawPages = Array.isArray(raw.pages) ? raw.pages : [];
+        return {
+          documentId: typeof raw.document_id === 'string' ? raw.document_id : documentId,
+          versionId: typeof raw.version_id === 'string' ? raw.version_id : versionId,
+          versionNumber: typeof raw.version_number === 'number' ? raw.version_number : 1,
+          title: typeof raw.title === 'string' ? raw.title : 'Tài liệu',
+          format: typeof raw.format === 'string' ? raw.format : 'PDF',
+          processingStatus: typeof raw.processing_status === 'string' ? raw.processing_status : 'NEEDS_REVIEW',
+          totalPages: typeof raw.total_pages === 'number' ? raw.total_pages : Math.max(rawPages.length, 1),
+          flaggedPages: Array.isArray(raw.flagged_pages) ? raw.flagged_pages.filter((n): n is number => typeof n === 'number') : [],
+          pages: rawPages.filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object')).map(page => ({
+            pageNumber: typeof page.page_number === 'number' ? page.page_number : 1,
+            flagged: Boolean(page.flagged),
+            blocks: (Array.isArray(page.blocks) ? page.blocks : [])
+              .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+              .map((b, idx) => ({
+                blockId: typeof b.block_id === 'string' ? b.block_id : `b-${idx}`,
+                kind: typeof b.kind === 'string' ? b.kind : 'text',
+                text: typeof b.text === 'string' ? b.text : '',
+                held: Boolean(b.held),
+                reviewApproved: Boolean(b.review_approved),
+                confidence: typeof b.confidence === 'number' ? b.confidence : null,
+                reviewReason: typeof b.review_reason === 'string' ? b.review_reason : null,
+              })),
+          })),
+        };
+      });
+    },
     async retryProcessing(documentId, versionNumber, versionId) {
       return session.authenticated(async request => {
         if (!versionId) {

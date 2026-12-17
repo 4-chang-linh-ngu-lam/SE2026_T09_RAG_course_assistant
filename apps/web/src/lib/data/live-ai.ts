@@ -1036,7 +1036,8 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
         }
         if (routeId !== 's.tutor') throw new ApiError('NOT_FOUND', 'Không tìm thấy trang trợ lý AI.', 404);
         const docContext = options.documentContext;
-        const [classSummary, conversations, lock, loadedDocs, quickNotes] = await Promise.all([
+        const prefetchedConvId = params.compose === 'new' ? undefined : params.conversationId;
+        const [classSummary, conversations, lock, loadedDocs, quickNotes, prefetchedMessages] = await Promise.all([
           core.readClass(classId, signal),
           read('listTutorConversations', { pathParams: { classId }, signal }, value => list(value, item => decodeConversation(item, classId))),
           loadAssessmentLock(classId, signal),
@@ -1046,6 +1047,12 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
           docContext
             ? optionalServiceRead(() => docContext.listClassNotes(classId, signal), [], signal)
             : Promise.resolve([]),
+          prefetchedConvId
+            ? read('listTutorMessages', { pathParams: { conversationId: prefetchedConvId }, signal },
+                value => list(value, item => decodeTutorMessage(item, classId, prefetchedConvId)))
+              .then(messages => ({ ok: true as const, messages }))
+              .catch(error => ({ ok: false as const, error }))
+            : Promise.resolve(null),
         ]);
         const classHasSources = loadedDocs === null ? true : loadedDocs.length > 0;
         const classDocuments = loadedDocs ?? [];
@@ -1063,8 +1070,13 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
         const resolvedLock = { ...lock };
         if (active && !resolvedLock.isOfficialAssessmentActive) {
           try {
-            active.messages = await read('listTutorMessages', { pathParams: { conversationId: active.id }, signal },
-              value => list(value, item => decodeTutorMessage(item, classId, active.id)));
+            if (prefetchedConvId && active.id === prefetchedConvId && prefetchedMessages) {
+              if (!prefetchedMessages.ok) throw prefetchedMessages.error;
+              active.messages = prefetchedMessages.messages;
+            } else {
+              active.messages = await read('listTutorMessages', { pathParams: { conversationId: active.id }, signal },
+                value => list(value, item => decodeTutorMessage(item, classId, active.id)));
+            }
             active.preview = active.messages.at(-1)?.content ?? '';
           } catch (error) {
             if (error instanceof ApiError && (error.code === 'ASSESSMENT_LOCK_ACTIVE' || error.status === 403)) {

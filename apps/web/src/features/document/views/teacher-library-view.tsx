@@ -259,6 +259,11 @@ export function TeacherLibraryView({ data, reload }: Props) {
                     <td className="library-table-date muted">{formatDateTimeVi(doc.updatedAt)}</td>
                     <td className="library-table-actions">
                       <div className="library-row-actions">
+                        {doc.processingStatus === 'NEEDS_REVIEW' && (
+                          <Link href={detailHref} className="button small primary">
+                            Rà soát &amp; duyệt
+                          </Link>
+                        )}
                         {doc.processingStatus === 'FAILED' && (
                           <button
                             type="button"
@@ -270,9 +275,11 @@ export function TeacherLibraryView({ data, reload }: Props) {
                             Thử lại
                           </button>
                         )}
-                        <Link href={detailHref} className="button small secondary">
-                          Quản lý nguồn
-                        </Link>
+                        {doc.processingStatus !== 'NEEDS_REVIEW' && (
+                          <Link href={detailHref} className="button small secondary">
+                            Quản lý nguồn
+                          </Link>
+                        )}
                       </div>
                     </td>
                   </tr>

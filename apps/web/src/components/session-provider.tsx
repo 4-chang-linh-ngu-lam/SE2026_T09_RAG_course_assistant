@@ -13,26 +13,41 @@ const PUBLIC_AUTH_PATHS = ['/login', '/activate', '/recover', '/reset-password',
 export function SessionProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [session, setSession] = useState<Session>({ status: 'loading', user: null, error: null });
+  const statusRef = useRef<Session['status']>('loading');
+  statusRef.current = session.status;
   const generation = useRef(0);
   const install = useCallback((user: User | null) => {
     draftStore.bindActor(user?.id ?? null);
-    setSession(user?.status === 'ACTIVE' ? { status: 'authenticated', user, error: null } : { status: 'signed-out', user: null, error: null });
+    const next: Session = user?.status === 'ACTIVE'
+      ? { status: 'authenticated', user, error: null }
+      : { status: 'signed-out', user: null, error: null };
+    statusRef.current = next.status;
+    setSession(next);
   }, []);
   const reload = useCallback(async () => {
     const id = ++generation.current;
+    statusRef.current = 'loading';
     setSession({ status: 'loading', user: null, error: null });
     try { const user = await adapter.identity.restore(); if (id === generation.current) install(user?.status === 'ACTIVE' ? user : null); }
-    catch (error) { if (id === generation.current) { draftStore.bindActor(null); setSession({ status: 'unavailable', user: null, error: errorMessage(error) }); } }
+    catch (error) { if (id === generation.current) { draftStore.bindActor(null); statusRef.current = 'unavailable'; setSession({ status: 'unavailable', user: null, error: errorMessage(error) }); } }
   }, [install]);
   useEffect(() => {
-    const unsubscribe = onAuthenticationLost(() => { generation.current++; install(null); });
-    if (pathname && PUBLIC_AUTH_PATHS.some(prefix => pathname === prefix || pathname.startsWith(`${prefix}/`))) {
-      generation.current++;
-      install(null);
-      return () => { generation.current++; unsubscribe(); };
+    return onAuthenticationLost(() => { generation.current++; install(null); });
+  }, [install]);
+  useEffect(() => {
+    const isPublicAuth = Boolean(pathname && PUBLIC_AUTH_PATHS.some(prefix => pathname === prefix || pathname.startsWith(`${prefix}/`)));
+    if (isPublicAuth) {
+      if (statusRef.current !== 'signed-out') {
+        generation.current++;
+        install(null);
+      }
+      return;
     }
-    void reload();
-    return () => { generation.current++; unsubscribe(); };
+    // Keep the verified session alive across in-app route transitions instead of
+    // unmounting the workspace and re-fetching /auth/me on every click.
+    if (statusRef.current !== 'authenticated') {
+      void reload();
+    }
   }, [reload, install, pathname]);
   async function login(input: Login) {
     const id = ++generation.current;

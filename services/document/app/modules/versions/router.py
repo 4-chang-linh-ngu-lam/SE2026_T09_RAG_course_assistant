@@ -19,6 +19,7 @@ from app.modules.versions.schemas import (
 from app.modules.versions.service import (
     accept_version,
     approve_version_blocks,
+    get_version_preview,
     get_version_tutor_coverage,
     retry_version,
     upload_version,
@@ -65,6 +66,17 @@ def accept(
         approve_held_blocks=body.approve_held_blocks if body is not None else False,
         approved_block_ids=body.approved_block_ids if body is not None else None,
     )
+
+
+@router.get("/{version_id}/preview")
+def preview_version(
+    document_id: UUID,
+    version_id: UUID,
+    actor: Lecturer,
+    session: Db,
+    storage: Storage,
+) -> dict:
+    return get_version_preview(session, storage, actor, document_id, version_id)
 
 
 @router.get("/{version_id}/tutor-coverage")
