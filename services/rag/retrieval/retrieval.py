@@ -528,8 +528,20 @@ class TextRetriever:
                             for tok in set(lexical.query_terms(raw_query))
                         )
                     )
+                    def _body_df_sum(idx_obj: FieldedBM25, text: str) -> int:
+                        _, _, body_postings = idx_obj.fields["body"]
+                        return sum(len(body_postings.get(t, ())) for t in set(idx_obj.query_terms(text)))
+
                     used = (
-                        folded_matches > original_matches
+                        (
+                            folded_matches > original_matches
+                            or (
+                                all_unaccented
+                                and len(probe_tokens) >= 2
+                                and folded_matches >= 2
+                                and _body_df_sum(folded, probe_text) > _body_df_sum(lexical, probe_text) * 1.5
+                            )
+                        )
                         if (all_unaccented or has_unmatched_ascii)
                         else (
                             folded_matches - original_matches >= 2

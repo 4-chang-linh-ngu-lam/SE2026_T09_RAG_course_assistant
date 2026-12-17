@@ -8,7 +8,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 try:
@@ -26,6 +27,26 @@ from .runtime.deadline import current_deadline, remaining
 
 _TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
 _RETRY_BACKOFF_SECONDS = (1.0, 2.5, 5.0)
+_STREAM_LOCAL = threading.local()
+
+
+def _current_stream_sink() -> Callable[[str | None], None] | None:
+    return getattr(_STREAM_LOCAL, "sink", None)
+
+
+@contextmanager
+def stream_token_sink(sink: Callable[[str | None], None] | None):
+    """Attach an opt-in token-delta callback on the current thread for SSE streaming.
+
+    Passing ``None`` to *sink* signals the start of a new completion attempt so
+    stateful incremental extractors can reset cleanly on retries.
+    """
+    prev = getattr(_STREAM_LOCAL, "sink", None)
+    _STREAM_LOCAL.sink = sink
+    try:
+        yield
+    finally:
+        _STREAM_LOCAL.sink = prev
 
 
 def _retry_delay_seconds(resp, attempt: int) -> float:
@@ -480,6 +501,7 @@ class OpenAICompatibleGenerator:
 
         self.base_url = clean_base
         self.is_openrouter = is_openrouter
+        self.is_nvidia_nim = "integrate.api.nvidia.com" in clean_base.lower()
         self._api_key = api_key.strip()
         self.model = model.strip()
         self.openrouter_provider = clean_provider
@@ -628,6 +650,8 @@ class OpenAICompatibleGenerator:
             payload["provider"] = preferences
         if self.disable_reasoning:
             payload["reasoning"] = {"enabled": False}
+        elif getattr(self, "is_nvidia_nim", False):
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         if top_p is not None and 0 < top_p <= 1:
             payload["top_p"] = top_p
         if presence_penalty is not None and presence_penalty != 0:
@@ -658,17 +682,32 @@ class OpenAICompatibleGenerator:
                 and self.fallback_openrouter_provider != self.openrouter_provider
             )
         )
+        stream_sink = _current_stream_sink()
+        use_streaming = bool(stream_sink is not None and client is not None and using_default_opener)
+        stream_content: str | None = None
+        stream_finish_reason: str | None = None
+        stream_usage: dict | None = None
         try:
-            raw = self._execute_http(
-                payload,
-                headers,
-                client=client,
-                using_default_opener=using_default_opener,
-                breaker=self.circuit_breaker,
-                call_deadline=call_deadline,
-                retry_transient=retry_transient,
-                transient_attempt=transient_attempt,
-            )
+            if use_streaming:
+                stream_content, stream_finish_reason, stream_usage = self._execute_http_stream(
+                    payload,
+                    headers,
+                    client=client,
+                    breaker=self.circuit_breaker,
+                    call_deadline=call_deadline,
+                    sink=stream_sink,
+                )
+            else:
+                raw = self._execute_http(
+                    payload,
+                    headers,
+                    client=client,
+                    using_default_opener=using_default_opener,
+                    breaker=self.circuit_breaker,
+                    call_deadline=call_deadline,
+                    retry_transient=retry_transient,
+                    transient_attempt=transient_attempt,
+                )
         except (
             TransientGenerationError,
             CircuitOpenError,
@@ -689,17 +728,35 @@ class OpenAICompatibleGenerator:
                 fb_payload["provider"] = fb_preferences
             else:
                 fb_payload.pop("provider", None)
-            raw = self._execute_http(
-                fb_payload,
-                headers,
-                client=client,
-                using_default_opener=using_default_opener,
-                breaker=self.fallback_circuit_breaker,
-                call_deadline=call_deadline,
-                retry_transient=False,
-                transient_attempt=transient_attempt,
-            )
+            if use_streaming:
+                stream_content, stream_finish_reason, stream_usage = self._execute_http_stream(
+                    fb_payload,
+                    headers,
+                    client=client,
+                    breaker=self.fallback_circuit_breaker,
+                    call_deadline=call_deadline,
+                    sink=stream_sink,
+                )
+            else:
+                raw = self._execute_http(
+                    fb_payload,
+                    headers,
+                    client=client,
+                    using_default_opener=using_default_opener,
+                    breaker=self.fallback_circuit_breaker,
+                    call_deadline=call_deadline,
+                    retry_transient=False,
+                    transient_attempt=transient_attempt,
+                )
         seconds = time.perf_counter() - started
+        if stream_content is not None:
+            return {
+                "text": _normalize_response_json(stream_content, schema),
+                "finish_reason": stream_finish_reason,
+                "usage": stream_usage,
+                "seconds": seconds,
+                "max_new_tokens": effective_budget,
+            }
         if len(raw) > 2_000_000:
             raise ValueError("generation response byte limit")
         body = json.loads(raw)
@@ -722,6 +779,98 @@ class OpenAICompatibleGenerator:
             "seconds": seconds,
             "max_new_tokens": effective_budget,
         }
+
+    def _execute_http_stream(
+        self,
+        payload: dict[str, Any],
+        headers: dict[str, str],
+        *,
+        client: Any,
+        breaker: ServingCircuitBreaker | None,
+        call_deadline: float | None,
+        sink: Callable[[str | None], None] | None,
+    ) -> tuple[str, str | None, dict | None]:
+        """Execute a streaming chat completion (SSE) and forward content deltas to *sink*."""
+        if breaker is not None:
+            breaker.before_call()
+        stream_payload = dict(payload)
+        stream_payload["stream"] = True
+        stream_payload["stream_options"] = {"include_usage": True}
+        data = json.dumps(stream_payload, ensure_ascii=False).encode("utf-8")
+        effective_timeout = self.timeout
+        if call_deadline is not None:
+            left = call_deadline - time.monotonic()
+            if left <= 0.1:
+                raise TimeoutError("generation deadline exceeded before stream request")
+            effective_timeout = min(effective_timeout, max(1.0, left))
+        if sink is not None:
+            try:
+                sink(None)
+            except Exception:
+                pass
+        url = f"{self.base_url}/chat/completions"
+        parts: list[str] = []
+        finish_reason: str | None = None
+        usage: dict | None = None
+        try:
+            with client.stream(
+                "POST", url, headers=headers, content=data, timeout=effective_timeout
+            ) as resp:
+                if resp.status_code != 200:
+                    if breaker is not None and is_breaker_failure_status(resp.status_code):
+                        breaker.record_failure()
+                    if resp.status_code in _TRANSIENT_HTTP_STATUSES:
+                        raise TransientGenerationError(f"HTTP {resp.status_code}")
+                    raise OSError(f"HTTP {resp.status_code}")
+                total_bytes = 0
+                for raw_line in resp.iter_lines():
+                    if not raw_line:
+                        continue
+                    line = raw_line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    chunk_str = line[5:].strip()
+                    if chunk_str == "[DONE]":
+                        break
+                    total_bytes += len(chunk_str)
+                    if total_bytes > 2_000_000:
+                        raise ValueError("generation stream byte limit")
+                    try:
+                        chunk = json.loads(chunk_str)
+                    except ValueError:
+                        continue
+                    if isinstance(chunk.get("usage"), dict):
+                        usage = chunk["usage"]
+                    choices = chunk.get("choices")
+                    if isinstance(choices, list) and choices:
+                        c0 = choices[0]
+                        if isinstance(c0, dict):
+                            if c0.get("finish_reason") is not None:
+                                finish_reason = c0.get("finish_reason")
+                            delta = c0.get("delta")
+                            if isinstance(delta, dict):
+                                token = delta.get("content")
+                                if isinstance(token, str) and token:
+                                    parts.append(token)
+                                    if sink is not None:
+                                        try:
+                                            sink(token)
+                                        except Exception:
+                                            pass
+        except httpx.TimeoutException as exc:
+            if breaker is not None:
+                breaker.record_failure()
+            raise TimeoutError(str(exc)) from exc
+        except httpx.HTTPError as exc:
+            if breaker is not None:
+                breaker.record_failure()
+            raise OSError(str(exc)) from exc
+        if breaker is not None:
+            breaker.record_success()
+        content = "".join(parts)
+        if not content:
+            raise ValueError("missing message content in streaming completion response")
+        return content, finish_reason, usage
 
     def _provider_preferences(self, pinned: str | None) -> dict[str, Any] | None:
         """OpenRouter routing for one request; None when the endpoint is not OpenRouter.
@@ -804,6 +953,8 @@ class OpenAICompatibleGenerator:
             payload["provider"] = self._provider_preferences(pinned)
         if self.disable_reasoning:
             payload["reasoning"] = {"enabled": False}
+        elif getattr(self, "is_nvidia_nim", False):
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self._api_key}"}
         lock = getattr(self, "_client_lock", None)
         if lock is not None:

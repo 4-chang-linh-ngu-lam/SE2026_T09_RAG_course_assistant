@@ -128,7 +128,9 @@ async def authorize_new_turn(
     access = await core.check_access(class_id, user, ClassAction.USE_AI_TUTOR, correlation_id)
     if not access.allowed or access.class_status != "ACTIVE":
         raise AppError(403)
-    await learning.require_tutor_available(user.id, class_id, correlation_id)
+    await learning.require_tutor_available(
+        user.id, class_id, correlation_id, school_id=user.school_id
+    )
     return await document.active_grants(class_id, user.school_id, correlation_id)
 
 
@@ -344,7 +346,10 @@ async def read_conversation_messages(
             raise AppError(503)
         try:
             await learning.require_tutor_available(
-                user.id, conversation.class_id, correlation_id
+                user.id,
+                conversation.class_id,
+                correlation_id,
+                school_id=conversation.school_id,
             )
         except AppError as error:
             if error.code == "ASSESSMENT_LOCK_ACTIVE":

@@ -16,6 +16,12 @@ class AssessmentDecision(BaseModel):
     reason: StrictStr
 
 
+class AssessmentLockResponse(BaseModel):
+    user_id: UUID
+    school_id: UUID
+    active_official_assessment: bool
+
+
 class QuizExportReceipt(BaseModel):
     class_id: UUID
     school_id: UUID
@@ -56,7 +62,12 @@ class ExamPaperImportReceipt(BaseModel):
 
 class LearningPort(Protocol):
     async def require_tutor_available(
-        self, user_id: UUID, classroom_id: UUID, correlation_id: str
+        self,
+        user_id: UUID,
+        classroom_id: UUID,
+        correlation_id: str,
+        *,
+        school_id: UUID | None = None,
     ) -> None: ...
 
     async def export_quiz_item(
@@ -105,8 +116,35 @@ class HttpLearningClient:
         )
 
     async def require_tutor_available(
-        self, user_id: UUID, classroom_id: UUID, correlation_id: str
+        self,
+        user_id: UUID,
+        classroom_id: UUID,
+        correlation_id: str,
+        *,
+        school_id: UUID | None = None,
     ) -> None:
+        if (
+            self.settings.service_jwt_private_key_file is None
+            and self.settings.learning_active_assessment_path
+            and school_id is not None
+        ):
+            lock = await request_model(
+                self.client,
+                self.settings.learning_api_url,
+                self.settings.learning_active_assessment_path,
+                AssessmentLockResponse,
+                method="GET",
+                params={"user_id": str(user_id), "school_id": str(school_id)},
+                headers=self._headers(correlation_id),
+                retry_transient=True,
+            )
+            if lock.active_official_assessment:
+                raise AppError(
+                    403,
+                    code="ASSESSMENT_LOCK_ACTIVE",
+                    message="Trợ lý AI tạm khóa trong thời gian bạn đang làm bài kiểm tra chính thức.",
+                )
+            return
         decision = await request_model(
             self.client,
             self.settings.learning_api_url,

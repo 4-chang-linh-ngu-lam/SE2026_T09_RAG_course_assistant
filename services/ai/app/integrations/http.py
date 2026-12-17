@@ -17,6 +17,13 @@ def service_headers(
     audience: str,
     scope: str,
 ) -> dict[str, str]:
+    if settings.service_jwt_private_key_file is None:
+        key_map = {
+            "core": settings.core_service_key,
+            "document": settings.document_service_key,
+            "learning": settings.learning_service_key,
+        }
+        return legacy_service_headers(key_map.get(audience), correlation_id)
     if settings.service_jwt_identity != "ai":
         raise AppError(503)
     try:

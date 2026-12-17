@@ -115,7 +115,7 @@ def _expand_building_generations(
         )
         try:
             result = indexer.index(
-                TextDocument(source_id=source_id, text=full_text, format="markdown"),
+                TextDocument(source_id=source_id, text=full_text, format="canonical"),
                 generation_id=UUID(target["id"]),
                 canonical_sha256=canonical_digest,
                 encoder=encoder,
@@ -326,7 +326,7 @@ async def build_and_publish_version(
                     else (None, None)
                 )
                 result = indexer.index(
-                    TextDocument(source_id=source_id, text=full_text, format="markdown"),
+                    TextDocument(source_id=source_id, text=full_text, format="canonical"),
                     generation_id=UUID(active_gen["id"]),
                     canonical_sha256=canonical_digest,
                     encoder=encoder,
@@ -367,7 +367,7 @@ async def build_and_publish_version(
                     )
             else:
                 build_corpus(
-                    [TextDocument(source_id=source_id, text=full_text, format="markdown")],
+                    [TextDocument(source_id=source_id, text=full_text, format="canonical")],
                     target_dir,
                     encoder=encoder,
                     max_tokens=chunk_max_tokens,
@@ -511,37 +511,30 @@ async def retry_next_index(
     except AppError as exc:
         elapsed = time.perf_counter() - started
         metrics = getattr(runtime, "metrics", None)
-        if exc.status_code == 404:
-            await run_in_threadpool(
-                finish_unbuildable,
-                database,
-                version_id,
-                lease_box[0],
-                "INDEX_SOURCE_UNAVAILABLE",
-                requested_at,
+        permanent = isinstance(exc, _DeterministicBuildError)
+        error_code = (
+            "INDEX_SOURCE_UNAVAILABLE"
+            if exc.status_code == 404
+            else ("INDEX_BUILD_INVALID" if permanent else "INDEX_BUILD_FAILED")
+        )
+        exhausted = await run_in_threadpool(
+            record_build_attempt_failure,
+            database,
+            version_id,
+            lease_box[0],
+            requested_at=requested_at,
+            max_attempts=getattr(runtime.settings, "ai_index_build_max_attempts", 5),
+            permanent=permanent,
+            error_code=error_code,
+        )
+        if metrics is not None and hasattr(metrics, "record_event"):
+            metrics.record_event(
+                "index_failed" if exhausted else "index_retry_scheduled",
+                stage="index_build",
+                seconds=elapsed,
             )
-            if metrics is not None and hasattr(metrics, "record_event"):
-                metrics.record_event("index_failed", stage="index_build", seconds=elapsed)
-        else:
-            permanent = isinstance(exc, _DeterministicBuildError)
-            exhausted = await run_in_threadpool(
-                record_build_attempt_failure,
-                database,
-                version_id,
-                lease_box[0],
-                requested_at=requested_at,
-                max_attempts=getattr(runtime.settings, "ai_index_build_max_attempts", 5),
-                permanent=permanent,
-                error_code="INDEX_BUILD_INVALID" if permanent else "INDEX_BUILD_FAILED",
-            )
-            if metrics is not None and hasattr(metrics, "record_event"):
-                metrics.record_event(
-                    "index_failed" if exhausted else "index_retry_scheduled",
-                    stage="index_build",
-                    seconds=elapsed,
-                )
-            if exhausted:
-                logger.warning("index_build_exhausted")
+        if exhausted:
+            logger.warning("index_build_exhausted", extra={"error_code": error_code})
     else:
         if outcome == "skipped_empty":
             await run_in_threadpool(

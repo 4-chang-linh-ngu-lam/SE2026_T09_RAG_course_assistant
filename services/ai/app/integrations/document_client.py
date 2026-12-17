@@ -1,11 +1,14 @@
 from collections import OrderedDict
 from collections.abc import Mapping
+from threading import Lock
 from typing import Annotated, Literal, Protocol
 from urllib.parse import quote
 from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
+from rag.indexing.canonical_text import PROJECTION_VERSION
+from starlette.concurrency import run_in_threadpool
 
 from app.common.errors import AppError
 from app.config import Settings
@@ -144,32 +147,37 @@ class HttpDocumentClient:
     def __init__(self, client: httpx.AsyncClient, settings: Settings):
         self.client = client
         self.settings = settings
+        self._cache_lock = Lock()
         self._document_names: OrderedDict[UUID, str] = OrderedDict()
         self._document_versions: OrderedDict[UUID, int] = OrderedDict()
 
     def _remember_document_name(self, document_version_id: UUID, title: str) -> None:
-        self._document_names[document_version_id] = title
-        self._document_names.move_to_end(document_version_id)
-        while len(self._document_names) > self.MAX_CACHED_NAMES:
-            self._document_names.popitem(last=False)
+        with self._cache_lock:
+            self._document_names[document_version_id] = title
+            self._document_names.move_to_end(document_version_id)
+            while len(self._document_names) > self.MAX_CACHED_NAMES:
+                self._document_names.popitem(last=False)
 
     def _remember_document_version(self, document_version_id: UUID, version_number: int) -> None:
-        self._document_versions[document_version_id] = version_number
-        self._document_versions.move_to_end(document_version_id)
-        while len(self._document_versions) > self.MAX_CACHED_NAMES:
-            self._document_versions.popitem(last=False)
+        with self._cache_lock:
+            self._document_versions[document_version_id] = version_number
+            self._document_versions.move_to_end(document_version_id)
+            while len(self._document_versions) > self.MAX_CACHED_NAMES:
+                self._document_versions.popitem(last=False)
 
     def document_name(self, document_version_id: UUID) -> str | None:
-        name = self._document_names.get(document_version_id)
-        if name is not None:
-            self._document_names.move_to_end(document_version_id)
-        return name
+        with self._cache_lock:
+            name = self._document_names.get(document_version_id)
+            if name is not None:
+                self._document_names.move_to_end(document_version_id)
+            return name
 
     def document_version_number(self, document_version_id: UUID) -> int | None:
-        version_number = self._document_versions.get(document_version_id)
-        if version_number is not None:
-            self._document_versions.move_to_end(document_version_id)
-        return version_number
+        with self._cache_lock:
+            version_number = self._document_versions.get(document_version_id)
+            if version_number is not None:
+                self._document_versions.move_to_end(document_version_id)
+            return version_number
 
     async def active_grants(
         self,
@@ -181,13 +189,15 @@ class HttpDocumentClient:
     ) -> GrantSnapshot:
         if self.settings.document_mode != "http":
             raise AppError(503)
-        # This Document contract returns only classroom-granted sources. The
-        # teacher-library identity is intentionally not forwarded or inferred.
+        params = {"school_id": str(school_id)}
+        if owner_user_id is not None:
+            params["owner_user_id"] = str(owner_user_id)
         payload = await request_model(
             self.client,
             self.settings.document_api_url,
-            f"/internal/v1/classrooms/{class_id}/rag-scope",
-            _RagScopePayload,
+            f"/internal/v1/classes/{class_id}/documents/active-grants",
+            _ActiveGrantsPayload,
+            params=params,
             headers=service_headers(
                 self.settings,
                 correlation_id,
@@ -196,23 +206,54 @@ class HttpDocumentClient:
             ),
             retry_transient=True,
         )
-        if payload.classroom_id != class_id:
+        if owner_user_id is None and any(
+            row.access_scope != "CLASS_GRANT" for row in (payload.items or payload.grants or ())
+        ):
+            raise AppError(503)
+        if payload.grants is not None:
+            if (payload.class_id, payload.school_id) != (class_id, school_id):
+                raise AppError(503)
+            try:
+                return GrantSnapshot(
+                    class_id=payload.class_id,
+                    school_id=payload.school_id,
+                    grants=payload.grants,
+                )
+            except ValueError:
+                raise AppError(503) from None
+        assert payload.items is not None
+        if (
+            payload.class_id != class_id
+            or payload.school_id not in (None, school_id)
+            or any(item.school_id != school_id for item in payload.items)
+        ):
             raise AppError(503)
         try:
-            grants = []
-            for reference in payload.documents:
-                if reference.title:
-                    self._remember_document_name(reference.version_id, reference.title)
-                grants.append(
-                    ActiveGrant(
-                        document_id=reference.document_id,
-                        document_version_id=reference.version_id,
-                        source_id=str(reference.version_id),
-                        index_ref=reference.index_ref,
-                        document_title=reference.title,
+            for item in payload.items:
+                if item.title:
+                    self._remember_document_name(item.serving_version_id, item.title)
+                if item.serving_version_number is not None:
+                    self._remember_document_version(
+                        item.serving_version_id, item.serving_version_number
                     )
+            grants = tuple(
+                ActiveGrant(
+                    document_id=item.document_id,
+                    document_version_id=item.serving_version_id,
+                    source_id=str(item.serving_version_id),
+                    access_scope=item.access_scope,
+                    document_title=item.title,
                 )
-            return GrantSnapshot(class_id=class_id, school_id=school_id, grants=tuple(grants))
+                for item in payload.items
+            )
+            hashes = tuple(
+                (item.serving_version_id, item.canonical_sha256)
+                for item in payload.items
+                if item.canonical_sha256 is not None
+            )
+            return GrantSnapshot(
+                class_id=class_id, school_id=school_id, grants=grants, canonical_hashes=hashes
+            )
         except ValueError:
             raise AppError(503) from None
 
@@ -276,16 +317,70 @@ class HttpDocumentClient:
             school_id,
         ) or grant not in snapshot.grants:
             raise AppError(404)
-        await self.validate_scope(class_id, (grant,), correlation_id)
-        return SourceLocation(
-            document_name=self.document_name(grant.document_version_id) or "Tài liệu lớp học"
+        result = await request_model(
+            self.client,
+            self.settings.document_api_url,
+            self.settings.document_locate_path,
+            LocationResponse,
+            headers=service_headers(
+                self.settings,
+                correlation_id,
+                audience="document",
+                scope="document:rag_scope:read",
+            ),
+            method="POST",
+            payload={
+                "class_id": str(class_id),
+                "school_id": str(school_id),
+                "document_version_id": str(grant.document_version_id),
+                "source_id": grant.source_id,
+                "source_spans": spans,
+                # The offsets are positions in this projection; Document refuses with 409
+                # when it serves a different one so AI omits page/slide numbers safely.
+                "projection_version": PROJECTION_VERSION,
+            },
+            preserve_statuses=(409,),
         )
+        if (result.class_id, result.school_id, result.document_version_id, result.source_id) != (
+            class_id,
+            school_id,
+            grant.document_version_id,
+            grant.source_id,
+        ):
+            raise AppError(503)
+        return result.location
 
     async def canonical_artifact(self, grant: ActiveGrant, correlation_id: str) -> dict | None:
-        # The current Document internal contract exposes only job-scoped source
-        # reads and RAG-scope validation. Never guess a canonical-file endpoint.
-        return None
-
+        if self.settings.document_mode != "http" or self.settings.document_api_url is None:
+            return None
+        url = (
+            f"{str(self.settings.document_api_url).rstrip('/')}"
+            f"/internal/v1/documents/{grant.document_id}/versions/{grant.document_version_id}/canonical"
+        )
+        headers = service_headers(
+            self.settings,
+            correlation_id,
+            audience="document",
+            scope="document:rag_scope:read",
+        )
+        for _attempt in range(2):
+            try:
+                response = await self.client.get(url, headers=headers, timeout=30.0)
+            except httpx.HTTPError:
+                continue
+            if response.status_code == 404:
+                return None
+            if response.status_code == 200:
+                try:
+                    payload = await run_in_threadpool(response.json)
+                except ValueError as exc:
+                    raise AppError(503) from exc
+                if isinstance(payload, dict):
+                    return payload
+                raise AppError(503)
+            if response.status_code < 500:
+                raise AppError(503)
+        raise AppError(503)
 
     async def figure_png(self, grant: ActiveGrant, block_id: str, correlation_id: str) -> bytes | None:
         """Figure crop for a grant the caller has already checked (tutor figure reading, C7)."""
@@ -296,7 +391,12 @@ class HttpDocumentClient:
             f"/internal/v1/documents/{grant.document_id}/versions/{grant.document_version_id}"
             f"/figures/{quote(block_id, safe='')}"
         )
-        headers = service_headers(self.settings.document_service_key, correlation_id)
+        headers = service_headers(
+            self.settings,
+            correlation_id,
+            audience="document",
+            scope="document:rag_scope:read",
+        )
         try:
             response = await self.client.get(url, headers=headers, timeout=15.0)
         except httpx.HTTPError:

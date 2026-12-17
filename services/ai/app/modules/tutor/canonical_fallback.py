@@ -1441,6 +1441,7 @@ async def ensure_canonical_cache(
     deadline: float | None = None,
     cancelled: Event | None = None,
     on_fetch_start: Callable[[], None] | None = None,
+    include_indexed: bool = False,
 ) -> dict[UUID, list[dict]]:
     """Fetch canonical JSON from Document service for active grants lacking a local index.
 
@@ -1504,7 +1505,7 @@ async def ensure_canonical_cache(
     seen_versions: set[UUID] = set()
     for grant in snapshot.grants:
         vid = grant.document_version_id
-        if vid in indexed_versions or vid in seen_versions or vid in turn_records:
+        if (not include_indexed and vid in indexed_versions) or vid in seen_versions or vid in turn_records:
             continue
         seen_versions.add(vid)
         pending_grants.append(grant)

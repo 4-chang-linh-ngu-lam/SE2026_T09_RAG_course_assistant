@@ -793,7 +793,7 @@ def test_compaction_aborts_when_grant_revoked_mid_llm_call(sqlite_db, tmp_path, 
 def test_compaction_cas_does_not_overwrite_concurrent_mark_memory_dirty(
     sqlite_db, tmp_path, monkeypatch
 ):
-    doc_a_id, ver_a_id = uuid4(), uuid4()
+    _doc_a_id, ver_a_id = uuid4(), uuid4()
     sid_a = str(ver_a_id)
     conv_id = uuid4()
     t0 = datetime(2026, 12, 14, 5, 0, tzinfo=UTC)

@@ -177,9 +177,45 @@ def _rerank_candidates_with_status(
     scored = [idx for idx, score in enumerate(scores) if score is not None]
     if len(scored) < 2:
         return None, ("skipped_soft_deadline" if deadline_hit else "failed_fallback_rrf")
-    scored_rows = [candidates[idx] for idx in sorted(scored, key=lambda idx: (-scores[idx], idx))]
+    scored_rows = [
+        {**candidates[idx], "_rerank_score": float(scores[idx])}
+        for idx in sorted(scored, key=lambda idx: (-scores[idx], idx))
+    ]
     unscored_rows = [candidates[idx] for idx in range(len(candidates)) if scores[idx] is None]
     status = "applied_partial" if len(scored) < len(candidates) else "applied"
     return scored_rows + unscored_rows, status
+
+
+def select_dynamic_topk(
+    rows: list[dict],
+    *,
+    focused_k: int = 4,
+    max_k: int = 6,
+) -> list[dict]:
+    """Score-gated dynamic Top-K: shrink context to *focused_k* when top rerank hits dominate.
+
+    Preserves full *max_k* whenever scores are close or unavailable so recall on
+    multi-part/broad queries does not regress.
+    """
+    if len(rows) <= focused_k:
+        return rows
+    scores: list[float] = []
+    for row in rows[:max_k]:
+        val = row.get("_rerank_score")
+        if val is None:
+            val = row.get("rerank_score")
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            scores.append(float(val))
+        else:
+            break
+    if len(scores) >= focused_k:
+        top1 = scores[0]
+        tail = scores[focused_k - 1]
+        # Works for both probability-like [0, 1] scores and raw cross-encoder logits.
+        if (0.0 <= top1 <= 1.0 and top1 >= 0.65 and (top1 - tail) >= 0.20) or (
+            top1 > 1.0 and (top1 - tail) >= 1.8
+        ):
+            return rows[:focused_k]
+    return rows[:max_k]
 
 

@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     ai_embedding_query_prefix: str = ""
     ai_embedding_passage_prefix: str = ""
     ai_embedding_max_tokens: int = Field(default=512, ge=8, le=8192)
+    # tokenizer.json of the served embedding model (BGE-M3: the HF repo file).
+    # Set, chunk budgets are exact token counts; unset, a calibrated estimate is
+    # used. Changing it makes existing corpora stale (they are rebuilt).
+    ai_embedding_tokenizer_path: str | None = Field(default=None, max_length=4096)
     ai_embedding_batch_size: int = Field(default=4, ge=1, le=128)
     ai_qdrant_url: str | None = None
     ai_qdrant_api_key: SecretStr | None = None
@@ -105,6 +109,19 @@ class Settings(BaseSettings):
     learning_bank_coverage_path: str = "/internal/v1/bank/coverage"
     learning_exam_paper_import_path: str = "/internal/v1/exam-papers/import"
     ai_dependency_timeout_seconds: float = Field(default=3, gt=0, le=30)
+
+    service_jwt_identity: str = "ai"
+    service_jwt_issuer: str | None = None
+    service_jwt_key_id: str | None = None
+    service_jwt_private_key_file: Path | None = None
+    service_jwt_trusted_keys_json: str | None = None
+    service_jwt_expected_audience: str = "ai"
+    service_jwt_issued_audiences: list[str] = Field(
+        default_factory=lambda: ["core", "document", "learning"]
+    )
+    service_jwt_issued_scopes: list[str] = Field(default_factory=list)
+    service_jwt_ttl_seconds: int = Field(default=60, ge=5, le=600)
+    service_jwt_clock_skew_seconds: int = Field(default=10, ge=0, le=120)
 
     llama_mode: Literal["disabled", "openai_compatible"] = "disabled"
     llm_api_base: AnyHttpUrl | None = None

@@ -32,6 +32,12 @@ from app.modules.tutor.compaction import (
 )
 from app.modules.tutor.figure_reading import make_figure_reader
 from app.modules.tutor.models import Conversation, Message, MessageRole, MessageStatus, TutorMode
+from app.modules.tutor.reading_anchor import (
+    extract_explicit_page,
+    extract_reading_anchor,
+    extract_structural_ref,
+    has_local_deictic_ref,
+)
 from app.modules.tutor.service import (
     authorize_new_turn,
     build_condense_history_with_sources,
@@ -58,6 +64,11 @@ def _accepts(function: Callable, name: str) -> bool:
 def sse_status(message_id: UUID, stage: str) -> bytes:
     payload = json.dumps({"message_id": str(message_id), "stage": stage}, separators=(",", ":"))
     return f"event: status\ndata: {payload}\n\n".encode()
+
+
+def sse_delta(message_id: UUID, text: str) -> bytes:
+    payload = json.dumps({"message_id": str(message_id), "text": text}, ensure_ascii=False, separators=(",", ":"))
+    return f"event: delta\ndata: {payload}\n\n".encode()
 
 
 def make_reauthorizer(
@@ -189,8 +200,30 @@ async def stream_turn(
                     exclude_message_id=retry_of_message_id,
                     before_created_at=history_before,
                 )
+                anchor_stmt = (
+                    select(Message)
+                    .where(
+                        Message.conversation_id == row.id,
+                        Message.role == MessageRole.ASSISTANT,
+                        Message.rendered_payload_json.is_not(None),
+                    )
+                    .order_by(Message.created_at.desc())
+                    .limit(2)
+                )
+                if retry_of_message_id is not None:
+                    anchor_stmt = anchor_stmt.where(Message.id != retry_of_message_id)
+                if history_before is not None:
+                    anchor_stmt = anchor_stmt.where(Message.created_at < history_before)
+                recent_assistant = list(reversed(session.scalars(anchor_stmt).all()))
+                history_anchor = extract_reading_anchor(
+                    [
+                        {"role": "ASSISTANT", "rendered": m.rendered_payload_json}
+                        for m in recent_assistant
+                    ],
+                    initial,
+                )
             else:
-                history, history_source_ids = [], frozenset()
+                history, history_source_ids, history_anchor = [], frozenset(), None
             pinned_problem = (
                 find_pinned_problem(
                     session,
@@ -255,6 +288,7 @@ async def stream_turn(
                 history_source_ids,
                 pinned_problem,
                 conversation_memory,
+                history_anchor,
             )
 
     (
@@ -265,6 +299,7 @@ async def stream_turn(
         history_source_ids,
         pinned_problem,
         conversation_memory,
+        history_anchor,
     ) = await run_in_threadpool(begin)
 
     def finish(status: MessageStatus, result: TurnResult | None = None) -> Message:
@@ -358,9 +393,14 @@ async def stream_turn(
             ):
                 stage_box: list[str | None] = [None]
                 last_stage: str | None = None
+                delta_box: list[str] = [""]
+                last_delta = ""
 
                 def set_stage(stage: str) -> None:
                     stage_box[0] = stage
+
+                def set_delta(text: str) -> None:
+                    delta_box[0] = text
 
                 prefetched_corpora: dict[str, list] = {}
                 cache_kwargs: dict = {}
@@ -373,6 +413,14 @@ async def stream_turn(
                     cache_kwargs["cancelled"] = cancelled
                 if _accepts(ensure_canonical_cache, "on_fetch_start"):
                     cache_kwargs["on_fetch_start"] = lambda: set_stage("retrieving")
+                if _accepts(ensure_canonical_cache, "include_indexed"):
+                    cache_kwargs["include_indexed"] = bool(
+                        history_anchor is not None
+                        or extract_explicit_page(effective_question) is not None
+                        or extract_structural_ref(effective_question) is not None
+                        or has_local_deictic_ref(effective_question)
+                        or getattr(generate, "keywords", {}).get("viewport_page") is not None
+                    )
 
                 cache_task = asyncio.create_task(
                     ensure_canonical_cache(
@@ -427,6 +475,8 @@ async def stream_turn(
                     gen_kwargs["conversation_memory"] = conversation_memory
                 if history_source_ids and _accepts(generate, "history_source_ids"):
                     gen_kwargs["history_source_ids"] = history_source_ids
+                if history_anchor is not None and _accepts(generate, "history_anchor"):
+                    gen_kwargs["history_anchor"] = history_anchor
                 if _accepts(generate, "reauthorize"):
                     gen_kwargs["reauthorize"] = make_reauthorizer(
                         asyncio.get_running_loop(),
@@ -454,12 +504,14 @@ async def stream_turn(
                         gen_kwargs["figure_reader"] = reader
                 if _accepts(generate, "on_status"):
                     gen_kwargs["on_status"] = set_stage
+                if _accepts(generate, "on_delta"):
+                    gen_kwargs["on_delta"] = set_delta
                 gen_fn = partial(generate, **gen_kwargs) if gen_kwargs else generate
                 failure_stage = "generation"
                 run_task = asyncio.create_task(runtime.executor.run(gen_fn, *args))
                 try:
                     while not run_task.done():
-                        await asyncio.wait({run_task}, timeout=0.15)
+                        await asyncio.wait({run_task}, timeout=0.05)
                         pending_stage = stage_box[0]
                         if (
                             pending_stage is not None
@@ -472,6 +524,18 @@ async def stream_turn(
                         ):
                             last_stage = pending_stage
                             yield sse_status(message_id, pending_stage)
+                        pending_delta = delta_box[0]
+                        if (
+                            pending_delta
+                            and pending_delta != last_delta
+                            and not cancelled.is_set()
+                            and not (
+                                run_task.done()
+                                and (run_task.cancelled() or run_task.exception() is not None)
+                            )
+                        ):
+                            last_delta = pending_delta
+                            yield sse_delta(message_id, pending_delta)
                     result = await run_task
                 finally:
                     if not run_task.done():

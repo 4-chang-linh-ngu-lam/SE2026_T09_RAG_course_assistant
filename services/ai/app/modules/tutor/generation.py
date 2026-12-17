@@ -15,6 +15,7 @@ from rag.chunking.chunk_views import eligible_with_context, materialize
 from rag.citations.evidence_sanitizer import quarantine_suspicious_evidence
 from rag.embedding.http_embedding import embedding_deadline
 from rag.generation.pipeline import GenerationCancelled, GenerationUnavailable
+from rag.generation.openai_compatible import stream_token_sink
 from rag.generation.policy.config import TutorConfig, sanitize_class_context, tutor_pronouns
 from rag.generation.runtime.deadline import DeadlineExceeded, deadline_scope
 from rag.generation.runtime.scheduler import SchedulerBusy
@@ -69,10 +70,22 @@ from app.modules.tutor.citations import _canonical_records_for, locate_citations
 from app.modules.tutor.compaction import memory_is_valid
 from app.modules.tutor.figure_reading import PROMPT_VERSION as FIGURE_READING_PROMPT_VERSION
 from app.modules.tutor.models import TutorMode
+from app.modules.tutor.reading_anchor import (
+    ReadingAnchor,
+    build_ambiguous_ref_clarification,
+    collect_structural_ref_matches,
+    extract_explicit_page,
+    extract_reading_anchor,
+    extract_structural_ref,
+    has_local_deictic_ref,
+    is_underspecified_structural_query,
+    local_anchor_records,
+)
 from app.modules.tutor.reranking import (
     _rerank_candidates_with_status,
     _rerank_texts,  # noqa: F401
     _score_groups_with_status,
+    select_dynamic_topk,
 )
 from app.modules.tutor.routing import (
     _CLARIFY_RE,  # noqa: F401
@@ -1170,13 +1183,13 @@ def _retrieve_records(
                 if _metrics is not None:
                     _metrics["rerank_status"] = rr_status
                     _metrics["path"] = "dense_rerank"
-                return reranked[:10]
+                return select_dynamic_topk(reranked, focused_k=4, max_k=6)
             multi_rerank_status = rr_status
         if _metrics is not None:
             _metrics["path"] = "dense_no_rerank" if indexed_sources else "bm25_fallback"
             if multi_rerank_status:
                 _metrics["rerank_status"] = multi_rerank_status
-        return candidates[:10]
+        return select_dynamic_topk(candidates, focused_k=4, max_k=6)
     if _metrics is not None:
         if indexed_sources:
             rr = single_rerank_status or multi_rerank_status
@@ -1187,7 +1200,7 @@ def _retrieve_records(
             _metrics["path"] = "bm25_fallback"
         elif _metrics.get("path") == "unknown":
             _metrics["path"] = "no_sources"
-    return ranked[0][:12] if ranked else []
+    return select_dynamic_topk(ranked[0], focused_k=4, max_k=6) if ranked else []
 
 
 def _retrieve(
@@ -1657,6 +1670,99 @@ def _step_result(
     return TurnResult(rendered, event.get("provenance", []), session)
 
 
+class _JsonClaimStreamExtractor:
+    """Incrementally extract clean human-readable `"text"` fields from streaming JSON."""
+
+    def __init__(
+        self,
+        on_delta: Callable[[str], None],
+        is_generating: Callable[[], bool],
+    ) -> None:
+        self._on_delta = on_delta
+        self._is_generating = is_generating
+        self._reset()
+
+    def _reset(self) -> None:
+        self._raw = ""
+        self._scan_pos = 0
+        self._in_text = False
+        self._escaped = False
+        self._unicode_buf: list[str] | None = None
+        self._claims: list[str] = []
+        self._current: list[str] = []
+        self._last_emitted = ""
+
+    def feed(self, token: str | None) -> None:
+        if not self._is_generating():
+            return
+        if token is None:
+            self._reset()
+            return
+        self._raw += token
+        while self._scan_pos < len(self._raw):
+            if not self._in_text:
+                # Look for `"text"` key followed by `:` and opening `"`.
+                m = re.search(r'"text"\s*:\s*"', self._raw[self._scan_pos:])
+                if m is None:
+                    # Keep small tail in case `"text": "` spans chunk boundaries.
+                    self._scan_pos = max(self._scan_pos, len(self._raw) - 16)
+                    break
+                self._scan_pos += m.end()
+                self._in_text = True
+                self._escaped = False
+                self._unicode_buf = None
+                self._current = []
+                continue
+
+            ch = self._raw[self._scan_pos]
+            self._scan_pos += 1
+            if self._unicode_buf is not None:
+                self._unicode_buf.append(ch)
+                if len(self._unicode_buf) == 4:
+                    try:
+                        self._current.append(chr(int("".join(self._unicode_buf), 16)))
+                    except ValueError:
+                        pass
+                    self._unicode_buf = None
+                continue
+            if self._escaped:
+                self._escaped = False
+                if ch == "n":
+                    self._current.append("\n")
+                elif ch == "t":
+                    self._current.append("\t")
+                elif ch == "r":
+                    pass
+                elif ch == "u":
+                    self._unicode_buf = []
+                else:
+                    self._current.append(ch)
+                continue
+            if ch == "\\":
+                self._escaped = True
+                continue
+            if ch == '"':
+                finished = "".join(self._current).strip()
+                if finished:
+                    self._claims.append(finished)
+                self._current = []
+                self._in_text = False
+                continue
+            self._current.append(ch)
+
+        parts = list(self._claims)
+        cur = "".join(self._current)
+        if cur.strip():
+            parts.append(cur)
+        rendered = "\n\n".join(parts)
+        if rendered and rendered != self._last_emitted:
+            self._last_emitted = rendered
+            try:
+                self._on_delta(rendered)
+            except Exception:
+                pass
+
+
 def generate_turn(
     question: str,
     mode: TutorMode,
@@ -1692,8 +1798,24 @@ def generate_turn(
         "side_question_kept": False,
     }
     result: TurnResult | None = None
+    stage_ref: list[str | None] = [None]
+    user_on_status = kwargs.get("on_status")
+    user_on_delta = kwargs.pop("on_delta", None)
+
+    def _wrapped_on_status(stage: str) -> None:
+        stage_ref[0] = stage
+        if user_on_status is not None:
+            user_on_status(stage)
+
+    if user_on_delta is not None:
+        kwargs["on_status"] = _wrapped_on_status
+    extractor = (
+        _JsonClaimStreamExtractor(user_on_delta, lambda: stage_ref[0] == "generating")
+        if user_on_delta is not None
+        else None
+    )
     try:
-        with deadline_scope(deadline):
+        with deadline_scope(deadline), stream_token_sink(extractor.feed if extractor is not None else None):
             result = _generate_turn(
                 question,
                 mode,
@@ -1713,6 +1835,22 @@ def generate_turn(
             retrieval_ms = float(metrics.get("retrieval_ms") or 0.0)
             generation_ms = max(0.0, turn_ms - retrieval_ms)
             refusal_reason = result.rendered.get("refusal_reason") if result is not None else None
+            logger.info(
+                "tutor_turn_trace",
+                extra={
+                    "path": metrics.get("path"),
+                    "fallback_used": bool(metrics.get("fallback_used")),
+                    "condensed": bool(metrics.get("condensed")),
+                    "anchor_origin": metrics.get("anchor_origin"),
+                    "anchor_page": metrics.get("anchor_page"),
+                    "structural_ref": metrics.get("structural_ref"),
+                    "local_hits": int(metrics.get("local_hits") or 0),
+                    "status": result.rendered.get("status") if result is not None else None,
+                    "refusal_reason": refusal_reason,
+                    "turn_ms": round(turn_ms, 1),
+                    "retrieval_ms": round(retrieval_ms, 1),
+                },
+            )
             prov_flags = {
                 f
                 for p in (result.provenance if result is not None else ())
@@ -1765,6 +1903,9 @@ def _generate_turn(
     pinned_problem: dict[str, str] | None = None,
     conversation_memory: dict | None = None,
     history_source_ids: frozenset[str] | None = None,
+    history_anchor: ReadingAnchor | None = None,
+    viewport_document_id: UUID | None = None,
+    viewport_page: int | None = None,
     on_status: Callable[[str], None] | None = None,
     canonical_records: dict[UUID, list[dict]] | None = None,
     corpora_list: list | None = None,
@@ -2110,10 +2251,21 @@ def _generate_turn(
         else:
             condense_history = [mem_turn, *condense_history[-5:]]
         memory_injected_in_condense = True
-    wants_condense = bool(condense_history) and (
-        attach_pinned
-        or det_directive != "default"
-        or should_condense(question, condense_history)
+    _det_explicit_page = extract_explicit_page(question)
+    _det_struct_ref = extract_structural_ref(question)
+    _skip_condense_by_anchor = _det_explicit_page is not None or (
+        _det_struct_ref is not None
+        and (viewport_page is not None or history_anchor is not None)
+        and is_underspecified_structural_query(question, _det_struct_ref)
+    )
+    wants_condense = (
+        not _skip_condense_by_anchor
+        and bool(condense_history)
+        and (
+            attach_pinned
+            or det_directive != "default"
+            or should_condense(question, condense_history)
+        )
     )
     det_exercise = _is_concrete_exercise(question) or is_exercise_query(question)
     det_sub_queries = (
@@ -2356,6 +2508,28 @@ def _generate_turn(
         else None
     )
     history_needs_condense = bool(history) and should_condense(question, history)
+    active_anchor = (
+        extract_reading_anchor(
+            history,
+            scope,
+            question=question,
+            viewport_document_id=viewport_document_id,
+            viewport_page=viewport_page,
+        )
+        or history_anchor
+    )
+    structural_ref = extract_structural_ref(question)
+    local_deictic = has_local_deictic_ref(question)
+    explicit_page = extract_explicit_page(question)
+    uses_reading_anchor = active_anchor is not None and (
+        explicit_page is not None or structural_ref is not None or local_deictic or bool(condensed_hint)
+    )
+    if _metrics is not None:
+        if active_anchor is not None:
+            _metrics["anchor_origin"] = active_anchor.origin
+            _metrics["anchor_page"] = active_anchor.page
+        if structural_ref is not None:
+            _metrics["structural_ref"] = structural_ref.display
     cache_key: str | None = None
     if (
         answer_cache is not None
@@ -2364,6 +2538,8 @@ def _generate_turn(
         and preserved_session is None
         and session_to_keep is None
         and not history_needs_condense
+        and not uses_reading_anchor
+        and structural_ref is None
         and not attach_pinned
         and active_memory is None
         and should_search
@@ -2445,6 +2621,60 @@ def _generate_turn(
         if not corpora_cache:
             corpora_cache.append(list(active_corpora(database, runtime, scope)))
         return corpora_cache[0]
+
+    def _scope_record_sets() -> list[list[dict]]:
+        sets: list[list[dict]] = []
+        covered_sids: set[str] = set()
+        # Prefer canonical records when available because they carry exact page numbers
+        # needed for page-window anchoring and ambiguous structural reference counts.
+        for grant in scope.grants:
+            recs = _canonical_records_for(runtime, grant.document_version_id, canonical_records)
+            if recs:
+                covered_sids.add(grant.source_id)
+                doc_name = getattr(grant, "document_title", None) or getattr(grant, "title", None) or grant.source_id
+                sets.append([{**r, "document_name": r.get("document_name") or doc_name} for r in recs])
+        for grant, retriever in turn_corpora():
+            if grant.source_id in covered_sids:
+                continue
+            doc_name = getattr(grant, "document_title", None) or getattr(grant, "title", None) or grant.source_id
+            children_map = getattr(retriever, "children", None) or {}
+            ordered_ids = getattr(retriever, "row_ids", None) or list(children_map.keys())
+            chunks = [
+                {**children_map[cid], "document_name": children_map[cid].get("document_name") or doc_name}
+                for cid in ordered_ids
+                if cid in children_map
+                and children_map[cid].get("source_id") == grant.source_id
+                and children_map[cid].get("retrieval_eligible", True)
+            ]
+            if chunks:
+                sets.append(chunks)
+        return sets
+
+    # Layer 2: Deterministic Ambiguous Structural Reference Clarification Gate.
+    # When a student asks about a generic numbered ref ("ví dụ 1", "bài 2") with NO active
+    # reading anchor and NO topic/page qualifier, and multiple distinct pages match, ask
+    # which chapter/lesson/page they mean instead of falsely returning no_evidence.
+    if (
+        should_search
+        and operation == "ASK"
+        and structural_ref is not None
+        and active_anchor is None
+        and is_underspecified_structural_query(question, structural_ref)
+        and scope.grants
+    ):
+        all_sets = _scope_record_sets()
+        ambiguous_matches = collect_structural_ref_matches(all_sets, structural_ref)
+        if len(ambiguous_matches) >= 2:
+            if _metrics is not None:
+                _metrics["path"] = "ambiguous_ref_clarification"
+            return TurnResult(
+                _attach_preserved_step(
+                    build_ambiguous_ref_clarification(structural_ref, ambiguous_matches),
+                    session_to_keep,
+                ),
+                extra_provenance,
+                step_session=session_to_keep,
+            )
 
     round1_batches: list[list[dict]] = []
     branch_queries: list[str] = []
@@ -2564,6 +2794,66 @@ def _generate_turn(
                 _metrics=_metrics,
                 **_optional_subject_kwargs(_retrieve, class_name),
             )
+        # Layer 1: Active Reading Anchor + Dual-Lane Local Window Retrieval.
+        # Prepend chunks around the student's current reading spot ([page-1..page+2])
+        # so follow-up / deictic queries ("k hiểu ví dụ 1", "đoạn dưới") stay anchored.
+        if uses_reading_anchor and active_anchor is not None:
+            anchor_pool: list[dict] = []
+            for rset in _scope_record_sets():
+                if rset and str(rset[0].get("source_id") or "") == active_anchor.source_id:
+                    anchor_pool = rset
+                    break
+            local_recs = local_anchor_records(
+                anchor_pool,
+                active_anchor,
+                structural_ref=structural_ref,
+                page_before=1,
+                page_after=2,
+                limit=4,
+            )
+            if local_recs:
+                local_fitted = _fit_evidence(
+                    local_recs,
+                    question=question if structural_ref is not None else standalone,
+                    sentence_ids=use_sentence_ids,
+                    runtime_metrics=getattr(runtime, "metrics", None),
+                )
+                if local_fitted:
+                    merged_ev: list[dict] = []
+                    seen_ev: set[tuple[str, str]] = set()
+                    for item in (*local_fitted, *evidence):
+                        key = (str(item.get("source_id") or ""), str(item.get("text") or "")[:90])
+                        if key in seen_ev:
+                            continue
+                        seen_ev.add(key)
+                        merged_ev.append(dict(item))
+                        if len(merged_ev) >= 6:
+                            break
+                    for idx, item in enumerate(merged_ev, start=1):
+                        item["id"] = f"S{idx}"
+                    evidence = merged_ev
+                    if _metrics is not None:
+                        _metrics["local_hits"] = len(local_fitted)
+                    anchor_label = active_anchor.document_name or "tài liệu lớp"
+                    anchor_note = (
+                        f"Học sinh đang xem tài liệu '{anchor_label}' quanh trang {active_anchor.page}. "
+                        f"Ưu tiên giải thích đúng phần/ví dụ ở vùng trang này."
+                    )
+                    generation_context_hint = (
+                        f"{generation_context_hint}\n{anchor_note}"
+                        if generation_context_hint
+                        else anchor_note
+                    )
+                    if structural_ref is not None and (
+                        structural_ref.display.casefold() not in standalone.casefold()
+                        or active_anchor.origin == "explicit_page"
+                        or is_underspecified_structural_query(question, structural_ref)
+                        or is_underspecified_structural_query(standalone, structural_ref)
+                    ):
+                        standalone = (
+                            f"Giải thích chi tiết và dễ hiểu {structural_ref.display} "
+                            f"trong tài liệu '{anchor_label}' (quanh trang {active_anchor.page})."
+                        )
     else:
         evidence = []
     if _metrics is not None and not evidence and _metrics.get("path") == "unknown":

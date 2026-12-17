@@ -65,6 +65,8 @@ class TurnRequest(BaseModel):
     mode: TutorMode | None = None
     text: Question = ""
     retry_of_message_id: UUID | None = None
+    viewport_document_id: UUID | None = None
+    viewport_page: int | None = Field(default=None, ge=1, le=5000)
 
 
 class StopResult(BaseModel):
@@ -271,6 +273,8 @@ async def send_message(
             grade=klass.grade_level,
             class_name=klass.name,
             operation=payload.operation,
+            viewport_document_id=payload.viewport_document_id,
+            viewport_page=payload.viewport_page,
         ),
         record_question=takes_text and payload.retry_of_message_id is None,
         enrich=enrich,

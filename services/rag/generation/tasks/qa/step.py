@@ -1214,6 +1214,26 @@ def check_step_v2(
     result = pipeline.run(STEP_TURN, task_input, [], **run_kwargs)
     provenance.extend(result.provenance)
     if not result.ok:
+        if result.error_code == "reply_repeats_prior":
+            expected = clean_text(str(step.get("expected") or ""))
+            goal = clean_text(str(step.get("goal") or ""))
+            scaffold = (
+                f"Không sao đâu, mình gỡ trực tiếp ý chính ở Bước {session.step_index + 1} nhé: {expected}. "
+                "Em xem qua rồi thử áp dụng cho bước tiếp theo hoặc hỏi lại chỗ nào chưa rõ nhé!"
+                if expected
+                else (
+                    f"Không sao đâu, ở Bước {session.step_index + 1} mục tiêu là: {goal}. "
+                    "Em có thể bấm Gợi ý hoặc hỏi cụ thể phần công thức em đang quên nhé!"
+                )
+            )
+            _record_turn(session.plan, student_answer, scaffold)
+            return {
+                "kind": "step_retry",
+                "step": session.step_index + 1,
+                "feedback": scaffold,
+                "provenance": provenance,
+                "flags": ["step_repeat_scaffolded"],
+            }
         return {
             "kind": "check_unavailable",
             "step": session.step_index + 1,
