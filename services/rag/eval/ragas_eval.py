@@ -56,17 +56,23 @@ def chat_completion(
     if any(k in model.lower() for k in ("nemotron", "qwen")):
         payload["chat_template_kwargs"] = {"enable_thinking": False}
     url = api_base.rstrip("/") + "/chat/completions"
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    return str((data["choices"][0]["message"].get("content") or "")).strip()
+    body = json.dumps(payload).encode("utf-8")
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    for attempt in range(4):
+        req = urllib.request.Request(url, data=body, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            return str((data["choices"][0]["message"].get("content") or "")).strip()
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 502, 503) and attempt < 3:
+                time.sleep(2.5 * (attempt + 1))
+                continue
+            raise
+    raise RuntimeError("chat_completion retries exhausted")
 
 
 def parse_judge_json(raw: str) -> dict[str, Any]:
