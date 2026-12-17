@@ -68,6 +68,9 @@ def _review_summary(canonical: dict, report: dict, ingestion: dict, out_dir: Pat
 
     def add_flag(flag: object, page: int | None, block: str | None = None) -> None:
         if isinstance(flag, dict):
+            severity = flag.get("severity")
+            if severity is not None and severity not in {"warning", "error"}:
+                return
             flag = flag.get("code")
         if code := _flag_code(flag):
             items.add((page, block, code))
