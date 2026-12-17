@@ -655,6 +655,7 @@ class RagRuntime:
             "send_input_type": config.ai_embedding_send_input_type,
             "query_prefix": config.ai_embedding_query_prefix,
             "passage_prefix": config.ai_embedding_passage_prefix,
+            "tokenizer_path": config.ai_embedding_tokenizer_path,
         }
 
     def qdrant_index(self) -> QdrantCorpusIndex | None:
@@ -705,6 +706,7 @@ class RagRuntime:
                         query_prefix=config.ai_embedding_query_prefix,
                         passage_prefix=config.ai_embedding_passage_prefix,
                         circuit_breaker=self._embedding_circuit_breaker,
+                        tokenizer_path=config.ai_embedding_tokenizer_path,
                     )
                 except (ImportError, OSError, ValueError, RuntimeError):
                     raise AppError(503) from None

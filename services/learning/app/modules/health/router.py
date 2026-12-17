@@ -13,7 +13,7 @@ async def health_live() -> dict:
 
 
 @router.get("/ready")
-async def health_ready(request: Request) -> dict:
+def health_ready(request: Request) -> dict:
     database = request.app.state.database
     if database is None:
         logger.error("dependency_unready")

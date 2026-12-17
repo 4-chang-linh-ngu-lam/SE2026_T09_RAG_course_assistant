@@ -21,7 +21,7 @@ from .text_source import MATH_ENVIRONMENTS, TEXT_SOURCE_VERSION, is_display_line
 from .text_units import TEXT_UNITS_VERSION, plan_units
 from .token_budget import contextualize, memoize_counter
 
-CHUNKING_VERSION = "idp-text-chunking-11"
+CHUNKING_VERSION = "idp-text-chunking-12"
 CONTENT_POLICY = "idp-text-atoms-3"
 VALIDATION_LEVELS = ("fast", "full")
 # A multi-line formula never spans a blank line: a stray `$$` or `\[` must not
@@ -390,7 +390,7 @@ def _parent_ranges(parent, counter, config, table=None):
         protected = list(hard)
         if counter.count(contextualize(parent["context_path"], parent["text"])) > limit:
             soft_candidates = list(quoted_spans(parent["text"]))
-            if config["format"] == "markdown":
+            if config["format"] in {"markdown", "canonical"}:
                 for span in parent["source_spans"]:
                     value = parent["text"][span["start"]:span["end"]]
                     if value.startswith(">") and not re.search(r"(?m)^(?:>\s*)+#{1,6}\s+", value):

@@ -245,6 +245,11 @@ def maybe_upgrade_auto_profile(
         for block in page.get("blocks") or []:
             if block.get("block_type") == "Equation" or not (block.get("text") or "").strip():
                 continue
+            if block.get("block_type") == "Table":
+                fixed = normalize_text_lines(block["text"], detected)
+                if fixed != block["text"]:
+                    block["text"] = fixed
+                continue
             fixed, _ = normalize_text(block["text"], detected)
             if fixed != block["text"]:
                 block["text"] = fixed

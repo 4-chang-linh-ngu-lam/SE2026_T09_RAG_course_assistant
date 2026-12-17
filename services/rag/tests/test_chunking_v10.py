@@ -25,7 +25,7 @@ from test_rag_core import FakeEncoder, WordCounter
 
 
 def test_version_and_split_module_entrypoints():
-    assert CHUNKING_VERSION == "idp-text-chunking-11"
+    assert CHUNKING_VERSION == "idp-text-chunking-12"
     assert validator_validate is validate_chunking
     assert callable(cli_main)
 

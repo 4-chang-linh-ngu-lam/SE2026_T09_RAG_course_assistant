@@ -326,7 +326,9 @@ def test_embedding_deadline_caps_attempt_timeouts_and_retries():
             enc._post_json({"input": ["q"]})
     elapsed = time.monotonic() - started
     assert elapsed < 1.5  # was 4 attempts x 30 s plus backoff before the deadline applied
-    assert seen and all(t <= 0.5 for t in seen)
+    # Float error: (now + 0.5) - now can exceed 0.5 when a coarse clock
+    # (Windows: 15.6 ms) has not ticked.
+    assert seen and all(t <= 0.5 + 1e-6 for t in seen)
     assert enc.circuit_breaker.failure_count == 0  # caller budget, not a backend failure
 
 
@@ -345,7 +347,7 @@ def test_embedding_deadline_nested_keeps_earliest_and_resets():
         with embedding_deadline(now + 60):
             with pytest.raises(TimeoutError):
                 enc._post_json({"input": ["q"]})
-    assert all(t <= 0.3 for t in seen)
+    assert all(t <= 0.3 + 1e-6 for t in seen)
     seen.clear()
     enc.max_retries = 0
     with pytest.raises(RuntimeError):

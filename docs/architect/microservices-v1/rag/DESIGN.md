@@ -90,7 +90,7 @@ flowchart TB
   A[PDF / DOCX / PPTX / XLSX / TXT] --> B[IDP L0–L4<br/>idp.ingest.ingest_file]
   B --> C[Canonical v1<br/>idp-canonical-1 + publish_decision]
   C --> D[canonical_to_markdown<br/>Equation/Table/Heading projection]
-  D --> E[chunk_text<br/>idp-text-chunking-11<br/>parents + children ≤ 384 tok]
+  D --> E[chunk_text format=canonical<br/>idp-text-chunking-12<br/>parents + children ≤ 384 tok]
   E --> F[HttpEmbeddingEncoder.encode<br/>bge-m3 qua /v1/embeddings → 1024-d L2]
   F --> G[(Corpus bundle<br/>idp-text-rag-corpus-1<br/>manifest + SHA-256)]
   G --> H[load_retriever → TextRetriever]
@@ -193,7 +193,11 @@ Biểu đồ trong PPTX được IDP L0 đọc từ dữ liệu lưu trong tệp
 
 ## 5. Tầng 3 — Chunking cấu trúc (`chunking/`)
 
-`CHUNKING_VERSION = "idp-text-chunking-11"`. Hàm `chunk_text(text, source_id, counter, format, max_tokens)` trả bundle `{parents, children, report, export_id, source_text_sha256}`. Bundle được kiểm `validate_chunking` mức `full` ngay khi dựng. Chi tiết quy tắc có trong [services/rag/chunking/README.md](../../../../services/rag/chunking/README.md). Phần dưới tóm tắt kiến trúc.
+`CHUNKING_VERSION = "idp-text-chunking-12"`. Hàm `chunk_text(text, source_id, counter, format, max_tokens)` trả bundle `{parents, children, report, export_id, source_text_sha256}`. Bundle được kiểm `validate_chunking` mức `full` ngay khi dựng.
+
+Văn bản chiếu từ Canonical được đọc với `format="canonical"`. Projection chỉ ghi heading dạng ATX một dòng, đứng riêng một đoạn, và chép nguyên văn chữ OCR/IDP. Vì vậy ở format này, heading chỉ là đoạn ATX một dòng: không có heading setext, và heading hay dấu `>` không cắt ngang đoạn văn. Một gạch đầu dòng PDF tách thành dòng `-` riêng không biến dòng trên thành heading (trước đây câu đó chỉ còn ở breadcrumb, không nằm trong body của chunk nào). `markdown` giữ quy tắc CommonMark cho đầu vào Markdown thật.
+
+Ngân sách 384 là số token thật khi `AI_EMBEDDING_TOKENIZER_PATH` trỏ tới `tokenizer.json` của model embedding (`compose.ai-models.yaml`). Không đặt thì dùng ước lượng `http-embedding-token-counter-2`, hiệu chỉnh trên 2.659 chunk thật so với tokenizer BGE-M3: trung vị dư ~15%, 5% chunk thiếu quá 10%, tệ nhất 1,75×. Ước lượng cũ thiếu ở 87% chunk, tới 2,6× với bảng LaTeX. Danh tính bộ đếm nằm trong `encoder.identity["token_counter"]`, nên đổi bộ đếm làm corpus cũ thành stale. Chi tiết quy tắc có trong [services/rag/chunking/README.md](../../../../services/rag/chunking/README.md). Phần dưới tóm tắt kiến trúc.
 
 ### 5.1 Pipeline
 
@@ -664,7 +668,7 @@ Các quy tắc chính trong `generate_turn`:
 |---|---|---|
 | IDP | `PIPELINE_VERSION` | `idp-adaptive-hybrid-1.0` |
 | Canonical | `CANONICAL_VERSION` / `PUBLISH_DECISION_VERSION` | `idp-canonical-1` / `idp-publish-decision-1` |
-| Chunking | `CHUNKING_VERSION` | `idp-text-chunking-11` |
+| Chunking | `CHUNKING_VERSION` | `idp-text-chunking-12` |
 | Corpus | `CORPUS_VERSION` | `idp-text-rag-corpus-1` |
 | Kế hoạch tìm kiếm | `PLAN_VERSION` | `idp-text-search-plan-5` |
 | Retrieval | `RETRIEVAL_VERSION` | `idp-text-retrieval-2` |

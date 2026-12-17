@@ -5,7 +5,8 @@ from contextlib import contextmanager, suppress
 from hashlib import file_digest, sha256
 from io import BytesIO
 from pathlib import Path
-from tempfile import NamedTemporaryFile, SpooledTemporaryFile
+from tempfile import NamedTemporaryFile
+from threading import Lock
 from typing import Annotated, BinaryIO, Protocol
 from uuid import uuid4
 
@@ -120,130 +121,57 @@ class LocalVolumeStorage:
             return False
 
 
-class GcsStorageBackend:
-    def __init__(self, bucket, *, prefix: str = "documents"):
-        self.bucket = bucket
-        self.prefix = prefix.strip("/")
-        if self.prefix:
-            _validate_object_key(self.prefix)
-
-    def _blob(self, key: str):
-        object_key = _validate_object_key(key)
-        if self.prefix:
-            object_key = f"{self.prefix}/{object_key}"
-        return self.bucket.blob(object_key)
-
-    def save_bytes(self, key: str, data: bytes, *, expected_sha256: str | None = None) -> str:
-        return self.save_file(key, BytesIO(data), expected_sha256=expected_sha256)
-
-    def save_file(self, key: str, source: BinaryIO, *, expected_sha256: str | None = None) -> str:
-        blob = self._blob(key)
-        digest = sha256()
-        size = 0
-        try:
-            with SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b") as staged:
-                while chunk := source.read(CHUNK_SIZE):
-                    if not isinstance(chunk, bytes):
-                        raise StorageIntegrityError("Storage input must return bytes")
-                    staged.write(chunk)
-                    digest.update(chunk)
-                    size += len(chunk)
-                checksum = digest.hexdigest()
-                if expected_sha256 is not None and checksum != expected_sha256:
-                    raise StorageIntegrityError("Blob checksum mismatch")
-                staged.seek(0)
-                blob.metadata = {"sha256": checksum}
-                blob.upload_from_file(staged, rewind=False, size=size, checksum="auto")
-            return checksum
-        except (OSError, StorageIntegrityError):
-            raise
-        except Exception as exc:
-            raise OSError("Unable to store object in GCS") from exc
-
-    def open_stream(self, key: str) -> BinaryIO:
-        try:
-            return self._blob(key).open("rb")
-        except Exception as exc:
-            if getattr(exc, "code", None) == 404:
-                raise FileNotFoundError(key) from None
-            raise OSError("Unable to read object from GCS") from exc
-
-    def read_bytes(self, key: str, *, expected_sha256: str | None = None) -> bytes:
-        with self.open_stream(key) as stream:
-            data = stream.read()
-        if expected_sha256 is not None and sha256(data).hexdigest() != expected_sha256:
-            raise StorageIntegrityError("Blob checksum mismatch")
-        return data
-
-    def exists(self, key: str) -> bool:
-        try:
-            return bool(self._blob(key).exists())
-        except Exception as exc:
-            raise OSError("Unable to check GCS object") from exc
-
-    def delete(self, key: str) -> None:
-        try:
-            self._blob(key).delete()
-        except Exception as exc:
-            if getattr(exc, "code", None) != 404:
-                raise OSError("Unable to delete GCS object") from exc
-
-    def check_ready(self) -> bool:
-        key = f"health/{uuid4()}"
-        try:
-            checksum = self.save_bytes(key, b"ready")
-            try:
-                return self.read_bytes(key, expected_sha256=checksum) == b"ready"
-            finally:
-                self.delete(key)
-        except (OSError, ValueError):
-            return False
-
-
-def _validate_object_key(key: str) -> str:
-    parts = key.split("/")
-    if not parts or any(
-        not KEY_PART.fullmatch(part)
-        or part.endswith(".")
-        or WINDOWS_DEVICE.fullmatch(part.split(".", 1)[0])
-        for part in parts
-    ):
-        raise ValueError("Invalid storage key")
-    return "/".join(parts)
+_STORAGE_CACHE_LOCK = Lock()
+_STORAGE_CACHE: tuple[tuple, StorageBackend] | None = None
 
 
 def get_storage() -> StorageBackend:
+    global _STORAGE_CACHE
     settings = get_settings()
     if settings.document_storage_mode == "s3":
-        from app.common.s3_storage import S3VolumeStorage
-
-        return S3VolumeStorage(
+        access_key = (
+            settings.document_s3_access_key.get_secret_value()
+            if settings.document_s3_access_key is not None
+            else None
+        )
+        secret_key = (
+            settings.document_s3_secret_key.get_secret_value()
+            if settings.document_s3_secret_key is not None
+            else None
+        )
+        cache_key = (
+            "s3",
             settings.document_s3_bucket or "",
-            endpoint_url=settings.document_s3_endpoint_url,
-            access_key_id=(
-                settings.document_s3_access_key.get_secret_value()
-                if settings.document_s3_access_key is not None
-                else None
-            ),
-            secret_access_key=(
-                settings.document_s3_secret_key.get_secret_value()
-                if settings.document_s3_secret_key is not None
-                else None
-            ),
-            region_name=settings.document_s3_region,
-            server_side_encryption=settings.document_s3_sse,
-            sse_kms_key_id=settings.document_s3_sse_kms_key_id,
+            settings.document_s3_endpoint_url,
+            access_key,
+            secret_key,
+            settings.document_s3_region,
+            settings.document_s3_sse,
+            settings.document_s3_sse_kms_key_id,
         )
-    if settings.document_storage_backend == "gcs":
-        if not settings.document_gcs_bucket_name:
-            raise RuntimeError("DOCUMENT_GCS_BUCKET_NAME is required for GCS storage")
-        from google.cloud import storage
+        with _STORAGE_CACHE_LOCK:
+            if _STORAGE_CACHE is not None and _STORAGE_CACHE[0] == cache_key:
+                return _STORAGE_CACHE[1]
+            from app.common.s3_storage import S3VolumeStorage
 
-        return GcsStorageBackend(
-            storage.Client().bucket(settings.document_gcs_bucket_name),
-            prefix=settings.document_gcs_prefix,
-        )
-    return LocalVolumeStorage(settings.document_storage_path)
+            backend: StorageBackend = S3VolumeStorage(
+                settings.document_s3_bucket or "",
+                endpoint_url=settings.document_s3_endpoint_url,
+                access_key_id=access_key,
+                secret_access_key=secret_key,
+                region_name=settings.document_s3_region,
+                server_side_encryption=settings.document_s3_sse,
+                sse_kms_key_id=settings.document_s3_sse_kms_key_id,
+            )
+            _STORAGE_CACHE = (cache_key, backend)
+            return backend
+    cache_key = ("local", str(settings.document_storage_path))
+    with _STORAGE_CACHE_LOCK:
+        if _STORAGE_CACHE is not None and _STORAGE_CACHE[0] == cache_key:
+            return _STORAGE_CACHE[1]
+        backend = LocalVolumeStorage(settings.document_storage_path)
+        _STORAGE_CACHE = (cache_key, backend)
+        return backend
 
 
 Storage = Annotated[StorageBackend, Depends(get_storage)]

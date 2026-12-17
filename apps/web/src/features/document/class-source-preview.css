@@ -188,3 +188,50 @@
 .question-evidence-item blockquote {
   flex: 1 1 220px;
 }
+
+.reader-table-wrap {
+  overflow-x: auto;
+  margin: 14px 0;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 8px;
+  background: var(--surface, #ffffff);
+}
+
+.reader-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.94em;
+  line-height: 1.5;
+}
+
+.reader-table th,
+.reader-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  border-right: 1px solid var(--border, #e2e8f0);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.reader-table th {
+  background: var(--bg, #f8fafc);
+  font-weight: 600;
+}
+
+.reader-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.reader-table th:last-child,
+.reader-table td:last-child {
+  border-right: 0;
+}
+
+.reader-equation-block {
+  margin: 12px 0;
+  padding: 10px 14px;
+  overflow-x: auto;
+  text-align: center;
+  background: var(--bg, #f8fafc);
+  border-radius: 8px;
+}

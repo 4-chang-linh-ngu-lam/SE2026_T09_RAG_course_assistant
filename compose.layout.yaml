@@ -38,6 +38,7 @@ services:
     environment:
       PYTHONPATH: /srv
       PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
+      FLAGS_fraction_of_gpu_memory_to_use: ${IDP_LAYOUT_GPU_FRACTION:-0.28}
       IDP_MODEL_SERVICE_KEY: ${IDP_MODEL_SERVICE_KEY:-}
     volumes:
       - ./services/rag/idp:/srv/idp:ro
@@ -58,6 +59,7 @@ services:
       timeout: 6s
       retries: 10
       start_period: 60s
+    mem_limit: ${LAYOUT_SERVER_MEM_LIMIT:-1536m}
     restart: unless-stopped
 
   document-worker:

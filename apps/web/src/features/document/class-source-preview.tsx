@@ -1,10 +1,12 @@
 'use client';
+import 'katex/dist/katex.min.css';
 import { useEffect, useRef, useState } from 'react';
 import { adapter } from '@/lib/data';
 import type { ClassSourcePreview } from '@/lib/document-preview';
 import type { EvidenceQuote } from '@/lib/domain';
+import { MathText } from '@/components/math-text';
 import { Dialog, StatePanel } from '@/components/ui';
-import { MathFormula, RichReaderText } from './reader-content';
+import { filterStandaloneFormulas, ReaderPageBlocks } from './reader-content';
 import './class-source-preview.css';
 
 export type SourcePreviewRequest = {
@@ -131,6 +133,7 @@ export function ClassSourcePreviewDialog({ request, onClose }: { request: Source
 
   const current = snapshot?.key === key ? snapshot : null;
   const content = current?.data?.pages.find(p => p.pageNumber === page);
+  const standaloneFormulas = content ? filterStandaloneFormulas(content.formulas, content.paragraphs) : [];
   const isPdf = !request?.format || request.format === 'PDF';
   return <Dialog open={Boolean(request)} title={request?.accessScope === 'TEACHER_LIBRARY' ? 'Đọc nguồn từ Thư viện cá nhân' : 'Đọc nguồn tài liệu của lớp'} onClose={onClose} className="class-source-preview">
     {!current ? <StatePanel busy title="Đang kiểm tra quyền đọc và phiên bản…"/> : current.error ? <StatePanel title="Nguồn tài liệu chưa khả dụng" message={current.error}><button className="button" onClick={() => setRetry(r => r + 1)}>Kiểm tra lại</button></StatePanel> : current.data ? <>
@@ -154,7 +157,7 @@ export function ClassSourcePreviewDialog({ request, onClose }: { request: Source
         pdfState.loading ? <StatePanel busy title="Đang tải tệp PDF gốc…"/> :
         pdfState.error ? <StatePanel title="Chưa thể hiển thị PDF gốc" message={pdfState.error}><button type="button" className="button" onClick={() => setViewMode('extracted')}>Quay lại bản trích xuất</button></StatePanel> :
         pdfState.url ? <iframe key={`${pdfState.url}#page=${page}`} src={`${pdfState.url}#page=${page}`} className="source-pdf-frame" title={`PDF gốc: ${current.data.title} (Trang ${page})`}/> : null
-      ) : content ? <article className="card source-reading-page"><h3>{content.title}</h3>{content.paragraphs.map((text, i) => <p key={i}><RichReaderText text={text}/></p>)}{content.formulas?.map((text, i) => <div className="source-formula" key={i}><MathFormula value={text}/></div>)}</article> : <StatePanel title="Không có nội dung ở vị trí này" message="Chọn một trang có trong phiên bản tài liệu."/>}
+      ) : content ? <article className="card source-reading-page"><h3>{content.title}</h3><ReaderPageBlocks paragraphs={content.paragraphs} highlight={request?.highlightQuote}/>{standaloneFormulas.map((text, i) => <div className="source-formula" key={i}><MathText text={`$$${text}$$`}/></div>)}</article> : <StatePanel title="Không có nội dung ở vị trí này" message="Chọn một trang có trong phiên bản tài liệu."/>}
       <p className="muted">
         {request?.accessScope === 'TEACHER_LIBRARY'
           ? 'Tài liệu thuộc Thư viện cá nhân của bạn; chỉ bạn xem được để đối chiếu câu hỏi, học sinh không thấy.'

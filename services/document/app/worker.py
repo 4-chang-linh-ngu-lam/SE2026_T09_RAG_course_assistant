@@ -5,11 +5,13 @@ import ctypes
 import gc
 import json
 import logging
+import os
 import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from math import isfinite
+from threading import Event, Thread
 from time import sleep
 from uuid import UUID
 
@@ -212,6 +214,7 @@ def run_once(
 
 
 def main(argv: list[str] | None = None) -> int:
+    os.environ.setdefault("OMP_THREAD_LIMIT", "1")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="Process available work and exit.")
     parser.add_argument("--poll-seconds", type=float, help="Time between worker passes.")
@@ -251,6 +254,24 @@ def main(argv: list[str] | None = None) -> int:
             trust_env=False,
         )
         publisher = build_outbox_publisher(config, SessionLocal, http_client=http_client)
+    stop_outbox = Event()
+    outbox_thread: Thread | None = None
+    if not args.once:
+
+        def _outbox_relay_loop() -> None:
+            while not stop_outbox.wait(poll_seconds):
+                try:
+                    relay_outbox_events(SessionLocal, publisher=publisher)
+                except SQLAlchemyError as exc:
+                    logger.error(
+                        "Document worker outbox relay database operation failed (%s)",
+                        type(exc).__name__,
+                    )
+
+        outbox_thread = Thread(
+            target=_outbox_relay_loop, name="doc-outbox-relay", daemon=True
+        )
+        outbox_thread.start()
     try:
         while True:
             try:
@@ -265,6 +286,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 0
     finally:
+        stop_outbox.set()
+        if outbox_thread is not None:
+            outbox_thread.join(timeout=5)
         if http_client is not None:
             http_client.close()
         from app.modules.versions.idp_runner import close_external_ocr_client

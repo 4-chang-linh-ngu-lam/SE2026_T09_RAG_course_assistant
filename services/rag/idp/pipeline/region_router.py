@@ -11,6 +11,7 @@ from idp.config import RouterConfig
 from idp.evidence.recovery import _bbox
 from idp.input.validation import encoding_issues, is_garbled_text
 from idp.processing.formula import has_math_cues
+from idp.processing.vi_ocr_check import has_suspicious_vi_ocr
 
 
 class RegionAction(str, Enum):
@@ -808,6 +809,7 @@ class RegionRouter:
         texts = [b.get("text") or "" for b in inside]
         has_math = any(has_math_cues(t) for t in texts)
         garbled = any(is_garbled_text(t) or bool(encoding_issues(t)) for t in texts)
+        vi_suspicious = any(has_suspicious_vi_ocr(t) for t in texts)
         disagreed = any(
             f.get("code") in {"OCR_REGION_DISAGREEMENT", "OCR_DUAL_READ_DISAGREE", "TEXT_DISAGREEMENT"}
             for b in inside
@@ -821,6 +823,8 @@ class RegionRouter:
             reasons.append("math_cues_detected")
         if garbled:
             reasons.append("garbled_or_encoding_issue")
+        if vi_suspicious:
+            reasons.append("suspicious_vi_ocr")
         if disagreed:
             reasons.append("ocr_disagreement")
         if min_conf < self.config.vlm_text_escalation_threshold:

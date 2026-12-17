@@ -16,7 +16,7 @@ def main(argv=None):
     parser.add_argument("--input", required=True, type=Path, help="UTF-8 .md or .txt")
     parser.add_argument("--out", required=True, type=Path, help="New output directory")
     parser.add_argument("--source-id", help="Stable source/version identifier or source URL")
-    parser.add_argument("--format", choices=["markdown", "text"])
+    parser.add_argument("--format", choices=["markdown", "canonical", "text"])
     parser.add_argument("--max-tokens", type=int, default=384)
     parser.add_argument("--split-strategy", choices=["greedy", "cost"], default="greedy")
     parser.add_argument("--min-tokens", type=int, help="Soft minimum for experimental cost splitting")

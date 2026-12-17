@@ -1,13 +1,19 @@
-# Opt-in host model bind-mounts for services/ai (BGE-M3 ONNX embedding & optional reranker).
+# Opt-in host model files for services/ai.
+#
+# Embedding runs over HTTP (ADR-002 §2.6); no model weights are loaded. This file
+# only mounts the served embedding model's tokenizer.json, so chunk budgets are
+# exact token counts instead of an estimate. For BGE-M3 it is the tokenizer.json
+# of the BAAI/bge-m3 repository (any BGE-M3 export ships the same file).
 #
 # Usage:
 #   docker compose -f compose.yaml -f compose.full.yaml -f compose.ai-models.yaml up -d
 # Or set COMPOSE_FILE in .env to include this file automatically.
+# Changing the tokenizer makes existing corpora stale: they are rebuilt.
 x-ai-models: &ai-models
   volumes:
-    - ${AI_EMBEDDING_HOST_DIR:?set AI_EMBEDDING_HOST_DIR to local BGE-M3 ONNX dir}:/var/lib/lumi-models/embedding:ro
+    - ${AI_EMBEDDING_TOKENIZER_HOST_FILE:?set AI_EMBEDDING_TOKENIZER_HOST_FILE to the embedding model tokenizer.json}:/var/lib/lumi-models/embedding-tokenizer.json:ro
   environment:
-    AI_EMBEDDING_THREADS: ${AI_EMBEDDING_THREADS:-2}
+    AI_EMBEDDING_TOKENIZER_PATH: /var/lib/lumi-models/embedding-tokenizer.json
     AI_EMBEDDING_MAX_TOKENS: ${AI_EMBEDDING_MAX_TOKENS:-512}
 
 services:

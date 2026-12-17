@@ -17,6 +17,11 @@ import urllib.request
 
 import numpy as np
 
+try:
+    import httpx
+except ImportError:  # pragma: no cover - optional fallback when httpx is absent
+    httpx = None
+
 from ..embedding.http_embedding import (
     _ApproximateTokenCounter,
     _NoRedirect,
@@ -79,6 +84,15 @@ class HttpCrossEncoderReranker:
         self._opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), _NoRedirect()
         )
+        self._http_client = (
+            httpx.Client(
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+                follow_redirects=False,
+                trust_env=False,
+            )
+            if (httpx is not None and transport is None)
+            else None
+        )
         parsed = urllib.parse.urlsplit(self.url)
         self.identity = {
             "version": RERANKER_VERSION,
@@ -139,6 +153,11 @@ class HttpCrossEncoderReranker:
             raise ValueError("non-finite reranker scores")
         return scores
 
+    def close(self) -> None:
+        if self._http_client is not None:
+            self._http_client.close()
+            self._http_client = None
+
     def _send_batch(self, payload: dict, *, timeout_s: float) -> dict:
         self.circuit_breaker.before_call()
         try:
@@ -152,12 +171,31 @@ class HttpCrossEncoderReranker:
                 }
                 if self._api_key:
                     headers["Authorization"] = f"Bearer {self._api_key}"
-                req = urllib.request.Request(
-                    self.url, data=data, headers=headers, method="POST"
-                )
-                with self._opener.open(req, timeout=timeout_s) as resp:
-                    raw = resp.read().decode("utf-8", errors="replace")
-                body = json.loads(raw)
+                if self._http_client is not None:
+                    try:
+                        resp = self._http_client.post(
+                            self.url, content=data, headers=headers, timeout=timeout_s
+                        )
+                    except httpx.TimeoutException as exc:
+                        raise TimeoutError(str(exc)) from exc
+                    except httpx.HTTPError as exc:
+                        raise OSError(str(exc)) from exc
+                    if 300 <= resp.status_code < 400:
+                        raise urllib.error.HTTPError(
+                            self.url, resp.status_code, "redirect blocked", resp.headers, None
+                        )
+                    if resp.status_code >= 400:
+                        raise urllib.error.HTTPError(
+                            self.url, resp.status_code, resp.reason_phrase, resp.headers, None
+                        )
+                    body = resp.json()
+                else:
+                    req = urllib.request.Request(
+                        self.url, data=data, headers=headers, method="POST"
+                    )
+                    with self._opener.open(req, timeout=timeout_s) as resp:
+                        raw = resp.read().decode("utf-8", errors="replace")
+                    body = json.loads(raw)
         except CircuitOpenError:
             raise
         except urllib.error.HTTPError as exc:

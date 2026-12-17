@@ -10,6 +10,8 @@ services:
       dockerfile: Dockerfile.latex
     environment:
       LEARNING_DATABASE_URL: ${LEARNING_DATABASE_URL:-${DATABASE_URL:-postgresql+psycopg://rag_course:change-me-local-only@db:5432/rag_course}}
+      LEARNING_DATABASE_POOL_SIZE: ${LATEX_WORKER_DB_POOL_SIZE:-2}
+      LEARNING_DATABASE_MAX_OVERFLOW: ${LATEX_WORKER_DB_MAX_OVERFLOW:-2}
       CORE_API_URL: http://core:8000
       CORE_JWT_SECRET: ${SECRET_KEY:-}
       CORE_SERVICE_KEY: ${INTERNAL_SERVICE_SECRET:-}
@@ -31,5 +33,6 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    init: true
     mem_limit: 1g
     restart: unless-stopped

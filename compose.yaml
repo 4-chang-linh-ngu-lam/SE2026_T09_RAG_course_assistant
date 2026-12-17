@@ -9,6 +9,7 @@ services:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    mem_limit: ${POSTGRES_MEM_LIMIT:-512m}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rag_course} -d ${POSTGRES_DB:-rag_course}"]
       interval: 5s
@@ -71,6 +72,7 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    mem_limit: ${CORE_MEM_LIMIT:-512m}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
       interval: 10s
@@ -85,6 +87,8 @@ services:
     command: ["python", "-m", "app.background_worker"]
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://rag_course:change-me-local-only@db:5432/rag_course}
+      DATABASE_POOL_SIZE: ${NOTIFICATION_WORKER_DB_POOL_SIZE:-2}
+      DATABASE_MAX_OVERFLOW: ${NOTIFICATION_WORKER_DB_MAX_OVERFLOW:-2}
       PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:3000}
       SECRET_KEY: ${SECRET_KEY:-}
       SMTP_HOST: ${SMTP_HOST:-}
@@ -100,6 +104,7 @@ services:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+    mem_limit: ${NOTIFICATION_WORKER_MEM_LIMIT:-256m}
     read_only: true
     tmpfs:
       - /tmp
@@ -186,6 +191,7 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    mem_limit: ${DOCUMENT_MEM_LIMIT:-768m}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/ready', timeout=3)"]
       interval: 10s
@@ -214,6 +220,7 @@ services:
       IDP_REGION_RECOVERY: ${IDP_REGION_RECOVERY:-true}
       IDP_DUAL_READ_ENABLED: ${IDP_DUAL_READ_ENABLED:-false}
       IDP_CPU_WORKERS: ${IDP_CPU_WORKERS:-4}
+      OMP_THREAD_LIMIT: ${OMP_THREAD_LIMIT:-1}
       IDP_PAGE_BATCH_SIZE: ${IDP_PAGE_BATCH_SIZE:-8}
       IDP_MODEL_SERVING_MODE: ${IDP_MODEL_SERVING_MODE:-remote}
       IDP_ALLOWED_MODEL_HOSTS: ${IDP_ALLOWED_MODEL_HOSTS:-[]}
@@ -232,6 +239,7 @@ services:
       document-migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+    mem_limit: ${DOCUMENT_WORKER_MEM_LIMIT:-2g}
     read_only: true
     tmpfs:
       - /tmp
@@ -249,8 +257,10 @@ services:
       LEARNING_API_URL: ${LEARNING_API_URL:-}
       AI_API_URL: ${AI_API_URL:-}
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3000}
+      NODE_OPTIONS: ${WEB_NODE_OPTIONS:---max-old-space-size=384}
     ports:
       - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    mem_limit: ${WEB_MEM_LIMIT:-512m}
     depends_on:
       core:
         condition: service_healthy

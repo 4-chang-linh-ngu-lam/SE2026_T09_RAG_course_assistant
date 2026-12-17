@@ -152,9 +152,13 @@ async def prepare_export_figures(
     )
     figures: dict[FigureKey, dict[str, str]] = {}
     if version is None or grants is None:
+        session.rollback()
         return figures
+    content_snapshot = list(version.content_snapshot_json or [])
+    # Release DB connection before awaiting up to 40 Document PNG HTTP calls + disk writes.
+    session.rollback()
     try:
-        for question in version.content_snapshot_json or []:
+        for question in content_snapshot:
             blocks = question.get("blocks") if isinstance(question, dict) else None
             for block in visible_blocks(
                 blocks,

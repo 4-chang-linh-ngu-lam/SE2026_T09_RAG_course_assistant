@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from threading import Lock
 from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
@@ -93,9 +94,32 @@ class HttpCoreClient:
         return decision
 
 
+_SHARED_CORE_HTTP_CLIENT: httpx.Client | None = None
+_SHARED_CORE_HTTP_LOCK = Lock()
+
+
+def _get_shared_core_http_client() -> httpx.Client:
+    global _SHARED_CORE_HTTP_CLIENT
+    with _SHARED_CORE_HTTP_LOCK:
+        if _SHARED_CORE_HTTP_CLIENT is None or _SHARED_CORE_HTTP_CLIENT.is_closed:
+            _SHARED_CORE_HTTP_CLIENT = httpx.Client(
+                limits=httpx.Limits(max_connections=64, max_keepalive_connections=20),
+                follow_redirects=False,
+                trust_env=False,
+            )
+        return _SHARED_CORE_HTTP_CLIENT
+
+
+def close_shared_core_http_client() -> None:
+    global _SHARED_CORE_HTTP_CLIENT
+    with _SHARED_CORE_HTTP_LOCK:
+        if _SHARED_CORE_HTTP_CLIENT is not None and not _SHARED_CORE_HTTP_CLIENT.is_closed:
+            _SHARED_CORE_HTTP_CLIENT.close()
+        _SHARED_CORE_HTTP_CLIENT = None
+
+
 def get_core_client() -> Iterator[CoreClient]:
-    with httpx.Client(follow_redirects=False, trust_env=False) as client:
-        yield HttpCoreClient(get_settings(), client)
+    yield HttpCoreClient(get_settings(), _get_shared_core_http_client())
 
 
 Core = Annotated[CoreClient, Depends(get_core_client)]

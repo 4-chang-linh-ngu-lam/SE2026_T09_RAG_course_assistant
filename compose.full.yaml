@@ -67,6 +67,7 @@ x-ai-env: &ai-env
   AI_EMBEDDING_DIMENSION: ${AI_EMBEDDING_DIMENSION:-1024}
   AI_EMBEDDING_TIMEOUT_SECONDS: ${AI_EMBEDDING_TIMEOUT_SECONDS:-30}
   AI_EMBEDDING_MAX_RETRIES: ${AI_EMBEDDING_MAX_RETRIES:-3}
+  AI_EMBEDDING_TOKENIZER_PATH: ${AI_EMBEDDING_TOKENIZER_PATH:-}
   AI_QDRANT_URL: ${AI_QDRANT_URL:-http://qdrant:6333}
   AI_QDRANT_API_KEY: ${AI_QDRANT_API_KEY:-change-me-qdrant-local-only}
   AI_QDRANT_MAX_GROUPS: ${AI_QDRANT_MAX_GROUPS:-256}
@@ -97,6 +98,7 @@ x-ai-env: &ai-env
   AI_COMPACTION_MIN_MESSAGES: ${AI_COMPACTION_MIN_MESSAGES:-8}
   AI_COMPACTION_EVERY_MESSAGES: ${AI_COMPACTION_EVERY_MESSAGES:-4}
   AI_LLM_SLOTS: ${AI_LLM_SLOTS:-}
+  AI_RAG_WORKERS: ${AI_RAG_WORKERS:-8}
   AI_QA_JUDGE_ENABLED: ${AI_QA_JUDGE_ENABLED:-true}
   AI_SENTENCE_ID_CITATIONS: ${AI_SENTENCE_ID_CITATIONS:-true}
   AI_STEP_V2_ENABLED: ${AI_STEP_V2_ENABLED:-true}
@@ -148,6 +150,7 @@ services:
     restart: "no"
   learning:
     <<: *learning-runtime
+    mem_limit: ${LEARNING_MEM_LIMIT:-512m}
     ports:
       - "127.0.0.1:${LEARNING_PORT:-8003}:8003"
     healthcheck:
@@ -158,6 +161,23 @@ services:
   learning-worker:
     <<: *learning-runtime
     command: ["python", "-m", "app.background_worker"]
+    environment:
+      LEARNING_DATABASE_URL: ${LEARNING_DATABASE_URL:-${DATABASE_URL:-postgresql+psycopg://rag_course:change-me-local-only@db:5432/rag_course}}
+      LEARNING_DATABASE_POOL_SIZE: ${LEARNING_WORKER_DB_POOL_SIZE:-2}
+      LEARNING_DATABASE_MAX_OVERFLOW: ${LEARNING_WORKER_DB_MAX_OVERFLOW:-2}
+      CORE_API_URL: http://core:8000
+      CORE_JWT_SECRET: ${SECRET_KEY:-}
+      CORE_SERVICE_KEY: ${INTERNAL_SERVICE_SECRET:-}
+      LEARNING_INTERNAL_SERVICE_SECRET: ${LEARNING_INTERNAL_SERVICE_SECRET:-local-learning-internal-secret}
+      AI_MODE: http
+      AI_API_URL: http://ai:8001
+      AI_SERVICE_KEY: ${AI_INTERNAL_SERVICE_SECRET:-local-ai-internal-secret}
+      LEARNING_AI_TIMEOUT_SECONDS: ${LEARNING_AI_TIMEOUT_SECONDS:-25}
+      DOCUMENT_MODE: ${LEARNING_DOCUMENT_MODE:-http}
+      DOCUMENT_API_URL: ${DOCUMENT_API_URL:-http://document:8001}
+      DOCUMENT_SERVICE_KEY: ${INTERNAL_SERVICE_SECRET:-}
+      BLOB_STORAGE_DIR: /var/lib/learning-blobs
+    mem_limit: ${LEARNING_WORKER_MEM_LIMIT:-256m}
     restart: unless-stopped
   ai-db-init:
     image: postgres:16-alpine
@@ -201,6 +221,7 @@ services:
     restart: "no"
   ai:
     <<: *ai
+    mem_limit: ${AI_MEM_LIMIT:-1536m}
     ports:
       - "127.0.0.1:${AI_PORT:-8002}:8001"
     volumes:
@@ -225,10 +246,13 @@ services:
     command: ["python", "-m", "app.background_worker"]
     environment:
       <<: *ai-env
+      AI_DATABASE_POOL_SIZE: ${AI_WORKER_DB_POOL_SIZE:-2}
+      AI_DATABASE_MAX_OVERFLOW: ${AI_WORKER_DB_MAX_OVERFLOW:-2}
       AI_MODEL_IDLE_UNLOAD_SECONDS: ${AI_WORKER_MODEL_IDLE_UNLOAD_SECONDS:-60}
       AI_MAX_CACHED_RETRIEVERS: ${AI_WORKER_MAX_CACHED_RETRIEVERS:-2}
       AI_MAX_CACHED_CANONICAL: ${AI_WORKER_MAX_CACHED_CANONICAL:-4}
       AI_WORKER_LLM_SLOTS: ${AI_WORKER_LLM_SLOTS:-}
+    mem_limit: ${AI_WORKER_MEM_LIMIT:-1g}
     volumes:
       - ai_index:/var/lib/lumi-ai-index
     networks:
@@ -302,6 +326,7 @@ services:
   rustfs-document:
     image: rustfs/rustfs:1.0.5
     restart: unless-stopped
+    mem_limit: ${RUSTFS_DOCUMENT_MEM_LIMIT:-384m}
     command: ["/data"]
     environment:
       RUSTFS_ACCESS_KEY: ${DOCUMENT_S3_ACCESS_KEY:-doc-rustfs-local}
@@ -345,6 +370,7 @@ services:
   rustfs-ai:
     image: rustfs/rustfs:1.0.5
     restart: unless-stopped
+    mem_limit: ${RUSTFS_AI_MEM_LIMIT:-384m}
     command: ["/data"]
     environment:
       RUSTFS_ACCESS_KEY: ${AI_S3_ACCESS_KEY:-ai-rustfs-local}
@@ -388,6 +414,7 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.15.4
     restart: unless-stopped
+    mem_limit: ${QDRANT_MEM_LIMIT:-1g}
     environment:
       QDRANT__SERVICE__API_KEY: ${AI_QDRANT_API_KEY:-change-me-qdrant-local-only}
     ports:
@@ -399,6 +426,7 @@ services:
   redis-cache:
     image: redis:7-alpine
     restart: unless-stopped
+    mem_limit: ${REDIS_CACHE_MEM_LIMIT:-320m}
     user: "999:999"
     environment:
       REDIS_PASSWORD: ${AI_REDIS_CACHE_PASSWORD:-change-me-redis-cache-local-only}
@@ -421,6 +449,7 @@ services:
   redis-quota:
     image: redis:7-alpine
     restart: unless-stopped
+    mem_limit: ${REDIS_QUOTA_MEM_LIMIT:-128m}
     user: "999:999"
     environment:
       REDIS_PASSWORD: ${AI_REDIS_QUOTA_PASSWORD:-change-me-redis-quota-local-only}

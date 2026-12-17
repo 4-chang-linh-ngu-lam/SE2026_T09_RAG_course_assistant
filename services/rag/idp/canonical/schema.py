@@ -10,6 +10,7 @@ from idp.canonical.contract import (
 )
 from idp.evidence import cross_read
 from idp.processing.figure import visual_evidence
+from idp.processing.formula import normalize_math_delimiters
 from idp.processing.reading_order import horizontal_overlap, insert_in_reading_order
 from idp.processing.table import parse_table_html
 from idp.validation.calibration import build_confidence_meta
@@ -49,21 +50,38 @@ def block_payload(block: dict, page: dict | None = None, *, calibrator=None) -> 
             score_kind=score_kind,
             calibrator=calibrator,
         )
+    raw_text = block.get("text") or ""
+    raw_markdown = block.get("markdown") or ""
+    raw_table_html = (
+        block.get("table_html")
+        if page and page.get("hybrid_source")
+        else (block.get("table_html") or (block.get("markdown") if btype == "Table" else None))
+    )
+    if btype != "Equation":
+        raw_text = normalize_math_delimiters(raw_text)
+        raw_markdown = normalize_math_delimiters(raw_markdown)
+    if isinstance(raw_table_html, str):
+        raw_table_html = normalize_math_delimiters(raw_table_html)
+    raw_cells = block.get("table_cells") or table.get("cells") or []
+    norm_cells = []
+    for cell in raw_cells:
+        if isinstance(cell, dict) and isinstance(cell.get("text"), str):
+            cell_copy = dict(cell)
+            cell_copy["text"] = normalize_math_delimiters(cell_copy["text"])
+            norm_cells.append(cell_copy)
+        else:
+            norm_cells.append(cell)
     payload = {
         "block_id": block.get("block_id"),
         "order": block.get("order"),
         "type": btype,
         "bbox": block.get("bbox"),
         "excluded": bool(block.get("excluded_from_content") or block.get("excluded")),
-        "text": block.get("text") or "",
-        "markdown": block.get("markdown") or "",
+        "text": raw_text,
+        "markdown": raw_markdown,
         "latex": list(block.get("latex") or []),
         "latex_validation": list(block.get("latex_validation") or []),
-        "table_html": (
-            block.get("table_html")
-            if page and page.get("hybrid_source")
-            else (block.get("table_html") or (block.get("markdown") if btype == "Table" else None))
-        ),
+        "table_html": raw_table_html,
         "table_confidence": block.get("table_confidence"),
         "chart_data": block.get("chart_data"),
         "description": block.get("description"),
@@ -83,7 +101,7 @@ def block_payload(block: dict, page: dict | None = None, *, calibrator=None) -> 
         "figure_kind": block.get("figure_kind"),
         "review_flags": list(block.get("review_flags") or []),
         "recovery_region_id": block.get("recovery_region_id"),
-        "table_cells": block.get("table_cells") or table.get("cells") or [],
+        "table_cells": norm_cells,
         "table_shape": block.get("table_shape") or ([table["rows"], table["columns"]] if table else None),
         "table_header_rows": block.get("table_header_rows") or table.get("header_rows") or [],
         "formula_kind": block.get("formula_kind"),
@@ -191,6 +209,34 @@ def _structured_gaps(page: dict, blocks: list[dict]) -> list[dict]:
     return gaps
 
 
+_VLM_SOURCES = frozenset({"paddleocr_vl_gguf", "paddleocr_vl_primary"})
+
+
+def _region_already_covered(box: list[float], blocks: list[dict]) -> bool:
+    """Return True when existing content or visual/table blocks already cover ``box``."""
+    area = max(1e-9, (box[2] - box[0]) * (box[3] - box[1]))
+    visual_cov = 0.0
+    text_cov = 0.0
+    for block in blocks:
+        if block.get("excluded") or block.get("source") == "ocr_region_recovery":
+            continue
+        b = block.get("bbox")
+        if not b or len(b) != 4:
+            continue
+        inter = _intersection_area(box, b)
+        if inter <= 0:
+            continue
+        if block.get("type") in {"Picture", "PictureGroup", "Diagram", "Chart", "Table"}:
+            visual_cov += inter / area
+            if visual_cov >= 0.30:
+                return True
+        elif (block.get("text") or "").strip():
+            text_cov += inter / area
+            if text_cov >= 0.25:
+                return True
+    return False
+
+
 def _recovery_gaps(page: dict, blocks: list[dict]) -> list[dict]:
     report = page.get("region_recovery") or {}
     scale = _report_scale(report, page)
@@ -200,6 +246,8 @@ def _recovery_gaps(page: dict, blocks: list[dict]) -> list[dict]:
     page_size = page["page_size"]
     taken = {b.get("block_id") for b in blocks}
     gaps = []
+    emitted_codes: set[str] = set()
+    skipped_codes: set[str] = set()
     for region in report.get("regions") or []:
         region_id = str(region.get("region_id") or f"r{len(gaps):03d}")
         codes = []
@@ -209,7 +257,7 @@ def _recovery_gaps(page: dict, blocks: list[dict]) -> list[dict]:
             codes.append("OCR_REGION_COMPLEX_CONTENT")
         for alternative in region.get("alternatives") or []:
             alt_box = _scaled_box(alternative.get("bbox"), sx, sy, page_size)
-            matched = [
+            overlapping = [
                 block for block in blocks
                 if alt_box is not None
                 and (b := block.get("bbox"))
@@ -217,19 +265,28 @@ def _recovery_gaps(page: dict, blocks: list[dict]) -> list[dict]:
                 and horizontal_overlap(b, alt_box) >= 0.5
                 and min(b[3], alt_box[3]) - max(b[1], alt_box[1]) >= 0.5 * min(b[3] - b[1], alt_box[3] - alt_box[1])
             ]
-            if not matched:
+            vlm_matched = [b for b in overlapping if b.get("source") in _VLM_SOURCES]
+            matched = [b for b in overlapping if b.get("source") not in _VLM_SOURCES]
+            if not matched and not vlm_matched:
                 codes.append("OCR_REGION_DISAGREEMENT")
+            elif vlm_matched and not matched:
+                skipped_codes.add("OCR_REGION_DISAGREEMENT")
             for block in matched:
                 _own_flag(block, "OCR_REGION_DISAGREEMENT", recovery_region_id=region_id, alternative=alternative.get("text"))
+                emitted_codes.add("OCR_REGION_DISAGREEMENT")
         if not codes:
             continue
         box = _scaled_box(region.get("bbox"), sx, sy, page_size)
         if box is None:
             continue
+        if _region_already_covered(box, blocks):
+            skipped_codes.update(codes)
+            continue
         block_id = f"p{int(page.get('page_id') or 0):04d}_gap_{region_id}"
         if block_id in taken:
             continue
         taken.add(block_id)
+        emitted_codes.update(codes)
         reason = {"reason": "region_not_transcribed", "recovery_region_id": region_id}
         gaps.append({
             "block_id": block_id,
@@ -250,6 +307,12 @@ def _recovery_gaps(page: dict, blocks: list[dict]) -> list[dict]:
                 {"block_id": block_id, "code": "EMPTY_BLOCK", "severity": "warning", **reason},
             ],
         })
+    resolved_page_codes = skipped_codes - emitted_codes
+    if resolved_page_codes and isinstance(page.get("review"), list):
+        page["review"] = [
+            item for item in page["review"]
+            if not (isinstance(item, dict) and item.get("block_id") is None and item.get("code") in resolved_page_codes)
+        ]
     return gaps
 
 

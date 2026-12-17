@@ -1,4 +1,5 @@
 import json
+import re
 from contextlib import suppress
 from datetime import datetime
 from typing import Any, BinaryIO
@@ -538,6 +539,33 @@ def canonical_page_number(page: dict) -> int:
     return number
 
 
+def _is_reader_noise_block(block: dict, block_type: str | None) -> bool:
+    """Filter page chrome, pure visuals, and short unverified OCR dust from Reader."""
+    if block_type in SKIPPED_BLOCK_TYPES or block_type in {"Picture", "PictureGroup", "Diagram", "Chart"}:
+        return True
+    raw = (block.get("text") or "").strip()
+    if block_type in {"Table", "Equation", "Formula"}:
+        return False
+    if (
+        block.get("held")
+        and block.get("review_approved") is not True
+        and len(raw) <= 5
+        and not re.search(r"[$\\]", raw)
+    ):
+        return True
+    if block.get("source") == "tesseract_ocr" and block_type == "Text":
+        if len(raw) == 1 and not raw.isalnum():
+            return True
+        if (
+            len(raw) <= 2
+            and not any(ch.isdigit() for ch in raw)
+            and block.get("confidence") is not None
+            and float(block["confidence"]) < 0.75
+        ):
+            return True
+    return False
+
+
 def project_canonical(artifact: dict, file_type: str) -> ReaderProjection:
     if "reader_pages" in artifact:
         return ReaderProjection(pages=artifact["reader_pages"], outline=artifact.get("outline", []))
@@ -552,15 +580,25 @@ def project_canonical(artifact: dict, file_type: str) -> ReaderProjection:
         for block in page["blocks"]:
             if block.get("excluded") or block.get("excluded_from_content"):
                 continue
-            text = (block.get("text") or block.get("markdown") or "").strip()
             block_type = block.get("type") or block.get("block_type")
+            if _is_reader_noise_block(block, block_type):
+                continue
+            text = raw_block_readable_text(block)
+            if (
+                block_type in {"Equation", "Formula"}
+                and text
+                and not text.startswith(("$$", "\\[", "\\begin{"))
+                and (block.get("latex") or block.get("source") == "paddleocr_vl_gguf")
+            ):
+                text = f"$$\n{text}\n$$"
             if text:
                 paragraphs.append(text)
                 if block_type in {"Heading", "SectionHeader", "Title"}:
+                    heading_label = (block.get("text") or text).strip()
                     outline.append(
                         {
                             "id": block.get("block_id") or f"{page_number}-{len(outline) + 1}",
-                            "label": text,
+                            "label": heading_label,
                             "page_number": page_number,
                         }
                     )
