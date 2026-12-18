@@ -1200,13 +1200,13 @@ def _retrieve_records(
                 if _metrics is not None:
                     _metrics["rerank_status"] = rr_status
                     _metrics["path"] = "dense_rerank"
-                return select_dynamic_topk(reranked, min_k=1, focused_k=3, max_k=4)
+                return select_dynamic_topk(reranked, min_k=1, focused_k=2, max_k=3)
             multi_rerank_status = rr_status
         if _metrics is not None:
             _metrics["path"] = "dense_no_rerank" if indexed_sources else "bm25_fallback"
             if multi_rerank_status:
                 _metrics["rerank_status"] = multi_rerank_status
-        return select_dynamic_topk(candidates, min_k=1, focused_k=3, max_k=4)
+        return select_dynamic_topk(candidates, min_k=1, focused_k=2, max_k=3)
     if _metrics is not None:
         if indexed_sources:
             rr = single_rerank_status or multi_rerank_status
@@ -1217,7 +1217,7 @@ def _retrieve_records(
             _metrics["path"] = "bm25_fallback"
         elif _metrics.get("path") == "unknown":
             _metrics["path"] = "no_sources"
-    return select_dynamic_topk(ranked[0], min_k=1, focused_k=3, max_k=4) if ranked else []
+    return select_dynamic_topk(ranked[0], min_k=1, focused_k=2, max_k=3) if ranked else []
 
 
 def _retrieve(
@@ -1989,6 +1989,8 @@ def _generate_turn(
         active_session = None
     clarify_from_check = False
     off_task_from_check = False
+    if operation == "ASK" and active_session is not None and _is_hint_request_in_step(question):
+        operation = "HINT"
     if operation != "ASK":
         if active_session is None:
             raise AppError(409)
