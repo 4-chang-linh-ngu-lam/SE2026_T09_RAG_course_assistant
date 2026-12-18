@@ -27,7 +27,7 @@ from app.integrations.document_client import ActiveGrant, GrantSnapshot
 AnchorOrigin = Literal["explicit_page", "viewport", "history"]
 
 _EXPLICIT_PAGE_RE = re.compile(
-    r"(?<!\w)(?:trang|tr\.|page|p\.)\s*(\d{1,4})(?!\d)",
+    r"(?<!\w)(?:trang|tr\.?|page|p\.?)\s*(\d{1,4})(?!\d)",
     re.IGNORECASE,
 )
 
@@ -162,10 +162,18 @@ def extract_structural_ref(question: str) -> StructuralRef | None:
     raw_kind = re.sub(r"\s+", " ", m.group(1).strip().casefold())
     number = m.group(2).strip()
     display_kind, kind_regex = _KIND_CANONICAL.get(raw_kind, (raw_kind.title(), re.escape(raw_kind)))
-    pattern = re.compile(
-        rf"(?<!\w){kind_regex}\s*\.?\s*{re.escape(number)}(?!\d|\.\d)",
-        re.IGNORECASE,
-    )
+    if display_kind == "Bài tập":
+        # Vietnamese textbooks often format exercises as a "Bài tập" heading followed by "1.", "2.", ...
+        pattern = re.compile(
+            rf"(?:(?<!\w){kind_regex}\s*\.?\s*{re.escape(number)}(?!\d|\.\d)"
+            rf"|(?<!\w)(?:bài\s+tập|bai\s+tap)\b[\s\S]{{0,180}}(?:^|\n)\s*\**\s*{re.escape(number)}\.(?!\d))",
+            re.IGNORECASE,
+        )
+    else:
+        pattern = re.compile(
+            rf"(?<!\w){kind_regex}\s*\.?\s*{re.escape(number)}(?!\d|\.\d)",
+            re.IGNORECASE,
+        )
     return StructuralRef(
         kind=display_kind,
         number=number,
@@ -427,6 +435,40 @@ def collect_structural_ref_matches(
             matches.append((doc_name, pg, snippet))
     matches.sort(key=lambda item: (item[0], item[1]))
     return matches
+
+
+def build_out_of_range_page_notice(
+    document_name: str,
+    requested_page: int,
+    min_page: int | None,
+    max_page: int | None,
+) -> dict[str, Any]:
+    """Return a truthful notice when the student explicitly requests a page outside the document."""
+    if min_page is not None and max_page is not None:
+        range_text = f" (tài liệu hiện có từ trang **{min_page}** đến trang **{max_page}**)"
+    else:
+        range_text = ""
+    text = (
+        f"Tài liệu **{document_name}** không có **trang {requested_page}**{range_text}. "
+        f"Bạn kiểm tra lại số trang giúp Lumi nhé?"
+    )
+    return {
+        "status": "insufficient_evidence",
+        "notice": None,
+        "claims": [
+            {
+                "text": text,
+                "basis": "general",
+                "citations": [],
+            }
+        ],
+        "missing_parts": [f"Trang {requested_page} không tồn tại trong tài liệu lớp"],
+        "clarification_question": f"Bạn đang muốn xem trang nào trong khoảng trang {min_page}–{max_page}?"
+        if min_page is not None and max_page is not None
+        else "Bạn kiểm tra lại số trang giúp Lumi nhé?",
+        "flags": ["explicit_page_out_of_range"],
+        "provenance": [],
+    }
 
 
 def build_ambiguous_ref_clarification(

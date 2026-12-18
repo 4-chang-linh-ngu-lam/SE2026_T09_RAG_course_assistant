@@ -92,8 +92,8 @@ def build_tutor_support_context(
         telemetry["kg_intent"] = kg_res.intent
         telemetry["kg_prereqs"] = len(kg_res.prerequisites)
         telemetry["kg_methods"] = len(kg_res.methods)
-        # Only attach Tier-2 KG block when prerequisites, methods, or pitfalls are relevant.
-        if kg_res.prerequisites or kg_res.methods or kg_res.pitfalls:
+        # Attach Tier-2 KG block whenever relevant concepts, prerequisites, methods, or pitfalls match.
+        if not kg_res.is_empty:
             kg_text = kg_res.format_context(max_chars=1400)
             if kg_text:
                 parts.append(kg_text)

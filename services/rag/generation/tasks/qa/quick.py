@@ -55,7 +55,7 @@ VERSION_V2 = "qa-quick-2"
 PROMPT_V2_VERSION = "qa-quick-2.vi1"
 MAX_CLAIMS = 4
 MAX_CLAIMS_V2 = 6
-MAX_GENERAL_CLAIMS = 2
+MAX_GENERAL_CLAIMS = 3
 MAX_MISSING = 3
 CLAIM_CHARS = 600
 CLAIM_CHARS_V2 = 700
@@ -149,7 +149,7 @@ _GENERAL_ON_V2 = (
 )
 _GENERAL_OFF_V2 = "- Tuyệt đối không dùng kiến thức ngoài tài liệu. Mọi ý phải có basis \"source\".\n"
 _TIER2_VERIFIED_V2 = (
-    "- Hệ thống đã gắn sẵn khối [KIẾN THỨC NỀN & CHIẾN LƯỢC CTGDPT 2018] và/hoặc [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] "
+    "- Hệ thống đã gắn sẵn khối [KIẾN THỨC NỀN & CHIẾN LƯỢC BỔ TRỢ — CTGDPT 2018] và/hoặc [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] "
     "đã được xác minh trong context_hint. Khi câu hỏi cần công thức nền lớp dưới hoặc kết quả tính toán cụ thể chưa có nguyên văn trong evidence, "
     "ĐƯỢC PHÉP dùng đúng các dữ kiện đã xác minh đó trong tối đa 2 ý có basis \"general\" (không cite, không gán cho tài liệu lớp, đứng sau các ý source, "
     "không tự thêm số liệu ngoài kết quả đã xác minh). Nếu trả lời đầy đủ câu hỏi nhờ kết hợp evidence và khối xác minh đó, đặt status \"answered\".\n"
@@ -162,6 +162,7 @@ _TIER2_VERIFIED = (
 )
 
 _TIER2_MARKERS = (
+    "[KIẾN THỨC NỀN & CHIẾN LƯỢC BỔ TRỢ — CTGDPT 2018]",
     "[KIẾN THỨC NỀN & CHIẾN LƯỢC CTGDPT 2018]",
     "[KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)]",
 )
@@ -448,7 +449,7 @@ def _downgrade(answer, dropped_flag, *, allow_general: bool = False):
     sources = [c for c in answer["claims"] if c["basis"] == "source"]
     has_general = allow_general and any(c["basis"] == "general" for c in answer["claims"])
     flags = [dropped_flag]
-    if not sources and not (has_general and dropped_flag == "claim_dropped_guidance_only"):
+    if not sources and not has_general:
         answer["status"] = "insufficient_evidence"
         flags.append("all_source_claims_dropped")
     elif not sources and has_general:
@@ -487,12 +488,14 @@ def lexical_verifier(answer, ctx) -> Verdict:
         kept.append(claim)
     if not dropped_lexical and not dropped_contradiction:
         return Verdict(answer)
+    task_in = getattr(ctx, "task_input", None) or {}
+    allow_gen = _config(task_in).allow_general_knowledge or _has_verified_tier2_support(task_in)
     answer = {**answer, "claims": kept}
     flags: list[str] = []
     if dropped_contradiction:
-        flags.extend(_downgrade(answer, "claim_dropped_contradiction"))
+        flags.extend(_downgrade(answer, "claim_dropped_contradiction", allow_general=allow_gen))
     if dropped_lexical:
-        for flag in _downgrade(answer, "claim_dropped_lexical_gap"):
+        for flag in _downgrade(answer, "claim_dropped_lexical_gap", allow_general=allow_gen):
             if flag not in flags:
                 flags.append(flag)
     return Verdict(answer, flags)

@@ -73,7 +73,9 @@ from app.modules.tutor.figure_reading import PROMPT_VERSION as FIGURE_READING_PR
 from app.modules.tutor.models import TutorMode
 from app.modules.tutor.reading_anchor import (
     ReadingAnchor,
+    _record_page,
     build_ambiguous_ref_clarification,
+    build_out_of_range_page_notice,
     collect_structural_ref_matches,
     extract_explicit_page,
     extract_reading_anchor,
@@ -2536,13 +2538,10 @@ def _generate_turn(
     structural_ref = extract_structural_ref(question)
     local_deictic = has_local_deictic_ref(question)
     explicit_page = extract_explicit_page(question)
-    if (
-        active_anchor is not None
-        and active_anchor.origin == "explicit_page"
-        and explicit_page is None
-    ):
-        explicit_page = active_anchor.page
-        if structural_ref is None and history:
+    if active_anchor is not None and active_anchor.origin == "explicit_page":
+        if explicit_page is None:
+            explicit_page = active_anchor.page
+        if structural_ref is None and history and len(question.strip()) <= 24:
             for msg in reversed(history):
                 m_role = getattr(msg, "role", None) or (msg.get("role") if isinstance(msg, dict) else None)
                 if str(m_role or "").upper() != "USER":
@@ -2840,6 +2839,26 @@ def _generate_turn(
                 page_after=2,
                 limit=4,
             )
+            if not local_recs and active_anchor.origin == "explicit_page" and anchor_pool:
+                pool_pages = [p for r in anchor_pool if (p := _record_page(r)) is not None]
+                min_p = min(pool_pages) if pool_pages else None
+                max_p = max(pool_pages) if pool_pages else None
+                if max_p is not None and (active_anchor.page > max_p or (min_p is not None and active_anchor.page < min_p)):
+                    if _metrics is not None:
+                        _metrics["path"] = "explicit_page_out_of_range"
+                    return TurnResult(
+                        _attach_preserved_step(
+                            build_out_of_range_page_notice(
+                                active_anchor.document_name or "Tài liệu lớp",
+                                active_anchor.page,
+                                min_p,
+                                max_p,
+                            ),
+                            session_to_keep,
+                        ),
+                        extra_provenance,
+                        step_session=session_to_keep,
+                    )
             if local_recs:
                 local_fitted = _fit_evidence(
                     local_recs,
