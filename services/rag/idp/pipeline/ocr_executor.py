@@ -164,7 +164,9 @@ def _markdown_to_vlm_blocks(page_id: int, markdown: str, pw: float, ph: float) -
             idx += 1
             continue
 
-        # Markdown pipe table
+        # Markdown pipe table (only classify as Table when a valid separator row exists;
+        # otherwise expressions like |f(x)| or unformatted pipe lines stay Text so
+        # quality_gate.tables_structured_or_flagged never rejects the document).
         if stripped.startswith("|") and "|" in stripped[1:]:
             start = idx
             buf = [line]
@@ -172,7 +174,13 @@ def _markdown_to_vlm_blocks(page_id: int, markdown: str, pw: float, ph: float) -
             while idx < len(lines) and lines[idx].strip().startswith("|"):
                 buf.append(lines[idx])
                 idx += 1
-            raw_chunks.append(("Table", "\n".join(buf).strip(), start, idx))
+            table_md = "\n".join(buf).strip()
+            has_md_sep = bool(
+                len(buf) >= 2
+                and re.search(r"^\s*\|.+\|\s*$", table_md, re.M)
+                and re.search(r"^\s*\|(?:\s*:?-{3,}:?\s*\|)+", table_md, re.M)
+            )
+            raw_chunks.append(("Table" if has_md_sep else "Text", table_md, start, idx))
             continue
 
         # Paragraph / text block
