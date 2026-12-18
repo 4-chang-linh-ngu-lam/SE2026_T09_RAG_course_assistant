@@ -54,7 +54,7 @@ VERSION = "qa-quick-1"
 VERSION_V2 = "qa-quick-2"
 PROMPT_V2_VERSION = "qa-quick-2.vi1"
 MAX_CLAIMS = 4
-MAX_CLAIMS_V2 = 4
+MAX_CLAIMS_V2 = 6
 MAX_GENERAL_CLAIMS = 4
 MAX_MISSING = 3
 CLAIM_CHARS = 600
@@ -126,7 +126,7 @@ VĂN PHONG
 - Mỗi claim chỉ một ý và tự đứng được: không mở đầu bằng "điều này", "nó", "như trên"; nhắc lại chủ ngữ khi cần.
 - CẤM mở đầu claim bằng nhãn kèm dấu hai chấm (Định nghĩa:, Hiện tượng:, Mô hình hóa:, Phương trình:, Nghiệm:, Kết luận:...), bằng số thứ tự (1., 2.) hoặc kí hiệu gạch đầu dòng.
 - Không tự viết từ nối ở đầu text. Nếu cần từ nối, đặt vào trường connector, chọn một trong: "Trước hết", "Cụ thể", "Nói cách khác", "Vì vậy", "Ví dụ trong sách", "Lưu ý". Bỏ connector đi thì text vẫn phải đúng và đủ nghĩa. Chỉ dùng "Ví dụ trong sách" cho claim source thuật lại một ví dụ có trong evidence.
-- Tối đa {claims} claim (ưu tiên 2–3 claim súc tích, đúng trọng tâm), tổng độ dài các text ≤ {words} từ. Không chào hỏi, không khen câu hỏi, không chép lại câu hỏi.
+- Tối đa {claims} claim, tổng độ dài các text ≤ {words} từ. Không chào hỏi, không khen câu hỏi, không chép lại câu hỏi.
 
 TOÁN VÀ ĐỊNH DẠNG
 - Công thức viết trong $...$ (trong dòng) hoặc $$...$$ (dòng riêng). Chữ tiếng Việt có dấu luôn nằm ngoài dấu $; bên trong chỉ có biến, số, kí hiệu và lệnh LaTeX.
@@ -860,13 +860,13 @@ QUICK_JUDGED = TaskSpec(name="qa.quick", version=VERSION + "+judge", profile=GRO
                         validate=validate, verifiers=(guidance_verifier, lexical_verifier, judge_verifier),
                         max_attempts=2, trim=TRIM_DROP_TAIL, min_evidence=0,
                         retry_hint=_quick_retry_hint_v1)
-QUICK_V2 = TaskSpec(name="qa.quick", version=PROMPT_V2_VERSION, profile=GROUNDED_QA, max_new_tokens=448,
+QUICK_V2 = TaskSpec(name="qa.quick", version=PROMPT_V2_VERSION, profile=GROUNDED_QA, max_new_tokens=768,
                     build_messages=build_messages_v2, build_schema=build_schema_v2, validate=validate_v2,
                     verifiers=(guidance_verifier, lexical_verifier, check_question_verifier),
                     max_attempts=2, trim=TRIM_DROP_TAIL, min_evidence=0,
                     retry_hint=_quick_retry_hint_v2)
 QUICK_V2_JUDGED = TaskSpec(name="qa.quick", version=PROMPT_V2_VERSION + "+judge", profile=GROUNDED_QA,
-                           max_new_tokens=448, build_messages=build_messages_v2, build_schema=build_schema_v2,
+                           max_new_tokens=768, build_messages=build_messages_v2, build_schema=build_schema_v2,
                            validate=validate_v2,
                            verifiers=(guidance_verifier, lexical_verifier, judge_verifier, check_question_verifier),
                            max_attempts=2, trim=TRIM_DROP_TAIL, min_evidence=0,

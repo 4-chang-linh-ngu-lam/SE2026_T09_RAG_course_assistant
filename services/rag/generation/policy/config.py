@@ -19,7 +19,7 @@ class TutorConfig:
                                             # (only when allow_solution_reveal; otherwise answers stay hidden)
     allow_solution_reveal: bool = True      # may the student ask to see the full worked solution
     guidance_level: str = "balanced"        # how strongly step-by-step withholds answers
-    max_answer_words: int = 130             # concise tutor QA length ceiling for <3s E2E latency
+    max_answer_words: int = 220             # quick QA length ceiling
 
     def __post_init__(self):
         if (type(self.allow_general_knowledge) is not bool or type(self.allow_solution_reveal) is not bool
