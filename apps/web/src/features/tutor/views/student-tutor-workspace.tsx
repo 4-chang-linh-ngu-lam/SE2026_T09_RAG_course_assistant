@@ -1452,22 +1452,17 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                                 <TutorMessageContent content={msg.content} />
                               )}
                               <TutorFigures media={msg.media} />
-                              {msg.notice && msg.claims && msg.claims.length > 0 && (
-                                <div className="tutor-partial-notice" role="note">
-                                  {msg.notice}
-                                </div>
-                              )}
                               {msg.missingParts && msg.missingParts.length > 0 && (
-                                <div className="tutor-missing-parts">
-                                  <div className="tutor-missing-parts-title">
-                                    Phần tài liệu lớp chưa có căn cứ:
-                                  </div>
+                                <details className="tutor-missing-parts">
+                                  <summary className="tutor-missing-parts-title">
+                                    Lưu ý phạm vi tài liệu lớp ({msg.missingParts.length})
+                                  </summary>
                                   <ul>
                                     {msg.missingParts.map((part, idx) => (
                                       <li key={idx}>{part}</li>
                                     ))}
                                   </ul>
-                                </div>
+                                </details>
                               )}
                             </>
                           ) : (

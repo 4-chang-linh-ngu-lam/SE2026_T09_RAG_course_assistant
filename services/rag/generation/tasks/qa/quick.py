@@ -148,9 +148,11 @@ _GENERAL_ON_V2 = (
 _GENERAL_OFF_V2 = "- Tuyệt đối không dùng kiến thức ngoài tài liệu. Mọi ý phải có basis \"source\".\n"
 _TIER2_VERIFIED_V2 = (
     "- Hệ thống đã gắn sẵn khối [KIẾN THỨC NỀN & CHIẾN LƯỢC BỔ TRỢ — CTGDPT 2018] và/hoặc [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] "
-    "đã được xác minh trong context_hint. Khi câu hỏi cần công thức nền lớp dưới hoặc kết quả tính toán cụ thể chưa có nguyên văn trong evidence, "
-    "ĐƯỢC PHÉP dùng đúng các dữ kiện đã xác minh đó trong tối đa 2 ý có basis \"general\" (không cite, không gán cho tài liệu lớp, đứng sau các ý source, "
-    "không tự thêm số liệu ngoài kết quả đã xác minh). Nếu trả lời đầy đủ câu hỏi nhờ kết hợp evidence và khối xác minh đó, đặt status \"answered\".\n"
+    "đã được xác minh trong context_hint. Khi câu hỏi cần công thức nền lớp dưới, giải thích trực quan, hoặc ví dụ minh họa cụ thể dễ hiểu mà evidence chưa có sẵn: "
+    "ĐƯỢC PHÉP tự suy luận sư phạm, dùng dữ kiện đã xác minh và tự dựng 1 ví dụ minh họa thật đơn giản, cụ thể (với số nhỏ hoặc hình ảnh đời thường như vận tốc–quãng đường, $f(x)=x^2$...) "
+    "trong các ý có basis \"general\" (không cite, không gán cho tài liệu lớp, đứng sau các ý source). "
+    "Tránh chép lại định nghĩa khô khan kiểu SGK khi học sinh đã bảo \"mơ hồ\", \"rõ ra\", \"ví dụ dễ hiểu\". "
+    "Nếu sự kết hợp giữa evidence và các ý basis \"general\" đã trả lời trọn vẹn điều học sinh hỏi, ĐẶT status \"answered\" và missing_parts là [] (không tự liệt kê những mục phụ mà học sinh không hỏi).\n"
 )
 _TIER2_VERIFIED = (
     "- Server-verified [KIẾN THỨC NỀN & CHIẾN LƯỢC CTGDPT 2018] and/or [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] facts are provided in context_hint. "
@@ -183,6 +185,11 @@ _GENERAL_OFF = "- Do not use outside knowledge. Every claim must have basis \"so
 def _directive_note(directive: str, *, allow_general_knowledge: bool, vietnamese: bool) -> str:
     if directive == "simplify":
         if vietnamese:
+            if allow_general_knowledge:
+                return (
+                    "YÊU CẦU: Giải thích lại thật trực quan, gần gũi bằng lời dễ hiểu nhất — không lặp lại định nghĩa hàn lâm khô khan. "
+                    "Bắt buộc minh họa bằng 1 ví dụ cụ thể siêu đơn giản (số nhỏ hoặc liên hệ thực tế, đặt ở basis \"general\" nếu sách chưa có ví dụ dễ hiểu).\n"
+                )
             return (
                 "YÊU CẦU: Giải thích lại đơn giản hơn: câu ngắn, từ ngữ gần gũi, mỗi claim một ý. "
                 "Giữ thuật ngữ chính và giải nghĩa ngay bằng lời dễ hiểu. Không thêm thông tin ngoài evidence.\n"
@@ -251,7 +258,7 @@ def build_messages(task_input, evidence):
         guidance_only=_GUIDANCE_ONLY_NOTE if task_input.get("guidance_only") else "",
         directive=_directive_note(
             str(task_input.get("directive") or "default"),
-            allow_general_knowledge=config.allow_general_knowledge,
+            allow_general_knowledge=config.allow_general_knowledge or has_tier2,
             vietnamese=False,
         ),
         words=config.max_answer_words,
@@ -278,7 +285,7 @@ def build_messages_v2(task_input, evidence):
         guidance_only=_GUIDANCE_ONLY_NOTE_V2 if task_input.get("guidance_only") else "",
         directive=_directive_note(
             str(task_input.get("directive") or "default"),
-            allow_general_knowledge=config.allow_general_knowledge,
+            allow_general_knowledge=config.allow_general_knowledge or has_tier2,
             vietnamese=True,
         ),
         words=config.max_answer_words,

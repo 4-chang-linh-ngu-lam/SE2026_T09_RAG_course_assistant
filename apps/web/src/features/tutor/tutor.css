@@ -2567,25 +2567,24 @@
 .tutor-general-claim {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  color: #78350f;
+  gap: 4px;
+  padding: 6px 0 6px 12px;
+  border-left: 2.5px solid #cbd5e1;
+  background: transparent;
+  color: inherit;
 }
 
 .tutor-general-badge {
   display: inline-flex;
   align-self: flex-start;
   align-items: center;
-  padding: 2px 8px;
+  padding: 1px 7px;
   border-radius: 999px;
-  background: #fef3c7;
-  border: 1px solid #fcd34d;
-  color: #92400e;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  color: #64748b;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 /* BUSINESS_RULES C7: claims and citations read automatically from a figure. */
@@ -2677,21 +2676,22 @@
 
 .tutor-missing-parts {
   margin-top: 8px;
-  padding: 8px 12px;
-  border-radius: 9px;
-  background: #fff7ed;
-  border: 1px solid #fed7aa;
-  color: #9a3412;
-  font-size: 12.5px;
-  line-height: 1.5;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .tutor-missing-parts-title {
-  font-weight: 700;
-  margin-bottom: 4px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
 }
 
 .tutor-missing-parts ul {
-  margin: 0;
+  margin: 6px 0 2px;
   padding-left: 18px;
 }
