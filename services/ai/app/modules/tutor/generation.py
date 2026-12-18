@@ -2908,7 +2908,8 @@ def _generate_turn(
         evidence = []
     # Tier-2 Knowledge & Strategy Graph (CTGDPT 2018) + SymPy Algebraic Verification.
     # Strictly separated from Tier-1 class document evidence so citations remain pure.
-    if should_search and operation == "ASK":
+    # Runs for both ASK and side-questions routed out of active STEP_BY_STEP (CHECK).
+    if should_search:
         kg_sympy_ctx, kg_telemetry = build_tutor_support_context(
             question,
             subject_hint=class_name,
