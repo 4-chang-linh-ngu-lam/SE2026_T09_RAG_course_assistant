@@ -507,6 +507,18 @@ class AdaptiveHybridOrchestrator:
             AdaptiveScheduler(self.config.execution) as scheduler,
         ):
             adaptive_escalation_ids: list[int] = []
+            use_whole_page_vlm = (
+                has_vlm
+                and getattr(self.config.router, "vlm_mode", "adaptive") == "full"
+                and self.vl_reader is not None
+                and hasattr(self.vl_reader, "transcribe_page")
+            )
+            _BROKEN_TEXT_LAYER_CODES = {
+                "FORMULA_TEXT_LAYER_FRAGMENT",
+                "FORMULA_TEXT_LAYER_UNVERIFIED",
+                "TEXT_ENCODING_REVIEW",
+                "PAGE_TEXT_LAYER_UNUSABLE",
+            }
             for dec in decisions:
                 if dec.route != PageRoute.NATIVE_ADAPTIVE:
                     continue
@@ -516,6 +528,23 @@ class AdaptiveHybridOrchestrator:
                 )
                 if esc_reasons:
                     page["post_native_escalation"] = {"escalate": escalate_flag, "reasons": esc_reasons}
+                has_broken_text_layer = escalate_flag or any(
+                    f.get("code") in _BROKEN_TEXT_LAYER_CODES
+                    for b in (page.get("blocks") or [])
+                    for f in (b.get("review_flags") or [])
+                )
+                if use_whole_page_vlm and has_broken_text_layer:
+                    # Native PDF text layer has corrupted/fragmented math glyphs:
+                    # preserve embedded native figures and re-transcribe the full page via VLM.
+                    native_figures.setdefault(
+                        dec.page_id,
+                        [
+                            b for b in (page.get("blocks") or [])
+                            if b.get("block_type") in {"Picture", "PictureGroup", "Diagram", "Chart"}
+                        ],
+                    )
+                    ocr_decisions.append(dec)
+                    continue
                 tasks = self.region_router.route_native_page_regions(page, has_vlm=has_vlm)
                 page["region_tasks"] = [t.as_dict() for t in tasks]
                 self._record_task_telemetry(telemetry, tasks)

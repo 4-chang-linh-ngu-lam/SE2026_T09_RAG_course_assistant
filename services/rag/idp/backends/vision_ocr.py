@@ -8,8 +8,11 @@ import io
 import json
 import math
 import os
+import random
 import re
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterable
@@ -178,24 +181,46 @@ def _post_chat_completion(
     url = base_url.rstrip("/") + "/v1/chat/completions"
     body_bytes = json.dumps(payload).encode("utf-8")
     headers = build_serving_headers(service_key)
-    try:
-        if urllib.request.build_opener is _ORIG_BUILD_OPENER:
-            raw = post_json_keepalive(
-                url,
-                body_bytes,
-                headers,
-                timeout=timeout,
-                max_bytes=4_000_000,
-            )
-        else:
-            request = urllib.request.Request(url, data=body_bytes, headers=headers)
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-            with opener.open(request, timeout=timeout) as response:
-                raw = response.read(4_000_001)
-    except Exception as exc:
-        if circuit_breaker is not None and not isinstance(exc, LocalRegionError):
-            circuit_breaker.record_failure(type(exc).__name__)
-        raise
+    raw = b""
+    max_attempts = 5
+    for attempt in range(max_attempts):
+        try:
+            if urllib.request.build_opener is _ORIG_BUILD_OPENER:
+                raw = post_json_keepalive(
+                    url,
+                    body_bytes,
+                    headers,
+                    timeout=timeout,
+                    max_bytes=4_000_000,
+                )
+            else:
+                request = urllib.request.Request(url, data=body_bytes, headers=headers)
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+                with opener.open(request, timeout=timeout) as response:
+                    raw = response.read(4_000_001)
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 502, 503, 504) and attempt < max_attempts - 1:
+                retry_after = None
+                if exc.headers is not None:
+                    ra_val = exc.headers.get("Retry-After")
+                    if ra_val is not None:
+                        try:
+                            retry_after = float(ra_val)
+                        except ValueError:
+                            retry_after = None
+                delay = retry_after if retry_after is not None else min(20.0, 2.0 * (2 ** attempt))
+                time.sleep(max(0.5, min(30.0, delay)) + random.uniform(0.15, 0.75))
+                continue
+            # Rate limiting (429) is transient backpressure, not a dead endpoint;
+            # never trip the circuit breaker into falling back to Tesseract on 429.
+            if circuit_breaker is not None and exc.code != 429:
+                circuit_breaker.record_failure(f"HTTPError_{exc.code}")
+            raise
+        except Exception as exc:
+            if circuit_breaker is not None and not isinstance(exc, LocalRegionError):
+                circuit_breaker.record_failure(type(exc).__name__)
+            raise
     if len(raw) > 4_000_000:
         raise LocalRegionError("RESPONSE_BYTES", "local region response byte limit")
     try:

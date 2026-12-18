@@ -34,9 +34,18 @@ def build_canonical(
     source_metadata: dict | None = None,
     runtime_info: dict | None = None,
     calibrator_registry=None,
+    extract_questions: bool | None = None,
 ) -> dict:
-    questions = analyze_questions(pages)
     profile_name = profile or "general"
+    meta_intent = str((source_metadata or {}).get("intent") or "").strip().lower()
+    run_question_grouping = (
+        extract_questions is True
+        or (extract_questions is None and (profile_name == "exam" or meta_intent == "exam"))
+    )
+    if run_question_grouping:
+        questions = analyze_questions(pages)
+    else:
+        questions = {"version": "skipped_intent_driven", "groups": []}
     canonical_pages = []
     for page in pages:
         page_id = page.get("page_id")
