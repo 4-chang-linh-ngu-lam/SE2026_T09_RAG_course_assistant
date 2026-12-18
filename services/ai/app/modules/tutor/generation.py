@@ -66,6 +66,7 @@ from app.modules.tutor.canonical_fallback import (
     interleave_multi_query_records,
     rank_canonical_scope,
 )
+from app.modules.knowledge_graph import build_tutor_support_context
 from app.modules.tutor.citations import _canonical_records_for, locate_citations  # noqa: F401
 from app.modules.tutor.compaction import memory_is_valid
 from app.modules.tutor.figure_reading import PROMPT_VERSION as FIGURE_READING_PROMPT_VERSION
@@ -1197,13 +1198,13 @@ def _retrieve_records(
                 if _metrics is not None:
                     _metrics["rerank_status"] = rr_status
                     _metrics["path"] = "dense_rerank"
-                return select_dynamic_topk(reranked, min_k=2, focused_k=3, max_k=4)
+                return select_dynamic_topk(reranked, min_k=1, focused_k=3, max_k=4)
             multi_rerank_status = rr_status
         if _metrics is not None:
             _metrics["path"] = "dense_no_rerank" if indexed_sources else "bm25_fallback"
             if multi_rerank_status:
                 _metrics["rerank_status"] = multi_rerank_status
-        return select_dynamic_topk(candidates, min_k=2, focused_k=3, max_k=4)
+        return select_dynamic_topk(candidates, min_k=1, focused_k=3, max_k=4)
     if _metrics is not None:
         if indexed_sources:
             rr = single_rerank_status or multi_rerank_status
@@ -1214,7 +1215,7 @@ def _retrieve_records(
             _metrics["path"] = "bm25_fallback"
         elif _metrics.get("path") == "unknown":
             _metrics["path"] = "no_sources"
-    return select_dynamic_topk(ranked[0], min_k=2, focused_k=3, max_k=4) if ranked else []
+    return select_dynamic_topk(ranked[0], min_k=1, focused_k=3, max_k=4) if ranked else []
 
 
 def _retrieve(
@@ -2535,6 +2536,20 @@ def _generate_turn(
     structural_ref = extract_structural_ref(question)
     local_deictic = has_local_deictic_ref(question)
     explicit_page = extract_explicit_page(question)
+    if (
+        active_anchor is not None
+        and active_anchor.origin == "explicit_page"
+        and explicit_page is None
+    ):
+        explicit_page = active_anchor.page
+        if structural_ref is None and history:
+            for msg in reversed(history):
+                m_role = getattr(msg, "role", None) or (msg.get("role") if isinstance(msg, dict) else None)
+                if str(m_role or "").upper() != "USER":
+                    continue
+                prev_q = getattr(msg, "content", None) or (msg.get("content") if isinstance(msg, dict) else "") or ""
+                structural_ref = extract_structural_ref(str(prev_q))
+                break
     uses_reading_anchor = active_anchor is not None and (
         explicit_page is not None or structural_ref is not None or local_deictic or bool(condensed_hint)
     )
@@ -2672,7 +2687,7 @@ def _generate_turn(
         should_search
         and operation == "ASK"
         and structural_ref is not None
-        and active_anchor is None
+        and (active_anchor is None or active_anchor.origin == "history")
         and is_underspecified_structural_query(question, structural_ref)
         and scope.grants
     ):
@@ -2870,6 +2885,24 @@ def _generate_turn(
                         )
     else:
         evidence = []
+    # Tier-2 Knowledge & Strategy Graph (CTGDPT 2018) + SymPy Algebraic Verification.
+    # Strictly separated from Tier-1 class document evidence so citations remain pure.
+    if should_search and operation == "ASK":
+        kg_sympy_ctx, kg_telemetry = build_tutor_support_context(
+            question,
+            subject_hint=class_name,
+            grade=grade,
+            class_id=str(scope.class_id),
+            evidence=evidence,
+        )
+        if kg_sympy_ctx:
+            generation_context_hint = (
+                f"{generation_context_hint}\n\n{kg_sympy_ctx}"
+                if generation_context_hint
+                else kg_sympy_ctx
+            )
+        if _metrics is not None and kg_telemetry:
+            _metrics.update(kg_telemetry)
     if _metrics is not None and not evidence and _metrics.get("path") == "unknown":
         _metrics["path"] = "no_sources"
     expanded_tried = False

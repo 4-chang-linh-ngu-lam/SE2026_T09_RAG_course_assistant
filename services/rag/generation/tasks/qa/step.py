@@ -722,8 +722,11 @@ def _fallback_step_hint(step: dict, level: int) -> str:
     for cite in step.get("evidence") or ():
         quote = (cite.get("quote") or "").strip() if isinstance(cite, dict) else ""
         if quote and (len(expected_key) < 3 or expected_key not in norm_key(quote)):
-            safe_quote = quote
-            break
+            cleaned_q = re.sub(r"\*{1,2}|_{2}", "", quote).replace("⇔", r"\Leftrightarrow")
+            # Never interpolate a truncated quote with unbalanced $ delimiters (breaks KaTeX).
+            if cleaned_q.count("$") % 2 == 0:
+                safe_quote = cleaned_q
+                break
     if level <= 1:
         if safe_quote:
             return f"Ở bước này, em cần {goal.rstrip('.')}. Gợi ý từ tài liệu: «{safe_quote}» — em thử làm bước đầu xem sao nhé?"

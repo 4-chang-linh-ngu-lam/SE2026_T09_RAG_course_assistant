@@ -273,6 +273,8 @@ def run_whole_page_vlm_ocr(
         source_image_sha256=rendered.sha256,
         page_image=str(rendered.path),
     )
+    if native_figures:
+        prepare_page_figures(page, out_dir)
     page["profile"] = profile_name
     page["ocr_language"] = lang
     page["parser"] = "vlm_full_page"

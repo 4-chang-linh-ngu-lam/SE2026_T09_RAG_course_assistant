@@ -208,6 +208,45 @@ def extract_reading_anchor(
 
     # Priority 0: Explicit page number in the student's own question ("ví dụ 1 trang 6").
     explicit_page = extract_explicit_page(question)
+    if explicit_page is None and history:
+        bare_num = re.fullmatch(r"\s*(\d{1,4})\s*[.,!?;]?\s*", question or "")
+        if bare_num:
+            num_val = int(bare_num.group(1))
+            if 1 <= num_val <= 2000:
+                for msg in reversed(history):
+                    role = getattr(msg, "role", None) or (msg.get("role") if isinstance(msg, dict) else None)
+                    if str(role or "").upper() != "ASSISTANT":
+                        continue
+                    last_content = str(
+                        getattr(msg, "content", None)
+                        or (msg.get("content") if isinstance(msg, dict) else "")
+                        or ""
+                    ).casefold()
+                    rendered = getattr(msg, "rendered", None)
+                    if rendered is None and isinstance(msg, dict):
+                        rendered = msg.get("rendered") or msg.get("rendered_payload_json")
+                    if isinstance(rendered, str):
+                        try:
+                            rendered = json.loads(rendered)
+                        except ValueError:
+                            rendered = None
+                    last_status = rendered.get("status") if isinstance(rendered, dict) else None
+                    last_clarify = str(
+                        (rendered.get("clarification_question") if isinstance(rendered, dict) else "") or ""
+                    ).casefold()
+                    claim_texts = " ".join(
+                        str(c.get("text") or "")
+                        for c in ((rendered.get("claims") if isinstance(rendered, dict) else None) or ())
+                        if isinstance(c, dict)
+                    ).casefold()
+                    if (
+                        last_status == "needs_clarification"
+                        or "trang nào" in last_content
+                        or "trang nào" in last_clarify
+                        or "trang nào" in claim_texts
+                    ):
+                        explicit_page = num_val
+                    break
     if explicit_page is not None and scope.grants:
         chosen: ActiveGrant | None = None
         if len(scope.grants) == 1:

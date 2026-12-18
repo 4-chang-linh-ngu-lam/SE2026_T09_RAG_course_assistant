@@ -1,0 +1,419 @@
+{
+  "curriculum_version": "gdpt_2018",
+  "subject": "toan",
+  "grades": [10, 11, 12],
+  "nodes": [
+    {
+      "id": "math10.func.domain_monotonicity",
+      "subject": "toan",
+      "grade": 10,
+      "node_type": "concept",
+      "title": "Tập xác định và tính đồng biến, nghịch biến cơ bản",
+      "summary_card": "Điều kiện xác định thường gặp: $\\frac{A}{B}$ cần $B \\neq 0$; $\\sqrt{A}$ cần $A \\ge 0$; $\\frac{1}{\\sqrt{A}}$ cần $A > 0$. Hàm số $f$ đồng biến trên $K$ nếu $\\forall x_1 < x_2 \\in K \\Rightarrow f(x_1) < f(x_2)$, nghịch biến nếu $f(x_1) > f(x_2)$.",
+      "keywords": ["tập xác định", "điều kiện xác định", "căn thức", "đồng biến", "nghịch biến"],
+      "source_ref": "CTGDPT 2018 — Toán 10, Chương Hàm số"
+    },
+    {
+      "id": "math10.quad.sign_table",
+      "subject": "toan",
+      "grade": 10,
+      "node_type": "theorem",
+      "title": "Dấu của tam thức bậc hai",
+      "summary_card": "Cho $f(x) = ax^2 + bx + c$ ($a \\neq 0$), $\\Delta = b^2 - 4ac$. Nếu $\\Delta < 0$: $f(x)$ cùng dấu với $a$ với mọi $x \\in \\mathbb{R}$. Nếu $\\Delta = 0$: $f(x)$ cùng dấu với $a$ với mọi $x \\neq -\\frac{b}{2a}$. Nếu $\\Delta > 0$ có 2 nghiệm $x_1 < x_2$: trong khoảng hai nghiệm trái dấu với $a$, ngoài khoảng hai nghiệm cùng dấu với $a$.",
+      "keywords": ["tam thức bậc hai", "xét dấu", "delta", "bất phương trình bậc hai", "trong trái ngoài cùng"],
+      "source_ref": "CTGDPT 2018 — Toán 10, Chương Hàm số bậc hai"
+    },
+    {
+      "id": "math10.vec.dot_product",
+      "subject": "toan",
+      "grade": 10,
+      "node_type": "formula",
+      "title": "Tích vô hướng hai vectơ và góc",
+      "summary_card": "Tích vô hướng $\\vec{a} \\cdot \\vec{b} = |\\vec{a}||\\vec{b}|\\cos(\\vec{a}, \\vec{b})$. Trong tọa độ: $\\vec{a} \\cdot \\vec{b} = x_1x_2 + y_1y_2$. Hai vectơ vuông góc khi và chỉ khi $\\vec{a} \\cdot \\vec{b} = 0$.",
+      "keywords": ["tích vô hướng", "vectơ", "vuông góc", "góc giữa hai vectơ"],
+      "source_ref": "CTGDPT 2018 — Toán 10, Chương Vectơ"
+    },
+    {
+      "id": "math10.comb.counting",
+      "subject": "toan",
+      "grade": 10,
+      "node_type": "formula",
+      "title": "Quy tắc đếm, Hoán vị, Chỉnh hợp, Tổ hợp",
+      "summary_card": "Hoán vị: $P_n = n!$. Chỉnh hợp (có thứ tự): $A_n^k = \\frac{n!}{(n-k)!}$. Tổ hợp (không thứ tự): $C_n^k = \\frac{n!}{k!(n-k)!}$. Quy tắc cộng áp dụng cho các phương án rời nhau; quy tắc nhân cho các bước liên tiếp.",
+      "keywords": ["tổ hợp", "chỉnh hợp", "hoán vị", "quy tắc đếm", "quy tắc nhân", "quy tắc cộng"],
+      "source_ref": "CTGDPT 2018 — Toán 10, Chương Đại số tổ hợp"
+    },
+    {
+      "id": "math10.prob.classical",
+      "subject": "toan",
+      "grade": 10,
+      "node_type": "formula",
+      "title": "Xác suất cổ điển và biến cố đối",
+      "summary_card": "Xác suất cổ điển $P(A) = \\frac{n(A)}{n(\\Omega)}$ với $0 \\le P(A) \\le 1$. Biến cố đối $\\overline{A}$ thỏa $P(\\overline{A}) = 1 - P(A)$.",
+      "keywords": ["xác suất cổ điển", "không gian mẫu", "biến cố đối"],
+      "source_ref": "CTGDPT 2018 — Toán 10, Chương Xác suất"
+    },
+    {
+      "id": "math11.trig.equations",
+      "subject": "toan",
+      "grade": 11,
+      "node_type": "formula",
+      "title": "Công thức lượng giác cơ bản và phương trình lượng giác",
+      "summary_card": "$\\sin^2 x + \\cos^2 x = 1$, $\\sin 2x = 2\\sin x\\cos x$, $\\cos 2x = 2\\cos^2 x - 1 = 1 - 2\\sin^2 x$. Phương trình $\\sin x = \\sin \\alpha \\Leftrightarrow x = \\alpha + k2\\pi$ hoặc $x = \\pi - \\alpha + k2\\pi$; $\\cos x = \\cos \\alpha \\Leftrightarrow x = \\pm \\alpha + k2\\pi$ ($k \\in \\mathbb{Z}$).",
+      "keywords": ["lượng giác", "sin", "cos", "tan", "phương trình lượng giác"],
+      "source_ref": "CTGDPT 2018 — Toán 11, Chương Hàm số lượng giác"
+    },
+    {
+      "id": "math11.limit.function",
+      "subject": "toan",
+      "grade": 11,
+      "node_type": "concept",
+      "title": "Giới hạn hàm số tại vô cực và giới hạn một phía",
+      "summary_card": "Giới hạn hữu hạn tại vô cực $\\lim_{x \\to \\pm\\infty} \\frac{c}{x^k} = 0$ ($k > 0$). Khử dạng vô định $\\frac{\\infty}{\\infty}$ bằng chia cả tử và mẫu cho lũy thừa bậc cao nhất; chú ý khi $x \\to -\\infty$ thì $\\sqrt{x^2} = |x| = -x$. Giới hạn một phía $x \\to x_0^+$ ($x > x_0$) và $x \\to x_0^-$ ($x < x_0$).",
+      "keywords": ["giới hạn", "lim", "vô cực", "giới hạn một phía", "dạng vô định"],
+      "source_ref": "CTGDPT 2018 — Toán 11, Chương Giới hạn"
+    },
+    {
+      "id": "math11.limit.continuity",
+      "subject": "toan",
+      "grade": 11,
+      "node_type": "concept",
+      "title": "Hàm số liên tục tại một điểm và trên đoạn",
+      "summary_card": "Hàm số $f(x)$ liên tục tại $x_0$ khi $\\lim_{x \\to x_0} f(x) = f(x_0)$. Hàm đa thức, phân thức hữu tỉ, căn thức, lượng giác, mũ, logarit đều liên tục trên từng khoảng xác định của chúng.",
+      "keywords": ["liên tục", "hàm số liên tục", "liên tục trên đoạn"],
+      "source_ref": "CTGDPT 2018 — Toán 11, Chương Giới hạn và hàm số liên tục"
+    },
+    {
+      "id": "math11.exp_log.properties",
+      "subject": "toan",
+      "grade": 11,
+      "node_type": "formula",
+      "title": "Lũy thừa, Logarit và điều kiện xác định",
+      "summary_card": "Với $a > 0, a \\neq 1$ và $x, y > 0$: $\\log_a(xy) = \\log_a x + \\log_a y$, $\\log_a\\frac{x}{y} = \\log_a x - \\log_a y$, $\\log_a(x^\\alpha) = \\alpha\\log_a x$, đổi cơ số $\\log_a b = \\frac{\\ln b}{\\ln a}$. Hàm $y = a^x$ và $y = \\log_a x$ đồng biến khi $a > 1$, nghịch biến khi $0 < a < 1$.",
+      "keywords": ["logarit", "lũy thừa", "mũ", "cơ số", "ln", "điều kiện logarit"],
+      "source_ref": "CTGDPT 2018 — Toán 11, Chương Hàm số mũ và logarit"
+    },
+    {
+      "id": "math11.deriv.basic_rules",
+      "subject": "toan",
+      "grade": 11,
+      "node_type": "formula",
+      "title": "Bảng công thức đạo hàm cơ bản và quy tắc tính đạo hàm",
+      "summary_card": "$(x^n)' = nx^{n-1}$; $(\\sqrt{x})' = \\frac{1}{2\\sqrt{x}}$; $(\\frac{1}{x})' = -\\frac{1}{x^2}$; $(e^x)' = e^x$; $(a^x)' = a^x\\ln a$; $(\\ln x)' = \\frac{1}{x}$; $(\\sin x)' = \\cos x$; $(\\cos x)' = -\\sin x$. Quy tắc: $(uv)' = u'v + uv'$; $(\\frac{u}{v})' = \\frac{u'v - uv'}{v^2}$.",
+      "keywords": ["đạo hàm", "công thức đạo hàm", "f'(x)", "tính đạo hàm", "bảng đạo hàm", "đạo hàm căn"],
+      "source_ref": "CTGDPT 2018 — Toán 11, Chương Đạo hàm"
+    },
+    {
+      "id": "math11.deriv.chain_rule",
+      "subject": "toan",
+      "grade": 11,
+      "node_type": "formula",
+      "title": "Quy tắc đạo hàm hàm hợp",
+      "summary_card": "Nếu $y = f(u)$ với $u = u(x)$ thì $y'_x = f'(u) \\cdot u'(x)$. Các dạng hay dùng nhất: $(u^n)' = n u^{n-1} u'$; $(\\sqrt{u})' = \\frac{u'}{2\\sqrt{u}}$ (VD: $(\\sqrt{1-x^2})' = \\frac{-2x}{2\\sqrt{1-x^2}} = \\frac{-x}{\\sqrt{1-x^2}}$); $(e^u)' = u'e^u$; $(\\ln|u|)' = \\frac{u'}{u}$.",
+      "keywords": ["đạo hàm hàm hợp", "f'(u)", "căn u", "tại sao có f'", "đạo hàm của căn", "chain rule"],
+      "source_ref": "CTGDPT 2018 — Toán 11, Chương Đạo hàm"
+    },
+    {
+      "id": "math11.geom3d.perpendicular",
+      "subject": "toan",
+      "grade": 11,
+      "node_type": "theorem",
+      "title": "Quan hệ vuông góc, góc và khoảng cách trong không gian",
+      "summary_card": "Đường thẳng $d \\perp (P)$ khi $d$ vuông góc với 2 đường thẳng cắt nhau nằm trong $(P)$. Định lí ba đường vuông góc giúp xác định góc giữa đường và mặt, góc nhị diện, và khoảng cách từ điểm đến mặt phẳng.",
+      "keywords": ["vuông góc", "khoảng cách", "góc nhị diện", "hình học không gian", "chân đường cao"],
+      "source_ref": "CTGDPT 2018 — Toán 11, Chương Quan hệ vuông góc"
+    },
+    {
+      "id": "math11.prob.rules",
+      "subject": "toan",
+      "grade": 11,
+      "node_type": "formula",
+      "title": "Quy tắc cộng và nhân xác suất",
+      "summary_card": "Quy tắc cộng tổng quát: $P(A \\cup B) = P(A) + P(B) - P(A \\cap B)$ (nếu xung khắc thì $P(A \\cap B) = 0$). Nếu $A, B$ độc lập thì $P(A \\cap B) = P(A) \\cdot P(B)$.",
+      "keywords": ["quy tắc cộng xác suất", "quy tắc nhân xác suất", "biến cố độc lập", "xung khắc"],
+      "source_ref": "CTGDPT 2018 — Toán 11, Chương Xác suất"
+    },
+    {
+      "id": "math12.calc.monotonicity",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "theorem",
+      "title": "Tính đơn điệu của hàm số bằng đạo hàm",
+      "summary_card": "Cho $f$ có đạo hàm trên khoảng $K$: nếu $f'(x) \\ge 0$ trên $K$ (và $f'(x)=0$ chỉ tại hữu hạn điểm) thì $f$ đồng biến trên $K$; nếu $f'(x) \\le 0$ (và $f'(x)=0$ chỉ tại hữu hạn điểm) thì $f$ nghịch biến trên $K$.",
+      "keywords": ["đơn điệu", "đồng biến", "nghịch biến", "xét dấu đạo hàm", "bảng biến thiên"],
+      "source_ref": "CTGDPT 2018 — Toán 12, Chương I"
+    },
+    {
+      "id": "math12.calc.extrema",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "theorem",
+      "title": "Cực trị của hàm số (cực đại, cực tiểu)",
+      "summary_card": "Nếu $f$ liên tục tại $x_0$ và $f'(x)$ đổi dấu khi qua $x_0$: từ dương sang âm $\\Rightarrow x_0$ là điểm cực đại; từ âm sang dương $\\Rightarrow x_0$ là điểm cực tiểu. Lưu ý phân biệt điểm cực trị $x_0$, giá trị cực trị $y_{CT}=f(x_0)$, và điểm cực trị của đồ thị $M(x_0; y_0)$.",
+      "keywords": ["cực trị", "cực đại", "cực tiểu", "đổi dấu đạo hàm", "điểm cực trị"],
+      "source_ref": "CTGDPT 2018 — Toán 12, Chương I"
+    },
+    {
+      "id": "math12.calc.minmax",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "theorem",
+      "title": "Giá trị lớn nhất và giá trị nhỏ nhất trên đoạn [a; b]",
+      "summary_card": "Với $f$ liên tục trên $[a; b]$: tìm các điểm $x_i \\in (a; b)$ mà $f'(x_i)=0$ hoặc không có đạo hàm, tính $f(a), f(b), f(x_i)$ rồi so sánh để kết luận $\\max_{[a;b]} f$ và $\\min_{[a;b]} f$.",
+      "keywords": ["giá trị lớn nhất", "giá trị nhỏ nhất", "GTLN", "GTNN", "max", "min"],
+      "source_ref": "CTGDPT 2018 — Toán 12, Chương I"
+    },
+    {
+      "id": "math12.calc.asymptotes",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "concept",
+      "title": "Đường tiệm cận đứng, ngang và xiên",
+      "summary_card": "Tiệm cận ngang $y = y_0$ khi $\\lim_{x\\to+\\infty} f(x)=y_0$ hoặc $\\lim_{x\\to-\\infty} f(x)=y_0$. Tiệm cận đứng $x = x_0$ khi ít nhất một giới hạn một phía tại $x_0$ bằng $\\pm\\infty$. Tiệm cận xiên $y = ax + b$ ($a \\neq 0$) khi $\\lim_{x\\to\\pm\\infty}[f(x)-(ax+b)] = 0$, với $a = \\lim \\frac{f(x)}{x}$, $b = \\lim [f(x)-ax]$.",
+      "keywords": ["tiệm cận", "tiệm cận đứng", "tiệm cận ngang", "tiệm cận xiên"],
+      "source_ref": "CTGDPT 2018 — Toán 12, Chương I"
+    },
+    {
+      "id": "math12.calc.optimization",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "concept",
+      "title": "Ứng dụng đạo hàm giải bài toán tối ưu thực tiễn",
+      "summary_card": "Chuyển bài toán thực tế (chi phí, lợi nhuận, thể tích, khoảng cách ngắn nhất) về hàm mục tiêu $y = f(x)$ trên miền xác định thực tế $D$, dùng đạo hàm và bảng biến thiên tìm giá trị tối ưu.",
+      "keywords": ["tối ưu", "bài toán thực tế", "lợi nhuận lớn nhất", "chi phí nhỏ nhất", "mô hình hóa"],
+      "source_ref": "CTGDPT 2018 — Toán 12, Chương I"
+    },
+    {
+      "id": "math12.oxyz.coords_cross",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "formula",
+      "title": "Hệ tọa độ Oxyz và tích có hướng hai vectơ",
+      "summary_card": "Tích có hướng $[\\vec{u}, \\vec{v}]$ vuông góc với cả $\\vec{u}$ và $\\vec{v}$, có độ dài $|[\\vec{u}, \\vec{v}]| = |\\vec{u}||\\vec{v}|\\sin(\\vec{u},\\vec{v})$ bằng diện tích hình bình hành. Dùng tìm vectơ pháp tuyến mặt phẳng, diện tích tam giác, thể tích tứ diện $V = \\frac{1}{6}|[\\vec{AB}, \\vec{AC}] \\cdot \\vec{AD}|$.",
+      "keywords": ["Oxyz", "tích có hướng", "vectơ pháp tuyến", "tọa độ không gian"],
+      "source_ref": "CTGDPT 2018 — Toán 12, Chương II & V"
+    },
+    {
+      "id": "math12.oxyz.plane_line_sphere",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "formula",
+      "title": "Phương trình mặt phẳng, đường thẳng và mặt cầu trong Oxyz",
+      "summary_card": "Mặt phẳng $(P): Ax+By+Cz+D=0$ có VTPT $\\vec{n}=(A;B;C)$, khoảng cách $d(M,(P))=\\frac{|Ax_0+By_0+Cz_0+D|}{\\sqrt{A^2+B^2+C^2}}$. Mặt cầu tâm $I(a;b;c)$ bán kính $R$: $(x-a)^2+(y-b)^2+(z-c)^2=R^2$.",
+      "keywords": ["mặt phẳng", "đường thẳng", "mặt cầu", "khoảng cách Oxyz", "phương trình mặt phẳng"],
+      "source_ref": "CTGDPT 2018 — Toán 12, Chương V"
+    },
+    {
+      "id": "math12.stat.grouped_variance",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "formula",
+      "title": "Phương sai và độ lệch chuẩn mẫu số liệu ghép nhóm",
+      "summary_card": "Với giá trị đại diện $c_i$ và tần số $n_i$ ($n = \\sum n_i$), trung bình $\\bar{x} = \\frac{1}{n}\\sum n_i c_i$, phương sai $s^2 = \\frac{1}{n}\\sum n_i (c_i - \\bar{x})^2 = \\frac{1}{n}\\sum n_i c_i^2 - \\bar{x}^2$, độ lệch chuẩn $s = \\sqrt{s^2}$.",
+      "keywords": ["thống kê", "ghép nhóm", "phương sai", "độ lệch chuẩn", "tứ phân vị"],
+      "source_ref": "CTGDPT 2018 — Toán 12, Chương III"
+    },
+    {
+      "id": "math12.int.antiderivative",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "formula",
+      "title": "Nguyên hàm và bảng nguyên hàm cơ bản",
+      "summary_card": "$F(x)$ là nguyên hàm của $f(x)$ trên $K$ nếu $F'(x) = f(x)$. Cơ bản: $\\int x^\\alpha dx = \\frac{x^{\\alpha+1}}{\\alpha+1}+C$ ($\\alpha\\neq -1$), $\\int \\frac{1}{x}dx = \\ln|x|+C$, $\\int e^x dx = e^x+C$, $\\int \\sin x dx = -\\cos x+C$, $\\int \\cos x dx = \\sin x+C$.",
+      "keywords": ["nguyên hàm", "bảng nguyên hàm", "tìm nguyên hàm"],
+      "source_ref": "CTGDPT 2018 — Toán 12, Chương IV"
+    },
+    {
+      "id": "math12.int.definite_apps",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "formula",
+      "title": "Tích phân và ứng dụng tính diện tích, thể tích",
+      "summary_card": "Newton-Leibniz: $\\int_a^b f(x)dx = F(b) - F(a)$. Diện tích hình phẳng giới hạn bởi $y=f(x), y=g(x)$ trên $[a;b]$: $S = \\int_a^b |f(x)-g(x)|dx$. Thể tích khối tròn xoay quanh $Ox$: $V = \\pi \\int_a^b f^2(x)dx$.",
+      "keywords": ["tích phân", "diện tích hình phẳng", "thể tích khối tròn xoay", "Newton-Leibniz"],
+      "source_ref": "CTGDPT 2018 — Toán 12, Chương IV"
+    },
+    {
+      "id": "math12.prob.conditional_bayes",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "formula",
+      "title": "Xác suất có điều kiện, xác suất toàn phần và công thức Bayes",
+      "summary_card": "Xác suất có điều kiện: $P(A|B) = \\frac{P(A \\cap B)}{P(B)}$ ($P(B)>0$). Xác suất toàn phần: $P(A) = P(B)P(A|B) + P(\\overline{B})P(A|\\overline{B})$. Công thức Bayes: $P(B|A) = \\frac{P(B)P(A|B)}{P(A)}$.",
+      "keywords": ["xác suất có điều kiện", "Bayes", "xác suất toàn phần", "P(A|B)"],
+      "source_ref": "CTGDPT 2018 — Toán 12, Chương VI"
+    },
+    {
+      "id": "method.ghep_truc",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "method",
+      "title": "Kỹ thuật Ghép trục và công thức đếm cực trị hàm trị tuyệt đối",
+      "summary_card": "Với bài toán cực trị/đơn điệu hàm hợp $y = f(u(x))$ hoặc $y = |g(x)|$: (1) Lập dòng $x$ và dòng $u(x)$ với các cực trị của $u$; (2) Chèn các điểm cực trị của $f$ vào mỗi khoảng đơn điệu của $u$ để đọc thẳng chiều biến thiên của $f(u(x))$; (3) Với $y = |g(x)|$, số cực trị $S = a + b$ ($a$: số cực trị của $g(x)$, $b$: số nghiệm đơn/bội lẻ của $g(x)=0$).",
+      "keywords": ["ghép trục", "hàm hợp", "trị tuyệt đối", "cực trị hàm hợp", "đếm cực trị", "số điểm cực trị"],
+      "trigger_pattern": "f(u(x)), |f(x) + m|, đếm số điểm cực trị hàm hợp hoặc trị tuyệt đối chứa tham số m",
+      "valid_when": "Hàm u(x) tường minh, dễ tìm cực trị và giới hạn; hàm f(t) cho sẵn đồ thị hoặc bảng biến thiên/f'(t).",
+      "invalid_when": "Không dùng trực tiếp khi u(x) chứa tham số khó tách hoặc hàm có điểm gián đoạn không xác định rõ.",
+      "exam_cost": "fast",
+      "source_ref": "Exam Strategy Layer — Giải tích 12"
+    },
+    {
+      "id": "method.ham_dac_trung",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "method",
+      "title": "Phương pháp Hàm đặc trưng đơn điệu g(u) = g(v)",
+      "summary_card": "Biến đổi phương trình/bất phương trình (thường là mũ–logarit 1 hoặc 2 biến) về dạng $g(u) = g(v)$ (hoặc $g(u) \\le g(v)$) với $g(t)$ đơn điệu nghiêm ngặt trên miền $D$ (chứng minh $g'(t) > 0$ hoặc $g'(t) < 0$). Suy ra ngay $u = v$ (hoặc $u \\le v$ nếu đồng biến, đảo chiều nếu nghịch biến).",
+      "keywords": ["hàm đặc trưng", "bất phương trình mũ", "logarit 2 biến", "cặp số nguyên", "đơn điệu"],
+      "trigger_pattern": "Phương trình/bất phương trình mũ–logarit đối xứng hoặc 2 biến (x, y) hỏi đếm cặp nguyên",
+      "valid_when": "Biểu thức tách được 2 vế cùng cấu trúc g(u) và g(v), đồng thời chứng minh được g'(t) giữ nguyên 1 dấu trên toàn miền chứa u, v.",
+      "invalid_when": "Cấm suy ra u = v nếu g(t) có cực trị (không đơn điệu trên miền xét) hoặc chưa kiểm tra tập xác định của u, v.",
+      "exam_cost": "fast",
+      "source_ref": "Exam Strategy Layer — Mũ–Logarit & Ứng dụng đạo hàm"
+    },
+    {
+      "id": "method.co_lap_tham_so",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "method",
+      "title": "Cô lập tham số m kết hợp bảng biến thiên",
+      "summary_card": "Đưa điều kiện về dạng $m \\ge g(x)$ (hoặc $m = g(x)$) trên miền $K$. Nếu cần đúng với mọi $x \\in K$: $m \\ge \\max_K g(x)$; nếu cần tồn tại nghiệm: $\\min_K g(x) \\le m \\le \\max_K g(x)$ (chú ý dấu bằng tại đầu mút mở).",
+      "keywords": ["cô lập m", "tham số m", "nghiệm", "đồng biến với mọi x", "tìm m"],
+      "trigger_pattern": "Tìm tham số m để hàm đơn điệu trên khoảng K hoặc phương trình/BPT có nghiệm trên K",
+      "valid_when": "Tham số m xuất hiện bậc nhất và hệ số của m không đổi dấu trên miền K (hoặc chia xét 2 trường hợp dấu).",
+      "invalid_when": "Không chia 2 vế cho biểu thức chứa x chưa biết dấu; không áp dụng trực tiếp khi m ở bậc hai không đặt ẩn phụ được.",
+      "exam_cost": "fast",
+      "source_ref": "Exam Strategy Layer — Giải tích 12"
+    },
+    {
+      "id": "method.toa_do_hoa_oxyz",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "method",
+      "title": "Tọa độ hóa hình học không gian bằng hệ trục Oxyz",
+      "summary_card": "Chọn gốc $O$ tại giao điểm 3 đường đôi một vuông góc (hoặc hình chiếu đỉnh xuống đáy), gán tọa độ các đỉnh, sau đó dùng công thức tích vô hướng/có hướng tính thẳng khoảng cách và góc mà không cần dựng hình phụ phức tạp.",
+      "keywords": ["tọa độ hóa", "gắn trục Oxyz", "khoảng cách hai đường chéo nhau", "góc nhị diện"],
+      "trigger_pattern": "Bài toán tính khoảng cách, góc trong hình chóp/lăng trụ có nhiều yếu tố vuông góc",
+      "valid_when": "Hình có sẵn hoặc dễ xác định 3 trục đôi một vuông góc (hình lập phương, hộp chữ nhật, chóp có cạnh bên vuông góc đáy, đáy vuông/đều).",
+      "invalid_when": "Tránh dùng nếu hình quá tổng quát không có góc vuông rõ ràng khiến tọa độ chứa nhiều căn phức tạp.",
+      "exam_cost": "fast",
+      "source_ref": "Exam Strategy Layer — Hình học Oxyz 12"
+    },
+    {
+      "id": "method.so_do_cay_bayes",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "method",
+      "title": "Sơ đồ cây cho Xác suất có điều kiện và Công thức Bayes",
+      "summary_card": "Vẽ sơ đồ cây 2 tầng: tầng 1 phân hoạch không gian mẫu theo $B, \\overline{B}$ (hoặc $B_1, B_2, B_3$); tầng 2 ghi $P(A|B_i)$. Nhân dọc theo từng nhánh để lấy $P(A \\cap B_i)$, cộng các nhánh kết thúc ở $A$ ra $P(A)$, rồi chia nhánh mục tiêu cho $P(A)$ ra ngay $P(B_i|A)$.",
+      "keywords": ["sơ đồ cây", "Bayes", "xác suất có điều kiện", "xác suất toàn phần", "bài toán thực tế xác suất"],
+      "trigger_pattern": "Bài toán thực tế 2 giai đoạn (y tế xét nghiệm, dây chuyền sản xuất, chọn hộp bi) hỏi xác suất ngược P(B|A)",
+      "valid_when": "Mọi bài toán xác suất có điều kiện nhiều nhánh và công thức Bayes (rất hay gặp ở Phần II Đúng/Sai và Phần III Trả lời ngắn).",
+      "invalid_when": "Không nhầm lẫn giữa P(A|B) và P(B|A) khi gán trọng số lên nhánh tầng 2.",
+      "exam_cost": "fast",
+      "source_ref": "Exam Strategy Layer — Xác suất 12 CTGDPT 2018"
+    },
+    {
+      "id": "method.mo_hinh_hoa_toi_uu",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "method",
+      "title": "Quy trình 4 bước giải nhanh bài toán Tối ưu thực tế (Phần III)",
+      "summary_card": "(1) Chọn 1 ẩn $x$ tự nhiên nhất (cạnh, thời gian, mức tăng giá) và chốt ngay miền chặn thực tế $a < x < b$; (2) Biểu diễn đại lượng cần tối ưu $F(x)$ theo $x$; (3) Giải $F'(x)=0$ trên $(a;b)$ và lập bảng biến thiên; (4) Đọc kỹ yêu cầu làm tròn (hàng phần chục/phần trăm) cho phiếu Trả lời ngắn.",
+      "keywords": ["bài toán tối ưu", "mô hình hóa", "trả lời ngắn", "lợi nhuận tối đa", "chi phí tối thiểu"],
+      "trigger_pattern": "Bài toán thực tế tìm giá trị lớn nhất/nhỏ nhất về chi phí, lợi nhuận, thể tích, quãng đường ngắn nhất",
+      "valid_when": "Mọi bài toán tối ưu 1 biến hoặc quy được về 1 biến qua ràng buộc hình học/kinh tế.",
+      "invalid_when": "Không bỏ qua bước kiểm tra điều kiện biên (a; b) vì cực trị có thể nằm tại biên hoặc làm biến phụ âm.",
+      "exam_cost": "fast",
+      "source_ref": "Exam Strategy Layer — Toán 12 CTGDPT 2018"
+    },
+    {
+      "id": "pitfall.nghiem_boi_chan",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "pitfall",
+      "title": "Bẫy nghiệm bội chẵn khi đếm cực trị",
+      "summary_card": "Cảnh báo: Điểm $x_0$ là nghiệm bội chẵn của $f'(x) = 0$ (hoặc của $g(x) = 0$ trong $y = |g(x)|$) KHÔNG làm đổi dấu nên KHÔNG phải là điểm cực trị. Luôn loại nghiệm bội chẵn (tiếp xúc trục hoành) khi đếm cực trị!",
+      "keywords": ["nghiệm bội chẵn", "đổi dấu", "cực trị", "bẫy"],
+      "source_ref": "Exam Pitfalls — Giải tích 12"
+    },
+    {
+      "id": "pitfall.dau_mut_co_lap_m",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "pitfall",
+      "title": "Bẫy dấu bằng tại đầu mút mở khi cô lập tham số m",
+      "summary_card": "Cảnh báo: Khi giải $m \\ge g(x)$ với mọi $x \\in (a; b)$, cần kiểm tra riêng xem $g(x)$ có đạt giá trị tại đầu mút hay chỉ tiến tới giới hạn $\\sup g(x)$ để quyết định lấy dấu $\\ge$ hay $>$, tránh đếm thừa hoặc thiếu đúng 1 giá trị nguyên của $m$!",
+      "keywords": ["đầu mút", "giá trị nguyên của m", "dấu bằng", "cô lập tham số"],
+      "source_ref": "Exam Pitfalls — Giải tích 12"
+    },
+    {
+      "id": "pitfall.nham_chieu_bayes",
+      "subject": "toan",
+      "grade": 12,
+      "node_type": "pitfall",
+      "title": "Bẫy đảo ngược xác suất có điều kiện P(A|B) vs P(B|A)",
+      "summary_card": "Cảnh báo: $P(A|B) \\neq P(B|A)$. Ví dụ: xác suất xét nghiệm dương tính khi bị bệnh $P(+|\\text{Bệnh})$ khác hoàn toàn xác suất bị bệnh khi xét nghiệm dương tính $P(\\text{Bệnh}|+)$. Luôn gạch chân điều kiện 'biết rằng...' làm biến cố đứng sau dấu gạch đứng.",
+      "keywords": ["nhầm P(A|B)", "Bayes", "biết rằng", "xác suất ngược"],
+      "source_ref": "Exam Pitfalls — Xác suất 12 CTGDPT 2018"
+    }
+  ],
+  "edges": [
+    {"src_id": "math11.limit.continuity", "dst_id": "math11.limit.function", "relation": "REQUIRES", "weight": 1.0},
+    {"src_id": "math11.deriv.basic_rules", "dst_id": "math11.limit.function", "relation": "REQUIRES", "weight": 0.7},
+    {"src_id": "math11.deriv.chain_rule", "dst_id": "math11.deriv.basic_rules", "relation": "REQUIRES", "weight": 1.0},
+    {"src_id": "math11.deriv.chain_rule", "dst_id": "math10.func.domain_monotonicity", "relation": "REQUIRES", "weight": 0.8},
+    {"src_id": "math11.exp_log.properties", "dst_id": "math10.func.domain_monotonicity", "relation": "REQUIRES", "weight": 0.8},
+    {"src_id": "math11.prob.rules", "dst_id": "math10.prob.classical", "relation": "REQUIRES", "weight": 1.0},
+    {"src_id": "math11.prob.rules", "dst_id": "math10.comb.counting", "relation": "REQUIRES", "weight": 0.9},
+
+    {"src_id": "math12.calc.monotonicity", "dst_id": "math11.deriv.chain_rule", "relation": "REQUIRES", "weight": 1.0},
+    {"src_id": "math12.calc.monotonicity", "dst_id": "math11.deriv.basic_rules", "relation": "REQUIRES", "weight": 1.0},
+    {"src_id": "math12.calc.monotonicity", "dst_id": "math10.quad.sign_table", "relation": "REQUIRES", "weight": 0.9},
+    {"src_id": "math12.calc.monotonicity", "dst_id": "math10.func.domain_monotonicity", "relation": "REQUIRES", "weight": 0.9},
+
+    {"src_id": "math12.calc.extrema", "dst_id": "math12.calc.monotonicity", "relation": "REQUIRES", "weight": 1.0},
+    {"src_id": "math12.calc.extrema", "dst_id": "math11.deriv.chain_rule", "relation": "REQUIRES", "weight": 0.9},
+    {"src_id": "math12.calc.extrema", "dst_id": "math11.limit.continuity", "relation": "REQUIRES", "weight": 0.8},
+
+    {"src_id": "math12.calc.minmax", "dst_id": "math12.calc.extrema", "relation": "REQUIRES", "weight": 0.9},
+    {"src_id": "math12.calc.minmax", "dst_id": "math11.limit.continuity", "relation": "REQUIRES", "weight": 1.0},
+
+    {"src_id": "math12.calc.asymptotes", "dst_id": "math11.limit.function", "relation": "REQUIRES", "weight": 1.0},
+    {"src_id": "math12.calc.asymptotes", "dst_id": "math10.func.domain_monotonicity", "relation": "REQUIRES", "weight": 0.8},
+
+    {"src_id": "math12.calc.optimization", "dst_id": "math12.calc.minmax", "relation": "REQUIRES", "weight": 1.0},
+    {"src_id": "math12.calc.optimization", "dst_id": "math11.deriv.chain_rule", "relation": "REQUIRES", "weight": 0.9},
+
+    {"src_id": "math12.oxyz.coords_cross", "dst_id": "math10.vec.dot_product", "relation": "REQUIRES", "weight": 1.0},
+    {"src_id": "math12.oxyz.plane_line_sphere", "dst_id": "math12.oxyz.coords_cross", "relation": "REQUIRES", "weight": 1.0},
+    {"src_id": "math12.oxyz.plane_line_sphere", "dst_id": "math11.geom3d.perpendicular", "relation": "REQUIRES", "weight": 0.9},
+
+    {"src_id": "math12.int.antiderivative", "dst_id": "math11.deriv.basic_rules", "relation": "REQUIRES", "weight": 1.0},
+    {"src_id": "math12.int.antiderivative", "dst_id": "math11.trig.equations", "relation": "REQUIRES", "weight": 0.7},
+    {"src_id": "math12.int.definite_apps", "dst_id": "math12.int.antiderivative", "relation": "REQUIRES", "weight": 1.0},
+
+    {"src_id": "math12.prob.conditional_bayes", "dst_id": "math11.prob.rules", "relation": "REQUIRES", "weight": 1.0},
+    {"src_id": "math12.prob.conditional_bayes", "dst_id": "math10.prob.classical", "relation": "REQUIRES", "weight": 0.9},
+
+    {"src_id": "method.ghep_truc", "dst_id": "math12.calc.extrema", "relation": "FAST_METHOD_FOR", "weight": 1.0},
+    {"src_id": "method.ghep_truc", "dst_id": "math12.calc.monotonicity", "relation": "FAST_METHOD_FOR", "weight": 0.9},
+    {"src_id": "method.ghep_truc", "dst_id": "pitfall.nghiem_boi_chan", "relation": "HAS_PITFALL", "weight": 1.0},
+
+    {"src_id": "method.ham_dac_trung", "dst_id": "math12.calc.monotonicity", "relation": "FAST_METHOD_FOR", "weight": 1.0},
+    {"src_id": "method.ham_dac_trung", "dst_id": "math11.exp_log.properties", "relation": "FAST_METHOD_FOR", "weight": 1.0},
+
+    {"src_id": "method.co_lap_tham_so", "dst_id": "math12.calc.monotonicity", "relation": "FAST_METHOD_FOR", "weight": 0.95},
+    {"src_id": "method.co_lap_tham_so", "dst_id": "math12.calc.minmax", "relation": "FAST_METHOD_FOR", "weight": 0.95},
+    {"src_id": "method.co_lap_tham_so", "dst_id": "pitfall.dau_mut_co_lap_m", "relation": "HAS_PITFALL", "weight": 1.0},
+
+    {"src_id": "method.toa_do_hoa_oxyz", "dst_id": "math12.oxyz.plane_line_sphere", "relation": "FAST_METHOD_FOR", "weight": 1.0},
+    {"src_id": "method.toa_do_hoa_oxyz", "dst_id": "math11.geom3d.perpendicular", "relation": "FAST_METHOD_FOR", "weight": 0.9},
+
+    {"src_id": "method.so_do_cay_bayes", "dst_id": "math12.prob.conditional_bayes", "relation": "FAST_METHOD_FOR", "weight": 1.0},
+    {"src_id": "method.so_do_cay_bayes", "dst_id": "pitfall.nham_chieu_bayes", "relation": "HAS_PITFALL", "weight": 1.0},
+
+    {"src_id": "method.mo_hinh_hoa_toi_uu", "dst_id": "math12.calc.optimization", "relation": "FAST_METHOD_FOR", "weight": 1.0},
+    {"src_id": "method.mo_hinh_hoa_toi_uu", "dst_id": "math12.calc.minmax", "relation": "FAST_METHOD_FOR", "weight": 0.9}
+  ]
+}

@@ -98,7 +98,7 @@ Return JSON with status, claims and missing_parts.
 - Explain clearly and naturally like a helpful tutor: organize claims logically (definition/core answer first, then key properties, formula, or an example from the evidence when helpful).
 {general}{guidance_only}{directive}
 Answer only what was asked, in the question's language, in at most {words} words and {claims} claims, without repetition. {style}
-Use context_hint only for conversational continuity (understanding what was already discussed and resolving references in the question), never as factual evidence or citations."""
+Use context_hint for conversational continuity and, when present, for server-verified [KIẾN THỨC NỀN & CHIẾN LƯỢC CTGDPT 2018] or [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] blocks (never cite them as basis "source")."""
 
 _SYSTEM_V2 = """Bạn là Lumi, gia sư AI cho học sinh phổ thông Việt Nam (lớp 6–12). Trả lời câu hỏi của học sinh CHỈ dựa trên tài liệu được cung cấp và xuất đúng một đối tượng JSON.
 
@@ -137,7 +137,7 @@ CHECK_QUESTION (tùy chọn)
 - Mọi số, kí hiệu, thuật ngữ trong câu hỏi phải đã xuất hiện trong claims; không hỏi điều claims chưa nói.
 - Không chứa hay gợi lộ đáp án. Bỏ trường này khi status là "insufficient_evidence" hoặc khi câu hỏi không thật sự có ích.
 
-ĐẦU RA: Chỉ một đối tượng JSON hợp lệ, không có chữ nào bên ngoài, không bọc trong dấu markdown code. Dùng context_hint chỉ để nối mạch hội thoại, không dùng làm dẫn chứng sự kiện."""
+ĐẦU RA: Chỉ một đối tượng JSON hợp lệ, không có chữ nào bên ngoài, không bọc trong dấu markdown code. Dùng context_hint để nối mạch hội thoại và, khi có khối [KIẾN THỨC NỀN & CHIẾN LƯỢC CTGDPT 2018] hoặc [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] do hệ thống xác minh, được dùng theo quy tắc basis "general" (không cite làm "source")."""
 
 _GENERAL_ON_V2 = (
     "- Nếu tài liệu lớp còn thiếu một phần hoặc chưa đề cập (kể cả khi chưa có tài liệu liên quan), "
@@ -148,6 +148,30 @@ _GENERAL_ON_V2 = (
     "khi câu hỏi đòi hỏi dữ kiện nội bộ của tài liệu lớp mà không thể trả lời bằng kiến thức phổ thông.\n"
 )
 _GENERAL_OFF_V2 = "- Tuyệt đối không dùng kiến thức ngoài tài liệu. Mọi ý phải có basis \"source\".\n"
+_TIER2_VERIFIED_V2 = (
+    "- Hệ thống đã gắn sẵn khối [KIẾN THỨC NỀN & CHIẾN LƯỢC CTGDPT 2018] và/hoặc [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] "
+    "đã được xác minh trong context_hint. Khi câu hỏi cần công thức nền lớp dưới hoặc kết quả tính toán cụ thể chưa có nguyên văn trong evidence, "
+    "ĐƯỢC PHÉP dùng đúng các dữ kiện đã xác minh đó trong tối đa 2 ý có basis \"general\" (không cite, không gán cho tài liệu lớp, đứng sau các ý source, "
+    "không tự thêm số liệu ngoài kết quả đã xác minh). Nếu trả lời đầy đủ câu hỏi nhờ kết hợp evidence và khối xác minh đó, đặt status \"answered\".\n"
+)
+_TIER2_VERIFIED = (
+    "- Server-verified [KIẾN THỨC NỀN & CHIẾN LƯỢC CTGDPT 2018] and/or [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] facts are provided in context_hint. "
+    "When the question needs lower-grade prerequisite formulas or exact algebraic computation not verbatim in evidence, "
+    "you MAY state those verified facts in at most 2 claims with basis \"general\" (no citations, placed after source claims, never invent numbers outside verified facts). "
+    "Set status \"answered\" when evidence + verified facts fully answer the question."
+)
+
+_TIER2_MARKERS = (
+    "[KIẾN THỨC NỀN & CHIẾN LƯỢC CTGDPT 2018]",
+    "[KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)]",
+)
+
+
+def _has_verified_tier2_support(task_input: dict | None) -> bool:
+    if not isinstance(task_input, dict):
+        return False
+    hint = str(task_input.get("context_hint") or "")
+    return any(marker in hint for marker in _TIER2_MARKERS)
 
 _GENERAL_ON = ("- If the class documents do not cover part or any of the question (including when no class evidence matches), "
                "you may answer using at most two short claims with basis \"general\" from accurate general school knowledge. "
@@ -216,8 +240,15 @@ def _claim_cap(task_input, *, sentence_ids: bool = False) -> int:
 
 def build_messages(task_input, evidence):
     config = _config(task_input)
+    has_tier2 = _has_verified_tier2_support(task_input)
+    if config.allow_general_knowledge:
+        general_note = f"{_GENERAL_ON}\n{_TIER2_VERIFIED}" if has_tier2 else _GENERAL_ON
+    elif has_tier2:
+        general_note = _TIER2_VERIFIED
+    else:
+        general_note = _GENERAL_OFF
     system = _SYSTEM.format(
-        general=_GENERAL_ON if config.allow_general_knowledge else _GENERAL_OFF,
+        general=general_note,
         guidance_only=_GUIDANCE_ONLY_NOTE if task_input.get("guidance_only") else "",
         directive=_directive_note(
             str(task_input.get("directive") or "default"),
@@ -236,8 +267,15 @@ def build_messages(task_input, evidence):
 
 def build_messages_v2(task_input, evidence):
     config = _config(task_input)
+    has_tier2 = _has_verified_tier2_support(task_input)
+    if config.allow_general_knowledge:
+        general_note = f"{_GENERAL_ON_V2}{_TIER2_VERIFIED_V2}" if has_tier2 else _GENERAL_ON_V2
+    elif has_tier2:
+        general_note = _TIER2_VERIFIED_V2
+    else:
+        general_note = _GENERAL_OFF_V2
     system = _SYSTEM_V2.format(
-        general=_GENERAL_ON_V2 if config.allow_general_knowledge else _GENERAL_OFF_V2,
+        general=general_note,
         guidance_only=_GUIDANCE_ONLY_NOTE_V2 if task_input.get("guidance_only") else "",
         directive=_directive_note(
             str(task_input.get("directive") or "default"),
@@ -263,7 +301,7 @@ def build_messages_v2(task_input, evidence):
 
 
 def _build_quick_schema(task_input, evidence, *, sentence_ids: bool):
-    allow_general = _config(task_input).allow_general_knowledge
+    allow_general = _config(task_input).allow_general_knowledge or _has_verified_tier2_support(task_input)
     claim_cap = _claim_cap(task_input, sentence_ids=sentence_ids)
     claim_chars = CLAIM_CHARS_V2 if sentence_ids else CLAIM_CHARS
     text = {"type": "string", "minLength": 1, "maxLength": claim_chars}
@@ -335,7 +373,7 @@ def build_schema_v2(task_input, evidence):
 
 
 def _validate_quick(value, task_input, evidence, *, sentence_ids: bool):
-    allow_general = _config(task_input).allow_general_knowledge
+    allow_general = _config(task_input).allow_general_knowledge or _has_verified_tier2_support(task_input)
     status = value["status"]
     enums = (
         (sentence_quote_enums(evidence) if sentence_ids else quote_enums(evidence))

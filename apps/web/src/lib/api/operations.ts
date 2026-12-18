@@ -114,14 +114,20 @@ export const operationQueryParameters: Partial<Record<OperationId, readonly stri
 };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const safeBlockId = /^[A-Za-z0-9._-]{1,200}$/;
 type PathParams = string | Record<string, string> | undefined;
+
+function isValidParam(name: string, value: string): boolean {
+  if (name === 'blockId') return safeBlockId.test(value);
+  return uuid.test(value);
+}
 
 export function operationPath(id: OperationId, parameters?: PathParams) {
   const template = operations[id][1];
   const values = typeof parameters === 'string' ? { userId: parameters } : parameters ?? {};
   return template.replace(/:([A-Za-z][A-Za-z0-9]*)/g, (_match, name: string) => {
     const value = values[name];
-    if (!value || !uuid.test(value)) throw new Error(`A valid UUID for ${name} is required`);
+    if (!value || !isValidParam(name, value)) throw new Error(`A valid ${name} is required`);
     return value;
   });
 }
@@ -138,7 +144,7 @@ function matchTemplate(template: string, path: string): boolean {
   }
   pattern += template.slice(offset).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$';
   const values = path.match(new RegExp(pattern));
-  return values !== null && names.every((_name, index) => uuid.test(values[index + 1]));
+  return values !== null && names.every((name, index) => isValidParam(name, values[index + 1]));
 }
 
 export function isImplementedOperation(method: string, path: string) {
