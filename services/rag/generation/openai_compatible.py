@@ -374,6 +374,34 @@ def _normalize_cite_ids(node: Any) -> Any:
     return node
 
 
+def _strip_harmless_optional_nulls(parsed: Any) -> Any:
+    """Remove empty/null optional keys that trigger false additionalProperties/minLength schema errors."""
+    if not isinstance(parsed, dict):
+        return parsed
+    status = parsed.get("status")
+    cq = parsed.get("check_question")
+    if cq is None or (isinstance(cq, str) and not cq.strip()) or status == "insufficient_evidence":
+        parsed.pop("check_question", None)
+    if parsed.get("missing_parts") is None and status == "answered":
+        parsed["missing_parts"] = []
+    claims = parsed.get("claims")
+    if isinstance(claims, list):
+        for claim in claims:
+            if not isinstance(claim, dict):
+                continue
+            conn = claim.get("connector")
+            if conn is None or (isinstance(conn, str) and not conn.strip()):
+                claim.pop("connector", None)
+            if claim.get("basis") == "general":
+                cite_val = claim.get("cite")
+                if cite_val is None or cite_val == []:
+                    claim.pop("cite", None)
+                ev_val = claim.get("evidence")
+                if ev_val is None or ev_val == []:
+                    claim.pop("evidence", None)
+    return parsed
+
+
 def _normalize_response_json(content: str, schema: dict[str, Any]) -> str:
     try:
         parsed = json.loads(_strip_code_fence(content))
@@ -381,6 +409,7 @@ def _normalize_response_json(content: str, schema: dict[str, Any]) -> str:
         return content
     parsed = _fill_empty_arrays(parsed, schema)
     parsed = _normalize_cite_ids(parsed)
+    parsed = _strip_harmless_optional_nulls(parsed)
     enums_by_id: dict[str, list[str]] = {}
     _extract_quote_enums(schema, enums_by_id)
     if enums_by_id:

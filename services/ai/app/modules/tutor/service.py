@@ -125,13 +125,24 @@ async def authorize_new_turn(
 ) -> GrantSnapshot:
     if "STUDENT" not in user.roles or user.school_id is None:
         raise AppError(403)
-    access = await core.check_access(class_id, user, ClassAction.USE_AI_TUTOR, correlation_id)
-    if not access.allowed or access.class_status != "ACTIVE":
-        raise AppError(403)
-    await learning.require_tutor_available(
-        user.id, class_id, correlation_id, school_id=user.school_id
+    access_res, learning_res, grants_res = await asyncio.gather(
+        core.check_access(class_id, user, ClassAction.USE_AI_TUTOR, correlation_id),
+        learning.require_tutor_available(
+            user.id, class_id, correlation_id, school_id=user.school_id
+        ),
+        document.active_grants(class_id, user.school_id, correlation_id),
+        return_exceptions=True,
     )
-    return await document.active_grants(class_id, user.school_id, correlation_id)
+    # Fail closed in strict precedence order: class access -> learning lock -> document grants.
+    if isinstance(access_res, BaseException):
+        raise access_res
+    if not access_res.allowed or access_res.class_status != "ACTIVE":
+        raise AppError(403)
+    if isinstance(learning_res, BaseException):
+        raise learning_res
+    if isinstance(grants_res, BaseException):
+        raise grants_res
+    return grants_res
 
 
 async def create_conversation(

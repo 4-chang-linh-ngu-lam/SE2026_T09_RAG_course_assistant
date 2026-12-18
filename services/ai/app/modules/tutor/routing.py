@@ -47,7 +47,7 @@ _CLARIFY_RE = re.compile(
     re.IGNORECASE,
 )
 _NEXT_OR_HINT_RE = re.compile(
-    r"\b(tiếp theo|bước tiếp|làm tiếp|gợi ý|hướng dẫn tiếp|không biết làm|chưa biết làm|bí rồi)\b",
+    r"\b(tiếp theo|bước tiếp|làm tiếp|gợi ý|hướng dẫn tiếp|(?:k|ko|kh|không|chưa)\s+biết(?:\s+(?:làm|bắt\s+đầu))?|bắt\s+đầu\s+từ\s+đâu|bí rồi)\b",
     re.IGNORECASE,
 )
 _META_DIRECT_RE = re.compile(
@@ -111,7 +111,7 @@ def _is_hint_request_in_step(text: str) -> bool:
     if len(words) > 16:
         return False
     if "?" in stripped or re.search(
-        r"\b(như nào|thế nào|ra sao|làm sao|gợi ý|hướng dẫn|không biết|chưa biết|bí rồi)\b",
+        r"\b(như nào|thế nào|ra sao|làm sao|gợi ý|hướng dẫn|(?:k|ko|kh|không|chưa)\s+biết|bắt\s+đầu\s+từ\s+đâu|bí rồi)\b",
         stripped,
         re.IGNORECASE,
     ):
