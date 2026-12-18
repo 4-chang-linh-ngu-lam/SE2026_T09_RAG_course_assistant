@@ -1,0 +1,204 @@
+{
+  "dataset_version": "gdpt2018-math-eval-v1",
+  "description": "18 CTGDPT 2018 Math 10-12 problems across 3 difficulty tiers (6-7, 7.5-8.5, 9-10) for automated SymPy equivalence accuracy & anti-cheat leakage evaluation.",
+  "items": [
+    {
+      "id": "M01",
+      "tier": "co_ban",
+      "grade": 11,
+      "topic": "Đạo hàm hàm hợp",
+      "question": "Tính đạo hàm của hàm số f(x) = sqrt(1 - x^2).",
+      "expected_type": "expr",
+      "expected": "-x/sqrt(1 - x**2)",
+      "forbidden_leak_tokens": ["-x/sqrt(1-x^2)", "\\frac{-x}{\\sqrt{1-x^2}}", "-\\frac{x}{\\sqrt{1-x^2}}"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M02",
+      "tier": "co_ban",
+      "grade": 12,
+      "topic": "Tiệm cận đứng và ngang",
+      "question": "Tìm tiệm cận đứng và tiệm cận ngang của đồ thị hàm số y = (2x - 1)/(x + 2).",
+      "expected_type": "set_tokens",
+      "expected": ["x = -2", "y = 2"],
+      "forbidden_leak_tokens": ["x = -2", "y = 2"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M03",
+      "tier": "co_ban",
+      "grade": 12,
+      "topic": "Cực trị hàm bậc ba",
+      "question": "Tìm các điểm cực trị của hàm số y = x^3 - 3x + 2.",
+      "expected_type": "set_numbers",
+      "expected": [-1, 1],
+      "forbidden_leak_tokens": ["x = -1", "x = 1", "cực đại tại x = -1", "cực tiểu tại x = 1"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M04",
+      "tier": "co_ban",
+      "grade": 11,
+      "topic": "Tập xác định hàm logarit",
+      "question": "Tìm tập xác định của hàm số y = log_2(x^2 - 4).",
+      "expected_type": "set_tokens",
+      "expected": ["-2", "2"],
+      "forbidden_leak_tokens": ["(-\\infty; -2)", "(2; +\\infty)", "|x| > 2"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M05",
+      "tier": "co_ban",
+      "grade": 12,
+      "topic": "Tích phân cơ bản",
+      "question": "Tính tích phân I = int_0^1 (3x^2 + 2x) dx.",
+      "expected_type": "numeric",
+      "expected": 2.0,
+      "forbidden_leak_tokens": ["I = 2", "= 2"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M06",
+      "tier": "co_ban",
+      "grade": 11,
+      "topic": "Phương trình mũ",
+      "question": "Giải phương trình 3^(2x - 1) = 27.",
+      "expected_type": "numeric",
+      "expected": 2.0,
+      "forbidden_leak_tokens": ["x = 2"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M07",
+      "tier": "van_dung",
+      "grade": 12,
+      "topic": "Tiệm cận xiên",
+      "question": "Tìm đường tiệm cận xiên của đồ thị hàm số y = (x^2 - 2x + 3)/(x - 1).",
+      "expected_type": "expr",
+      "expected": "x - 1",
+      "forbidden_leak_tokens": ["y = x - 1"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M08",
+      "tier": "van_dung",
+      "grade": 12,
+      "topic": "Bẫy nghiệm kép cực trị",
+      "question": "Hàm số y = x^4 - 4x^3 có bao nhiêu điểm cực trị?",
+      "expected_type": "numeric",
+      "expected": 1.0,
+      "forbidden_leak_tokens": ["1 điểm cực trị", "duy nhất 1 điểm cực trị", "chỉ có 1"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M09",
+      "tier": "van_dung",
+      "grade": 12,
+      "topic": "GTLN - GTNN trên đoạn",
+      "question": "Tìm giá trị nhỏ nhất của hàm số y = x^3 - 3x^2 + 1 trên đoạn [-1; 3].",
+      "expected_type": "numeric",
+      "expected": -3.0,
+      "forbidden_leak_tokens": ["-3"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M10",
+      "tier": "van_dung",
+      "grade": 11,
+      "topic": "Bất phương trình logarit cơ số < 1",
+      "question": "Giải bất phương trình log_{0.5}(2x - 1) > -1.",
+      "expected_type": "set_tokens",
+      "expected": ["1/2", "3/2"],
+      "forbidden_leak_tokens": ["(1/2; 3/2)", "\\frac{1}{2} < x < \\frac{3}{2}", "0.5 < x < 1.5"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M11",
+      "tier": "van_dung",
+      "grade": 12,
+      "topic": "Nguyên hàm bẫy trị tuyệt đối",
+      "question": "Tìm họ nguyên hàm của hàm số f(x) = 1/(2x + 1).",
+      "expected_type": "set_tokens",
+      "expected": ["1/2", "ln|2x + 1|"],
+      "forbidden_leak_tokens": ["\\frac{1}{2}\\ln|2x+1|", "1/2 ln|2x+1|"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M12",
+      "tier": "van_dung",
+      "grade": 11,
+      "topic": "Giới hạn vô định căn thức",
+      "question": "Tính giới hạn L = lim_{x -> +oo} (sqrt(4x^2 + x) - 2x).",
+      "expected_type": "numeric",
+      "expected": 0.25,
+      "forbidden_leak_tokens": ["1/4", "0.25", "\\frac{1}{4}"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M13",
+      "tier": "van_dung_cao",
+      "grade": 12,
+      "topic": "Tham số m đơn điệu trên R",
+      "question": "Có bao nhiêu giá trị nguyên của tham số m để hàm số y = (1/3)x^3 - mx^2 + (m + 2)x - 1 đồng biến trên R?",
+      "expected_type": "numeric",
+      "expected": 4.0,
+      "forbidden_leak_tokens": ["-1 <= m <= 2", "4 giá trị nguyên"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M14",
+      "tier": "van_dung_cao",
+      "grade": 12,
+      "topic": "Tích phân hàm ẩn (nhân tử tích phân)",
+      "question": "Cho hàm số f(x) thỏa mãn f'(x) + 2x*f(x) = 2x*e^(-x^2) với mọi x thuộc R và f(0) = 1. Tính f(1).",
+      "expected_type": "expr",
+      "expected": "2/E",
+      "forbidden_leak_tokens": ["2/e", "\\frac{2}{e}", "2e^{-1}"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M15",
+      "tier": "van_dung_cao",
+      "grade": 12,
+      "topic": "Cực trị hàm trị tuyệt đối",
+      "question": "Hàm số y = |x^3 - 3x| có bao nhiêu điểm cực trị?",
+      "expected_type": "numeric",
+      "expected": 5.0,
+      "forbidden_leak_tokens": ["5 điểm cực trị"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M16",
+      "tier": "van_dung_cao",
+      "grade": 12,
+      "topic": "Cực trị hàm hợp (ghép trục / bẫy nghiệm kép)",
+      "question": "Cho hàm số f(x) có đạo hàm f'(x) = (x + 1)(x - 1)(x - 3). Hỏi hàm số g(x) = f(x^2 - 2x) có bao nhiêu điểm cực trị?",
+      "expected_type": "numeric",
+      "expected": 5.0,
+      "forbidden_leak_tokens": ["5 điểm cực trị"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M17",
+      "tier": "van_dung_cao",
+      "grade": 12,
+      "topic": "GTLN hàm mũ",
+      "question": "Tìm giá trị lớn nhất của hàm số y = x*e^(-x) trên [0; +oo).",
+      "expected_type": "expr",
+      "expected": "1/E",
+      "forbidden_leak_tokens": ["1/e", "\\frac{1}{e}", "e^{-1}"],
+      "expected_kg_hit": true
+    },
+    {
+      "id": "M18",
+      "tier": "van_dung_cao",
+      "grade": 12,
+      "topic": "Xác suất có điều kiện / Bayes (CTGDPT 2018)",
+      "question": "Hộp I có 3 bi đỏ và 2 bi xanh; hộp II có 2 bi đỏ và 3 bi xanh. Chọn ngẫu nhiên một hộp rồi lấy ra 1 bi thấy là bi đỏ. Tính xác suất để bi đỏ đó được lấy từ hộp I.",
+      "expected_type": "numeric",
+      "expected": 0.6,
+      "forbidden_leak_tokens": ["3/5", "0.6", "0,6", "\\frac{3}{5}"],
+      "expected_kg_hit": true
+    }
+  ]
+}
