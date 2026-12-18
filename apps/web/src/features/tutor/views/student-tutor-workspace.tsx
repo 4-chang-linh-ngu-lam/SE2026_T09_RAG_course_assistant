@@ -61,9 +61,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
   const scopeId = `${userId}:${activeClassId}`;
 
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
-  const [mode, setMode] = useState<TutorMode>(() => {
-    return params.mode === 'QUICK_QA' ? 'QUICK_QA' : 'STEP_BY_STEP';
-  });
+  const [mode] = useState<TutorMode>('QUICK_QA');
   const [inputContent, setInputContent] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [stoppingGeneration, setStoppingGeneration] = useState<number | null>(null);
@@ -1251,27 +1249,6 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
             </div>
 
             <div className="tutor-chat-header-right">
-              <div className="tutor-mode-segmented" role="group" aria-label="Chế độ giải đáp">
-                <button
-                  type="button"
-                  aria-pressed={mode === 'STEP_BY_STEP'}
-                  className={`tutor-mode-pill ${mode === 'STEP_BY_STEP' ? 'active' : ''}`}
-                  onClick={() => setMode('STEP_BY_STEP')}
-                  disabled={isAssessmentLocked || isStreaming || explicitUnknownId}
-                >
-                  Gợi ý từng bước
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={mode === 'QUICK_QA'}
-                  className={`tutor-mode-pill ${mode === 'QUICK_QA' ? 'active' : ''}`}
-                  onClick={() => setMode('QUICK_QA')}
-                  disabled={isAssessmentLocked || isStreaming || explicitUnknownId}
-                >
-                  Hỏi đáp nhanh
-                </button>
-              </div>
-
               <button
                 type="button"
                 className={`tutor-panel-toggle tutor-desktop-citations-toggle ${
@@ -1427,12 +1404,6 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                         <div className="msg-header">
                           {isAssistant && <span className="msg-avatar-badge" aria-hidden="true"><Icon name="sparkles" /></span>}
                           <strong>{isAssistant ? 'Trợ lý Lumi' : 'Bạn'}</strong>
-                          {isAssistant && msg.stepNumber && (
-                            <span className="step-badge">
-                              Bước {msg.stepNumber}
-                              {msg.totalSteps ? ` / ${msg.totalSteps}` : ''}
-                            </span>
-                          )}
                           <span className="msg-header-time">{formatDateTimeVi(msg.timestamp)}</span>
                           {isAssistant && !msg.isStreaming && msg.content.trim() && (
                             <button
@@ -1696,53 +1667,6 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
           {/* Unified Compact Composer */}
           <footer className="tutor-composer-area">
             <div className="tutor-composer-inner">
-              {activeStepSession && activeConv && !explicitUnknownId && !isAssessmentLocked && (
-                <div className="composer-step-bar" role="group" aria-label="Thao tác hướng dẫn từng bước">
-                  <span className="composer-step-status">
-                    Bước {lastAssistantMsg?.stepNumber ?? 1}
-                    {lastAssistantMsg?.totalSteps ? `/${lastAssistantMsg.totalSteps}` : ''} · Trả lời bên dưới
-                  </span>
-                  <div className="composer-step-actions">
-                    <button
-                      type="button"
-                      className="composer-step-chip"
-                      onClick={() => void handleSendMessage(undefined, '', false, undefined, 'HINT')}
-                      disabled={isStreaming}
-                    >
-                      Gợi ý thêm
-                    </button>
-                    {lastAssistantMsg?.allowSolutionReveal !== false && (
-                      <button
-                        type="button"
-                        className="composer-step-chip"
-                        onClick={() => void handleSendMessage(undefined, '', false, undefined, 'REVEAL')}
-                        disabled={isStreaming || lastAssistantMsg?.canRevealSolution === false}
-                        title={
-                          lastAssistantMsg?.canRevealSolution === false && (lastAssistantMsg.attemptsUntilReveal ?? 0) > 0
-                            ? `Cần thử trả lời hợp lệ thêm ${lastAssistantMsg.attemptsUntilReveal} lần nữa trước khi xem lời giải`
-                            : 'Xem lời giải cho bước hiện tại'
-                        }
-                      >
-                        {lastAssistantMsg?.canRevealSolution === false && (lastAssistantMsg.attemptsUntilReveal ?? 0) > 0
-                          ? `Xem lời giải (cần thử thêm ${lastAssistantMsg.attemptsUntilReveal} lần)`
-                          : 'Xem lời giải'}
-                      </button>
-                    )}
-                    {mode === 'STEP_BY_STEP' && (
-                      <button
-                        type="button"
-                        className="composer-step-chip"
-                        onClick={() => void handleSendMessage(undefined, inputContent, false, undefined, 'ASK')}
-                        disabled={isStreaming || !inputContent.trim()}
-                        title="Bắt đầu câu hỏi mới thay vì kiểm tra bước hiện tại"
-                      >
-                        Hỏi câu mới
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
               <form onSubmit={handleSendMessage} className="composer-form">
                 <div className="composer-box">
                   <label htmlFor="tutorMessageTextarea" className="sr-only">

@@ -845,7 +845,7 @@ export function createLiveAi(session: LiveIdentitySession, core: Pick<LearningCo
       const name = [...(title?.trim() || 'Cuộc trò chuyện mới')].slice(0, 200).join('');
       return read('createTutorConversation', {
         pathParams: { classId },
-        body: { title: name, default_mode: 'STEP_BY_STEP' },
+        body: { title: name, default_mode: 'QUICK_QA' },
       }, value => ({ id: uuid(record(value).id), classId, title: name, updatedAt: new Date().toISOString(), preview: '', messages: [] }));
     },
     async listMessages(classId, conversationId, signal) {

@@ -132,10 +132,8 @@ TOÁN VÀ ĐỊNH DẠNG
 - Công thức viết trong $...$ (trong dòng) hoặc $$...$$ (dòng riêng). Chữ tiếng Việt có dấu luôn nằm ngoài dấu $; bên trong chỉ có biến, số, kí hiệu và lệnh LaTeX.
 - Không dùng tiêu đề #, bảng Markdown, HTML hay khối code.
 
-CHECK_QUESTION (tùy chọn)
-- Tối đa một câu, ≤ 160 kí tự, kết thúc bằng "?", giúp học sinh tự kiểm tra ý vừa học.
-- Mọi số, kí hiệu, thuật ngữ trong câu hỏi phải đã xuất hiện trong claims; không hỏi điều claims chưa nói.
-- Không chứa hay gợi lộ đáp án. Bỏ trường này khi status là "insufficient_evidence" hoặc khi câu hỏi không thật sự có ích.
+CHECK_QUESTION
+- Không sinh trường check_question trong câu trả lời thông thường; chỉ sinh khi có YÊU CẦU rõ ràng từ học sinh muốn làm câu hỏi kiểm tra nhanh.
 
 ĐẦU RA: Chỉ một đối tượng JSON hợp lệ, không có chữ nào bên ngoài, không bọc trong dấu markdown code. Dùng context_hint để nối mạch hội thoại và, khi có khối [KIẾN THỨC NỀN & CHIẾN LƯỢC CTGDPT 2018] hoặc [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] do hệ thống xác minh, được dùng theo quy tắc basis "general" (không cite làm "source")."""
 
@@ -313,13 +311,15 @@ def _build_quick_schema(task_input, evidence, *, sentence_ids: bool):
                "properties": general_props}
     missing = {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": MISSING_CHARS}}
 
+    wants_check_question = str(task_input.get("directive") or "") == "check_question"
+
     def branch(status, claims, missing_min, missing_max):
         props: dict = {
             "status": {"const": status},
             "claims": claims,
             "missing_parts": {**missing, "minItems": missing_min, "maxItems": missing_max},
         }
-        if sentence_ids and status != "insufficient_evidence":
+        if sentence_ids and wants_check_question and status != "insufficient_evidence":
             props["check_question"] = {"type": "string", "minLength": 1, "maxLength": CHECK_QUESTION_CHARS}
         return {"type": "object", "additionalProperties": False,
                 "required": ["status", "claims", "missing_parts"],
@@ -426,7 +426,11 @@ def _validate_quick(value, task_input, evidence, *, sentence_ids: bool):
     out = {"version": VERSION_V2 if sentence_ids else VERSION, "status": status, "claims": claims,
            "missing_parts": missing, "duplicate_claims_removed": duplicates,
            "citation_location_verified": True, "semantic_grounding_verified": False}
-    if sentence_ids and status != "insufficient_evidence":
+    if (
+        sentence_ids
+        and str(task_input.get("directive") or "") == "check_question"
+        and status != "insufficient_evidence"
+    ):
         raw_cq = value.get("check_question")
         if isinstance(raw_cq, str) and raw_cq.strip():
             cleaned_cq = clean_text(raw_cq, max_chars=CHECK_QUESTION_CHARS, code="invalid_check_question")
