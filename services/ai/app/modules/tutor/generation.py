@@ -2931,14 +2931,16 @@ def _generate_turn(
             )
         if _metrics is not None and kg_telemetry:
             _metrics.update(kg_telemetry)
+    rem_for_turn = deadline - time.monotonic()
+    harness_budget = min(130.0, rem_for_turn - 25.0)
     if (
         force_guidance_only
         and hint_stage in ("tier1", "check_attempt", "")
         and not cancelled.is_set()
-        and (rem_harness := _budget_timeout(deadline, cap=85.0)) is not None
-        and rem_harness >= 6.0
+        and harness_budget >= 8.0
     ):
         try:
+            emit_status("generating")
             from rag.reasoning import solve_with_reasoning_harness
 
             harness_res = solve_with_reasoning_harness(
@@ -2946,7 +2948,7 @@ def _generate_turn(
                 generator=getattr(pipeline, "generator", None),
                 kg_context=kg_sympy_ctx,
                 max_attempts=2,
-                timeout_s=min(80.0, rem_harness),
+                timeout_s=harness_budget,
             )
             if harness_res is not None:
                 harness_ctx = harness_res.format_internal_context()
