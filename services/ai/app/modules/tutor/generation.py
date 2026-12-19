@@ -108,6 +108,7 @@ from app.modules.tutor.routing import (
     _is_concrete_exercise,
     _is_conversation_recap_question,
     _is_hint_request_in_step,
+    infer_hint_stage,
     _is_method_question,
     _is_safety_blocked,
     _is_social_ack,
@@ -2428,6 +2429,9 @@ def _generate_turn(
         or (intent == "EXERCISE_HELP" and not conceptual_override)
         or (router_directive == "guidance_only" and not conceptual_override)
     )
+    hint_stage = infer_hint_stage(question, history, force_guidance_only=force_guidance_only)
+    if hint_stage in ("tier2", "tier3", "check_attempt"):
+        force_guidance_only = True
     if force_guidance_only:
         directive = "guidance_only"
     elif det_directive != "default":
@@ -2929,6 +2933,7 @@ def _generate_turn(
             _metrics.update(kg_telemetry)
     if (
         force_guidance_only
+        and hint_stage in ("tier1", "check_attempt", "")
         and not cancelled.is_set()
         and (rem_harness := _budget_timeout(deadline, cap=85.0)) is not None
         and rem_harness >= 6.0
@@ -3186,7 +3191,7 @@ def _generate_turn(
         gate_before_model(bool(quick_ev) or memory_has_source_basis)
         emit_status("generating")
         ctx_kwargs = _class_ctx_kwargs(answer_quick)
-        dir_kwargs = _optional_kwargs(answer_quick, directive=directive)
+        dir_kwargs = _optional_kwargs(answer_quick, directive=directive, hint_stage=hint_stage)
         try:
             q_res = answer_quick(
                 pipeline,

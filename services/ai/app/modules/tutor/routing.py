@@ -131,6 +131,59 @@ def _is_hint_request_in_step(text: str) -> bool:
     return len(words) <= 6 and not re.search(r"\d|\bbằng\b", stripped, re.IGNORECASE)
 
 
+_ATTEMPT_SUBMIT_RE = re.compile(
+    r"(?:\b(?:đáp\s+(?:án|số)|kết\s+quả|em\s+(?:tính|giải|làm|ra)|mình\s+(?:tính|giải|ra)|"
+    r"ra\s+(?:là|bằng)?|được\s+(?:là|bằng)?|đúng\s+(?:không|ko|k|chưa))\b|"
+    r"^\s*(?:[a-zA-Z]\s*=\s*)?[-+]?\d+(?:[.,/]\d+)?(?:\s*(?:ln|log|pi|π|sqrt|√)[^\n]{0,20})?\s*[?!.]*\s*$)",
+    re.IGNORECASE,
+)
+
+
+def infer_hint_stage(
+    question: str,
+    history: list[dict[str, str]] | None,
+    *,
+    force_guidance_only: bool,
+) -> str:
+    """Infer adaptive scaffolding stage for an exercise turn.
+
+    Returns one of: ``""``, ``"tier1"``, ``"tier2"``, ``"tier3"``, ``"check_attempt"``.
+    """
+    q = (question or "").strip()
+    if not q:
+        return ""
+
+    # A brand-new full exercise prompt always starts at Tier 1 (light metacognitive clue).
+    if _is_concrete_exercise(q):
+        return "tier1"
+
+    # Check if there is an active concrete exercise in recent history.
+    recent = list(history or [])[-8:]
+    exercise_idx = -1
+    for idx in range(len(recent) - 1, -1, -1):
+        msg = recent[idx]
+        role = str(msg.get("role") or "").lower()
+        content = str(msg.get("content") or "")
+        if role == "user" and _is_concrete_exercise(content):
+            exercise_idx = idx
+            break
+
+    if exercise_idx == -1:
+        return "tier1" if force_guidance_only else ""
+
+    # Count assistant guidance turns since that exercise started.
+    assistant_turns = sum(
+        1 for msg in recent[exercise_idx + 1 :] if str(msg.get("role") or "").lower() == "assistant"
+    )
+    if _ATTEMPT_SUBMIT_RE.search(q) and not _is_hint_request_in_step(q):
+        return "check_attempt"
+    if force_guidance_only or _is_hint_request_in_step(q):
+        if assistant_turns <= 1:
+            return "tier2"
+        return "tier3"
+    return ""
+
+
 def _strip_accents_lower(text: str) -> str:
     nfd = unicodedata.normalize("NFD", text.replace("đ", "d").replace("Đ", "D"))
     return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn").casefold()
