@@ -101,10 +101,16 @@ class ReasoningHarnessResult:
 
     def format_internal_context(self) -> str:
         """Format verified strategy + hidden answer for Tutor Presenter (NEVER shown directly)."""
+        if not self.verified:
+            return (
+                "[SUY LUẬN & KIỂM CHỨNG NỘI BỘ (CHƯA XÁC MINH ĐƯỢC ĐÁP SỐ)] "
+                "Hệ thống đã thử suy luận và kiểm chứng bằng Python/SymPy nhưng CHƯA xác nhận chắc chắn được đáp số cuối cùng. "
+                "QUY TẮC TRUNG THỰC: TUYỆT ĐỐI KHÔNG tự bịa bước biến đổi hay dẫn học sinh theo hướng chưa chắc chắn; "
+                "chỉ gợi mở nguyên lý chung an toàn và nói thẳng với học sinh rằng bài này nâng cao, cần cùng em kiểm tra từng bước hoặc hỏi thêm giáo viên nếu cần."
+            )
         if not self.strategy and not self.answer:
             return ""
-        status_tag = "ĐÃ KIỂM CHỨNG PYTHON/SYMPY" if self.verified else "NHÁP SUY LUẬN"
-        lines = [f"[SUY LUẬN & KIỂM CHỨNG NỘI BỘ ({status_tag}) — CHỈ DÙNG ĐỂ ĐỊNH HƯỚNG, CẤM LỘ ĐÁP SỐ RA CLAIMS]"]
+        lines = ["[SUY LUẬN & KIỂM CHỨNG NỘI BỘ (ĐÃ KIỂM CHỨNG PYTHON/SYMPY) — CHỈ DÙNG ĐỂ ĐỊNH HƯỚNG, CẤM LỘ ĐÁP SỐ RA CLAIMS]"]
         if self.strategy:
             lines.append(f"- Chiến lược giải chuẩn (dùng để gợi mở học sinh): {self.strategy}")
         if self.answer:
@@ -149,10 +155,10 @@ def solve_with_reasoning_harness(
         attempts = attempt
         try:
             gen_kwargs: dict[str, Any] = {
-                "max_new_tokens": 6144,
-                "timeout": min(rem, 75.0),
+                "max_new_tokens": 5120,
+                "timeout": min(rem, 85.0),
             }
-            if getattr(generator, "output_ceiling", 0) >= 6144:
+            if getattr(generator, "output_ceiling", 0) >= 5120:
                 gen_kwargs["enable_thinking"] = True
             else:
                 gen_kwargs["max_new_tokens"] = 1536

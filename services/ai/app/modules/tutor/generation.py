@@ -2932,7 +2932,7 @@ def _generate_turn(
         if _metrics is not None and kg_telemetry:
             _metrics.update(kg_telemetry)
     rem_for_turn = deadline - time.monotonic()
-    harness_budget = min(130.0, rem_for_turn - 25.0)
+    harness_budget = min(90.0, rem_for_turn - 45.0)
     if (
         force_guidance_only
         and hint_stage in ("tier1", "check_attempt", "")
