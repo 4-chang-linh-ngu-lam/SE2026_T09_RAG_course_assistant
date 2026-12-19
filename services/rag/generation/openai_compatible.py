@@ -827,6 +827,74 @@ class OpenAICompatibleGenerator:
             "max_new_tokens": effective_budget,
         }
 
+    def generate_text(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_new_tokens: int = 2048,
+        temperature: float = 0.2,
+        timeout: float | None = None,
+        enable_thinking: bool = False,
+    ) -> str:
+        """Free-form plain-text completion without JSON schema tax (for multi-turn TIR reasoning)."""
+        call_deadline = (time.monotonic() + float(timeout)) if timeout is not None else None
+        scope_left = remaining(current_deadline())
+        if scope_left is not None:
+            if scope_left <= 0:
+                raise TimeoutError("generation deadline exhausted")
+            scope_deadline = time.monotonic() + scope_left
+            call_deadline = scope_deadline if call_deadline is None else min(call_deadline, scope_deadline)
+        budget = min(int(max_new_tokens), self.output_ceiling)
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": list(messages),
+            "max_tokens": budget,
+            "temperature": float(temperature),
+            "stream": False,
+        }
+        is_google_ai = "generativelanguage.googleapis.com" in getattr(self, "base_url", "")
+        is_openrouter = "openrouter.ai" in getattr(self, "base_url", "")
+        if enable_thinking:
+            if getattr(self, "is_nvidia_nim", False):
+                payload["chat_template_kwargs"] = {"enable_thinking": True}
+            elif is_google_ai:
+                payload["reasoning_effort"] = "high"
+            elif is_openrouter and not self.disable_reasoning:
+                payload["reasoning"] = {"enabled": True}
+        elif is_google_ai:
+            payload["reasoning_effort"] = "none"
+        elif self.disable_reasoning and is_openrouter:
+            payload["reasoning"] = {"enabled": False}
+        elif getattr(self, "is_nvidia_nim", False):
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self._api_key}",
+        }
+        lock = getattr(self, "_client_lock", None)
+        if lock is not None:
+            with lock:
+                client = getattr(self, "_http_client", None)
+        else:
+            client = getattr(self, "_http_client", None)
+        raw = self._execute_http(
+            payload,
+            headers,
+            client=client,
+            using_default_opener=self.opener is self._default_opener,
+            breaker=getattr(self, "circuit_breaker", None),
+            call_deadline=call_deadline,
+            retry_transient=True,
+            transient_attempt=0,
+        )
+        body = json.loads(raw)
+        choices = body.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
+            return ""
+        msg = choices[0].get("message") or {}
+        content = msg.get("content")
+        return content if isinstance(content, str) else ""
+
     def _execute_http_stream(
         self,
         payload: dict[str, Any],

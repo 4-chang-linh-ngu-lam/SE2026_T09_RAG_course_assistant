@@ -2949,6 +2949,7 @@ def _generate_turn(
                 kg_context=kg_sympy_ctx,
                 max_attempts=2,
                 timeout_s=harness_budget,
+                use_thinking=False,
             )
             if harness_res is not None:
                 harness_ctx = harness_res.format_internal_context()
@@ -2962,8 +2963,9 @@ def _generate_turn(
 
                 print(
                     f"tutor_reasoning_harness | verified={harness_res.verified} "
-                    f"| attempts={harness_res.attempts} | ms={harness_res.elapsed_ms:.0f} "
-                    f"| answer={harness_res.answer[:220]}",
+                    f"| branch={harness_res.winning_branch} | consensus={harness_res.consensus_count} "
+                    f"| indep={harness_res.independent_verified} | attempts={harness_res.attempts} "
+                    f"| ms={harness_res.elapsed_ms:.0f} | answer={harness_res.answer[:220]}",
                     file=_sys.stderr,
                     flush=True,
                 )
