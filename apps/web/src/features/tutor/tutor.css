@@ -2775,7 +2775,23 @@
   margin: 0;
   padding: 6px 12px 8px;
   border-top: 1px solid #f1f5f9;
-  font-size: 12px;
+  font-size: 12.5px;
+  line-height: 1.8;
   color: #475569;
   background: #f8fafc;
+}
+
+/* Crisp inline fractions (\dfrac) and breathing room inside Tutor prose */
+.tutor-message-bubble p,
+.tutor-claim-text,
+.tutor-general-group-text {
+  line-height: 1.95;
+}
+
+.tutor-message-bubble .katex {
+  font-size: 1.04em;
+}
+
+.tutor-message-bubble .katex .mfrac {
+  margin: 0 0.12em;
 }

@@ -32,7 +32,8 @@ function normalizeUnicodeMath(expr: string): string {
     .replace(/∀/g, '\\forall ')
     .replace(/∃/g, '\\exists ')
     .replace(/×/g, '\\times ')
-    .replace(/·/g, '\\cdot ');
+    .replace(/·/g, '\\cdot ')
+    .replace(/\\(?:t)?frac(?=\s*\{)/g, '\\dfrac');
 }
 
 const INLINE_TOKEN_PATTERN =
