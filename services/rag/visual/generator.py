@@ -29,13 +29,17 @@ QUY TẮC BẮT BUỘC:
 1. Nếu là đồ thị hàm số (có hoặc không có tham số m) hoặc hình học phẳng (đường tròn, tiếp tuyến, đường phụ, giao điểm):
    - Đặt include_jsxgraph = true, body_html có <div id="jxgbox"></div> (và div.controls với <input type="range"> nếu có tham số m).
    - Dùng JXG.JSXGraph.initBoard('jxgbox', {boundingbox:[-6,6,6,-6], axis:true, showCopyright:false, showNavigation:false}).
-   - Vẽ hàm gián đoạn (phân thức có tiệm cận đứng x = x0) phải tách hoặc kiểm tra Math.abs(x - x0) < 0.05 ? NaN : f(x) để KHÔNG vẽ nối qua tiệm cận đứng!
+   - Vẽ hàm $y = f(x)$ bằng `board.create('functiongraph', [function(x){ return ...; }, xMin, xMax], {strokeColor:'#0284c7', strokeWidth:2.5})`. Hàm phân thức có tiệm cận đứng $x = x_0$ phải kiểm tra `Math.abs(x - x0) < 0.05 ? NaN : f(x)`.
+   - Vẽ hàm ngược $x = g(y)$ (như parabol ngang $x = 5 - y^2$, đường thẳng $x = 3 - y$) BẮT BUỘC dùng đường cong tham số: `board.create('curve', [function(t){ return g(t); }, function(t){ return t; }, yMin, yMax], {strokeColor:'#0284c7', strokeWidth:2.5})`.
+   - Khi tô miền hình phẳng: PHẢI vẽ đầy đủ toàn bộ các đường biên kéo dài ra ngoài miền giao nhau với `strokeWidth >= 2.5` (màu đậm `#0284c7`, `#dc2626`) rồi mới tô miền bằng `curve` khép kín (`fillColor:'#0d9488', fillOpacity:0.22`), KHÔNG chỉ tô mỗi mảng mờ mà thiếu đường đồ thị.
    - Với hình học phẳng: dùng các hàm ràng buộc của JSXGraph (point, circle, line, perpendicular, intersection, midpoint) để hình luôn chính xác 100% khi học sinh kéo điểm.
 2. Nếu là mô phỏng Vật lý / Khoa học / Lập trình (con lắc, ném xiên, sóng, hệ mặt trời, phân tử, HTML/JS):
    - Đặt include_jsxgraph = false, dùng <canvas id="sim" width="600" height="270"></canvas> + requestAnimationFrame + nút Chạy/Tạm dừng và thanh trượt tham số trong div.controls.
 3. AN TOÀN TUYỆT ĐỐI: KHÔNG dùng fetch, XMLHttpRequest, WebSocket, window.parent, window.top, document.cookie, localStorage, eval, new Function, hay thẻ <script src=...>.
 4. Giữ code súc tích (< 90 dòng JS), màu sắc rõ ràng trên nền trắng (#0f766e, #0284c7, #dc2626), nhãn tiếng Việt dễ đọc.
-5. CAPTION: tối đa 1 câu ngắn gọn (<= 110 ký tự) hướng dẫn cách quan sát hình. Nếu đang ở chế độ gợi mở (guidance_only), TUYỆT ĐỐI KHÔNG ghi đáp số cuối cùng hay kết quả tích phân/nghiệm vào caption hoặc nhãn trên hình!"""
+5. CAPTION & CHẾ ĐỘ GỢI MỞ:
+   - `caption` tối đa 1 câu ngắn (<= 110 ký tự) dùng `$...$` cho ký hiệu toán.
+   - Khi `guidance_only=true`: trên hình CHỈ ghi tên các đường cong (vd `x = 5 - y²`, `x = 3 - y`) và giao điểm; TUYỆT ĐỐI KHÔNG viết công thức tích phân thiết lập sẵn (`S = ∫...`), lời giải hay đáp số cuối cùng lên hình hay vào `caption`!"""
 
 _EXPR_EXTRACT_RE = re.compile(
     r"(?:y|f\s*\(\s*x\s*\))\s*=\s*([^\n,;.?]+?)(?:\s+(?:và|với|trên|cho|để|khi|tại|có|là|bằng)\b|$|[\n,;.?])",
@@ -80,10 +84,13 @@ def generate_visual_widget(
         return None
 
     user_content = f"Câu hỏi học sinh: {question}\nYêu cầu trực quan hóa: {visual_brief}"
-    if guidance_only:
-        user_content += "\nCHẾ ĐỘ GỢI MỞ (guidance_only=true): Chỉ minh họa hình học/đồ thị để học sinh tự nhìn miền và cận; TUYỆT ĐỐI KHÔNG in đáp số cuối cùng (diện tích, nghiệm, giá trị tích phân...) lên hình hay vào caption."
     if sympy_context:
-        user_content += f"\n\nDữ kiện toán học đã kiểm chứng:\n{sympy_context[:800]}"
+        user_content += f"\n\nDữ kiện toán học tham khảo (chỉ dùng để vẽ đúng tọa độ/hình dáng):\n{sympy_context[:800]}"
+    if guidance_only:
+        user_content += (
+            "\n\nCHẾ ĐỘ GỢI MỞ (guidance_only=true): CHỈ vẽ đầy đủ các đường đồ thị, tô miền giao nhau và đánh dấu giao điểm. "
+            "TUYỆT ĐỐI KHÔNG in công thức tích phân thiết lập sẵn (S = ∫...), bước giải hay đáp số cuối cùng (diện tích, nghiệm...) lên hình hoặc vào caption!"
+        )
 
     messages = [
         {"role": "system", "content": _VISUAL_CODER_SYSTEM},
