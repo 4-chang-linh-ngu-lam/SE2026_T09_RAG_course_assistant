@@ -1424,26 +1424,46 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                             <>
                               {msg.claims && msg.claims.length > 0 ? (
                                 <div className="tutor-claims-stack">
-                                  {msg.claims.map((claim, claimIndex) =>
-                                    claim.basis === 'general' ? (
-                                      <div key={claimIndex} className="tutor-general-claim">
-                                        <span className="tutor-general-badge">
-                                          {claim.label || 'Kiến thức phổ thông chung (ngoài tài liệu lớp)'}
-                                        </span>
-                                        <TutorMessageContent content={claim.text} />
+                                  {msg.claims.reduce<Array<{ kind: 'general'; label: string; texts: string[] } | { kind: 'single'; claim: (typeof msg.claims)[number] }>>(
+                                    (groups, claim) => {
+                                      if (claim.basis === 'general') {
+                                        const rawLabel = claim.label || 'Kiến thức phổ thông chung (ngoài tài liệu lớp)';
+                                        const label =
+                                          rawLabel === 'Kiến thức phổ thông chung (ngoài tài liệu lớp)'
+                                            ? 'Kiến thức bổ trợ'
+                                            : rawLabel;
+                                        const prev = groups[groups.length - 1];
+                                        if (prev && prev.kind === 'general' && prev.label === label) {
+                                          prev.texts.push(claim.text);
+                                        } else {
+                                          groups.push({ kind: 'general', label, texts: [claim.text] });
+                                        }
+                                      } else {
+                                        groups.push({ kind: 'single', claim });
+                                      }
+                                      return groups;
+                                    },
+                                    [],
+                                  ).map((group, groupIndex) =>
+                                    group.kind === 'general' ? (
+                                      <div key={groupIndex} className="tutor-general-claim">
+                                        <span className="tutor-general-badge">{group.label}</span>
+                                        {group.texts.map((txt, idx) => (
+                                          <TutorMessageContent key={idx} content={txt} />
+                                        ))}
                                       </div>
-                                    ) : claim.figureReading ? (
-                                      <div key={claimIndex} className="tutor-figure-reading-claim">
+                                    ) : group.claim.figureReading ? (
+                                      <div key={groupIndex} className="tutor-figure-reading-claim">
                                         <span className="tutor-figure-reading-badge">
-                                          {claim.label || FIGURE_READING_LABEL}
+                                          {group.claim.label || FIGURE_READING_LABEL}
                                         </span>
-                                        <TutorMessageContent content={claim.text} />
-                                        <TutorFigures media={claim.media} />
+                                        <TutorMessageContent content={group.claim.text} />
+                                        <TutorFigures media={group.claim.media} />
                                       </div>
                                     ) : (
-                                      <div key={claimIndex} className="tutor-source-claim">
-                                        <TutorMessageContent content={claim.text} />
-                                        <TutorFigures media={claim.media} />
+                                      <div key={groupIndex} className="tutor-source-claim">
+                                        <TutorMessageContent content={group.claim.text} />
+                                        <TutorFigures media={group.claim.media} />
                                       </div>
                                     ),
                                   )}
