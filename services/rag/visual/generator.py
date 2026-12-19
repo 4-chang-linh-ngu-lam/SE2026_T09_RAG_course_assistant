@@ -36,10 +36,11 @@ QUY TẮC BẮT BUỘC:
 2. Nếu là mô phỏng Vật lý / Khoa học / Lập trình (con lắc, ném xiên, sóng, hệ mặt trời, phân tử, HTML/JS):
    - Đặt include_jsxgraph = false, dùng <canvas id="sim" width="600" height="270"></canvas> + requestAnimationFrame + nút Chạy/Tạm dừng và thanh trượt tham số trong div.controls.
 3. AN TOÀN TUYỆT ĐỐI: KHÔNG dùng fetch, XMLHttpRequest, WebSocket, window.parent, window.top, document.cookie, localStorage, eval, new Function, hay thẻ <script src=...>.
-4. Giữ code súc tích (< 90 dòng JS), màu sắc rõ ràng trên nền trắng (#0f766e, #0284c7, #dc2626), nhãn tiếng Việt dễ đọc.
+4. Giữ code súc tích (< 90 dòng JS), màu sắc rõ ràng trên nền trắng (#0f766e, #0284c7, #dc2626), đồ thị THOÁNG VÀ SẠCH:
+   - Trên mặt phẳng vẽ (canvas/JSXGraph): CHỈ vẽ các đường đồ thị, vùng tô đậm và tên/tọa độ các điểm quan trọng (vd `A(1; 2)`, `B(4; -1)`). KHÔNG đặt nhãn chữ dài hay phương trình/công thức (`y = ...`, `x = ...`, `S = ∫...`) trôi nổi lên trên hình vẽ — để phần mô tả màu sắc và phương trình cho `caption` bên dưới!
 5. CAPTION & CHẾ ĐỘ GỢI MỞ:
-   - `caption` tối đa 1 câu ngắn (<= 110 ký tự) dùng `$...$` cho ký hiệu toán.
-   - Khi `guidance_only=true`: trên hình CHỈ ghi tên các đường cong (vd `x = 5 - y²`, `x = 3 - y`) và giao điểm; TUYỆT ĐỐI KHÔNG viết công thức tích phân thiết lập sẵn (`S = ∫...`), lời giải hay đáp số cuối cùng lên hình hay vào `caption`!"""
+   - `caption` đúng 1 câu ngắn gọn (<= 130 ký tự) dùng `$...$` mô tả vùng/đường nào ứng với màu nào (vd: "Vùng tô đậm giới hạn bởi parabol $x = 5 - y^2$ (xanh) và đường thẳng $x = 3 - y$ (đỏ) từ $A(1;2)$ đến $B(4;-1)$.").
+   - Khi `guidance_only=true`: TUYỆT ĐỐI KHÔNG viết công thức tích phân thiết lập sẵn (`S = ∫...`), bước giải hay đáp số cuối cùng lên hình hay vào `caption`!"""
 
 _EXPR_EXTRACT_RE = re.compile(
     r"(?:y|f\s*\(\s*x\s*\))\s*=\s*([^\n,;.?]+?)(?:\s+(?:và|với|trên|cho|để|khi|tại|có|là|bằng)\b|$|[\n,;.?])",
@@ -88,8 +89,8 @@ def generate_visual_widget(
         user_content += f"\n\nDữ kiện toán học tham khảo (chỉ dùng để vẽ đúng tọa độ/hình dáng):\n{sympy_context[:800]}"
     if guidance_only:
         user_content += (
-            "\n\nCHẾ ĐỘ GỢI MỞ (guidance_only=true): CHỈ vẽ đầy đủ các đường đồ thị, tô miền giao nhau và đánh dấu giao điểm. "
-            "TUYỆT ĐỐI KHÔNG in công thức tích phân thiết lập sẵn (S = ∫...), bước giải hay đáp số cuối cùng (diện tích, nghiệm...) lên hình hoặc vào caption!"
+            "\n\nCHẾ ĐỘ GỢI MỞ (guidance_only=true): Trên hình CHỈ vẽ các đường đồ thị, vùng tô đậm và đánh dấu giao điểm (KHÔNG viết chữ công thức/phương trình `x=...`, `y=...`, `S=...` lên trên hình). "
+            "Phần giải thích màu sắc + phương trình đặt gọn trong 1 câu `caption` dùng `$...$`. TUYỆT ĐỐI KHÔNG in công thức tích phân, bước giải hay đáp số cuối cùng!"
         )
 
     messages = [
@@ -123,7 +124,7 @@ def generate_visual_widget(
         kind_raw = str(parsed.get("kind") or "sandbox_html")
         kind: VisualKind = kind_raw if kind_raw in ("plot_2d", "geometry_2d", "sandbox_html") else "sandbox_html"
         title = str(parsed.get("title") or "Minh họa tương tác")[:120]
-        caption = str(parsed.get("caption") or "")[:140]
+        caption = str(parsed.get("caption") or "")[:180]
         height = int(parsed.get("height") or 340)
         height = max(220, min(520, height))
         include_jsx = bool(parsed.get("include_jsxgraph"))
