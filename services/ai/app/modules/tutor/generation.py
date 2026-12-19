@@ -3121,10 +3121,17 @@ def _generate_turn(
                     visual_brief=visual_brief,
                     sympy_context=kg_sympy_ctx,
                     generator=getattr(pipeline, "generator", None),
+                    guidance_only=guidance_only,
                     timeout=vis_timeout,
                 )
                 if widget is not None:
                     rendered_out["visual"] = widget.to_dict()
+                    # When a bespoke interactive visual widget is generated for the exact problem,
+                    # drop loosely attached textbook page figures so an unrelated example never interrupts the answer.
+                    rendered_out.pop("media", None)
+                    for claim in rendered_out.get("claims") or ():
+                        if isinstance(claim, dict):
+                            claim.pop("media", None)
                     if _metrics is not None:
                         _metrics["visual_kind"] = widget.kind
             except Exception as exc:  # noqa: BLE001 - visual widget is strictly best-effort.

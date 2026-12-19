@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import type { TutorVisualWidget as TutorVisualWidgetData } from '../../../lib/domain';
+import { TutorMessageContent } from './tutor-message-content';
 
 export function TutorVisualWidget({ visual }: { visual?: TutorVisualWidgetData }) {
   const [expanded, setExpanded] = useState(false);
@@ -54,7 +55,11 @@ export function TutorVisualWidget({ visual }: { visual?: TutorVisualWidgetData }
         style={{ height: `${frameHeight}px` }}
         loading="lazy"
       />
-      {visual.caption && <p className="tutor-visual-caption">{visual.caption}</p>}
+      {visual.caption && (
+        <div className="tutor-visual-caption">
+          <TutorMessageContent content={visual.caption} />
+        </div>
+      )}
     </section>
   );
 }

@@ -1459,12 +1459,10 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                                           {group.claim.label || FIGURE_READING_LABEL}
                                         </span>
                                         <TutorMessageContent content={group.claim.text} />
-                                        <TutorFigures media={group.claim.media} />
                                       </div>
                                     ) : (
                                       <div key={groupIndex} className="tutor-source-claim">
                                         <TutorMessageContent content={group.claim.text} />
-                                        <TutorFigures media={group.claim.media} />
                                       </div>
                                     ),
                                   )}
@@ -1472,8 +1470,16 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                               ) : (
                                 <TutorMessageContent content={msg.content} />
                               )}
-                              <TutorFigures media={msg.media} />
-                              <TutorVisualWidget visual={msg.visual} />
+                              {msg.visual ? (
+                                <TutorVisualWidget visual={msg.visual} />
+                              ) : (
+                                <TutorFigures
+                                  media={[
+                                    ...(msg.claims?.flatMap(c => c.media ?? []) ?? []),
+                                    ...(msg.media ?? []),
+                                  ]}
+                                />
+                              )}
                               {msg.missingParts && msg.missingParts.length > 0 && (
                                 <details className="tutor-missing-parts">
                                   <summary className="tutor-missing-parts-title">
