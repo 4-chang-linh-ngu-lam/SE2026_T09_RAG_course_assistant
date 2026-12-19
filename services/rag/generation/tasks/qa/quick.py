@@ -182,6 +182,7 @@ _TIER2_MARKERS = (
     "[KIẾN THỨC NỀN & CHIẾN LƯỢC BỔ TRỢ — CTGDPT 2018]",
     "[KIẾN THỨC NỀN & CHIẾN LƯỢC CTGDPT 2018]",
     "[KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)]",
+    "[SUY LUẬN & KIỂM CHỨNG NỘI BỘ",
 )
 
 

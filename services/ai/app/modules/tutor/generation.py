@@ -2927,6 +2927,41 @@ def _generate_turn(
             )
         if _metrics is not None and kg_telemetry:
             _metrics.update(kg_telemetry)
+    if (
+        force_guidance_only
+        and not cancelled.is_set()
+        and (rem_harness := _budget_timeout(deadline, cap=40.0)) is not None
+        and rem_harness >= 6.0
+    ):
+        try:
+            from rag.reasoning import solve_with_reasoning_harness
+
+            harness_res = solve_with_reasoning_harness(
+                standalone,
+                generator=getattr(pipeline, "generator", None),
+                kg_context=kg_sympy_ctx,
+                max_attempts=2,
+                timeout_s=min(38.0, rem_harness),
+            )
+            if harness_res is not None:
+                harness_ctx = harness_res.format_internal_context()
+                if harness_ctx:
+                    generation_context_hint = (
+                        f"{generation_context_hint}\n\n{harness_ctx}"
+                        if generation_context_hint
+                        else harness_ctx
+                    )
+                import sys as _sys
+
+                print(
+                    f"tutor_reasoning_harness | verified={harness_res.verified} "
+                    f"| attempts={harness_res.attempts} | ms={harness_res.elapsed_ms:.0f} "
+                    f"| answer={harness_res.answer[:220]}",
+                    file=_sys.stderr,
+                    flush=True,
+                )
+        except Exception:  # noqa: BLE001
+            pass
     if _metrics is not None and not evidence and _metrics.get("path") == "unknown":
         _metrics["path"] = "no_sources"
     expanded_tried = False
