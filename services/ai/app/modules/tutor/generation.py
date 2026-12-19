@@ -2930,7 +2930,7 @@ def _generate_turn(
     if (
         force_guidance_only
         and not cancelled.is_set()
-        and (rem_harness := _budget_timeout(deadline, cap=40.0)) is not None
+        and (rem_harness := _budget_timeout(deadline, cap=85.0)) is not None
         and rem_harness >= 6.0
     ):
         try:
@@ -2941,7 +2941,7 @@ def _generate_turn(
                 generator=getattr(pipeline, "generator", None),
                 kg_context=kg_sympy_ctx,
                 max_attempts=2,
-                timeout_s=min(38.0, rem_harness),
+                timeout_s=min(80.0, rem_harness),
             )
             if harness_res is not None:
                 harness_ctx = harness_res.format_internal_context()

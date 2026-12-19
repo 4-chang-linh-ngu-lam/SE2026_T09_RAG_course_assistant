@@ -148,11 +148,18 @@ def solve_with_reasoning_harness(
             break
         attempts = attempt
         try:
+            gen_kwargs: dict[str, Any] = {
+                "max_new_tokens": 6144,
+                "timeout": min(rem, 75.0),
+            }
+            if getattr(generator, "output_ceiling", 0) >= 6144:
+                gen_kwargs["enable_thinking"] = True
+            else:
+                gen_kwargs["max_new_tokens"] = 1536
             raw = generator.generate(
                 messages,
                 _REASONER_SCHEMA,
-                max_new_tokens=1536,
-                timeout=min(rem, 35.0),
+                **gen_kwargs,
             )
             text = raw.get("text") if isinstance(raw, dict) else ""
             parsed = _parse_json_lenient(str(text or ""))

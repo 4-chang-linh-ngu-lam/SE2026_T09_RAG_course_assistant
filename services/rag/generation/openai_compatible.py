@@ -628,6 +628,7 @@ class OpenAICompatibleGenerator:
         timeout: float | None = None,
         retry_transient: bool = True,
         transient_attempt: int = 0,
+        enable_thinking: bool = False,
     ) -> dict[str, Any]:
         """One completion. ``timeout`` caps the whole call, retries and backoff included."""
         call_deadline = None
@@ -683,7 +684,12 @@ class OpenAICompatibleGenerator:
         preferences = self._provider_preferences(self.openrouter_provider)
         if preferences is not None:
             payload["provider"] = preferences
-        if self.disable_reasoning:
+        if enable_thinking:
+            if getattr(self, "is_nvidia_nim", False):
+                payload["chat_template_kwargs"] = {"enable_thinking": True}
+            elif not self.disable_reasoning:
+                payload["reasoning"] = {"enabled": True}
+        elif self.disable_reasoning:
             payload["reasoning"] = {"enabled": False}
         elif getattr(self, "is_nvidia_nim", False):
             payload["chat_template_kwargs"] = {"enable_thinking": False}
@@ -986,7 +992,12 @@ class OpenAICompatibleGenerator:
                 provider, is_openrouter=True, label="provider"
             ) or (self.openrouter_provider if model in (None, self.model) else None)
             payload["provider"] = self._provider_preferences(pinned)
-        if self.disable_reasoning:
+        if enable_thinking:
+            if getattr(self, "is_nvidia_nim", False):
+                payload["chat_template_kwargs"] = {"enable_thinking": True}
+            elif not self.disable_reasoning:
+                payload["reasoning"] = {"enabled": True}
+        elif self.disable_reasoning:
             payload["reasoning"] = {"enabled": False}
         elif getattr(self, "is_nvidia_nim", False):
             payload["chat_template_kwargs"] = {"enable_thinking": False}
