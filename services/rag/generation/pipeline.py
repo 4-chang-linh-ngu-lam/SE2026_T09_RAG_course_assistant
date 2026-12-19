@@ -78,7 +78,7 @@ class TaskSpec:
     retry_hint: Callable[[str], str | None] | None = None
 
     def __post_init__(self):
-        if not self.name or not self.version or not 16 <= self.max_new_tokens <= 2048 or not 1 <= self.max_attempts <= 5:
+        if not self.name or not self.version or not 16 <= self.max_new_tokens <= 8192 or not 1 <= self.max_attempts <= 5:
             raise ValueError("invalid task spec")
 
 

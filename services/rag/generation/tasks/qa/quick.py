@@ -55,11 +55,11 @@ VERSION = "qa-quick-1"
 VERSION_V2 = "qa-quick-2"
 PROMPT_V2_VERSION = "qa-quick-2.vi1"
 MAX_CLAIMS = 4
-MAX_CLAIMS_V2 = 6
-MAX_GENERAL_CLAIMS = 4
+MAX_CLAIMS_V2 = 8
+MAX_GENERAL_CLAIMS = 5
 MAX_MISSING = 3
 CLAIM_CHARS = 600
-CLAIM_CHARS_V2 = 1200
+CLAIM_CHARS_V2 = 3000
 MISSING_CHARS = 200
 CHECK_QUESTION_CHARS = 180
 CONNECTORS = (
@@ -909,13 +909,13 @@ QUICK_JUDGED = TaskSpec(name="qa.quick", version=VERSION + "+judge", profile=GRO
                         validate=validate, verifiers=(guidance_verifier, lexical_verifier, judge_verifier),
                         max_attempts=2, trim=TRIM_DROP_TAIL, min_evidence=0,
                         retry_hint=_quick_retry_hint_v1)
-QUICK_V2 = TaskSpec(name="qa.quick", version=PROMPT_V2_VERSION, profile=GROUNDED_QA, max_new_tokens=1536,
+QUICK_V2 = TaskSpec(name="qa.quick", version=PROMPT_V2_VERSION, profile=GROUNDED_QA, max_new_tokens=4096,
                     build_messages=build_messages_v2, build_schema=build_schema_v2, validate=validate_v2,
                     verifiers=(guidance_verifier, lexical_verifier, check_question_verifier),
                     max_attempts=2, trim=TRIM_DROP_TAIL, min_evidence=0,
                     retry_hint=_quick_retry_hint_v2)
 QUICK_V2_JUDGED = TaskSpec(name="qa.quick", version=PROMPT_V2_VERSION + "+judge", profile=GROUNDED_QA,
-                           max_new_tokens=1536, build_messages=build_messages_v2, build_schema=build_schema_v2,
+                           max_new_tokens=4096, build_messages=build_messages_v2, build_schema=build_schema_v2,
                            validate=validate_v2,
                            verifiers=(guidance_verifier, lexical_verifier, judge_verifier, check_question_verifier),
                            max_attempts=2, trim=TRIM_DROP_TAIL, min_evidence=0,

@@ -135,8 +135,8 @@ class Settings(BaseSettings):
         default=None, max_length=128, pattern=r"^[a-z0-9-]+(?:/[a-z0-9-]+)*$"
     )
     llm_context_tokens: int | None = Field(default=None, ge=833, le=131072)
-    llama_context_tokens: int = Field(default=4096, ge=833, le=32768)
-    llama_output_ceiling: int = Field(default=2048, ge=768, le=4096)
+    llama_context_tokens: int = Field(default=16384, ge=833, le=65536)
+    llama_output_ceiling: int = Field(default=8192, ge=768, le=16384)
     llama_timeout_seconds: float = Field(default=180, gt=0, le=600)
 
     ai_rag_workers: int = Field(default=4, ge=2, le=32)

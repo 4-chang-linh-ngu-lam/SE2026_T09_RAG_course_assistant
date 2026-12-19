@@ -479,9 +479,9 @@ class OpenAICompatibleGenerator:
         api_key: str,
         *,
         model: str = "deepseek-chat",
-        context_tokens: int = 8192,
-        max_new_tokens: int = 1024,
-        output_ceiling: int = 2048,
+        context_tokens: int = 16384,
+        max_new_tokens: int = 4096,
+        output_ceiling: int = 8192,
         timeout: float = 60.0,
         disable_reasoning: bool | None = None,
         openrouter_provider: str | None = None,
@@ -522,7 +522,7 @@ class OpenAICompatibleGenerator:
             raise ValueError("invalid generator context/output budget")
         if (
             type(output_ceiling) is not int
-            or not max_new_tokens <= output_ceiling <= 4096
+            or not max_new_tokens <= output_ceiling <= 16384
             or output_ceiling + 64 >= context_tokens
         ):
             raise ValueError("invalid generator output ceiling")

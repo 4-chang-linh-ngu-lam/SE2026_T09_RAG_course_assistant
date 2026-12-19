@@ -71,7 +71,36 @@ def build_sandbox_html(
     )
     jsx_head = (
         f'<link rel="stylesheet" href="{_JSXGRAPH_CSS}">\n'
-        f'<script src="{_JSXGRAPH_JS}"></script>'
+        f'<script src="{_JSXGRAPH_JS}"></script>\n'
+        "<script>\n"
+        "window.LumiPlot = {\n"
+        "  func: function(b, fn, a, c, col) {\n"
+        "    return b.create('functiongraph', [fn, a, c], {strokeColor: col || '#0284c7', strokeWidth: 2.5});\n"
+        "  },\n"
+        "  param: function(b, fx, fy, t0, t1, col) {\n"
+        "    return b.create('curve', [fx, fy, t0, t1], {strokeColor: col || '#0284c7', strokeWidth: 2.5});\n"
+        "  },\n"
+        "  shadeX: function(b, f1, f2, a, c, col, op) {\n"
+        "    var xs = [], ys = [], n = 80, i, x;\n"
+        "    var top = typeof f1 === 'function' ? f1 : function() { return Number(f1) || 0; };\n"
+        "    var bot = typeof f2 === 'function' ? f2 : function() { return Number(f2) || 0; };\n"
+        "    for (i = 0; i <= n; i++) { x = a + (c - a) * i / n; xs.push(x); ys.push(top(x)); }\n"
+        "    for (i = n; i >= 0; i--) { x = a + (c - a) * i / n; xs.push(x); ys.push(bot(x)); }\n"
+        "    return b.create('curve', [xs, ys], {strokeWidth: 0, fillColor: col || '#0d9488', fillOpacity: op || 0.24});\n"
+        "  },\n"
+        "  shadeY: function(b, x1, x2, y0, y1, col, op) {\n"
+        "    var xs = [], ys = [], n = 80, i, y;\n"
+        "    var r = typeof x1 === 'function' ? x1 : function() { return Number(x1) || 0; };\n"
+        "    var l = typeof x2 === 'function' ? x2 : function() { return Number(x2) || 0; };\n"
+        "    for (i = 0; i <= n; i++) { y = y0 + (y1 - y0) * i / n; xs.push(r(y)); ys.push(y); }\n"
+        "    for (i = n; i >= 0; i--) { y = y0 + (y1 - y0) * i / n; xs.push(l(y)); ys.push(y); }\n"
+        "    return b.create('curve', [xs, ys], {strokeWidth: 0, fillColor: col || '#0d9488', fillOpacity: op || 0.24});\n"
+        "  },\n"
+        "  point: function(b, x, y, name, col) {\n"
+        "    return b.create('point', [x, y], {name: name || '', fixed: true, size: 3.5, strokeColor: col || '#dc2626', fillColor: col || '#dc2626'});\n"
+        "  }\n"
+        "};\n"
+        "</script>"
         if include_jsxgraph
         else ""
     )

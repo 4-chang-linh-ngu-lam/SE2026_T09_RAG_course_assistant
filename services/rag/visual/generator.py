@@ -28,11 +28,15 @@ Nhiệm vụ: sinh MỘT đối tượng JSON hợp lệ (không bọc markdown 
 QUY TẮC BẮT BUỘC:
 1. Nếu là đồ thị hàm số (có hoặc không có tham số m) hoặc hình học phẳng (đường tròn, tiếp tuyến, đường phụ, giao điểm):
    - Đặt include_jsxgraph = true, body_html có <div id="jxgbox"></div> (và div.controls với <input type="range"> nếu có tham số m).
-   - Dùng JXG.JSXGraph.initBoard('jxgbox', {boundingbox:[-6,6,6,-6], axis:true, showCopyright:false, showNavigation:false}).
-   - Vẽ hàm $y = f(x)$ bằng `board.create('functiongraph', [function(x){ return ...; }, xMin, xMax], {strokeColor:'#0284c7', strokeWidth:2.5})`. Hàm phân thức có tiệm cận đứng $x = x_0$ phải kiểm tra `Math.abs(x - x0) < 0.05 ? NaN : f(x)`.
-   - Vẽ hàm ngược $x = g(y)$ (như parabol ngang $x = 5 - y^2$, đường thẳng $x = 3 - y$) BẮT BUỘC dùng đường cong tham số: `board.create('curve', [function(t){ return g(t); }, function(t){ return t; }, yMin, yMax], {strokeColor:'#0284c7', strokeWidth:2.5})`.
-   - Khi tô miền hình phẳng: PHẢI vẽ đầy đủ toàn bộ các đường biên kéo dài ra ngoài miền giao nhau với `strokeWidth >= 2.5` (màu đậm `#0284c7`, `#dc2626`) rồi mới tô miền bằng `curve` khép kín (`fillColor:'#0d9488', fillOpacity:0.22`), KHÔNG chỉ tô mỗi mảng mờ mà thiếu đường đồ thị.
-   - Với hình học phẳng: dùng các hàm ràng buộc của JSXGraph (point, circle, line, perpendicular, intersection, midpoint) để hình luôn chính xác 100% khi học sinh kéo điểm.
+   - Dùng `var board = JXG.JSXGraph.initBoard('jxgbox', {boundingbox:[-6,6,6,-6], axis:true, showCopyright:false, showNavigation:false});`.
+   - ĐÃ CÓ SẴN helper `LumiPlot` trong trang — BẮT BUỘC ưu tiên dùng để tránh lỗi cú pháp JSXGraph:
+     + `LumiPlot.func(board, function(x){ return ...; }, xMin, xMax, '#0284c7')` cho $y = f(x)$ (hàm phân thức có tiệm cận $x_0$: `Math.abs(x - x0) < 0.05 ? NaN : f(x)`).
+     + `LumiPlot.param(board, function(t){ return g(t); }, function(t){ return t; }, yMin, yMax, '#0284c7')` cho hàm ngược $x = g(y)$ (như $x = 5 - y^2$, $x = 3 - y$).
+     + `LumiPlot.shadeX(board, fTop, fBot, a, b, '#0d9488')` để tô miền giữa $y = f_{\text{top}}(x)$ và $y = f_{\text{bot}}(x)$ trên $[a, b]$ (truyền `0` nếu biên là trục $Ox$).
+     + `LumiPlot.shadeY(board, xRight, xLeft, yMin, yMax, '#0d9488')` để tô miền giữa $x = x_{\text{right}}(y)$ và $x = x_{\text{left}}(y)$ trên $[y_{\min}, y_{\max}]$.
+     + `LumiPlot.point(board, x, y, 'A(1; 2)', '#dc2626')` cho giao điểm.
+   - TUYỆT ĐỐI KHÔNG dùng `board.create('integral', ...)` (dễ gây lỗi runtime `Cannot create property '0' on number`).
+   - Với hình học phẳng động: dùng các hàm ràng buộc của JSXGraph (point, circle, line, perpendicular, intersection, midpoint).
 2. Nếu là mô phỏng Vật lý / Khoa học / Lập trình (con lắc, ném xiên, sóng, hệ mặt trời, phân tử, HTML/JS):
    - Đặt include_jsxgraph = false, dùng <canvas id="sim" width="600" height="270"></canvas> + requestAnimationFrame + nút Chạy/Tạm dừng và thanh trượt tham số trong div.controls.
 3. AN TOÀN TUYỆT ĐỐI: KHÔNG dùng fetch, XMLHttpRequest, WebSocket, window.parent, window.top, document.cookie, localStorage, eval, new Function, hay thẻ <script src=...>.
@@ -108,11 +112,11 @@ def generate_visual_widget(
             "height": {"type": "integer", "minimum": 220, "maximum": 520},
             "body_html": {"type": "string", "minLength": 1, "maxLength": 8000},
             "script_js": {"type": "string", "maxLength": 16000},
-            "caption": {"type": "string", "maxLength": 240},
+            "caption": {"type": "string", "maxLength": 500},
         },
     }
     try:
-        raw = generator.generate(messages, schema, max_new_tokens=1400, timeout=timeout)
+        raw = generator.generate(messages, schema, max_new_tokens=3072, timeout=timeout)
         text = raw.get("text") if isinstance(raw, dict) else ""
         parsed = json.loads(_strip_fence(str(text or "")))
         if not isinstance(parsed, dict):
@@ -124,7 +128,7 @@ def generate_visual_widget(
         kind_raw = str(parsed.get("kind") or "sandbox_html")
         kind: VisualKind = kind_raw if kind_raw in ("plot_2d", "geometry_2d", "sandbox_html") else "sandbox_html"
         title = str(parsed.get("title") or "Minh họa tương tác")[:120]
-        caption = str(parsed.get("caption") or "")[:180]
+        caption = str(parsed.get("caption") or "").strip()
         height = int(parsed.get("height") or 340)
         height = max(220, min(520, height))
         include_jsx = bool(parsed.get("include_jsxgraph"))
