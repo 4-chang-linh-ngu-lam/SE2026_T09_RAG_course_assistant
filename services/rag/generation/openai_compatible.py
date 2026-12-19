@@ -382,6 +382,9 @@ def _strip_harmless_optional_nulls(parsed: Any) -> Any:
     cq = parsed.get("check_question")
     if cq is None or (isinstance(cq, str) and not cq.strip()) or status == "insufficient_evidence":
         parsed.pop("check_question", None)
+    ha = parsed.get("hidden_answer")
+    if ha is None or (isinstance(ha, str) and not ha.strip()) or status == "insufficient_evidence":
+        parsed.pop("hidden_answer", None)
     if parsed.get("missing_parts") is None and status == "answered":
         parsed["missing_parts"] = []
     claims = parsed.get("claims")

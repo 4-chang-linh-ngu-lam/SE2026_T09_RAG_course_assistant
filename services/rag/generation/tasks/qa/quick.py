@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 
 from ...contracts.citations import (
     SourceBoundSchemaError,
@@ -78,12 +79,13 @@ _GUIDANCE_ONLY_NOTE = (
 )
 
 _GUIDANCE_ONLY_NOTE_V2 = (
-    "CHẾ ĐỘ GỢI MỞ (giáo viên đã bật): Nếu học sinh hỏi một bài tập cụ thể (có đề bài, số liệu hoặc phương án lựa chọn riêng), chỉ được:\n"
-    "- nêu kiến thức, phương pháp và công thức cần dùng, lấy từ evidence;\n"
-    "- chỉ ra bước đầu tiên nên làm (xác định đại lượng đã cho, chọn công thức...), không thay số và không tính tiếp.\n"
-    "TUYỆT ĐỐI không nêu đáp số, kết quả trung gian, nghiệm, phương án đúng hay lời giải hoàn chỉnh, kể cả khi evidence có sẵn lời giải hoặc học sinh nài nỉ. "
-    "Không thuật lại các câu evidence chứa kết quả của chính bài đó. check_question chỉ hỏi về phương pháp hoặc bước đầu tiên, không chứa và không gợi lộ kết quả. "
-    "Nếu đã gợi mở đủ thì status vẫn là \"answered\"; không ghi \"đáp số\" vào missing_parts. Câu hỏi lí thuyết chung vẫn trả lời đầy đủ như bình thường.\n"
+    "CHẾ ĐỘ GỢI MỞ (bắt buộc cho bài tập cụ thể): Học sinh đang hỏi một bài tập có đề bài/số liệu riêng.\n"
+    "- Hãy tự giải nháp kín và ghi ngắn gọn ĐÁP SỐ CUỐI CÙNG + bước kiểm chứng (ví dụ: \"G'(2) = 105\" hoặc \"J = 4\") vào trường \"hidden_answer\" (chỉ lưu nội bộ phía server, học sinh KHÔNG BAO GIỜ thấy).\n"
+    "- Trong mảng \"claims\" hiển thị cho học sinh, CHỈ ĐƯỢC:\n"
+    "  + nêu kiến thức, công thức tổng quát và phương pháp giải;\n"
+    "  + chỉ ra bước đầu tiên cần làm (nhận diện đại lượng/dạng bài, chọn phép đặt ẩn hoặc công thức nào).\n"
+    "- TUYỆT ĐỐI KHÔNG thay số liệu hay biểu thức cụ thể của đề bài vào công thức để tính ra kết quả trung gian (ví dụ KHÔNG viết ra $G'(x) = [(x^2+1)^2+3]\\cdot 2x - \\dots$ hay $J = \\frac{1}{3}\\int_1^7 f(t)\\,dt$), KHÔNG nêu đáp số, nghiệm hay lời giải hoàn chỉnh trong \"claims\".\n"
+    "- Nếu đã gợi mở đúng phương pháp và bước đầu tiên thì đặt status \"answered\" và missing_parts là []. Câu hỏi lí thuyết thuần túy không có đề bài riêng vẫn giải thích đầy đủ bình thường.\n"
 )
 
 _SYSTEM = """You help Vietnamese secondary-school students understand their class documents.
@@ -153,6 +155,11 @@ _TIER2_VERIFIED_V2 = (
     "trong các ý có basis \"general\" (không cite, không gán cho tài liệu lớp, đứng sau các ý source). "
     "Tránh chép lại định nghĩa khô khan kiểu SGK khi học sinh đã bảo \"mơ hồ\", \"rõ ra\", \"ví dụ dễ hiểu\". "
     "Nếu sự kết hợp giữa evidence và các ý basis \"general\" đã trả lời trọn vẹn điều học sinh hỏi, ĐẶT status \"answered\" và missing_parts là [] (không tự liệt kê những mục phụ mà học sinh không hỏi).\n"
+)
+_TIER2_VERIFIED_GUIDANCE_V2 = (
+    "- Hệ thống đã gắn sẵn khối [KIẾN THỨC NỀN & CHIẾN LƯỢC BỔ TRỢ — CTGDPT 2018] và/hoặc [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] trong context_hint. "
+    "Dùng chúng để kiểm chứng đáp số ẩn trong \"hidden_answer\" và chọn phương pháp/công thức tổng quát chuẩn xác nhất (có thể đặt ở basis \"general\" nếu evidence chưa có công thức nền). "
+    "TUYỆT ĐỐI không chép đáp số hay kết quả tính toán cụ thể từ SymPy vào \"claims\".\n"
 )
 _TIER2_VERIFIED = (
     "- Server-verified [KIẾN THỨC NỀN & CHIẾN LƯỢC CTGDPT 2018] and/or [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] facts are provided in context_hint. "
@@ -274,10 +281,12 @@ def build_messages(task_input, evidence):
 def build_messages_v2(task_input, evidence):
     config = _config(task_input)
     has_tier2 = _has_verified_tier2_support(task_input)
+    is_guidance = bool(task_input.get("guidance_only"))
+    tier2_note = _TIER2_VERIFIED_GUIDANCE_V2 if is_guidance else _TIER2_VERIFIED_V2
     if config.allow_general_knowledge:
-        general_note = f"{_GENERAL_ON_V2}{_TIER2_VERIFIED_V2}" if has_tier2 else _GENERAL_ON_V2
+        general_note = f"{_GENERAL_ON_V2}{tier2_note}" if has_tier2 else _GENERAL_ON_V2
     elif has_tier2:
-        general_note = _TIER2_VERIFIED_V2
+        general_note = tier2_note
     else:
         general_note = _GENERAL_OFF_V2
     system = _SYSTEM_V2.format(
@@ -319,6 +328,7 @@ def _build_quick_schema(task_input, evidence, *, sentence_ids: bool):
     missing = {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": MISSING_CHARS}}
 
     wants_check_question = str(task_input.get("directive") or "") == "check_question"
+    wants_hidden_answer = bool(sentence_ids and task_input.get("guidance_only"))
 
     def branch(status, claims, missing_min, missing_max):
         props: dict = {
@@ -326,10 +336,14 @@ def _build_quick_schema(task_input, evidence, *, sentence_ids: bool):
             "claims": claims,
             "missing_parts": {**missing, "minItems": missing_min, "maxItems": missing_max},
         }
+        req_fields = ["status", "claims", "missing_parts"]
         if sentence_ids and wants_check_question and status != "insufficient_evidence":
             props["check_question"] = {"type": "string", "minLength": 1, "maxLength": CHECK_QUESTION_CHARS}
+        if wants_hidden_answer and status != "insufficient_evidence":
+            props["hidden_answer"] = {"type": "string", "minLength": 1, "maxLength": 400}
+            req_fields.append("hidden_answer")
         return {"type": "object", "additionalProperties": False,
-                "required": ["status", "claims", "missing_parts"],
+                "required": req_fields,
                 "properties": props}
 
     refusal_claims = ({"type": "array", "maxItems": MAX_GENERAL_CLAIMS, "items": general}
@@ -443,6 +457,14 @@ def _validate_quick(value, task_input, evidence, *, sentence_ids: bool):
             cleaned_cq = clean_text(raw_cq, max_chars=CHECK_QUESTION_CHARS, code="invalid_check_question")
             if cleaned_cq.endswith("?"):
                 out["check_question"] = cleaned_cq
+    if (
+        sentence_ids
+        and task_input.get("guidance_only")
+        and status != "insufficient_evidence"
+    ):
+        raw_ha = value.get("hidden_answer")
+        if isinstance(raw_ha, str) and raw_ha.strip():
+            out["_hidden_answer"] = " ".join(raw_ha.split())[:320]
     return out
 
 
@@ -582,7 +604,7 @@ def guidance_verifier(answer, ctx) -> Verdict:
     if len(kept) == len(answer["claims"]):
         return Verdict(answer)
     answer = {**answer, "claims": kept}
-    allow_general = _config(task_input).allow_general_knowledge
+    allow_general = _config(task_input).allow_general_knowledge or _has_verified_tier2_support(task_input)
     return Verdict(answer, _downgrade(answer, "claim_dropped_guidance_only", allow_general=allow_general))
 
 
@@ -945,9 +967,16 @@ def answer_quick(pipeline: GroundedTaskPipeline, *, question: str, evidence, con
     if not result.ok:
         return {**refusal(result.error_code or "generation_failed"), "flags": result.flags,
                 "provenance": result.provenance}
-    val = result.value
+    val = dict(result.value)
+    hidden_answer = val.pop("_hidden_answer", None)
     all_flags = list(result.flags)
     all_prov = list(result.provenance)
+    if isinstance(hidden_answer, str) and hidden_answer.strip():
+        print(
+            f"tutor_hidden_answer | q={' '.join(question.split())[:120]} | hidden_answer={hidden_answer[:240]}",
+            file=sys.stderr,
+            flush=True,
+        )
     if (
         judge
         and evidence
