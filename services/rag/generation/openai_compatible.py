@@ -690,7 +690,7 @@ class OpenAICompatibleGenerator:
             if getattr(self, "is_nvidia_nim", False):
                 payload["chat_template_kwargs"] = {"enable_thinking": True}
             elif is_google_ai:
-                payload["reasoning_effort"] = "medium"
+                payload["reasoning_effort"] = "high"
             elif is_openrouter and not self.disable_reasoning:
                 payload["reasoning"] = {"enabled": True}
         elif is_google_ai:
