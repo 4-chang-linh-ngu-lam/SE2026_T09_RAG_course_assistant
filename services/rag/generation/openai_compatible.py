@@ -684,20 +684,26 @@ class OpenAICompatibleGenerator:
         preferences = self._provider_preferences(self.openrouter_provider)
         if preferences is not None:
             payload["provider"] = preferences
+        is_google_ai = "generativelanguage.googleapis.com" in getattr(self, "base_url", "")
+        is_openrouter = "openrouter.ai" in getattr(self, "base_url", "")
         if enable_thinking:
             if getattr(self, "is_nvidia_nim", False):
                 payload["chat_template_kwargs"] = {"enable_thinking": True}
-            elif not self.disable_reasoning:
+            elif is_google_ai:
+                payload["reasoning_effort"] = "medium"
+            elif is_openrouter and not self.disable_reasoning:
                 payload["reasoning"] = {"enabled": True}
-        elif self.disable_reasoning:
+        elif is_google_ai:
+            payload["reasoning_effort"] = "none"
+        elif self.disable_reasoning and is_openrouter:
             payload["reasoning"] = {"enabled": False}
         elif getattr(self, "is_nvidia_nim", False):
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         if top_p is not None and 0 < top_p <= 1:
             payload["top_p"] = top_p
-        if presence_penalty is not None and presence_penalty != 0:
+        if presence_penalty is not None and presence_penalty != 0 and not is_google_ai:
             payload["presence_penalty"] = presence_penalty
-        if seed is not None:
+        if seed is not None and not is_google_ai:
             payload["seed"] = seed
 
         headers = {
