@@ -47,7 +47,7 @@ x-ai-env: &ai-env
   AI_FIGURE_READING_MODEL: ${AI_FIGURE_READING_MODEL:-}
   AI_FIGURE_READING_OPENROUTER_PROVIDER: ${AI_FIGURE_READING_OPENROUTER_PROVIDER:-}
   AI_TUTOR_FIGURE_READING_MAX: ${AI_TUTOR_FIGURE_READING_MAX:-2}
-  LLAMA_CONTEXT_TOKENS: ${LLAMA_CONTEXT_TOKENS:-16384}
+  LLAMA_CONTEXT_TOKENS: ${LLAMA_CONTEXT_TOKENS:-32768}
   LLAMA_OUTPUT_CEILING: ${LLAMA_OUTPUT_CEILING:-8192}
   AI_INDEX_ROOT: ${AI_INDEX_ROOT:-/var/lib/lumi-ai-index}
   AI_STORAGE_MODE: ${AI_STORAGE_MODE:-s3}
@@ -103,7 +103,7 @@ x-ai-env: &ai-env
   AI_SENTENCE_ID_CITATIONS: ${AI_SENTENCE_ID_CITATIONS:-true}
   AI_STEP_V2_ENABLED: ${AI_STEP_V2_ENABLED:-true}
   AI_SOFT_LANDING_ENABLED: ${AI_SOFT_LANDING_ENABLED:-true}
-  AI_TURN_DEADLINE_SECONDS: ${AI_TURN_DEADLINE_SECONDS:-25}
+  AI_TURN_DEADLINE_SECONDS: ${AI_TURN_DEADLINE_SECONDS:-180}
   AI_INTERNAL_DEADLINE_SECONDS: ${AI_INTERNAL_DEADLINE_SECONDS:-20}
   AI_INLINE_QUIZ_EXECUTION: ${AI_INLINE_QUIZ_EXECUTION:-false}
   AI_QUIZ_EXTERNAL_VERIFY: ${AI_QUIZ_EXTERNAL_VERIFY:-batched}
@@ -469,6 +469,30 @@ services:
       retries: 10
     networks:
       - data_plane
+  embed:
+    build:
+      context: ./services/embed
+      dockerfile: Dockerfile
+    image: lumi-embed:local
+    restart: unless-stopped
+    mem_limit: ${EMBED_MEM_LIMIT:-2560m}
+    environment:
+      EMBED_MODEL: ${EMBED_LOCAL_MODEL:-intfloat/multilingual-e5-large}
+      EMBED_CACHE_DIR: /var/lib/lumi-embed-cache
+      EMBED_THREADS: ${EMBED_THREADS:-4}
+    expose:
+      - "8090"
+    volumes:
+      - embed_cache:/var/lib/lumi-embed-cache
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    networks:
+      - default
+      - data_plane
   web:
     environment:
       LEARNING_API_URL: ${LEARNING_API_URL:-http://learning:8003}
@@ -477,6 +501,7 @@ services:
 volumes:
   learning_blobs:
   ai_index:
+  embed_cache:
   clamav-db:
   rustfs_document_data:
   rustfs_ai_data:
