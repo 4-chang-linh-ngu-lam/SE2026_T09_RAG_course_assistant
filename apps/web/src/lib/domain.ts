@@ -335,6 +335,15 @@ export type TutorMedia = QuestionImageBlock & {
   via: 'reading' | 'anchor' | 'caption' | 'page';
 };
 
+export type TutorVisualWidget = {
+  title: string;
+  kind: 'variation_table' | 'plot_2d' | 'geometry_2d' | 'sandbox_html';
+  html: string;
+  caption?: string;
+  interactive?: boolean;
+  height?: number;
+};
+
 export type TutorClaim = {
   text: string;
   basis: 'source' | 'general';
@@ -351,6 +360,7 @@ export type TutorMessage = {
   role: 'user' | 'assistant';
   content: string;
   claims?: TutorClaim[];
+  visual?: TutorVisualWidget;
   answerStatus?: 'answered' | 'partially_answered' | 'insufficient_evidence' | 'source_access_revoked';
   notice?: string;
   missingParts?: string[];

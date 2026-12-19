@@ -50,6 +50,7 @@ from rag.search.retrieval_lexical import global_bm25_rank, global_bm25_rank_with
 from rag.search.retrieval_plan import SearchRequest, has_anaphoric_reference, make_plan
 from rag.serving.cache_quota import build_answer_cache_key
 from rag.serving.circuit_breaker import CircuitOpenError
+from rag.visual import generate_visual_widget
 from sqlalchemy import select
 
 from app.common.db import Database
@@ -2909,6 +2910,7 @@ def _generate_turn(
     # Tier-2 Knowledge & Strategy Graph (CTGDPT 2018) + SymPy Algebraic Verification.
     # Strictly separated from Tier-1 class document evidence so citations remain pure.
     # Runs for both ASK and side-questions routed out of active STEP_BY_STEP (CHECK).
+    kg_sympy_ctx = ""
     if should_search:
         kg_sympy_ctx, kg_telemetry = build_tutor_support_context(
             question,
@@ -3105,6 +3107,28 @@ def _generate_turn(
                 final_res = pointer
                 used_soft_landing = True
         rendered_out = _render(final_res)
+        visual_brief = final_res.get("visual_brief")
+        if (
+            isinstance(visual_brief, str)
+            and visual_brief.strip()
+            and not used_soft_landing
+            and not cancelled.is_set()
+        ):
+            try:
+                vis_timeout = max(_budget_timeout(deadline, cap=14.0) or 0.0, 14.0)
+                widget = generate_visual_widget(
+                    question=question,
+                    visual_brief=visual_brief,
+                    sympy_context=kg_sympy_ctx,
+                    generator=getattr(pipeline, "generator", None),
+                    timeout=vis_timeout,
+                )
+                if widget is not None:
+                    rendered_out["visual"] = widget.to_dict()
+                    if _metrics is not None:
+                        _metrics["visual_kind"] = widget.kind
+            except Exception as exc:  # noqa: BLE001 - visual widget is strictly best-effort.
+                logger.warning("tutor_visual_widget_failed", extra=error_fields(exc))
         if used_soft_landing:
             rendered_out["_soft_landing"] = True
         return TurnResult(

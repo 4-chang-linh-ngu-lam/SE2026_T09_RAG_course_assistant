@@ -385,6 +385,9 @@ def _strip_harmless_optional_nulls(parsed: Any) -> Any:
     ha = parsed.get("hidden_answer")
     if ha is None or (isinstance(ha, str) and not ha.strip()) or status == "insufficient_evidence":
         parsed.pop("hidden_answer", None)
+    vb = parsed.get("visual_brief")
+    if vb is None or (isinstance(vb, str) and not vb.strip()) or status == "insufficient_evidence":
+        parsed.pop("visual_brief", None)
     if parsed.get("missing_parts") is None and status == "answered":
         parsed["missing_parts"] = []
     claims = parsed.get("claims")
@@ -478,7 +481,7 @@ class OpenAICompatibleGenerator:
         model: str = "deepseek-chat",
         context_tokens: int = 8192,
         max_new_tokens: int = 1024,
-        output_ceiling: int = 1024,
+        output_ceiling: int = 2048,
         timeout: float = 60.0,
         disable_reasoning: bool | None = None,
         openrouter_provider: str | None = None,

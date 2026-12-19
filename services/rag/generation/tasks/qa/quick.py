@@ -59,7 +59,7 @@ MAX_CLAIMS_V2 = 6
 MAX_GENERAL_CLAIMS = 4
 MAX_MISSING = 3
 CLAIM_CHARS = 600
-CLAIM_CHARS_V2 = 700
+CLAIM_CHARS_V2 = 1200
 MISSING_CHARS = 200
 CHECK_QUESTION_CHARS = 180
 CONNECTORS = (
@@ -128,14 +128,20 @@ VĂN PHONG
 - Mỗi claim chỉ một ý và tự đứng được: không mở đầu bằng "điều này", "nó", "như trên"; nhắc lại chủ ngữ khi cần.
 - CẤM mở đầu claim bằng nhãn kèm dấu hai chấm (Định nghĩa:, Hiện tượng:, Mô hình hóa:, Phương trình:, Nghiệm:, Kết luận:...), bằng số thứ tự (1., 2.) hoặc kí hiệu gạch đầu dòng.
 - Không tự viết từ nối ở đầu text. Nếu cần từ nối, đặt vào trường connector, chọn một trong: "Trước hết", "Cụ thể", "Nói cách khác", "Vì vậy", "Ví dụ trong sách", "Lưu ý". Bỏ connector đi thì text vẫn phải đúng và đủ nghĩa. Chỉ dùng "Ví dụ trong sách" cho claim source thuật lại một ví dụ có trong evidence.
-- Tối đa {claims} claim, tổng độ dài các text ≤ {words} từ. Không chào hỏi, không khen câu hỏi, không chép lại câu hỏi.
+- Tối đa {claims} claim. Độ dài linh hoạt theo độ khó câu hỏi (mức tham khảo ~{words} từ cho câu thông thường; câu đơn giản viết gọn 2–3 câu, bài khó hoặc câu tổng hợp được phép giải thích đầy đủ và mạch lạc, không bị bóp nghẹt). Không chào hỏi, không khen câu hỏi, không chép lại câu hỏi.
 
 TOÁN VÀ ĐỊNH DẠNG
-- Công thức viết trong $...$ (trong dòng) hoặc $$...$$ (dòng riêng). Chữ tiếng Việt có dấu luôn nằm ngoài dấu $; bên trong chỉ có biến, số, kí hiệu và lệnh LaTeX.
+- Dùng `$...$` (trong dòng) CHỈ cho biến, số, ký hiệu ngắn (như $x$, $f(x)$, $a > 1$).
+- MỌI công thức chính, định lý, phương trình, đạo hàm, tích phân, giới hạn hoặc bước biến đổi quan trọng BẮT BUỘC đặt trên dòng riêng bằng `$$...$$` (có dấu xuống dòng trước và sau) để tách bạch rõ ràng giữa phần công thức và phần lời giải thích.
+- Chữ tiếng Việt có dấu luôn nằm ngoài dấu `$`; bên trong chỉ có biến, số, kí hiệu và lệnh LaTeX.
 - Không dùng tiêu đề #, bảng Markdown, HTML hay khối code.
 
 CHECK_QUESTION
 - Không sinh trường check_question trong câu trả lời thông thường; chỉ sinh khi có YÊU CẦU rõ ràng từ học sinh muốn làm câu hỏi kiểm tra nhanh.
+
+VISUAL_BRIEF (tùy chọn)
+- Chỉ điền trường "visual_brief" (1–2 câu mô tả ngắn tiếng Việt) khi hình minh họa tương tác hoặc bảng biến thiên THỰC SỰ giúp học sinh hiểu nhanh hơn (ví dụ: đồ thị hàm số, hàm có tham số m cần kéo thanh trượt, bảng biến thiên, hình học có đường tròn/đường phụ, mô phỏng vật lý con lắc/quỹ đạo/sóng/mạch điện, hoặc học sinh nói khó hình dung / yêu cầu vẽ hình).
+- Với câu định nghĩa ngắn hoặc tính toán thuần không cần hình thì BỎ TRỐNG (không sinh trường visual_brief).
 
 ĐẦU RA: Chỉ một đối tượng JSON hợp lệ, không có chữ nào bên ngoài, không bọc trong dấu markdown code. Dùng context_hint để nối mạch hội thoại và, khi có khối [KIẾN THỨC NỀN & CHIẾN LƯỢC CTGDPT 2018] hoặc [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] do hệ thống xác minh, được dùng theo quy tắc basis "general" (không cite làm "source")."""
 
@@ -339,6 +345,8 @@ def _build_quick_schema(task_input, evidence, *, sentence_ids: bool):
         req_fields = ["status", "claims", "missing_parts"]
         if sentence_ids and wants_check_question and status != "insufficient_evidence":
             props["check_question"] = {"type": "string", "minLength": 1, "maxLength": CHECK_QUESTION_CHARS}
+        if sentence_ids and status != "insufficient_evidence":
+            props["visual_brief"] = {"type": "string", "minLength": 1, "maxLength": 240}
         if wants_hidden_answer and status != "insufficient_evidence":
             props["hidden_answer"] = {"type": "string", "minLength": 1, "maxLength": 400}
             req_fields.append("hidden_answer")
@@ -457,6 +465,10 @@ def _validate_quick(value, task_input, evidence, *, sentence_ids: bool):
             cleaned_cq = clean_text(raw_cq, max_chars=CHECK_QUESTION_CHARS, code="invalid_check_question")
             if cleaned_cq.endswith("?"):
                 out["check_question"] = cleaned_cq
+    if sentence_ids and status != "insufficient_evidence":
+        raw_vb = value.get("visual_brief")
+        if isinstance(raw_vb, str) and raw_vb.strip():
+            out["visual_brief"] = " ".join(raw_vb.split())[:240]
     if (
         sentence_ids
         and task_input.get("guidance_only")
@@ -893,13 +905,13 @@ QUICK_JUDGED = TaskSpec(name="qa.quick", version=VERSION + "+judge", profile=GRO
                         validate=validate, verifiers=(guidance_verifier, lexical_verifier, judge_verifier),
                         max_attempts=2, trim=TRIM_DROP_TAIL, min_evidence=0,
                         retry_hint=_quick_retry_hint_v1)
-QUICK_V2 = TaskSpec(name="qa.quick", version=PROMPT_V2_VERSION, profile=GROUNDED_QA, max_new_tokens=768,
+QUICK_V2 = TaskSpec(name="qa.quick", version=PROMPT_V2_VERSION, profile=GROUNDED_QA, max_new_tokens=1536,
                     build_messages=build_messages_v2, build_schema=build_schema_v2, validate=validate_v2,
                     verifiers=(guidance_verifier, lexical_verifier, check_question_verifier),
                     max_attempts=2, trim=TRIM_DROP_TAIL, min_evidence=0,
                     retry_hint=_quick_retry_hint_v2)
 QUICK_V2_JUDGED = TaskSpec(name="qa.quick", version=PROMPT_V2_VERSION + "+judge", profile=GROUNDED_QA,
-                           max_new_tokens=768, build_messages=build_messages_v2, build_schema=build_schema_v2,
+                           max_new_tokens=1536, build_messages=build_messages_v2, build_schema=build_schema_v2,
                            validate=validate_v2,
                            verifiers=(guidance_verifier, lexical_verifier, judge_verifier, check_question_verifier),
                            max_attempts=2, trim=TRIM_DROP_TAIL, min_evidence=0,

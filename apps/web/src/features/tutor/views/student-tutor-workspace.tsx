@@ -20,6 +20,7 @@ import { StatePanel, Icon, Dialog, useUnsavedChanges } from '@/components/ui';
 import { formatDateTimeVi } from '@/lib/format';
 import { ApiError, errorMessage } from '@/lib/api/errors';
 import { stopTutorStream } from '../stop-stream';
+import { TutorVisualWidget } from '../components/tutor-visual-widget';
 import {
   applyCompletedTurn,
   buildCitationReaderHref,
@@ -1472,6 +1473,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                                 <TutorMessageContent content={msg.content} />
                               )}
                               <TutorFigures media={msg.media} />
+                              <TutorVisualWidget visual={msg.visual} />
                               {msg.missingParts && msg.missingParts.length > 0 && (
                                 <details className="tutor-missing-parts">
                                   <summary className="tutor-missing-parts-title">

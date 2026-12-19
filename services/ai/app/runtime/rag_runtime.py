@@ -431,7 +431,7 @@ class RagRuntime:
                         fallback_model=settings.llm_fallback_model,
                         fallback_openrouter_provider=settings.llm_fallback_openrouter_provider,
                         context_tokens=api_context_tokens,
-                        max_new_tokens=min(settings.llama_output_ceiling, 1024),
+                        max_new_tokens=min(settings.llama_output_ceiling, 2048),
                         output_ceiling=settings.llama_output_ceiling,
                         timeout=settings.llama_timeout_seconds,
                         circuit_breaker=self._llm_circuit_breaker,

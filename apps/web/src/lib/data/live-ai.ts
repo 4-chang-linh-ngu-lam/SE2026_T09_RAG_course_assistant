@@ -195,6 +195,22 @@ function decodeMessage(
   const missingParts = list(rendered?.missing_parts ?? [], text)
     .map(part => part.trim())
     .filter(Boolean);
+  const rawVisual = rendered?.visual && typeof rendered.visual === 'object' ? (rendered.visual as Record<string, unknown>) : null;
+  const visual =
+    rawVisual && typeof rawVisual.html === 'string' && rawVisual.html.trim().length > 0
+      ? {
+          title: typeof rawVisual.title === 'string' ? rawVisual.title : 'Minh họa trực quan',
+          kind: (['variation_table', 'plot_2d', 'geometry_2d', 'sandbox_html'].includes(String(rawVisual.kind))
+            ? String(rawVisual.kind)
+            : 'sandbox_html') as 'variation_table' | 'plot_2d' | 'geometry_2d' | 'sandbox_html',
+          html: rawVisual.html,
+          ...(typeof rawVisual.caption === 'string' && rawVisual.caption.trim() ? { caption: rawVisual.caption.trim() } : {}),
+          interactive: rawVisual.interactive !== false,
+          ...(typeof rawVisual.height === 'number' && Number.isFinite(rawVisual.height)
+            ? { height: Math.max(180, Math.min(560, Math.round(rawVisual.height))) }
+            : {}),
+        }
+      : undefined;
   const allowSolutionReveal = optional(step?.allow_solution_reveal, boolean);
   const validAttempts = optional(step?.valid_attempts, integer);
   const hintRevealAfter = optional(step?.hint_reveal_after, v => integer(v, 1));
@@ -212,6 +228,7 @@ function decodeMessage(
   return {
     ...base, role: 'assistant', content: claimText || notice || fallback, citations,
     ...(looseMedia.length > 0 ? { media: looseMedia } : {}),
+    ...(visual ? { visual } : {}),
     ...(decodedClaims.length > 0 ? { claims: decodedClaims } : {}),
     ...(answerStatus ? { answerStatus } : {}),
     ...(notice ? { notice } : {}),

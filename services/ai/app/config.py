@@ -136,7 +136,7 @@ class Settings(BaseSettings):
     )
     llm_context_tokens: int | None = Field(default=None, ge=833, le=131072)
     llama_context_tokens: int = Field(default=4096, ge=833, le=32768)
-    llama_output_ceiling: int = Field(default=768, ge=768, le=2048)
+    llama_output_ceiling: int = Field(default=2048, ge=768, le=4096)
     llama_timeout_seconds: float = Field(default=180, gt=0, le=600)
 
     ai_rag_workers: int = Field(default=4, ge=2, le=32)
