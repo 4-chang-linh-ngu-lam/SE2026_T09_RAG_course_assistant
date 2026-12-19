@@ -197,9 +197,11 @@ _TIER2_VERIFIED_V2 = (
     "Nếu sự kết hợp giữa evidence và các ý basis \"general\" đã trả lời trọn vẹn điều học sinh hỏi, ĐẶT status \"answered\" và missing_parts là [] (không tự liệt kê những mục phụ mà học sinh không hỏi).\n"
 )
 _TIER2_VERIFIED_GUIDANCE_V2 = (
-    "- Hệ thống đã gắn sẵn khối [KIẾN THỨC NỀN & CHIẾN LƯỢC BỔ TRỢ — CTGDPT 2018] và/hoặc [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] trong context_hint. "
-    "Dùng chúng để kiểm chứng đáp số ẩn trong \"hidden_answer\" và chọn phương pháp/công thức tổng quát chuẩn xác nhất (có thể đặt ở basis \"general\" nếu evidence chưa có công thức nền). "
-    "TUYỆT ĐỐI không chép đáp số hay kết quả tính toán cụ thể từ SymPy vào \"claims\".\n"
+    "- Hệ thống đã gắn sẵn khối [KIẾN THỨC NỀN & CHIẾN LƯỢC BỔ TRỢ — CTGDPT 2018], [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] "
+    "và/hoặc [SUY LUẬN & KIỂM CHỨNG NỘI BỘ (ĐÃ KIỂM CHỨNG PYTHON/SYMPY)] trong context_hint. "
+    "Dùng chúng để ghi đáp số kiểm chứng vào \"hidden_answer\" và gợi mở theo chiến lược tối ưu nhất bằng các ý có basis \"general\" (không cite, đứng sau các ý source nếu có). "
+    "ĐẶC BIỆT: khi đã có khối [SUY LUẬN & KIỂM CHỨNG NỘI BỘ (ĐÃ KIỂM CHỨNG PYTHON/SYMPY)], TUYỆT ĐỐI KHÔNG trả về status \"insufficient_evidence\" dù tài liệu lớp không có dạng bài tập này — "
+    "hãy đặt status \"answered\" và missing_parts là [] để hướng dẫn học sinh theo thang gợi ý, và TUYỆT ĐỐI không lộ đáp số cuối cùng ra \"claims\".\n"
 )
 _TIER2_VERIFIED = (
     "- Server-verified [KIẾN THỨC NỀN & CHIẾN LƯỢC CTGDPT 2018] and/or [KẾT QUẢ KIỂM CHỨNG ĐẠI SỐ (SYMPY)] facts are provided in context_hint. "
