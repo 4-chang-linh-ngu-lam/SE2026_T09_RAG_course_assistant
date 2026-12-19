@@ -36,6 +36,16 @@ _SOLVE_VERB_RE = re.compile(
     r"\b(giải|tính|tìm|chứng\s+minh|rút\s+gọn|xác\s+định|cân\s+bằng)\b",
     re.IGNORECASE,
 )
+_EXAM_ASK_RE = re.compile(
+    r"(?:\b(?:bằng\s+bao\s+nhiêu|có\s+bao\s+nhiêu|giá\s+trị\s+(?:của|lớn\s+nhất|nhỏ\s+nhất)|"
+    r"diện\s+tích\s+bằng|thể\s+tích\s+bằng|đáp\s+án|kết\s+quả\s+(?:là|bằng)|"
+    r"hỏi\s+.*\s+bằng|là\s+bao\s+nhiêu)\b|(?:bằng|là)\s*\?\s*$)",
+    re.IGNORECASE,
+)
+_PREMISE_RE = re.compile(
+    r"(?:^\s*(?:cho|giả\s+sử|xét)\b|\bbiết\s+rằng\b|\bcho\s+(?:\d+\s+)?(?:hàm\s+số|phương\s+trình|hệ|tam\s+giác|hình|đường\s+thẳng|mặt\s+phẳng|cấp\s+số)\b)",
+    re.IGNORECASE,
+)
 _QUANTITY_GIVEN_RE = re.compile(
     r"(?:\b\d+(?:[.,]\d+)?\s*(?:km/h|m/s|mol|gam|g|kg|lít|ml|cm|mm|dm|km|m|s|h|phút|giờ|v|a|w|j|n|pa|ohm|ω|%)\b|\b(?:ví\s+dụ|bài\s+tập)\s*\d)",
     re.IGNORECASE,
@@ -86,11 +96,13 @@ def _is_concrete_exercise(question: str) -> bool:
     if _is_method_question(question):
         return False
     has_concrete = bool(_CONCRETE_EXPR_RE.search(question) or _QUANTITY_GIVEN_RE.search(question))
-    if _CONCEPTUAL_RE.search(question) and not has_concrete:
+    if _CONCEPTUAL_RE.search(question) and not _EXAM_ASK_RE.search(question) and not _EXERCISE_RE.search(question):
         return False
     if _EXERCISE_RE.search(question):
         return True
-    return bool(_SOLVE_VERB_RE.search(question) and _CONCRETE_EXPR_RE.search(question))
+    if _SOLVE_VERB_RE.search(question) and has_concrete:
+        return True
+    return bool(has_concrete and (_EXAM_ASK_RE.search(question) or _PREMISE_RE.search(question)))
 
 
 def _prefers_explanation_over_steps(question: str) -> bool:
