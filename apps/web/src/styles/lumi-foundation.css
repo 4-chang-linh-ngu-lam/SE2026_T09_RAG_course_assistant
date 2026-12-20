@@ -1897,3 +1897,25 @@ dialog::backdrop {
 .class-tabs a.class-tab-ai svg { color: var(--ai); }
 .class-tabs a.class-tab-ai:hover { color: var(--ai); }
 .class-tabs a.class-tab-ai.active { color: var(--ai-hover); border-bottom-color: var(--ai); }
+
+.text-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 2px;
+  min-height: 36px;
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.text-link-btn:hover:not(:disabled) {
+  color: var(--primary-hover);
+  text-decoration: underline;
+}
+.text-link-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

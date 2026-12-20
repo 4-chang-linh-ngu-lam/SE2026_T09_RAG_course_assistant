@@ -396,7 +396,7 @@ export function ClassFeedFeature({ data, role, user, params, reload }: Props) {
                         </div>
                       );
                     })}
-                    {post.commentsNextCursor && <button className="accounts-link" type="button" disabled={loadingCommentsId === post.id} onClick={() => void handleLoadMoreComments(post.id, post.commentsNextCursor!)}>{loadingCommentsId === post.id ? 'Đang tải…' : 'Tải thêm bình luận'}</button>}
+                    {post.commentsNextCursor && <button className="text-link-btn" type="button" disabled={loadingCommentsId === post.id} onClick={() => void handleLoadMoreComments(post.id, post.commentsNextCursor!)}>{loadingCommentsId === post.id ? 'Đang tải…' : 'Tải thêm bình luận'}</button>}
                   </div>
 
                   {/* Inline Reply Field */}
