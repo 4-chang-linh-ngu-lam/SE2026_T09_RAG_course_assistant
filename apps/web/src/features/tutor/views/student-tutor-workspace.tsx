@@ -1097,6 +1097,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
         </button>
       </div>
 
+      <h1 className="sr-only">Trợ lý học tập Lumi</h1>
       <div className={gridClassName}>
         {/* Left Column: Conversation History */}
         <aside className="tutor-history-col card">

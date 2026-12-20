@@ -43,7 +43,7 @@
   .teacher-home-container,
   .teacher-classes-container,
   .teacher-overview-container
-) h4 {
+) :is(h3, h4) {
   margin: 0 0 4px;
   font-size: 14.5px;
   line-height: 1.4;
@@ -924,7 +924,7 @@
   min-width: 0;
 }
 
-.class-overview-container .material-info h4 {
+.class-overview-container .material-info :is(h3, h4) {
   margin: 0 0 2px;
   overflow-wrap: anywhere;
 }

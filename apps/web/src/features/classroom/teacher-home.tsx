@@ -159,7 +159,7 @@ export function TeacherHomeFeature({ route: _route, data, reload }: Props) {
                     <span>{ev.timeRange ?? ev.start}</span>
                   </div>
                   <div className="schedule-content">
-                    <h4>{ev.title}</h4>
+                    <h3>{ev.title}</h3>
                     <p className="muted text-sm">
                       {ev.className} {ev.location ? `· ${ev.location}` : ''}
                     </p>

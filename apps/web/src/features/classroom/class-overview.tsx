@@ -122,7 +122,7 @@ export function ClassOverviewFeature({ route: _route, data, reload }: Props) {
                       </span>
                       <span className="badge warning text-xs">{act.badgeLabel}</span>
                     </div>
-                    <h4>{act.title}</h4>
+                    <h3>{act.title}</h3>
                     <p className="muted text-sm">{act.dueDetail}</p>
                   </div>
                   <div className="activity-item-action">
@@ -185,9 +185,9 @@ export function ClassOverviewFeature({ route: _route, data, reload }: Props) {
                       </span>
                     </div>
                     <div className="material-info">
-                      <h4>
+                      <h3>
                         <Link href={mat.href}>{mat.title}</Link>
-                      </h4>
+                      </h3>
                       <p className="muted text-xs">{mat.detail}</p>
                     </div>
                     <Link className="button secondary small" href={mat.href}>

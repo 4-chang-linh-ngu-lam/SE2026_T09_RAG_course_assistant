@@ -133,7 +133,7 @@ export function StudentHomeFeature({ route: _route, data, reload }: Props) {
                       </span>
                       <span className="days-left-badge">{task.daysLeftLabel}</span>
                     </div>
-                    <h4>{task.title}</h4>
+                    <h3>{task.title}</h3>
                     <p className="muted text-sm">{task.className} · {task.dueDetail}</p>
                   </div>
                   <div className="task-item-action">
@@ -167,11 +167,18 @@ export function StudentHomeFeature({ route: _route, data, reload }: Props) {
                 recentStudies.map(study => (
                   <article key={study.id} className="card study-item-card">
                     <div className="study-item-info">
-                      <h4>{study.title}</h4>
+                      <h3>{study.title}</h3>
                       <p className="muted text-sm">{study.className}</p>
                     </div>
                     <div className="progress-bar-container">
-                      <div className="progress-bar-track">
+                      <div
+                        className="progress-bar-track"
+                        role="progressbar"
+                        aria-valuenow={study.progressPercent}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-label={`Tiến độ ${study.title}`}
+                      >
                         <div
                           className="progress-bar-fill"
                           style={{ width: `${study.progressPercent}%` }}
