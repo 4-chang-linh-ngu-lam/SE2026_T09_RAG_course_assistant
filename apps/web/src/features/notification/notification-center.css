@@ -910,6 +910,20 @@
   }
 }
 
+@media (max-width: 760px), (pointer: coarse) {
+  .lumi-notification-search-clear,
+  .lumi-notification-quick-read {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .lumi-notification-tab,
+  .lumi-notification-chip,
+  .lumi-notification-banner-btn {
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 540px) {
   .lumi-notification-meta-grid {
     grid-template-columns: 1fr;

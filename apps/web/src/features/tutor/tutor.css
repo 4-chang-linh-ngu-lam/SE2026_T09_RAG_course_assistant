@@ -2622,3 +2622,20 @@
   margin: 0;
   padding-left: 18px;
 }
+
+@media (max-width: 760px), (pointer: coarse) {
+  .tutor-mobile-controls .button,
+  .tutor-mode-pill,
+  .tutor-panel-toggle,
+  .citation-pill-link,
+  .composer-step-chip,
+  .tutor-workspace-root .history-conv-action-btn,
+  .mobile-history-list .history-conv-action-btn {
+    min-height: 44px;
+  }
+
+  .tutor-workspace-root .history-conv-action-btn,
+  .mobile-history-list .history-conv-action-btn {
+    min-width: 44px;
+  }
+}
