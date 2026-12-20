@@ -1362,16 +1362,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(
-    .student-home-container,
-    .student-classes-container,
-    .class-overview-container,
-    .student-history-container,
-    .teacher-home-container,
-    .teacher-classes-container,
-    .teacher-overview-container
-  ) * {
-    transition-duration: 0.01ms !important;
+  .student-home-container .class-card,
+  .teacher-home-container .class-card {
+    transition-property: color, background-color, border-color;
+    transition-duration: 120ms;
   }
 }
 

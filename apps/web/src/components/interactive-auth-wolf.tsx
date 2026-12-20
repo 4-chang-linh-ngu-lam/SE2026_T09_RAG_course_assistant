@@ -71,6 +71,8 @@ export function InteractiveAuthWolf({
 
   // Current interpolated frame for silky-smooth organic motion
   const currentRef = useRef<PoseFrame>({ ...targetRef.current });
+  const rafRef = useRef<number>(0);
+  const startLoopRef = useRef<() => void>(() => {});
   const [frame, setFrame] = useState<PoseFrame>(() => ({ ...targetRef.current }));
 
   // Update pose targets whenever auth state or typing progress changes
@@ -116,47 +118,25 @@ export function InteractiveAuthWolf({
       t.rightPawRot = REST_RIGHT_PAW.rot;
       t.earSpread = 0;
     }
+    startLoopRef.current();
   }, [state, typingProgress]);
 
-  // Continuous pointer/mouse tracking + smooth rAF lerp loop
+  // On-demand pointer/mouse tracking + auto-pausing rAF lerp loop (zero idle CPU)
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    const updateGazeFromClient = (clientX: number, clientY: number) => {
-      if (state === 'cover-eyes') return;
-      const svg = svgRef.current;
-      if (!svg) return;
-      const rect = svg.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const dx = clientX - cx;
-      const dy = clientY - cy;
-      const dist = Math.hypot(dx, dy);
-      const maxDist = Math.min(window.innerWidth, window.innerHeight) * 0.42 || 280;
-      const strength = Math.min(1, dist / maxDist);
-      const angle = Math.atan2(dy, dx);
-      targetRef.current.gazeX = Math.cos(angle) * strength;
-      targetRef.current.gazeY = Math.sin(angle) * strength;
-    };
-
-    const onPointerMove = (e: PointerEvent) => updateGazeFromClient(e.clientX, e.clientY);
-    const onMouseMove = (e: MouseEvent) => updateGazeFromClient(e.clientX, e.clientY);
-    const onLeave = () => {
-      if (state === 'idle') {
-        targetRef.current.gazeX = 0;
-        targetRef.current.gazeY = 0;
-      }
-    };
-
-    window.addEventListener('pointermove', onPointerMove, { passive: true });
-    window.addEventListener('mousemove', onMouseMove, { passive: true });
-    document.addEventListener('mouseleave', onLeave);
-
-    let rafId = 0;
     const step = () => {
+      rafRef.current = 0;
       const c = currentRef.current;
       const t = targetRef.current;
+
+      if (reducedMotion) {
+        Object.assign(c, t);
+        setFrame({ ...c });
+        return;
+      }
+
       const gazeEase = 0.24;
       const pawEase = 0.2;
 
@@ -179,19 +159,64 @@ export function InteractiveAuthWolf({
         Math.abs(t.rightPawY - c.rightPawY) +
         Math.abs(t.earSpread - c.earSpread);
 
-      if (delta > 0.015) {
+      if (delta > 0.02) {
+        setFrame({ ...c });
+        rafRef.current = window.requestAnimationFrame(step);
+      } else {
+        Object.assign(c, t);
         setFrame({ ...c });
       }
-      rafId = window.requestAnimationFrame(step);
     };
 
-    rafId = window.requestAnimationFrame(step);
+    const startLoop = () => {
+      if (!rafRef.current) {
+        rafRef.current = window.requestAnimationFrame(step);
+      }
+    };
+    startLoopRef.current = startLoop;
+
+    const updateGazeFromClient = (clientX: number, clientY: number) => {
+      if (state === 'cover-eyes') return;
+      const svg = svgRef.current;
+      if (!svg) return;
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const dx = clientX - cx;
+      const dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      const maxDist = Math.min(window.innerWidth, window.innerHeight) * 0.42 || 280;
+      const strength = Math.min(1, dist / maxDist);
+      const angle = Math.atan2(dy, dx);
+      targetRef.current.gazeX = Math.cos(angle) * strength;
+      targetRef.current.gazeY = Math.sin(angle) * strength;
+      startLoop();
+    };
+
+    const onPointerMove = (e: PointerEvent) => updateGazeFromClient(e.clientX, e.clientY);
+    const onMouseMove = (e: MouseEvent) => updateGazeFromClient(e.clientX, e.clientY);
+    const onLeave = () => {
+      if (state === 'idle') {
+        targetRef.current.gazeX = 0;
+        targetRef.current.gazeY = 0;
+        startLoop();
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('mousemove', onMouseMove, { passive: true });
+    document.addEventListener('mouseleave', onLeave);
+    startLoop();
 
     return () => {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('mousemove', onMouseMove);
       document.removeEventListener('mouseleave', onLeave);
-      window.cancelAnimationFrame(rafId);
+      if (rafRef.current) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
     };
   }, [state]);
 

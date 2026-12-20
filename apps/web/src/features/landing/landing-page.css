@@ -961,6 +961,15 @@
     color: #ffffff;
     transition: none;
   }
+
+  .lumi-wolf-waving-arm,
+  .lumi-wolf-head-bob,
+  .lumi-wolf-right-ear,
+  .lumi-wolf-eye-blink,
+  .lumi-wolf-sparkle,
+  .lumi-wolf-sparkle-delay {
+    animation: none;
+  }
 }
 
 /* ==========================================================================
