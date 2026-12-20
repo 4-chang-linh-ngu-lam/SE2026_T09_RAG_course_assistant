@@ -240,9 +240,12 @@ export function StudentHomeFeature({ route: _route, data, reload }: Props) {
       {data.pendingCapabilities?.includes('Learning') && data.pendingCapabilities?.includes('Document') && isRouteAvailable('s.tutor', dataMode) && (tutorSuggestions.length > 0 || activeClasses.length > 0) && (
         <section className="home-section">
           <article className="card lumi-assistant-card">
-            <div className="lumi-card-header">
-              <span className="lumi-badge">✨ Trợ lý Lumi</span>
-              <p className="muted text-sm">Mở nhanh Trợ lý Lumi theo từng lớp học của bạn</p>
+            <div className="lumi-card-header" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <LumiMascot variant="fox" size={56} />
+              <div>
+                <span className="lumi-badge"><Icon name="sparkles" /> Hỏi Lumi nhanh</span>
+                <p className="muted text-sm">Chọn lớp để hỏi bài ngay</p>
+              </div>
             </div>
             <ul className="tutor-suggestion-list">
               {(tutorSuggestions.length > 0

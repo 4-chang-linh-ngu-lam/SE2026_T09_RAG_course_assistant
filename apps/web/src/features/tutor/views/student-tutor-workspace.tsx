@@ -1825,18 +1825,16 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
               onKeyDown={e => {
                 const order = ['citations', 'documents', 'notes'] as const;
                 const idx = order.indexOf(rightPanelTab);
-                if (e.key === 'ArrowRight') {
+                let nextTab: (typeof order)[number] | null = null;
+                if (e.key === 'ArrowRight') nextTab = order[(idx + 1) % order.length];
+                else if (e.key === 'ArrowLeft') nextTab = order[(idx - 1 + order.length) % order.length];
+                else if (e.key === 'Home') nextTab = order[0];
+                else if (e.key === 'End') nextTab = order[order.length - 1];
+                if (nextTab) {
                   e.preventDefault();
-                  setRightPanelTab(order[(idx + 1) % order.length]);
-                } else if (e.key === 'ArrowLeft') {
-                  e.preventDefault();
-                  setRightPanelTab(order[(idx - 1 + order.length) % order.length]);
-                } else if (e.key === 'Home') {
-                  e.preventDefault();
-                  setRightPanelTab(order[0]);
-                } else if (e.key === 'End') {
-                  e.preventDefault();
-                  setRightPanelTab(order[order.length - 1]);
+                  setRightPanelTab(nextTab);
+                  const nextEl = e.currentTarget.querySelector<HTMLButtonElement>(`#tutor-tab-${nextTab}`);
+                  nextEl?.focus();
                 }
               }}
             >
