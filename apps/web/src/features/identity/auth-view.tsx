@@ -138,7 +138,7 @@ export function AuthView({ route }: { route: RouteDefinition }) {
             <Brand/>
           </div>
           <div className="auth-card-mascot">
-            <InteractiveAuthWolf state={wolfState} typingProgress={typingProgress} size={112} />
+            <InteractiveAuthWolf state={wolfState} typingProgress={typingProgress} size={156} />
           </div>
           <header className="auth-card-header">
             <h1>{route.title}</h1>
