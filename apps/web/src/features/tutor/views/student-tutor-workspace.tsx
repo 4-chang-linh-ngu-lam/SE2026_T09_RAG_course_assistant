@@ -1736,7 +1736,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                     onChange={e => handleInputChange(e.target.value)}
                     disabled={isAssessmentLocked || isStreaming || explicitUnknownId}
                     onKeyDown={e => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
+                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                         e.preventDefault();
                         void handleSendMessage();
                       }

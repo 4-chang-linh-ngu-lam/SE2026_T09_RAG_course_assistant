@@ -410,7 +410,7 @@ export function ClassFeedFeature({ data, role, user, params, reload }: Props) {
                         setCommentInputs({ ...commentInputs, [post.id]: e.target.value })
                       }
                       onKeyDown={e => {
-                        if (e.key === 'Enter') {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                           e.preventDefault();
                           void handleCreateComment(post.id);
                         }
