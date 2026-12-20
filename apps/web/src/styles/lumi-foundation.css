@@ -1016,6 +1016,21 @@ tbody tr:last-child td {
   flex-shrink: 0;
 }
 
+.topbar-actor-mobile {
+  display: none;
+}
+
+.topbar-actions .topbar-logout-btn {
+  min-height: 44px;
+  padding: 8px 14px;
+}
+
+@media (max-width: 760px) {
+  .topbar-actor-mobile {
+    display: inline-flex;
+  }
+}
+
 .breadcrumb {
   display: flex;
   align-items: center;
