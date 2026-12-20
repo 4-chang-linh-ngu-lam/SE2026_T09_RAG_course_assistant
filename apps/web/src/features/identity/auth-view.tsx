@@ -9,7 +9,7 @@ import { adapter } from '@/lib/data';
 import { ApiError, errorMessage } from '@/lib/api/errors';
 import { consumeOneTimeTokenLink } from '@/lib/one-time-token-link';
 import { Brand, ErrorNotice, Icon } from '@/components/ui';
-import { LumiMascot } from '@/components/lumi-mascots';
+import { InteractiveAuthWolf, type WolfAuthState } from '@/components/interactive-auth-wolf';
 import { useSession } from '@/components/session-provider';
 
 export function AuthView({ route }: { route: RouteDefinition }) {
@@ -20,6 +20,7 @@ export function AuthView({ route }: { route: RouteDefinition }) {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [focusedField, setFocusedField] = useState<'none' | 'identifier' | 'password'>('none');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -32,6 +33,14 @@ export function AuthView({ route }: { route: RouteDefinition }) {
   const isReset = route.id === 'auth.reset';
   const isInvitation = route.id === 'auth.invitation';
   const requiresNewPassword = isActivate || isReset || isInvitation;
+  const wolfState: WolfAuthState = showPassword
+    ? 'peek'
+    : focusedField === 'password'
+    ? 'cover-eyes'
+    : focusedField === 'identifier'
+    ? 'typing'
+    : 'idle';
+  const typingProgress = Math.min(1, identifier.length / 22);
 
   useEffect(() => {
     if (!isReset && !isInvitation) return;
@@ -129,7 +138,7 @@ export function AuthView({ route }: { route: RouteDefinition }) {
             <Brand/>
           </div>
           <div className="auth-card-mascot">
-            <LumiMascot variant="wolf" size={88} />
+            <InteractiveAuthWolf state={wolfState} typingProgress={typingProgress} size={112} />
           </div>
           <header className="auth-card-header">
             <h1>{route.title}</h1>
@@ -192,6 +201,8 @@ export function AuthView({ route }: { route: RouteDefinition }) {
                     placeholder={audience === 'staff' && !isActivate ? 'vi_du: ha.nguyen@lumi.edu.vn' : 'Ví dụ: minh.anh10a1'}
                     required
                     value={identifier}
+                    onFocus={() => setFocusedField('identifier')}
+                    onBlur={() => setFocusedField(prev => (prev === 'identifier' ? 'none' : prev))}
                     onChange={e => setIdentifier(e.target.value)}
                   />
                 </label>
@@ -237,6 +248,7 @@ export function AuthView({ route }: { route: RouteDefinition }) {
                       className="password-toggle"
                       aria-pressed={showPassword}
                       aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiển thị mật khẩu'}
+                      onMouseDown={e => e.preventDefault()}
                       onClick={() => setShowPassword(v => !v)}
                     >
                       {showPassword ? 'Ẩn' : 'Hiển thị'}
@@ -251,6 +263,8 @@ export function AuthView({ route }: { route: RouteDefinition }) {
                     autoComplete={requiresNewPassword ? 'new-password' : 'current-password'}
                     placeholder={requiresNewPassword ? 'Tối thiểu 12 ký tự' : '••••••••••••'}
                     value={password}
+                    onFocus={() => setFocusedField('password')}
+                    onBlur={() => setFocusedField(prev => (prev === 'password' ? 'none' : prev))}
                     onChange={e => setPassword(e.target.value)}
                   />
                   {requiresNewPassword && <small className="field-hint">Mật khẩu an toàn từ 12 đến 128 ký tự.</small>}
@@ -269,6 +283,8 @@ export function AuthView({ route }: { route: RouteDefinition }) {
                     autoComplete="new-password"
                     placeholder="Nhập lại mật khẩu mới"
                     value={confirm}
+                    onFocus={() => setFocusedField('password')}
+                    onBlur={() => setFocusedField(prev => (prev === 'password' ? 'none' : prev))}
                     onChange={e => setConfirm(e.target.value)}
                   />
                 </label>
