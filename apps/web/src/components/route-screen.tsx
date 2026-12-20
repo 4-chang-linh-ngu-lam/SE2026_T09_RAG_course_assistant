@@ -165,7 +165,7 @@ function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams})
   const ownsHeading=['t.libraryDocument','s.progress','t.analytics','t.studentAnalytics','a.dataRequests','a.audit','a.reports','a.exports','s.reader','s.tutor','s.assessments','s.assessment','s.examAttempt','s.receipt','s.examResult','t.assessmentEditor','t.assessmentApproval','t.examGrading','s.assignments','s.assignment','s.historyResult','t.assignmentEditor','t.gradingQueue','t.assignmentGrading','t.correction','t.correctionApproval','t.activities','t.practiceEditor','t.examStudio'].includes(routeId);
   return <ClassSummaryProvider publish={publish}>
     <PageShell route={route} params={effectiveParams} role={role} user={session.user} summary={summary} classLoading={classLoading} resourceTitle={data?.kind==='ready'?data.readerModel?.document.title:undefined}>
-      {!ownsHeading&&<div className="page-heading"><div><h1>{route.title}</h1>{routeId.endsWith('home')&&<p className="muted">Chào {session.user.display_name??session.user.username??'bạn'}, chúc bạn một ngày học tập hiệu quả.</p>}</div></div>}
+      {!ownsHeading&&<div className="page-heading"><div><h1>{route.title}</h1>{routeId.endsWith('home')&&<p className="muted">{role==='LECTURER'?`Chào ${session.user.display_name??session.user.username??'thầy/cô'}, chúc thầy/cô một ngày giảng dạy hiệu quả.`:`Chào ${session.user.display_name??session.user.username??'bạn'}, chúc bạn một ngày học tập hiệu quả.`}</p>}</div></div>}
       <FeatureEntry key={featureKey} route={route} params={effectiveParams} data={data} role={role} user={session.user} reload={()=>setRevision(value=>value+1)}/>
     </PageShell>
   </ClassSummaryProvider>;

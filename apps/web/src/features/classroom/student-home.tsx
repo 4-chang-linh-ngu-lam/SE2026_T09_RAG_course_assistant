@@ -161,7 +161,7 @@ export function StudentHomeFeature({ route: _route, data, reload }: Props) {
             <div className="study-list">
               {recentStudies.length === 0 ? (
                 <div className="card empty-card">
-                  <p className="muted">{data.pendingCapabilities?.includes('Learning') ? 'Tiến độ học tập chưa được kết nối với dịch vụ Learning.' : 'Chưa có hoạt động học tập nào được ghi nhận.'}</p>
+                  <p className="muted">{data.pendingCapabilities?.includes('Learning') ? 'Tiến độ học tập tạm thời chưa cập nhật. Vui lòng thử lại sau.' : 'Chưa có hoạt động học tập nào được ghi nhận.'}</p>
                 </div>
               ) : (
                 recentStudies.map(study => (
@@ -203,7 +203,7 @@ export function StudentHomeFeature({ route: _route, data, reload }: Props) {
             <section className="home-section">
               <article className="card lumi-assistant-card">
                 <div className="lumi-card-header">
-                  <span className="lumi-badge">✨ Trợ lý Lumi</span>
+                  <span className="lumi-badge"><Icon name="sparkles" /> Trợ lý Lumi</span>
                   <p className="muted text-sm">Mở nhanh Trợ lý Lumi theo từng lớp học của bạn</p>
                 </div>
                 <ul className="tutor-suggestion-list">

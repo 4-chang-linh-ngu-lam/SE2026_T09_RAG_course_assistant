@@ -142,7 +142,7 @@ export function ClassOverviewFeature({ route: _route, data, reload }: Props) {
           {!data.pendingCapabilities?.includes('AI Tutor') && (<section className="overview-section">
             <article className="card lumi-tutor-box">
               <div className="lumi-box-header">
-                <span className="lumi-badge">✨ Hỏi Lumi trong lớp này</span>
+                <span className="lumi-badge"><Icon name="sparkles" /> Hỏi Lumi trong lớp này</span>
                 <p className="muted text-sm">
                   Lumi trả lời dựa trên tài liệu và bài giảng của giáo viên lớp {summary?.name ?? ''}
                 </p>
