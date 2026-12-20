@@ -6,6 +6,7 @@ import { dataMode } from '@/lib/data';
 import { isRouteAvailable } from '@/lib/route-availability';
 import type { WorkspaceData } from '@/lib/domain';
 import { StatePanel, Icon } from '@/components/ui';
+import { LumiMascot } from '@/components/lumi-mascots';
 
 type Props = {
   route: RouteDefinition;
@@ -53,15 +54,15 @@ export function StudentHomeFeature({ route: _route, data, reload }: Props) {
         <div className="section-header">
           <div>
             <h2>Lớp học của tôi</h2>
-            <p className="muted">Các lớp học bạn đang tham gia trong học kỳ này</p>
           </div>
           <Link className="button secondary" href="/student/classes">
-            Xem tất cả lớp ({activeClasses.length})
+            Tất cả lớp ({activeClasses.length})
           </Link>
         </div>
 
         {activeClasses.length === 0 ? (
-          <div className="card empty-card">
+          <div className="card empty-card lumi-empty-companion">
+            <LumiMascot variant="owl" size={76} />
             <p className="muted">Bạn chưa tham gia lớp học nào.</p>
           </div>
         ) : (
@@ -111,7 +112,6 @@ export function StudentHomeFeature({ route: _route, data, reload }: Props) {
           <div className="section-header">
             <div>
               <h2>Nhiệm vụ sắp tới</h2>
-              <p className="muted">Bài tập và lịch kiểm tra cần lưu ý</p>
             </div>
             <Link className="link-button" href="/calendar">
               Mở lịch <Icon name="chevronRight" />
@@ -120,8 +120,9 @@ export function StudentHomeFeature({ route: _route, data, reload }: Props) {
 
           <div className="task-list">
             {upcomingTasks.length === 0 ? (
-              <div className="card empty-card">
-                <p className="muted">{data.pendingCapabilities?.includes('Learning') ? 'Bài tập và kết quả sẽ xuất hiện khi dịch vụ học tập được kết nối.' : 'Không có nhiệm vụ nào cần hoàn thành ngay.'}</p>
+              <div className="card empty-card lumi-empty-companion">
+                <LumiMascot variant="cat" size={76} />
+                <p className="muted">{data.pendingCapabilities?.includes('Learning') ? 'Bài tập sẽ xuất hiện khi hệ thống học tập sẵn sàng.' : 'Tuyệt vời! Bạn chưa có hạn nộp nào sắp tới.'}</p>
               </div>
             ) : (
               upcomingTasks.map(task => (
@@ -153,15 +154,15 @@ export function StudentHomeFeature({ route: _route, data, reload }: Props) {
           <section className="home-section">
             <div className="section-header">
               <div>
-                <h2>Tiến độ học tập gần đây</h2>
-                <p className="muted">Tài liệu và nội dung đang học</p>
+                <h2>Tiến độ gần đây</h2>
               </div>
             </div>
 
             <div className="study-list">
               {recentStudies.length === 0 ? (
-                <div className="card empty-card">
-                  <p className="muted">{data.pendingCapabilities?.includes('Learning') ? 'Tiến độ học tập tạm thời chưa cập nhật. Vui lòng thử lại sau.' : 'Chưa có hoạt động học tập nào được ghi nhận.'}</p>
+                <div className="card empty-card lumi-empty-companion">
+                  <LumiMascot variant="owl" size={72} />
+                  <p className="muted">{data.pendingCapabilities?.includes('Learning') ? 'Tiến độ học tập tạm thời chưa cập nhật.' : 'Chưa có hoạt động học tập gần đây.'}</p>
                 </div>
               ) : (
                 recentStudies.map(study => (
@@ -202,9 +203,12 @@ export function StudentHomeFeature({ route: _route, data, reload }: Props) {
           {isRouteAvailable('s.tutor', dataMode) && (tutorSuggestions.length > 0 || activeClasses.length > 0) && (
             <section className="home-section">
               <article className="card lumi-assistant-card">
-                <div className="lumi-card-header">
-                  <span className="lumi-badge"><Icon name="sparkles" /> Trợ lý Lumi</span>
-                  <p className="muted text-sm">Mở nhanh Trợ lý Lumi theo từng lớp học của bạn</p>
+                <div className="lumi-card-header" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                  <LumiMascot variant="fox" size={56} />
+                  <div>
+                    <span className="lumi-badge"><Icon name="sparkles" /> Hỏi Lumi nhanh</span>
+                    <p className="muted text-sm">Chọn lớp để hỏi bài ngay</p>
+                  </div>
                 </div>
                 <ul className="tutor-suggestion-list">
                   {(tutorSuggestions.length > 0

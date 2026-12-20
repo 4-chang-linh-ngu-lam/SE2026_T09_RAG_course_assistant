@@ -4,6 +4,7 @@ import type { RouteDefinition } from '@/config/routes';
 import { routeHref } from '@/config/routes';
 import type { WorkspaceData } from '@/lib/domain';
 import { StatePanel, Icon } from '@/components/ui';
+import { LumiMascot } from '@/components/lumi-mascots';
 import { operationalTeachingOverview, teachingWorkload } from '@/lib/classroom-presentation';
 
 type Props = {
@@ -70,16 +71,16 @@ export function TeacherHomeFeature({ route: _route, data, reload }: Props) {
         <div className="section-header">
           <div>
             <h2>Lớp phụ trách</h2>
-            <p className="muted">Danh sách các lớp bạn được phân công làm giáo viên chính hoặc phối hợp</p>
           </div>
           <Link className="button secondary" href="/teacher/classes">
-            Xem tất cả lớp ({assignedClasses.length})
+            Tất cả lớp ({assignedClasses.length})
           </Link>
         </div>
 
         {assignedClasses.length === 0 ? (
-          <div className="card empty-card">
-            <p className="muted">Bạn chưa được phân công phụ trách lớp học nào.</p>
+          <div className="card empty-card lumi-empty-companion">
+            <LumiMascot variant="owl" size={76} />
+            <p className="muted">Chưa có lớp học nào được phân công.</p>
           </div>
         ) : (
           <div className="class-grid">
@@ -138,18 +139,18 @@ export function TeacherHomeFeature({ route: _route, data, reload }: Props) {
         <section className="teacher-section">
           <div className="section-header">
             <div>
-              <h2>Lịch dạy & Hoạt động hôm nay</h2>
-              <p className="muted">Tiết dạy và hạn bài tập trong ngày</p>
+              <h2>Lịch hôm nay</h2>
             </div>
             <Link className="link-button" href="/calendar">
-              Mở lịch đầy đủ <Icon name="chevronRight" />
+              Mở lịch <Icon name="chevronRight" />
             </Link>
           </div>
 
           <div className="schedule-list">
             {schedule.length === 0 ? (
-              <div className="card empty-card">
-                <p className="muted">Hôm nay không có tiết dạy hoặc lịch sự kiện nào.</p>
+              <div className="card empty-card lumi-empty-companion">
+                <LumiMascot variant="cat" size={72} />
+                <p className="muted">Hôm nay chưa có tiết dạy hay sự kiện nào.</p>
               </div>
             ) : (
               schedule.map(ev => (

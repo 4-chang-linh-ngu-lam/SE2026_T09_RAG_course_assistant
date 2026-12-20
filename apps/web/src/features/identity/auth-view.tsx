@@ -9,6 +9,7 @@ import { adapter } from '@/lib/data';
 import { ApiError, errorMessage } from '@/lib/api/errors';
 import { consumeOneTimeTokenLink } from '@/lib/one-time-token-link';
 import { Brand, ErrorNotice, Icon } from '@/components/ui';
+import { LumiMascot } from '@/components/lumi-mascots';
 import { useSession } from '@/components/session-provider';
 
 export function AuthView({ route }: { route: RouteDefinition }) {
@@ -136,23 +137,23 @@ export function AuthView({ route }: { route: RouteDefinition }) {
         <div className="auth-story-body">
           <span className="eyebrow">KHÔNG GIAN HỌC TẬP CỦA BẠN</span>
           <h2>Học sáng hơn,<br/>mỗi ngày.</h2>
-          <p className="auth-story-lead">Tài liệu, luyện tập và trợ lý Lumi trong cùng một lớp học.</p>
-          <div className="auth-illustration" aria-hidden="true">
+          <p className="auth-story-lead">Lớp học, tài liệu và trợ lý Lumi tại một nơi.</p>
+          <div className="auth-illustration">
             <div className="auth-book-wrap">
-              <IconBook/>
+              <LumiMascot variant="wolf" size={108} />
             </div>
             <ul className="auth-highlights">
               <li>
                 <Icon name="book"/>
-                <span>Tài liệu học tập theo từng lớp học</span>
+                <span>Tài liệu chuẩn theo lớp</span>
               </li>
               <li>
                 <Icon name="clipboard"/>
-                <span>Luyện tập và kiểm tra trực tuyến</span>
+                <span>Luyện tập &amp; kiểm tra gọn nhẹ</span>
               </li>
               <li className="is-ai">
                 <Icon name="sparkles"/>
-                <span>Trợ lý Lumi bám sát học liệu lớp</span>
+                <span>Trợ lý AI giải thích có dẫn nguồn</span>
               </li>
             </ul>
           </div>
@@ -169,14 +170,14 @@ export function AuthView({ route }: { route: RouteDefinition }) {
             <h1>{route.title}</h1>
             <p className="auth-card-subtitle">
               {isActivate
-                ? 'Dùng tên đăng nhập và mã một lần do nhà trường cấp để kích hoạt tài khoản học sinh.'
+                ? 'Nhập tên đăng nhập và mã kích hoạt trường cấp.'
                 : isInvitation
-                ? 'Thiết lập mật khẩu an toàn để kích hoạt tài khoản công tác của bạn.'
+                ? 'Tạo mật khẩu mới để kích hoạt tài khoản.'
                 : isReset
-                ? 'Nhập mật khẩu mới từ 12 đến 128 ký tự để bảo mật tài khoản.'
+                ? 'Nhập mật khẩu mới (12–128 ký tự).'
                 : isLogin
-                ? 'Chào mừng bạn quay trở lại với Lumi.'
-                : 'Chọn đối tượng tài khoản và làm theo hướng dẫn an toàn.'}
+                ? 'Chào mừng trở lại Lumi!'
+                : 'Chọn loại tài khoản để tiếp tục.'}
             </p>
           </header>
 
@@ -366,20 +367,5 @@ export function AuthView({ route }: { route: RouteDefinition }) {
         </div>
       </section>
     </main>
-  );
-}
-
-function IconBook() {
-  return (
-    <svg width="200" height="108" viewBox="0 0 200 108" fill="none" aria-hidden="true">
-      <rect x="26" y="14" width="148" height="84" rx="12" fill="#EFF6FF" stroke="#BFDBFE" strokeWidth="1.5"/>
-      <path d="M40 26h50a10 10 0 0 1 10 10v54a8 8 0 0 0-8-8H40V26Z" fill="#FFFFFF" stroke="#93C5FD" strokeWidth="1.5" strokeLinejoin="round"/>
-      <path d="M160 26h-50a10 10 0 0 0-10 10v54a8 8 0 0 1 8-8h52V26Z" fill="#FFFFFF" stroke="#93C5FD" strokeWidth="1.5" strokeLinejoin="round"/>
-      <path d="M100 36v52" stroke="#2563EB" strokeWidth="1.75" strokeLinecap="round"/>
-      <path d="M52 42h34M52 54h28M52 66h32" stroke="#93C5FD" strokeWidth="2.5" strokeLinecap="round"/>
-      <path d="M114 46h32M114 58h24M114 70h28" stroke="#CBD5E1" strokeWidth="2.5" strokeLinecap="round"/>
-      <path d="M142 26v18l-5-3.5-5 3.5V26" fill="#0D9488"/>
-      <circle cx="148" cy="20" r="6" fill="#DBEAFE" stroke="#2563EB" strokeWidth="1.5"/>
-    </svg>
   );
 }
