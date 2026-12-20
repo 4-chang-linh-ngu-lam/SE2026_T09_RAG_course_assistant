@@ -329,6 +329,7 @@ export function ReviewStep({
             </select>
             <input
               className="input"
+              aria-label="Ghi chú sửa cho cả ô ma trận"
               maxLength={300}
               value={cellInstruction}
               placeholder="Ghi chú sửa cho cả ô (tùy chọn)"
@@ -531,6 +532,7 @@ export function ReviewStep({
                 <div className="actions">
                   <input
                     className="input"
+                    aria-label={`Ghi chú sinh lại cho câu ${draft.slotId}`}
                     maxLength={300}
                     placeholder="Ghi chú sửa câu (tùy chọn)"
                     value={regenNote}
@@ -555,6 +557,7 @@ export function ReviewStep({
                 <div className="actions">
                   <input
                     className="input"
+                    aria-label={`Lý do loại câu ${draft.slotId}`}
                     maxLength={128}
                     placeholder="Lý do loại câu này (bắt buộc)"
                     value={rejectReason}

@@ -444,6 +444,7 @@ export function TeacherPracticeEditorView({ params, user }: Props) {
                   <input
                     className="input"
                     type="text"
+                    aria-label="Ghi chú chỉnh sửa khi tạo lại câu hỏi luyện tập"
                     maxLength={300}
                     placeholder="Ghi chú sửa (tuỳ chọn), vd: đổi số liệu dễ hơn"
                     value={regenInstruction}

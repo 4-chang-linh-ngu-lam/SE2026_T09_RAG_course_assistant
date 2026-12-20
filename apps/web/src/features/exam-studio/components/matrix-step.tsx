@@ -365,6 +365,7 @@ export function MatrixStep(props: Props) {
                     {props.sections.length > 0 ? (
                       <select
                         className="input"
+                        aria-label={`Chọn mục kiến thức cho hàng ${idx + 1}`}
                         value={JSON.stringify(row.section)}
                         onChange={e => {
                           const parsed = JSON.parse(e.target.value) as string | string[];
@@ -383,6 +384,7 @@ export function MatrixStep(props: Props) {
                     ) : (
                       <input
                         className="input"
+                        aria-label={`Nhập mục kiến thức cho hàng ${idx + 1}`}
                         value={sectionText}
                         onChange={e => updateCell(idx, { section: e.target.value })}
                       />
@@ -391,6 +393,7 @@ export function MatrixStep(props: Props) {
                   <td>
                     <select
                       className="input"
+                      aria-label={`Chọn dạng câu hỏi cho hàng ${idx + 1}`}
                       value={row.type}
                       onChange={e => {
                         const nextType = e.target.value as ExamAiItemType;
@@ -411,6 +414,7 @@ export function MatrixStep(props: Props) {
                   <td>
                     <select
                       className="input"
+                      aria-label={`Chọn mức độ tư duy cho hàng ${idx + 1}`}
                       value={row.level}
                       onChange={e => updateCell(idx, { level: e.target.value as QuizLevel })}
                     >
@@ -422,6 +426,7 @@ export function MatrixStep(props: Props) {
                   <td>
                     <select
                       className="input"
+                      aria-label={`Chọn nguồn câu hỏi cho hàng ${idx + 1}`}
                       value={row.source}
                       onChange={e => updateCell(idx, { source: e.target.value as 'theory' | 'exercise' })}
                     >
@@ -433,6 +438,7 @@ export function MatrixStep(props: Props) {
                     <input
                       className="input"
                       type="number"
+                      aria-label={`Số lượng câu hỏi cho hàng ${idx + 1}`}
                       min={1}
                       max={60}
                       value={row.count}
@@ -443,6 +449,7 @@ export function MatrixStep(props: Props) {
                     <input
                       className="input"
                       type="number"
+                      aria-label={`Điểm mỗi câu cho hàng ${idx + 1}`}
                       min={0.1}
                       max={10}
                       step={0.05}
@@ -454,6 +461,7 @@ export function MatrixStep(props: Props) {
                     {row.type === 'short_answer' ? (
                       <select
                         className="input"
+                        aria-label={`Định dạng đáp án ngắn cho hàng ${idx + 1}`}
                         value={row.answerFormat ?? 'thpt_4char_numeric'}
                         onChange={e => updateCell(idx, { answerFormat: e.target.value as 'text' | 'thpt_4char_numeric' })}
                       >
