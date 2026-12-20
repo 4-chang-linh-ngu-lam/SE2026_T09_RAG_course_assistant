@@ -16,8 +16,15 @@
 }
 
 .main-region:has(.tutor-workspace-root) .class-tabs a {
-  min-height: 36px;
-  padding: 6px 2px;
+  min-height: 40px;
+  padding: 8px 2px;
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  .main-region:has(.tutor-workspace-root) .class-tabs a {
+    min-height: 44px;
+    padding: 10px 2px;
+  }
 }
 
 /* Collapse Tutor panels based on usable workspace width, including desktop sidebar width. */
@@ -263,7 +270,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  opacity: 0;
+  opacity: 0.55;
   transition: opacity 140ms ease;
 }
 
@@ -279,15 +286,23 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  min-width: 28px;
+  min-height: 28px;
   padding: 0;
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: var(--muted, #64748b);
+  color: var(--muted, #5b6b82);
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  .tutor-workspace-root .history-conv-action-btn,
+  .mobile-history-list .history-conv-action-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
 }
 
 .tutor-workspace-root .history-conv-action-btn:hover,
