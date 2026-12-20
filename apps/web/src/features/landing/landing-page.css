@@ -102,6 +102,8 @@
 }
 
 .landing-btn-primary {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -113,18 +115,41 @@
   border: 1px solid #2563eb;
   border-radius: 10px;
   text-decoration: none;
-  transition: all 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 0 2px 8px -2px rgba(37, 99, 235, 0.35);
+  transition:
+    background-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .landing-btn-primary:hover {
   background-color: #1d4ed8;
   border-color: #1d4ed8;
   text-decoration: none;
-  transform: translateY(-1px);
+  box-shadow: 0 8px 20px -6px rgba(37, 99, 235, 0.5);
 }
 
 .landing-btn-primary:active {
-  transform: scale(0.98);
+  transform: scale(0.96);
+}
+
+.landing-btn-hero-primary svg,
+.landing-btn-hero-secondary svg {
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.landing-btn-hero-primary:hover svg {
+  transform: translateX(4px);
+}
+
+.landing-btn-hero-secondary:hover svg {
+  transform: rotate(-8deg) scale(1.06);
+}
+
+.landing-btn-hero-primary:active,
+.landing-btn-hero-secondary:active {
+  transform: scale(0.97);
 }
 
 .landing-mobile-toggle {
