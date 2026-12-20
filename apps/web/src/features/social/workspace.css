@@ -477,7 +477,8 @@
 
 .feed-container .feed-composer-card {
   border-radius: var(--radius-lg);
-  border-top: 3px solid var(--primary);
+  border: 1px solid var(--primary-border);
+  background: var(--surface);
 }
 
 .feed-container .feed-composer-header {
@@ -734,9 +735,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .calendar-feature *,
-  .feed-container * {
-    transition-duration: 0.01ms !important;
+  .calendar-feature .cal-day-cell,
+  .feed-container .feed-post-card {
+    transition-property: color, background-color, border-color;
+    transition-duration: 120ms;
   }
 }
 

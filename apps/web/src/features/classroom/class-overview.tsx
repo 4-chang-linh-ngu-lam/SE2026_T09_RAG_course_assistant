@@ -122,7 +122,7 @@ export function ClassOverviewFeature({ route: _route, data, reload }: Props) {
                       </span>
                       <span className="badge warning text-xs">{act.badgeLabel}</span>
                     </div>
-                    <h4>{act.title}</h4>
+                    <h3>{act.title}</h3>
                     <p className="muted text-sm">{act.dueDetail}</p>
                   </div>
                   <div className="activity-item-action">
@@ -142,7 +142,7 @@ export function ClassOverviewFeature({ route: _route, data, reload }: Props) {
           {!data.pendingCapabilities?.includes('AI Tutor') && (<section className="overview-section">
             <article className="card lumi-tutor-box">
               <div className="lumi-box-header">
-                <span className="lumi-badge">✨ Hỏi Lumi trong lớp này</span>
+                <span className="lumi-badge"><Icon name="sparkles" /> Hỏi Lumi trong lớp này</span>
                 <p className="muted text-sm">
                   Lumi trả lời dựa trên tài liệu và bài giảng của giáo viên lớp {summary?.name ?? ''}
                 </p>
@@ -185,9 +185,9 @@ export function ClassOverviewFeature({ route: _route, data, reload }: Props) {
                       </span>
                     </div>
                     <div className="material-info">
-                      <h4>
+                      <h3>
                         <Link href={mat.href}>{mat.title}</Link>
-                      </h4>
+                      </h3>
                       <p className="muted text-xs">{mat.detail}</p>
                     </div>
                     <Link className="button secondary small" href={mat.href}>

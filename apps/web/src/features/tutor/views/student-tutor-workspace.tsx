@@ -17,6 +17,7 @@ import { adapter } from '@/lib/data';
 import { draftStore, getTutorDraft, setTutorDraft } from '@/lib/draft-store';
 import { useSession } from '@/components/session-provider';
 import { StatePanel, Icon, Dialog, useUnsavedChanges } from '@/components/ui';
+import { LumiMascot } from '@/components/lumi-mascots';
 import { formatDateTimeVi } from '@/lib/format';
 import { ApiError, errorMessage } from '@/lib/api/errors';
 import { stopTutorStream } from '../stop-stream';
@@ -1097,6 +1098,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
         </button>
       </div>
 
+      <h1 className="sr-only">Trợ lý học tập Lumi</h1>
       <div className={gridClassName}>
         {/* Left Column: Conversation History */}
         <aside className="tutor-history-col card">
@@ -1380,12 +1382,10 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                 </div>
               ) : showEmptySplash ? (
                 <div className="tutor-empty-splash">
-                  <div className="tutor-sparkle-icon">
-                    <Icon name="sparkles" />
-                  </div>
-                  <h3>Chào bạn, mình là Lumi!</h3>
+                  <LumiMascot variant="fox" size={92} />
+                  <h3>Hỏi Lumi bất cứ bài nào!</h3>
                   <p>
-                    Hãy nhập câu hỏi bên dưới để được hướng dẫn phương pháp giải từng bước dựa trên tài liệu bài học của lớp.
+                    Gợi ý từng bước dựa trên đúng tài liệu lớp học.
                   </p>
                   <div className="tutor-starter-prompts" role="group" aria-label="Gợi ý bắt đầu nhanh">
                     {STARTER_PROMPTS.map(prompt => (
@@ -1415,8 +1415,13 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                         key={msg.id}
                         className={`tutor-msg-wrapper ${isAssistant ? 'assistant' : 'student'}`}
                       >
+                        {isAssistant && (
+                          <div className="tutor-msg-fox-rail" aria-hidden="true">
+                            <LumiMascot variant="fox" size={56} />
+                          </div>
+                        )}
+                        <div className="tutor-msg-body-col">
                         <div className="msg-header">
-                          {isAssistant && <span className="msg-avatar-badge" aria-hidden="true"><Icon name="sparkles" /></span>}
                           <strong>{isAssistant ? 'Trợ lý Lumi' : 'Bạn'}</strong>
                           {isAssistant && msg.stepNumber && (
                             <span className="step-badge">
@@ -1589,6 +1594,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                             </div>
                           )}
                         </div>
+                        </div>
                       </div>
                     );
                   })}
@@ -1611,10 +1617,11 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
               {/* Live Streaming Bubble */}
               {isStreaming && (
                 <div className="tutor-msg-wrapper assistant streaming" role="status" aria-live="polite">
+                  <div className="tutor-msg-fox-rail" aria-hidden="true">
+                    <LumiMascot variant="fox" size={56} />
+                  </div>
+                  <div className="tutor-msg-body-col">
                   <div className="msg-header">
-                    <span className="msg-avatar-badge" aria-hidden="true">
-                      <Icon name="sparkles" />
-                    </span>
                     <strong>Trợ lý Lumi</strong>
                     <span className="badge info animate-pulse">Đang giải đáp…</span>
                   </div>
@@ -1639,6 +1646,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                         </span>
                       </div>
                     )}
+                  </div>
                   </div>
                 </div>
               )}
@@ -1736,7 +1744,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                     onChange={e => handleInputChange(e.target.value)}
                     disabled={isAssessmentLocked || isStreaming || explicitUnknownId}
                     onKeyDown={e => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
+                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                         e.preventDefault();
                         void handleSendMessage();
                       }
@@ -1810,29 +1818,57 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
               )}
             </div>
 
-            <div className="tutor-right-tabs" role="tablist" aria-label="Bảng thông tin bên phải">
+            <div
+              className="tutor-right-tabs"
+              role="tablist"
+              aria-label="Bảng thông tin bên phải"
+              onKeyDown={e => {
+                const order = ['citations', 'documents', 'notes'] as const;
+                const idx = order.indexOf(rightPanelTab);
+                let nextTab: (typeof order)[number] | null = null;
+                if (e.key === 'ArrowRight') nextTab = order[(idx + 1) % order.length];
+                else if (e.key === 'ArrowLeft') nextTab = order[(idx - 1 + order.length) % order.length];
+                else if (e.key === 'Home') nextTab = order[0];
+                else if (e.key === 'End') nextTab = order[order.length - 1];
+                if (nextTab) {
+                  e.preventDefault();
+                  setRightPanelTab(nextTab);
+                  const nextEl = e.currentTarget.querySelector<HTMLButtonElement>(`#tutor-tab-${nextTab}`);
+                  nextEl?.focus();
+                }
+              }}
+            >
               <button
+                id="tutor-tab-citations"
                 type="button"
                 role="tab"
                 aria-selected={rightPanelTab === 'citations'}
+                aria-controls="tutor-panel-right"
+                tabIndex={rightPanelTab === 'citations' ? 0 : -1}
                 className={`tutor-right-tab ${rightPanelTab === 'citations' ? 'active' : ''}`}
                 onClick={() => setRightPanelTab('citations')}
               >
                 Căn cứ ({activeGroupedCitations.length})
               </button>
               <button
+                id="tutor-tab-documents"
                 type="button"
                 role="tab"
                 aria-selected={rightPanelTab === 'documents'}
+                aria-controls="tutor-panel-right"
+                tabIndex={rightPanelTab === 'documents' ? 0 : -1}
                 className={`tutor-right-tab ${rightPanelTab === 'documents' ? 'active' : ''}`}
                 onClick={() => setRightPanelTab('documents')}
               >
                 Tài liệu ({classDocuments.length})
               </button>
               <button
+                id="tutor-tab-notes"
                 type="button"
                 role="tab"
                 aria-selected={rightPanelTab === 'notes'}
+                aria-controls="tutor-panel-right"
+                tabIndex={rightPanelTab === 'notes' ? 0 : -1}
                 className={`tutor-right-tab ${rightPanelTab === 'notes' ? 'active' : ''}`}
                 onClick={() => setRightPanelTab('notes')}
               >
@@ -1840,7 +1876,12 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
               </button>
             </div>
 
-            <div className="tutor-right-tab-body">
+            <div
+              id="tutor-panel-right"
+              role="tabpanel"
+              aria-labelledby={`tutor-tab-${rightPanelTab}`}
+              className="tutor-right-tab-body"
+            >
               {rightPanelTab === 'citations' && (
                 <div className="citations-list">
                   {isLoadingSelectedConv ? (

@@ -475,7 +475,7 @@ function EditorView({draft:initial,approval,actorId}:{draft:AssessmentDraft;appr
     onPreview={(page,highlightQuote)=>setSourcePreview({classId:draft.classId,documentId:s.source!.documentId,version:s.source!.version,page,accessScope:s.source!.accessScope,highlightQuote})}
    />}
    {regenDraftId===s.id&&<div className="as-ai-regen-box">
-    <input type="text" maxLength={300} placeholder="Ghi chú sửa (tuỳ chọn), vd: đổi số liệu dễ hơn" value={regenInstruction} onChange={e=>setRegenInstruction(e.target.value)}/>
+    <input type="text" aria-label="Ghi chú chỉnh sửa khi tạo lại câu hỏi" maxLength={300} placeholder="Ghi chú sửa (tuỳ chọn), vd: đổi số liệu dễ hơn" value={regenInstruction} onChange={e=>setRegenInstruction(e.target.value)}/>
     <div className="as-actions">
      <button className="button small primary" type="button" disabled={busy} onClick={()=>void regenerateSuggestion(s)}>Tạo lại câu này</button>
      <button className="button small" type="button" disabled={busy} onClick={()=>{setRegenDraftId(null);setRegenInstruction('');}}>Đóng</button>

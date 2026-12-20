@@ -9,6 +9,7 @@ import { adapter } from '@/lib/data';
 import { ApiError, errorMessage } from '@/lib/api/errors';
 import { consumeOneTimeTokenLink } from '@/lib/one-time-token-link';
 import { Brand, ErrorNotice, Icon } from '@/components/ui';
+import { InteractiveAuthWolf, type WolfAuthState } from '@/components/interactive-auth-wolf';
 import { useSession } from '@/components/session-provider';
 
 export function AuthView({ route }: { route: RouteDefinition }) {
@@ -19,6 +20,7 @@ export function AuthView({ route }: { route: RouteDefinition }) {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [focusedField, setFocusedField] = useState<'none' | 'identifier' | 'password'>('none');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -31,6 +33,14 @@ export function AuthView({ route }: { route: RouteDefinition }) {
   const isReset = route.id === 'auth.reset';
   const isInvitation = route.id === 'auth.invitation';
   const requiresNewPassword = isActivate || isReset || isInvitation;
+  const wolfState: WolfAuthState = showPassword
+    ? 'peek'
+    : focusedField === 'password'
+    ? 'cover-eyes'
+    : focusedField === 'identifier'
+    ? 'typing'
+    : 'idle';
+  const typingProgress = Math.min(1, identifier.length / 22);
 
   useEffect(() => {
     if (!isReset && !isInvitation) return;
@@ -91,20 +101,11 @@ export function AuthView({ route }: { route: RouteDefinition }) {
   if (invalidCredential && !notice) {
     return (
       <main id="main-content" className="auth-shell" tabIndex={-1}>
-        <section className="auth-story">
-          <Brand/>
-          <div className="auth-story-body">
-            <span className="eyebrow">XÁC THỰC TÀI KHOẢN</span>
-            <h2>Bảo vệ an toàn<br/>cho không gian học.</h2>
-            <p className="auth-story-lead">Mỗi liên kết xác thực chỉ có hiệu lực một lần và có thời hạn nhất định.</p>
-          </div>
-          <div className="auth-story-foot">
-            <small>Lumi · Học tập phổ thông</small>
-          </div>
-        </section>
         <section className="auth-form-region">
           <div className="auth-card">
-            <div className="auth-mobile-brand"><Brand/></div>
+            <div className="auth-card-brand">
+              <Brand/>
+            </div>
             <header className="auth-card-header">
               <h1>Liên kết không còn hiệu lực</h1>
             </header>
@@ -131,52 +132,26 @@ export function AuthView({ route }: { route: RouteDefinition }) {
 
   return (
     <main id="main-content" className="auth-shell" tabIndex={-1}>
-      <section className="auth-story">
-        <Brand/>
-        <div className="auth-story-body">
-          <span className="eyebrow">KHÔNG GIAN HỌC TẬP CỦA BẠN</span>
-          <h2>Học sáng hơn,<br/>mỗi ngày.</h2>
-          <p className="auth-story-lead">Tài liệu, luyện tập và trợ lý Lumi trong cùng một lớp học.</p>
-          <div className="auth-illustration" aria-hidden="true">
-            <div className="auth-book-wrap">
-              <IconBook/>
-            </div>
-            <ul className="auth-highlights">
-              <li>
-                <Icon name="book"/>
-                <span>Tài liệu học tập theo từng lớp học</span>
-              </li>
-              <li>
-                <Icon name="clipboard"/>
-                <span>Luyện tập và kiểm tra trực tuyến</span>
-              </li>
-              <li className="is-ai">
-                <Icon name="sparkles"/>
-                <span>Trợ lý Lumi bám sát học liệu lớp</span>
-              </li>
-            </ul>
-          </div>
-        </div>
-        <div className="auth-story-foot">
-          <small>Lumi · Học tập phổ thông</small>
-        </div>
-      </section>
-
       <section className="auth-form-region">
         <div className="auth-card">
-          <div className="auth-mobile-brand"><Brand/></div>
+          <div className="auth-card-brand">
+            <Brand/>
+          </div>
+          <div className="auth-card-mascot">
+            <InteractiveAuthWolf state={wolfState} typingProgress={typingProgress} size={156} />
+          </div>
           <header className="auth-card-header">
             <h1>{route.title}</h1>
             <p className="auth-card-subtitle">
               {isActivate
-                ? 'Dùng tên đăng nhập và mã một lần do nhà trường cấp để kích hoạt tài khoản học sinh.'
+                ? 'Nhập tên đăng nhập và mã kích hoạt trường cấp.'
                 : isInvitation
-                ? 'Thiết lập mật khẩu an toàn để kích hoạt tài khoản công tác của bạn.'
+                ? 'Tạo mật khẩu mới để kích hoạt tài khoản.'
                 : isReset
-                ? 'Nhập mật khẩu mới từ 12 đến 128 ký tự để bảo mật tài khoản.'
+                ? 'Nhập mật khẩu mới (12–128 ký tự).'
                 : isLogin
-                ? 'Chào mừng bạn quay trở lại với Lumi.'
-                : 'Chọn đối tượng tài khoản và làm theo hướng dẫn an toàn.'}
+                ? 'Chào mừng trở lại Lumi!'
+                : 'Chọn loại tài khoản để tiếp tục.'}
             </p>
           </header>
 
@@ -226,6 +201,8 @@ export function AuthView({ route }: { route: RouteDefinition }) {
                     placeholder={audience === 'staff' && !isActivate ? 'vi_du: ha.nguyen@lumi.edu.vn' : 'Ví dụ: minh.anh10a1'}
                     required
                     value={identifier}
+                    onFocus={() => setFocusedField('identifier')}
+                    onBlur={() => setFocusedField(prev => (prev === 'identifier' ? 'none' : prev))}
                     onChange={e => setIdentifier(e.target.value)}
                   />
                 </label>
@@ -271,6 +248,7 @@ export function AuthView({ route }: { route: RouteDefinition }) {
                       className="password-toggle"
                       aria-pressed={showPassword}
                       aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiển thị mật khẩu'}
+                      onMouseDown={e => e.preventDefault()}
                       onClick={() => setShowPassword(v => !v)}
                     >
                       {showPassword ? 'Ẩn' : 'Hiển thị'}
@@ -285,6 +263,8 @@ export function AuthView({ route }: { route: RouteDefinition }) {
                     autoComplete={requiresNewPassword ? 'new-password' : 'current-password'}
                     placeholder={requiresNewPassword ? 'Tối thiểu 12 ký tự' : '••••••••••••'}
                     value={password}
+                    onFocus={() => setFocusedField('password')}
+                    onBlur={() => setFocusedField(prev => (prev === 'password' ? 'none' : prev))}
                     onChange={e => setPassword(e.target.value)}
                   />
                   {requiresNewPassword && <small className="field-hint">Mật khẩu an toàn từ 12 đến 128 ký tự.</small>}
@@ -303,6 +283,8 @@ export function AuthView({ route }: { route: RouteDefinition }) {
                     autoComplete="new-password"
                     placeholder="Nhập lại mật khẩu mới"
                     value={confirm}
+                    onFocus={() => setFocusedField('password')}
+                    onBlur={() => setFocusedField(prev => (prev === 'password' ? 'none' : prev))}
                     onChange={e => setConfirm(e.target.value)}
                   />
                 </label>
@@ -348,9 +330,12 @@ export function AuthView({ route }: { route: RouteDefinition }) {
           </div>
 
           {unknown && isLogin && (
-            <button type="button" className="button auth-session-check" onClick={() => void session.reload()}>
-              Kiểm tra phiên đăng nhập
-            </button>
+            <div className="notice" role="status">
+              <p>Phản hồi từ máy chủ bị gián đoạn nên nút đăng nhập tạm khóa để tránh gửi trùng. Hãy kiểm tra xem phiên của bạn đã được mở hay chưa.</p>
+              <button type="button" className="button auth-session-check" onClick={() => void session.reload()}>
+                Kiểm tra phiên đăng nhập
+              </button>
+            </div>
           )}
 
           {session.user && (
@@ -363,20 +348,5 @@ export function AuthView({ route }: { route: RouteDefinition }) {
         </div>
       </section>
     </main>
-  );
-}
-
-function IconBook() {
-  return (
-    <svg width="200" height="108" viewBox="0 0 200 108" fill="none" aria-hidden="true">
-      <rect x="26" y="14" width="148" height="84" rx="12" fill="#EFF6FF" stroke="#BFDBFE" strokeWidth="1.5"/>
-      <path d="M40 26h50a10 10 0 0 1 10 10v54a8 8 0 0 0-8-8H40V26Z" fill="#FFFFFF" stroke="#93C5FD" strokeWidth="1.5" strokeLinejoin="round"/>
-      <path d="M160 26h-50a10 10 0 0 0-10 10v54a8 8 0 0 1 8-8h52V26Z" fill="#FFFFFF" stroke="#93C5FD" strokeWidth="1.5" strokeLinejoin="round"/>
-      <path d="M100 36v52" stroke="#2563EB" strokeWidth="1.75" strokeLinecap="round"/>
-      <path d="M52 42h34M52 54h28M52 66h32" stroke="#93C5FD" strokeWidth="2.5" strokeLinecap="round"/>
-      <path d="M114 46h32M114 58h24M114 70h28" stroke="#CBD5E1" strokeWidth="2.5" strokeLinecap="round"/>
-      <path d="M142 26v18l-5-3.5-5 3.5V26" fill="#0D9488"/>
-      <circle cx="148" cy="20" r="6" fill="#DBEAFE" stroke="#2563EB" strokeWidth="1.5"/>
-    </svg>
   );
 }

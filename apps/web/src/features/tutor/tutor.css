@@ -16,8 +16,15 @@
 }
 
 .main-region:has(.tutor-workspace-root) .class-tabs a {
-  min-height: 36px;
-  padding: 6px 2px;
+  min-height: 40px;
+  padding: 8px 2px;
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  .main-region:has(.tutor-workspace-root) .class-tabs a {
+    min-height: 44px;
+    padding: 10px 2px;
+  }
 }
 
 /* Collapse Tutor panels based on usable workspace width, including desktop sidebar width. */
@@ -251,8 +258,8 @@
   background: #ffffff;
   border: 1px solid var(--ai-border, #14b8a6);
   border-radius: 6px;
-  outline: none;
-  box-shadow: 0 0 0 2px rgba(20, 184, 166, 0.15);
+  outline: 2px solid transparent;
+  box-shadow: 0 0 0 2px rgba(20, 184, 166, 0.22);
 }
 
 .tutor-workspace-root .history-conv-actions,
@@ -263,7 +270,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  opacity: 0;
+  opacity: 0.55;
   transition: opacity 140ms ease;
 }
 
@@ -279,15 +286,23 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  min-width: 28px;
+  min-height: 28px;
   padding: 0;
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: var(--muted, #64748b);
+  color: var(--muted, #5b6b82);
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  .tutor-workspace-root .history-conv-action-btn,
+  .mobile-history-list .history-conv-action-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
 }
 
 .tutor-workspace-root .history-conv-action-btn:hover,
@@ -481,7 +496,7 @@
   height: 18px;
   padding: 0 5px;
   border-radius: 999px;
-  background: var(--ai, #0d9488);
+  background: var(--ai-hover, #0f766e);
   color: #ffffff;
   font-size: 11px;
   font-weight: 700;
@@ -594,8 +609,8 @@
 .tutor-mobile-controls .button.tutor-new-mobile,
 .mobile-history-list .button.tutor-new-dialog-btn,
 .teacher-tutor-config-container .button.tutor-action-primary {
-  background: var(--ai, #0d9488);
-  border-color: var(--ai, #0d9488);
+  background: var(--ai-hover, #0f766e);
+  border-color: var(--ai-hover, #0f766e);
   color: #ffffff;
 }
 
@@ -603,8 +618,8 @@
 .tutor-mobile-controls .button.tutor-new-mobile:hover:not(:disabled),
 .mobile-history-list .button.tutor-new-dialog-btn:hover:not(:disabled),
 .teacher-tutor-config-container .button.tutor-action-primary:hover:not(:disabled) {
-  background: #0f766e;
-  border-color: #0f766e;
+  background: #115e59;
+  border-color: #115e59;
 }
 
 /* Messages transcript stream */
@@ -701,7 +716,43 @@
 
 .tutor-msg-wrapper.assistant {
   align-self: flex-start;
+  flex-direction: row;
   align-items: flex-start;
+  gap: 12px;
+  max-width: min(94%, 760px);
+}
+
+.tutor-msg-fox-rail {
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.tutor-msg-fox-rail .lumi-mascot-svg {
+  border-radius: 16px;
+  filter: drop-shadow(0 4px 10px rgba(13, 148, 136, 0.16));
+}
+
+.tutor-msg-body-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tutor-msg-wrapper.student .tutor-msg-body-col {
+  align-items: flex-end;
+}
+
+@media (max-width: 480px) {
+  .tutor-msg-wrapper.assistant {
+    gap: 8px;
+  }
+
+  .tutor-msg-fox-rail .lumi-mascot-svg {
+    width: 42px;
+    height: 42px;
+  }
 }
 
 .msg-header {
@@ -836,10 +887,9 @@
 
 .tutor-msg-wrapper.assistant .msg-bubble {
   background: #ffffff;
-  border-color: var(--border, #e2e8f0);
-  border-left: 3px solid var(--ai, #0d9488);
+  border: 1px solid var(--ai-border, #99f6e4);
   border-radius: 14px 14px 14px 4px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  box-shadow: 0 2px 8px -2px rgba(13, 148, 136, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 .step-badge {
@@ -2571,4 +2621,21 @@
 .tutor-missing-parts ul {
   margin: 0;
   padding-left: 18px;
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  .tutor-mobile-controls .button,
+  .tutor-mode-pill,
+  .tutor-panel-toggle,
+  .citation-pill-link,
+  .composer-step-chip,
+  .tutor-workspace-root .history-conv-action-btn,
+  .mobile-history-list .history-conv-action-btn {
+    min-height: 44px;
+  }
+
+  .tutor-workspace-root .history-conv-action-btn,
+  .mobile-history-list .history-conv-action-btn {
+    min-width: 44px;
+  }
 }

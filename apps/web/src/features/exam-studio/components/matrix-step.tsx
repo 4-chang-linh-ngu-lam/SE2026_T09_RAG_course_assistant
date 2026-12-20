@@ -185,7 +185,7 @@ export function MatrixStep(props: Props) {
 
         <section className="card exam-studio-card">
           <h2>2. Chọn tài liệu nguồn (đa nguồn)</h2>
-          <p className="muted">Có thể kết hợp nhiều sách giáo khoa, đề cương lớp (`CLASS_GRANT`) và tài liệu từ Thư viện cá nhân (`TEACHER_LIBRARY`).</p>
+          <p className="muted">Có thể kết hợp sách giáo khoa, tài liệu chia sẻ của lớp và tài liệu từ Thư viện cá nhân.</p>
           {!props.sources.length && (
             <p className="notice warning">Lớp hiện chưa có tài liệu nào đã xử lý xong. Hãy tải tài liệu lên Thư viện hoặc chia sẻ vào lớp trước.</p>
           )}
@@ -231,7 +231,7 @@ export function MatrixStep(props: Props) {
                   <span>
                     <strong>{src.title}</strong>
                     <br />
-                    <small className="muted">Phiên bản v{src.versionNumber} · Thư viện riêng (Quy tắc B7)</small>
+                    <small className="muted">Phiên bản v{src.versionNumber} · Thư viện riêng (ẩn với học sinh)</small>
                   </span>
                 </label>
                 <button
@@ -365,6 +365,7 @@ export function MatrixStep(props: Props) {
                     {props.sections.length > 0 ? (
                       <select
                         className="input"
+                        aria-label={`Chọn mục kiến thức cho hàng ${idx + 1}`}
                         value={JSON.stringify(row.section)}
                         onChange={e => {
                           const parsed = JSON.parse(e.target.value) as string | string[];
@@ -383,6 +384,7 @@ export function MatrixStep(props: Props) {
                     ) : (
                       <input
                         className="input"
+                        aria-label={`Nhập mục kiến thức cho hàng ${idx + 1}`}
                         value={sectionText}
                         onChange={e => updateCell(idx, { section: e.target.value })}
                       />
@@ -391,6 +393,7 @@ export function MatrixStep(props: Props) {
                   <td>
                     <select
                       className="input"
+                      aria-label={`Chọn dạng câu hỏi cho hàng ${idx + 1}`}
                       value={row.type}
                       onChange={e => {
                         const nextType = e.target.value as ExamAiItemType;
@@ -411,6 +414,7 @@ export function MatrixStep(props: Props) {
                   <td>
                     <select
                       className="input"
+                      aria-label={`Chọn mức độ tư duy cho hàng ${idx + 1}`}
                       value={row.level}
                       onChange={e => updateCell(idx, { level: e.target.value as QuizLevel })}
                     >
@@ -422,6 +426,7 @@ export function MatrixStep(props: Props) {
                   <td>
                     <select
                       className="input"
+                      aria-label={`Chọn nguồn câu hỏi cho hàng ${idx + 1}`}
                       value={row.source}
                       onChange={e => updateCell(idx, { source: e.target.value as 'theory' | 'exercise' })}
                     >
@@ -433,6 +438,7 @@ export function MatrixStep(props: Props) {
                     <input
                       className="input"
                       type="number"
+                      aria-label={`Số lượng câu hỏi cho hàng ${idx + 1}`}
                       min={1}
                       max={60}
                       value={row.count}
@@ -443,6 +449,7 @@ export function MatrixStep(props: Props) {
                     <input
                       className="input"
                       type="number"
+                      aria-label={`Điểm mỗi câu cho hàng ${idx + 1}`}
                       min={0.1}
                       max={10}
                       step={0.05}
@@ -454,6 +461,7 @@ export function MatrixStep(props: Props) {
                     {row.type === 'short_answer' ? (
                       <select
                         className="input"
+                        aria-label={`Định dạng đáp án ngắn cho hàng ${idx + 1}`}
                         value={row.answerFormat ?? 'thpt_4char_numeric'}
                         onChange={e => updateCell(idx, { answerFormat: e.target.value as 'text' | 'thpt_4char_numeric' })}
                       >
@@ -498,8 +506,8 @@ export function MatrixStep(props: Props) {
 
       {props.preflight && (
         <div className="notice" role="status">
-          <strong>Kết quả Pre-flight (0 LLM calls):</strong> {props.preflight.summary.cachedUnitsTotal} đoạn đã có sẵn trong fact cache ·{' '}
-          {props.preflight.summary.uncachedUnitsTotal} đoạn cần trích xuất mới · Ước lượng ~{props.preflight.summary.estimatedLlmCalls} lượt gọi LLM ·{' '}
+          <strong>Kết quả kiểm tra độ phủ nguồn:</strong> {props.preflight.summary.cachedUnitsTotal} đoạn đã lập chỉ mục sẵn ·{' '}
+          {props.preflight.summary.uncachedUnitsTotal} đoạn cần trích xuất mới · Ước lượng ~{props.preflight.summary.estimatedLlmCalls} lượt xử lý AI ·{' '}
           Ngân hàng câu hỏi lớp hiện có {props.preflight.summary.bankTotalItems} câu.
           {props.preflight.summary.hasHardShortage && (
             <p className="warning">Cảnh báo: Có hàng ma trận bị thiếu tài liệu nguồn. Hãy đổi chương/mục hoặc bật tái sử dụng ý.</p>
@@ -514,7 +522,7 @@ export function MatrixStep(props: Props) {
           disabled={props.preflightBusy || props.creatingJob || !props.matrix.length || !props.selectedVersionIds.length}
           onClick={props.onRunPreflight}
         >
-          {props.preflightBusy ? 'Đang kiểm tra độ phủ…' : 'Kiểm tra độ phủ (Pre-flight)'}
+          {props.preflightBusy ? 'Đang kiểm tra độ phủ…' : 'Kiểm tra độ phủ nguồn'}
         </button>
         <button
           type="button"

@@ -43,7 +43,7 @@
   .teacher-home-container,
   .teacher-classes-container,
   .teacher-overview-container
-) h4 {
+) :is(h3, h4) {
   margin: 0 0 4px;
   font-size: 14.5px;
   line-height: 1.4;
@@ -778,7 +778,7 @@
   gap: 6px;
   font-size: 12px;
   font-weight: 700;
-  color: var(--ai);
+  color: var(--ai-hover);
   margin-bottom: 6px;
 }
 
@@ -924,7 +924,7 @@
   min-width: 0;
 }
 
-.class-overview-container .material-info h4 {
+.class-overview-container .material-info :is(h3, h4) {
   margin: 0 0 2px;
   overflow-wrap: anywhere;
 }
@@ -1362,16 +1362,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(
-    .student-home-container,
-    .student-classes-container,
-    .class-overview-container,
-    .student-history-container,
-    .teacher-home-container,
-    .teacher-classes-container,
-    .teacher-overview-container
-  ) * {
-    transition-duration: 0.01ms !important;
+  .student-home-container .class-card,
+  .teacher-home-container .class-card {
+    transition-property: color, background-color, border-color;
+    transition-duration: 120ms;
   }
 }
 
