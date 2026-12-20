@@ -624,7 +624,7 @@
 .mockup-pill-ai {
   font-size: 11px;
   font-weight: 600;
-  color: #0d9488;
+  color: #0f766e;
   background-color: #f0fdfa;
   border: 1px solid #ccfbf1;
   padding: 4px 10px;
@@ -821,7 +821,7 @@
   align-items: center;
   gap: 8px;
   margin-bottom: 8px;
-  color: #0d9488;
+  color: #0f766e;
   font-size: 13px;
   font-weight: 700;
 }
@@ -1174,7 +1174,7 @@
 }
 
 .bento-category.accent {
-  color: #0d9488;
+  color: #0f766e;
 }
 
 .bento-card h3 {
@@ -1486,7 +1486,7 @@
 .landing-final-note {
   display: block;
   font-size: 13px;
-  color: #64748b;
+  color: #475569;
 }
 
 /* ==========================================================================
@@ -1562,7 +1562,7 @@
 .legal-badge {
   font-size: 12px;
   font-weight: 600;
-  color: #0d9488;
+  color: #0f766e;
   background-color: #f0fdfa;
   border: 1px solid #ccfbf1;
   padding: 3px 10px;

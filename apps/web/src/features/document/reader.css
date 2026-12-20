@@ -154,14 +154,14 @@ body:has(.preview-bar) .reader-shell .main-region {
 }
 
 .reader-topbar-actions .button.reader-ask-button {
-  background: var(--ai, #0d9488);
+  background: var(--ai-hover, #0f766e);
   color: #ffffff;
-  border-color: var(--ai, #0d9488);
+  border-color: var(--ai-hover, #0f766e);
 }
 
 .reader-topbar-actions .button.reader-ask-button:hover:not(:disabled) {
-  background: var(--ai-hover, #0f766e);
-  border-color: var(--ai-hover, #0f766e);
+  background: #115e59;
+  border-color: #115e59;
 }
 
 .reader-topbar-actions .button.bookmarked {

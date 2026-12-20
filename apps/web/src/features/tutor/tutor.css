@@ -496,7 +496,7 @@
   height: 18px;
   padding: 0 5px;
   border-radius: 999px;
-  background: var(--ai, #0d9488);
+  background: var(--ai-hover, #0f766e);
   color: #ffffff;
   font-size: 11px;
   font-weight: 700;
@@ -609,8 +609,8 @@
 .tutor-mobile-controls .button.tutor-new-mobile,
 .mobile-history-list .button.tutor-new-dialog-btn,
 .teacher-tutor-config-container .button.tutor-action-primary {
-  background: var(--ai, #0d9488);
-  border-color: var(--ai, #0d9488);
+  background: var(--ai-hover, #0f766e);
+  border-color: var(--ai-hover, #0f766e);
   color: #ffffff;
 }
 
@@ -618,8 +618,8 @@
 .tutor-mobile-controls .button.tutor-new-mobile:hover:not(:disabled),
 .mobile-history-list .button.tutor-new-dialog-btn:hover:not(:disabled),
 .teacher-tutor-config-container .button.tutor-action-primary:hover:not(:disabled) {
-  background: #0f766e;
-  border-color: #0f766e;
+  background: #115e59;
+  border-color: #115e59;
 }
 
 /* Messages transcript stream */

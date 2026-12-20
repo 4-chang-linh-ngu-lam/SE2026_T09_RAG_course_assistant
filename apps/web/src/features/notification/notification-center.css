@@ -573,7 +573,7 @@
 }
 
 .lumi-notification-status-indicator.is-read {
-  color: #94a3b8;
+  color: var(--muted);
 }
 
 .lumi-notification-quick-read {
