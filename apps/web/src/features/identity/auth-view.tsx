@@ -348,9 +348,12 @@ export function AuthView({ route }: { route: RouteDefinition }) {
           </div>
 
           {unknown && isLogin && (
-            <button type="button" className="button auth-session-check" onClick={() => void session.reload()}>
-              Kiểm tra phiên đăng nhập
-            </button>
+            <div className="notice" role="status">
+              <p>Phản hồi từ máy chủ bị gián đoạn nên nút đăng nhập tạm khóa để tránh gửi trùng. Hãy kiểm tra xem phiên của bạn đã được mở hay chưa.</p>
+              <button type="button" className="button auth-session-check" onClick={() => void session.reload()}>
+                Kiểm tra phiên đăng nhập
+              </button>
+            </div>
           )}
 
           {session.user && (
