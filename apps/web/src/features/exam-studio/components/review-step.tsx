@@ -198,9 +198,20 @@ export function ReviewStep({
     <div className="exam-studio-card card">
       <div className="section-heading">
         <div>
-          <h2>Rà soát đề &amp; Kiểm toán chất lượng (Quy tắc D1)</h2>
+          <h2>Rà soát đề &amp; Kiểm tra chất lượng</h2>
           <p className="muted">
-            Trạng thái job: <strong>{job.status}</strong> · Tiến độ: {job.completedItems}/{job.totalItems} câu ({progressPct}%) ·{' '}
+            Trạng thái:{' '}
+            <strong>
+              {({
+                QUEUED: 'Đang chờ xử lý',
+                RUNNING: 'Đang sinh câu hỏi',
+                COMPLETED: 'Hoàn tất',
+                PARTIAL: 'Hoàn tất một phần',
+                FAILED: 'Gặp sự cố',
+                CANCELLED: 'Đã hủy',
+              } as Record<string, string>)[job.status] ?? job.status}
+            </strong>{' '}
+            · Tiến độ: {job.completedItems}/{job.totalItems} câu ({progressPct}%) ·{' '}
             Đã duyệt sẵn sàng xuất: <strong>{approvedCount}</strong> câu
           </p>
         </div>
@@ -247,14 +258,14 @@ export function ReviewStep({
 
       {job.examCritic && (
         <section className="card exam-studio-card">
-          <h3>Báo cáo Exam Critic toàn đề</h3>
+          <h3>Báo cáo kiểm tra chất lượng toàn đề</h3>
           <div className="exam-critic-metrics">
             <div className="exam-critic-tile">
               <span className="muted">Câu dùng được</span>
               <strong>{job.examCritic.usableItems}/{job.examCritic.totalItems}</strong>
             </div>
             <div className="exam-critic-tile">
-              <span className="muted">Cần rà soát kỹ (Flagged)</span>
+              <span className="muted">Cần rà soát kỹ</span>
               <strong>{job.examCritic.flaggedItems}</strong>
             </div>
             <div className="exam-critic-tile">
@@ -298,7 +309,7 @@ export function ReviewStep({
               className={`button small ${sectionFilter === sec ? 'primary' : ''}`}
               onClick={() => setSectionFilter(sec)}
             >
-              {sec} ({drafts.filter(d => d.sectionKey === sec).length})
+              {({ PART_1: 'Phần I', PART_2: 'Phần II', PART_3: 'Phần III', PART_4: 'Phần IV' } as Record<string, string>)[sec] ?? sec} ({drafts.filter(d => d.sectionKey === sec).length})
             </button>
           ))}
         </div>
@@ -500,7 +511,7 @@ export function ReviewStep({
                       {Boolean(item.model_answer ?? item.expected_answer) && (
                         <p><strong>Đáp án mẫu (học sinh tự đối chiếu):</strong> <MathText text={String(item.model_answer ?? item.expected_answer ?? '')} /></p>
                       )}
-                      <p><strong>Hướng dẫn chấm (chỉ giáo viên xem · Rule D4):</strong> <MathText text={String(item.rubric ?? '')} /></p>
+                      <p><strong>Hướng dẫn chấm (chỉ giáo viên xem):</strong> <MathText text={String(item.rubric ?? '')} /></p>
                     </>
                   )}
                   {Boolean(item?.explanation) && <p className="muted">Lời giải: <MathText text={String(item?.explanation)} /></p>}

@@ -185,7 +185,7 @@ export function MatrixStep(props: Props) {
 
         <section className="card exam-studio-card">
           <h2>2. Chọn tài liệu nguồn (đa nguồn)</h2>
-          <p className="muted">Có thể kết hợp nhiều sách giáo khoa, đề cương lớp (`CLASS_GRANT`) và tài liệu từ Thư viện cá nhân (`TEACHER_LIBRARY`).</p>
+          <p className="muted">Có thể kết hợp sách giáo khoa, tài liệu chia sẻ của lớp và tài liệu từ Thư viện cá nhân.</p>
           {!props.sources.length && (
             <p className="notice warning">Lớp hiện chưa có tài liệu nào đã xử lý xong. Hãy tải tài liệu lên Thư viện hoặc chia sẻ vào lớp trước.</p>
           )}
@@ -231,7 +231,7 @@ export function MatrixStep(props: Props) {
                   <span>
                     <strong>{src.title}</strong>
                     <br />
-                    <small className="muted">Phiên bản v{src.versionNumber} · Thư viện riêng (Quy tắc B7)</small>
+                    <small className="muted">Phiên bản v{src.versionNumber} · Thư viện riêng (ẩn với học sinh)</small>
                   </span>
                 </label>
                 <button
@@ -506,8 +506,8 @@ export function MatrixStep(props: Props) {
 
       {props.preflight && (
         <div className="notice" role="status">
-          <strong>Kết quả Pre-flight (0 LLM calls):</strong> {props.preflight.summary.cachedUnitsTotal} đoạn đã có sẵn trong fact cache ·{' '}
-          {props.preflight.summary.uncachedUnitsTotal} đoạn cần trích xuất mới · Ước lượng ~{props.preflight.summary.estimatedLlmCalls} lượt gọi LLM ·{' '}
+          <strong>Kết quả kiểm tra độ phủ nguồn:</strong> {props.preflight.summary.cachedUnitsTotal} đoạn đã lập chỉ mục sẵn ·{' '}
+          {props.preflight.summary.uncachedUnitsTotal} đoạn cần trích xuất mới · Ước lượng ~{props.preflight.summary.estimatedLlmCalls} lượt xử lý AI ·{' '}
           Ngân hàng câu hỏi lớp hiện có {props.preflight.summary.bankTotalItems} câu.
           {props.preflight.summary.hasHardShortage && (
             <p className="warning">Cảnh báo: Có hàng ma trận bị thiếu tài liệu nguồn. Hãy đổi chương/mục hoặc bật tái sử dụng ý.</p>
@@ -522,7 +522,7 @@ export function MatrixStep(props: Props) {
           disabled={props.preflightBusy || props.creatingJob || !props.matrix.length || !props.selectedVersionIds.length}
           onClick={props.onRunPreflight}
         >
-          {props.preflightBusy ? 'Đang kiểm tra độ phủ…' : 'Kiểm tra độ phủ (Pre-flight)'}
+          {props.preflightBusy ? 'Đang kiểm tra độ phủ…' : 'Kiểm tra độ phủ nguồn'}
         </button>
         <button
           type="button"
