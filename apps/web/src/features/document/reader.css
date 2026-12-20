@@ -376,7 +376,7 @@ body:has(.preview-bar) .reader-shell .main-region {
 .page-sheet-header h2 {
   margin: 0;
   font-size: 22px;
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1.35;
   letter-spacing: -0.015em;
   color: var(--ink);
