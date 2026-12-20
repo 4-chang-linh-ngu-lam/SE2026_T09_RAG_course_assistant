@@ -81,7 +81,7 @@
 .feed-composer-header{display:flex;align-items:center;gap:12px}
 .feed-posts-stream{display:flex;flex-direction:column;gap:18px}
 .feed-post-card{border-radius:12px;transition:box-shadow .2s}
-.feed-post-card.announcement-post{border-left:4px solid var(--primary);background:#fdfeff}
+.feed-post-card.announcement-post{border:1px solid var(--primary-border);background:var(--primary-tint)}
 .feed-post-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
 .feed-author-info{display:flex;align-items:center;gap:12px}
 .feed-author-name-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -126,7 +126,7 @@
 .class-card-info{margin:8px 0 16px}
 .class-card-actions{display:flex;gap:8px;margin-top:auto}
 .teacher-name{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:500;margin-bottom:4px}
-.announcement-hero-card{padding:24px;border-radius:12px;margin-bottom:24px;border-left:4px solid var(--primary)}
+.announcement-hero-card{padding:24px;border-radius:12px;margin-bottom:24px;border:1px solid var(--primary-border);background:var(--primary-tint)}
 .announcement-badge-row{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
 .announcement-author-row{display:flex;align-items:center;gap:10px;margin-bottom:14px}
 .announcement-text{font-size:14px;line-height:1.6;margin-bottom:14px}

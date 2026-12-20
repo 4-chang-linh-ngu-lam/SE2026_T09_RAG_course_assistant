@@ -477,7 +477,8 @@
 
 .feed-container .feed-composer-card {
   border-radius: var(--radius-lg);
-  border-top: 3px solid var(--primary);
+  border: 1px solid var(--primary-border);
+  background: var(--surface);
 }
 
 .feed-container .feed-composer-header {
