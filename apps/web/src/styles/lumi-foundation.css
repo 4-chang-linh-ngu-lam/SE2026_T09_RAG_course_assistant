@@ -2110,4 +2110,95 @@ dialog::backdrop {
   .lumi-mascot-tail {
     animation: none;
   }
+
+  .auth-wolf-head,
+  .auth-wolf-pupil,
+  .auth-wolf-muzzle,
+  .auth-wolf-paw,
+  .auth-wolf-ear-left,
+  .auth-wolf-ear-right {
+    transition: none;
+  }
+}
+
+/* Interactive Auth Wolf (Cursor Gaze + Cover Eyes + Peek) */
+.auth-wolf-svg {
+  display: block;
+  flex-shrink: 0;
+  overflow: visible;
+  filter: drop-shadow(0 8px 18px rgba(37, 99, 235, 0.14));
+}
+
+.auth-wolf-head {
+  transform-box: view-box;
+  transform-origin: 110px 135px;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.auth-wolf-pupil,
+.auth-wolf-muzzle {
+  transition: transform 90ms ease-out;
+}
+
+.auth-wolf-ear-left {
+  transform-box: view-box;
+  transform-origin: 84px 72px;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.auth-wolf-ear-right {
+  transform-box: view-box;
+  transform-origin: 136px 72px;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.auth-wolf-cover-eyes .auth-wolf-ear-left {
+  transform: rotate(-10deg);
+}
+
+.auth-wolf-cover-eyes .auth-wolf-ear-right {
+  transform: rotate(10deg);
+}
+
+.auth-wolf-peek .auth-wolf-ear-left {
+  transform: rotate(-8deg);
+}
+
+.auth-wolf-peek .auth-wolf-ear-right {
+  transform: rotate(4deg);
+}
+
+/* Paws: resting off bottom-edge in idle/typing */
+.auth-wolf-paw {
+  transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.auth-wolf-paw-left {
+  transform-box: view-box;
+  transform-origin: 76px 190px;
+  transform: translate(-18px, 46px) rotate(-14deg);
+}
+
+.auth-wolf-paw-right {
+  transform-box: view-box;
+  transform-origin: 144px 190px;
+  transform: translate(18px, 46px) rotate(14deg);
+}
+
+/* Cover both eyes when typing hidden password */
+.auth-wolf-cover-eyes .auth-wolf-paw-left {
+  transform: translate(11px, -63px) rotate(8deg);
+}
+
+.auth-wolf-cover-eyes .auth-wolf-paw-right {
+  transform: translate(-11px, -63px) rotate(-8deg);
+}
+
+/* Peek ("ti hí mắt"): left paw covers left eye, right paw drops down to reveal squinting right eye */
+.auth-wolf-peek .auth-wolf-paw-left {
+  transform: translate(11px, -63px) rotate(8deg);
+}
+
+.auth-wolf-peek .auth-wolf-paw-right {
+  transform: translate(4px, -24px) rotate(18deg);
 }
