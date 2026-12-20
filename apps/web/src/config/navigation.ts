@@ -164,3 +164,93 @@ export const classTabs = {
     ]
   ]
 } as const;
+
+export const classTabGroups = {
+  STUDENT: [
+    {
+      label: 'Lớp học',
+      items: [
+        ['Tổng quan', 's.overview'],
+        ['Bảng tin', 's.feed'],
+      ],
+    },
+    {
+      label: 'Học liệu & AI',
+      items: [
+        ['Tài liệu', 's.documents'],
+        ['Hỏi Lumi', 's.tutor'],
+      ],
+    },
+    {
+      label: 'Bài học & Kiểm tra',
+      items: [
+        ['Luyện tập', 's.practice'],
+        ['Kiểm tra', 's.assessments'],
+        ['Bài tập', 's.assignments'],
+      ],
+    },
+    {
+      label: 'Theo dõi',
+      items: [
+        ['Lịch học', 's.calendar'],
+        ['Tiến độ', 's.progress'],
+      ],
+    },
+  ],
+  LECTURER: [
+    {
+      label: 'Lớp học',
+      items: [
+        ['Tổng quan', 't.overview'],
+        ['Bảng tin', 't.feed'],
+      ],
+    },
+    {
+      label: 'Học liệu & AI',
+      items: [
+        ['Tài liệu', 't.documents'],
+        ['Hỏi Lumi', 't.tutor'],
+      ],
+    },
+    {
+      label: 'Giảng dạy & Chấm bài',
+      items: [
+        ['Hoạt động học tập', 't.activities'],
+        ['Chấm bài', 't.gradingQueue'],
+      ],
+    },
+    {
+      label: 'Theo dõi',
+      items: [
+        ['Lịch học', 't.calendar'],
+        ['Thống kê', 't.analytics'],
+      ],
+    },
+  ],
+} as const;
+
+export const adminSidebarGroups = [
+  {
+    label: 'Người dùng',
+    items: [
+      ['Tài khoản', 'a.accounts'],
+      ['Nhập danh sách', 'a.importNew'],
+    ],
+  },
+  {
+    label: 'Học vụ & Lớp',
+    items: [
+      ['Danh mục học vụ', 'a.catalog'],
+      ['Lớp hành chính', 'a.homerooms'],
+      ['Lớp môn học', 'a.classes'],
+    ],
+  },
+  {
+    label: 'Quản trị & Báo cáo',
+    items: [
+      ['Yêu cầu dữ liệu', 'a.dataRequests'],
+      ['Nhật ký hệ thống', 'a.audit'],
+      ['Báo cáo', 'a.reports'],
+    ],
+  },
+] as const;

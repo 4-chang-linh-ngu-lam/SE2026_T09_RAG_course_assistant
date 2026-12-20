@@ -856,6 +856,26 @@ tbody tr:last-child td {
   gap: 4px;
 }
 
+.nav-group {
+  display: grid;
+  gap: 4px;
+}
+
+.nav-group + .nav-group {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.nav-group-label {
+  padding: 0 12px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
 .nav-link {
   display: flex;
   align-items: center;
@@ -1845,11 +1865,35 @@ dialog::backdrop {
   }
 }
 
-/* Keep every class tab reachable without a clipped last item. */
-.class-tabs { flex-wrap: wrap; white-space: normal; overflow: visible; column-gap: 20px; row-gap: 0; max-width: 100%; }
+/* Grouped horizontal scrollable class tabs (no multi-row wrap). */
+.class-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0;
+  white-space: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  max-width: 100%;
+  padding-bottom: 1px;
+}
+.class-tab-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+  flex-shrink: 0;
+}
+.class-tab-group + .class-tab-group {
+  margin-left: 14px;
+  padding-left: 14px;
+  border-left: 1px solid var(--border);
+}
 .class-header, .class-summary { min-width: 0; max-width: 100%; }
-.class-tabs a { max-width: 100%; }
-.class-tabs a.class-tab-ai { color: #0f766e; font-weight: 600; }
+.class-tabs a { flex-shrink: 0; }
+.class-tabs a.class-tab-ai { color: var(--ai-hover); font-weight: 600; }
 .class-tabs a.class-tab-ai svg { color: var(--ai); }
-.class-tabs a.class-tab-ai:hover { color: #0d9488; }
-.class-tabs a.class-tab-ai.active { color: #0f766e; border-bottom-color: var(--ai); }
+.class-tabs a.class-tab-ai:hover { color: var(--ai); }
+.class-tabs a.class-tab-ai.active { color: var(--ai-hover); border-bottom-color: var(--ai); }
