@@ -1,13 +1,10 @@
-@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&display=swap');
-
 /* ==========================================================================
    LUMI LANDING PAGE - DESIGN SYSTEM
-   Part B Visual Rules: Strict Tailwind scale, Manrope, nested radii,
-   flat backgrounds, cubic-bezier(0.22, 1, 0.36, 1), no orphaned words.
+   Uses self-hosted Be Vietnam Pro via next/font/google from layout.tsx.
    ========================================================================== */
 
 .landing {
-  font-family: 'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font-lumi-sans, 'Be Vietnam Pro'), -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   color: #0f172a;
   background-color: #ffffff;
   font-size: 16px;
@@ -332,9 +329,7 @@
   letter-spacing: -0.035em;
   text-wrap: balance;
   margin: 0 0 20px;
-  background: linear-gradient(135deg, #0f172a 20%, #475569 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
+  color: var(--ink, #0f172a);
 }
 
 .landing-hero-desc {

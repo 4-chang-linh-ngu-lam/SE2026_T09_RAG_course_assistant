@@ -281,7 +281,7 @@ function HeroPreviewMockup() {
           </nav>
         </aside>
 
-        <main className="landing-mockup-main">
+        <div className="landing-mockup-main">
           {activeTab === 'feed' && (
             <div className="mockup-panel">
               <div className="mockup-panel-header">
@@ -394,7 +394,7 @@ function HeroPreviewMockup() {
               </div>
             </div>
           )}
-        </main>
+        </div>
       </div>
     </div>
   );
@@ -435,6 +435,19 @@ function FaqItem({
 export function LandingPage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
+  const mobileToggleRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+        requestAnimationFrame(() => mobileToggleRef.current?.focus());
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
 
   const toggleFaq = (index: number) => {
     setOpenFaqIndex(openFaqIndex === index ? null : index);
@@ -489,6 +502,7 @@ export function LandingPage() {
               Đăng nhập
             </Link>
             <button
+              ref={mobileToggleRef}
               type="button"
               className="landing-mobile-toggle"
               aria-label={mobileMenuOpen ? 'Đóng menu' : 'Mở menu'}
@@ -502,7 +516,7 @@ export function LandingPage() {
 
         {/* Mobile Full Screen Menu Panel */}
         {mobileMenuOpen && (
-          <div className="landing-mobile-drawer" role="dialog" aria-modal="true">
+          <div className="landing-mobile-drawer" role="dialog" aria-modal="true" aria-label="Menu điều hướng">
             <nav className="landing-mobile-nav" aria-label="Menu trên điện thoại">
               <a href="#tinh-nang" onClick={() => setMobileMenuOpen(false)}>
                 Tính năng
