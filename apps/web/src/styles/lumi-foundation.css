@@ -1995,3 +1995,90 @@ dialog::backdrop {
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+/* Lumi Animated Mascot Squad */
+.lumi-mascot-svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.lumi-empty-companion {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 20px 16px;
+}
+
+.lumi-empty-companion p {
+  margin: 0;
+  max-width: 32ch;
+}
+
+.lumi-mascot-float { animation: lumiMascotFloat 3.2s ease-in-out infinite; }
+.lumi-mascot-blink { transform-box: fill-box; transform-origin: center; animation: lumiMascotBlink 4s ease-in-out infinite; }
+.lumi-mascot-wave { transform-box: view-box; transform-origin: 146px 168px; animation: lumiMascotWave 1.5s ease-in-out infinite; }
+.lumi-mascot-wing { transform-box: view-box; transform-origin: 144px 128px; animation: lumiMascotWing 2.2s ease-in-out infinite; }
+.lumi-mascot-page { transform-box: view-box; transform-origin: 100px 158px; animation: lumiMascotPage 2.6s ease-in-out infinite; }
+.lumi-mascot-bulb { transform-box: fill-box; transform-origin: center; animation: lumiMascotBulb 2s ease-in-out infinite; }
+.lumi-mascot-ear { transform-box: view-box; transform-origin: 132px 68px; animation: lumiMascotEar 3.4s ease-in-out infinite; }
+.lumi-mascot-bell { transform-box: view-box; transform-origin: 158px 142px; animation: lumiMascotBell 2.8s ease-in-out infinite; }
+.lumi-mascot-tail { transform-box: view-box; transform-origin: 138px 156px; animation: lumiMascotTail 2s ease-in-out infinite; }
+
+@keyframes lumiMascotFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes lumiMascotBlink {
+  0%, 90%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.12); }
+}
+@keyframes lumiMascotWave {
+  0%, 100% { transform: rotate(-6deg); }
+  30% { transform: rotate(16deg); }
+  60% { transform: rotate(-4deg); }
+  80% { transform: rotate(12deg); }
+}
+@keyframes lumiMascotWing {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(8deg); }
+}
+@keyframes lumiMascotPage {
+  0%, 100% { transform: scaleX(1); opacity: 0.9; }
+  50% { transform: scaleX(0.35); opacity: 1; }
+}
+@keyframes lumiMascotBulb {
+  0%, 100% { opacity: 0.55; transform: scale(0.92); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+@keyframes lumiMascotEar {
+  0%, 76%, 100% { transform: rotate(0deg); }
+  83% { transform: rotate(-8deg); }
+  90% { transform: rotate(3deg); }
+}
+@keyframes lumiMascotBell {
+  0%, 65%, 100% { transform: rotate(0deg); }
+  72% { transform: rotate(-12deg); }
+  78% { transform: rotate(12deg); }
+  84% { transform: rotate(-8deg); }
+  90% { transform: rotate(6deg); }
+}
+@keyframes lumiMascotTail {
+  0%, 100% { transform: rotate(-6deg); }
+  50% { transform: rotate(10deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lumi-mascot-float,
+  .lumi-mascot-blink,
+  .lumi-mascot-wave,
+  .lumi-mascot-wing,
+  .lumi-mascot-page,
+  .lumi-mascot-bulb,
+  .lumi-mascot-ear,
+  .lumi-mascot-bell,
+  .lumi-mascot-tail {
+    animation: none;
+  }
+}
