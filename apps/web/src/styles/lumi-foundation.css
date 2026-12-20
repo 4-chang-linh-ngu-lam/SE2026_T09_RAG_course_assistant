@@ -1810,19 +1810,23 @@ dialog::backdrop {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
+  html {
+    scroll-behavior: auto;
   }
 
   .loader {
-    animation: none !important;
+    animation: none;
     border-color: var(--primary-border);
     border-top-color: var(--primary);
     border-right-color: var(--primary);
+  }
+
+  .button,
+  .nav-link,
+  .card,
+  .tab-btn {
+    transition-property: color, background-color, border-color, opacity;
+    transition-duration: 120ms;
   }
 }
 
