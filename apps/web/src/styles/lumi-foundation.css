@@ -1404,9 +1404,24 @@ dialog::backdrop {
 /* Authentication Surfaces */
 .auth-shell {
   min-height: 100dvh;
-  display: grid;
-  grid-template-columns: minmax(360px, 44%) minmax(0, 56%);
-  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(160deg, #eff6ff 0%, #f8fafc 58%, #f0fdfa 100%);
+  position: relative;
+  isolation: isolate;
+}
+
+.auth-shell::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(37, 99, 235, 0.1) 1px, transparent 1px);
+  background-size: 24px 24px;
+  opacity: 0.55;
+  z-index: -1;
+  pointer-events: none;
 }
 
 .auth-story {
@@ -1522,13 +1537,14 @@ dialog::backdrop {
 }
 
 .auth-form-region {
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 40px 28px;
+  padding: 32px 20px;
   min-width: 0;
-  background: var(--bg);
+  background: transparent;
 }
 
 .auth-card {
@@ -1539,11 +1555,24 @@ dialog::backdrop {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-sm);
+  box-shadow: 0 12px 32px -12px rgba(15, 23, 42, 0.12), var(--shadow-xs);
   padding: 32px;
 }
 
+.auth-card-brand {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+
+.auth-card-mascot {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+
 .auth-card-header {
+  text-align: center;
   margin-bottom: 22px;
 }
 

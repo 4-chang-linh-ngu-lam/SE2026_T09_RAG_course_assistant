@@ -92,20 +92,11 @@ export function AuthView({ route }: { route: RouteDefinition }) {
   if (invalidCredential && !notice) {
     return (
       <main id="main-content" className="auth-shell" tabIndex={-1}>
-        <section className="auth-story">
-          <Brand/>
-          <div className="auth-story-body">
-            <span className="eyebrow">XÁC THỰC TÀI KHOẢN</span>
-            <h2>Bảo vệ an toàn<br/>cho không gian học.</h2>
-            <p className="auth-story-lead">Mỗi liên kết xác thực chỉ có hiệu lực một lần và có thời hạn nhất định.</p>
-          </div>
-          <div className="auth-story-foot">
-            <small>Lumi · Học tập phổ thông</small>
-          </div>
-        </section>
         <section className="auth-form-region">
           <div className="auth-card">
-            <div className="auth-mobile-brand"><Brand/></div>
+            <div className="auth-card-brand">
+              <Brand/>
+            </div>
             <header className="auth-card-header">
               <h1>Liên kết không còn hiệu lực</h1>
             </header>
@@ -132,40 +123,14 @@ export function AuthView({ route }: { route: RouteDefinition }) {
 
   return (
     <main id="main-content" className="auth-shell" tabIndex={-1}>
-      <section className="auth-story">
-        <Brand/>
-        <div className="auth-story-body">
-          <span className="eyebrow">KHÔNG GIAN HỌC TẬP CỦA BẠN</span>
-          <h2>Học sáng hơn,<br/>mỗi ngày.</h2>
-          <p className="auth-story-lead">Lớp học, tài liệu và trợ lý Lumi tại một nơi.</p>
-          <div className="auth-illustration">
-            <div className="auth-book-wrap">
-              <LumiMascot variant="wolf" size={108} />
-            </div>
-            <ul className="auth-highlights">
-              <li>
-                <Icon name="book"/>
-                <span>Tài liệu chuẩn theo lớp</span>
-              </li>
-              <li>
-                <Icon name="clipboard"/>
-                <span>Luyện tập &amp; kiểm tra gọn nhẹ</span>
-              </li>
-              <li className="is-ai">
-                <Icon name="sparkles"/>
-                <span>Trợ lý AI giải thích có dẫn nguồn</span>
-              </li>
-            </ul>
-          </div>
-        </div>
-        <div className="auth-story-foot">
-          <small>Lumi · Học tập phổ thông</small>
-        </div>
-      </section>
-
       <section className="auth-form-region">
         <div className="auth-card">
-          <div className="auth-mobile-brand"><Brand/></div>
+          <div className="auth-card-brand">
+            <Brand/>
+          </div>
+          <div className="auth-card-mascot">
+            <LumiMascot variant="wolf" size={88} />
+          </div>
           <header className="auth-card-header">
             <h1>{route.title}</h1>
             <p className="auth-card-subtitle">
