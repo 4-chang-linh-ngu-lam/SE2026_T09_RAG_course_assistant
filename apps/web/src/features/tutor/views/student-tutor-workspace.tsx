@@ -17,6 +17,7 @@ import { adapter } from '@/lib/data';
 import { draftStore, getTutorDraft, setTutorDraft } from '@/lib/draft-store';
 import { useSession } from '@/components/session-provider';
 import { StatePanel, Icon, Dialog, useUnsavedChanges } from '@/components/ui';
+import { LumiMascot } from '@/components/lumi-mascots';
 import { formatDateTimeVi } from '@/lib/format';
 import { ApiError, errorMessage } from '@/lib/api/errors';
 import { stopTutorStream } from '../stop-stream';
@@ -1381,12 +1382,10 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                 </div>
               ) : showEmptySplash ? (
                 <div className="tutor-empty-splash">
-                  <div className="tutor-sparkle-icon">
-                    <Icon name="sparkles" />
-                  </div>
-                  <h3>Chào bạn, mình là Lumi!</h3>
+                  <LumiMascot variant="fox" size={92} />
+                  <h3>Hỏi Lumi bất cứ bài nào!</h3>
                   <p>
-                    Hãy nhập câu hỏi bên dưới để được hướng dẫn phương pháp giải từng bước dựa trên tài liệu bài học của lớp.
+                    Gợi ý từng bước dựa trên đúng tài liệu lớp học.
                   </p>
                   <div className="tutor-starter-prompts" role="group" aria-label="Gợi ý bắt đầu nhanh">
                     {STARTER_PROMPTS.map(prompt => (
