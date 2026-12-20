@@ -1811,29 +1811,59 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
               )}
             </div>
 
-            <div className="tutor-right-tabs" role="tablist" aria-label="Bảng thông tin bên phải">
+            <div
+              className="tutor-right-tabs"
+              role="tablist"
+              aria-label="Bảng thông tin bên phải"
+              onKeyDown={e => {
+                const order = ['citations', 'documents', 'notes'] as const;
+                const idx = order.indexOf(rightPanelTab);
+                if (e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  setRightPanelTab(order[(idx + 1) % order.length]);
+                } else if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  setRightPanelTab(order[(idx - 1 + order.length) % order.length]);
+                } else if (e.key === 'Home') {
+                  e.preventDefault();
+                  setRightPanelTab(order[0]);
+                } else if (e.key === 'End') {
+                  e.preventDefault();
+                  setRightPanelTab(order[order.length - 1]);
+                }
+              }}
+            >
               <button
+                id="tutor-tab-citations"
                 type="button"
                 role="tab"
                 aria-selected={rightPanelTab === 'citations'}
+                aria-controls="tutor-panel-right"
+                tabIndex={rightPanelTab === 'citations' ? 0 : -1}
                 className={`tutor-right-tab ${rightPanelTab === 'citations' ? 'active' : ''}`}
                 onClick={() => setRightPanelTab('citations')}
               >
                 Căn cứ ({activeGroupedCitations.length})
               </button>
               <button
+                id="tutor-tab-documents"
                 type="button"
                 role="tab"
                 aria-selected={rightPanelTab === 'documents'}
+                aria-controls="tutor-panel-right"
+                tabIndex={rightPanelTab === 'documents' ? 0 : -1}
                 className={`tutor-right-tab ${rightPanelTab === 'documents' ? 'active' : ''}`}
                 onClick={() => setRightPanelTab('documents')}
               >
                 Tài liệu ({classDocuments.length})
               </button>
               <button
+                id="tutor-tab-notes"
                 type="button"
                 role="tab"
                 aria-selected={rightPanelTab === 'notes'}
+                aria-controls="tutor-panel-right"
+                tabIndex={rightPanelTab === 'notes' ? 0 : -1}
                 className={`tutor-right-tab ${rightPanelTab === 'notes' ? 'active' : ''}`}
                 onClick={() => setRightPanelTab('notes')}
               >
@@ -1841,7 +1871,12 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
               </button>
             </div>
 
-            <div className="tutor-right-tab-body">
+            <div
+              id="tutor-panel-right"
+              role="tabpanel"
+              aria-labelledby={`tutor-tab-${rightPanelTab}`}
+              className="tutor-right-tab-body"
+            >
               {rightPanelTab === 'citations' && (
                 <div className="citations-list">
                   {isLoadingSelectedConv ? (
