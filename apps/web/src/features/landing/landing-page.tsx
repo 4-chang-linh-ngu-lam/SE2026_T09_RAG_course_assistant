@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { Brand } from '@/components/ui';
+import { LumiMascot } from '@/components/lumi-mascots';
 import { LumiWolfMascot } from './lumi-wolf-mascot';
 import './landing-page.css';
 
@@ -553,8 +554,7 @@ export function LandingPage() {
               </h1>
 
               <p className="landing-hero-desc">
-                Lumi kết nối bảng tin lớp học, thời khóa biểu và trợ giảng thông minh có dẫn nguồn
-                trong cùng một không gian số tập trung, giúp việc dạy và học luôn liền mạch.
+                Bảng tin lớp, lịch học và trợ giảng AI có dẫn nguồn — gọn gàng trong một không gian.
               </p>
 
               <div className="landing-hero-actions">
@@ -595,23 +595,23 @@ export function LandingPage() {
             <div className="landing-metrics-grid">
               <div className="metric-box">
                 <strong className="metric-num">Khối 6 – 12</strong>
-                <span className="metric-title">Khung chương trình chuẩn</span>
-                <p className="metric-desc">Tổ chức lớp học theo từng môn và khối học phổ thông</p>
+                <span className="metric-title">Chuẩn phổ thông</span>
+                <p className="metric-desc">Tổ chức gọn theo từng môn và khối lớp</p>
               </div>
               <div className="metric-box">
                 <strong className="metric-num">1 Nơi tập trung</strong>
                 <span className="metric-title">Không còn trôi bài</span>
-                <p className="metric-desc">Bảng tin, tài liệu và lịch học gói gọn trong một nền tảng</p>
+                <p className="metric-desc">Bảng tin, tài liệu và lịch học chung một chỗ</p>
               </div>
               <div className="metric-box">
-                <strong className="metric-num">100% Có dẫn chứng</strong>
+                <strong className="metric-num">100% Dẫn nguồn</strong>
                 <span className="metric-title">Trợ giảng AI tin cậy</span>
-                <p className="metric-desc">Mọi giải đáp đều trích dẫn chính xác bài học và trang sách</p>
+                <p className="metric-desc">Mọi giải đáp đều chỉ rõ bài học và trang sách</p>
               </div>
               <div className="metric-box">
                 <strong className="metric-num">Bảo mật cao</strong>
-                <span className="metric-title">Quản lý định danh</span>
-                <p className="metric-desc">Phân quyền chặt chẽ giữa giáo viên, học sinh và nhà trường</p>
+                <span className="metric-title">Định danh theo trường</span>
+                <p className="metric-desc">Phân quyền chặt giữa giáo viên và học sinh</p>
               </div>
             </div>
           </div>
@@ -713,21 +713,22 @@ export function LandingPage() {
             <div className="landing-bento-grid">
               {/* Feature 1 */}
               <div className="bento-card bento-span-2">
-                <div className="bento-icon-box">
-                  <LandingIcon name="newspaper" />
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>
+                  <div>
+                    <span className="bento-category">TỔ CHỨC LỚP HỌC</span>
+                    <h3>Bảng tin lớp học không xao nhãng</h3>
+                    <p>
+                      Thông báo quan trọng luôn ghim đầu trang, thảo luận gọn theo từng chủ đề.
+                    </p>
+                  </div>
+                  <LumiMascot variant="owl" size={88} />
                 </div>
-                <span className="bento-category">TỔ CHỨC LỚP HỌC</span>
-                <h3>Bảng tin lớp học không xao nhãng</h3>
-                <p>
-                  Trao đổi bài học trọng tâm và văn minh. Giáo viên đăng tải thông báo chính thức,
-                  học sinh thảo luận câu hỏi theo từng chủ đề bài viết mà không bị lẫn tạp âm tin nhắn rác.
-                </p>
                 <div className="bento-mini-preview">
                   <div className="mini-feed-item">
                     <div className="mini-avatar">GV</div>
                     <div>
                       <strong>Chuyên đề Ôn thi Học kỳ 1</strong>
-                      <small>Thảo luận đã giải quyết 14 thắc mắc của học sinh</small>
+                      <small>Đã giải đáp 14 thắc mắc của học sinh</small>
                     </div>
                   </div>
                 </div>
@@ -735,27 +736,25 @@ export function LandingPage() {
 
               {/* Feature 2 */}
               <div className="bento-card">
-                <div className="bento-icon-box">
-                  <LandingIcon name="calendar" />
+                <div style={{ marginBottom: '12px' }}>
+                  <LumiMascot variant="cat" size={76} />
                 </div>
                 <span className="bento-category">QUẢN LÝ THỜI GIAN</span>
-                <h3>Lịch học và Hạn nộp tự động</h3>
+                <h3>Lịch học &amp; Hạn nộp tự động</h3>
                 <p>
-                  Theo dõi thời khóa biểu hàng tuần, ngày nộp bài tập và lịch kiểm tra 15 phút, 1 tiết.
-                  Không lo bỏ lỡ bất kỳ nhiệm vụ học tập nào.
+                  Nhắc lịch kiểm tra và hạn bài tập rõ ràng, không lo quên bài.
                 </p>
               </div>
 
               {/* Feature 3 */}
               <div className="bento-card" id="tro-giang-ai">
-                <div className="bento-icon-box accent">
-                  <LandingIcon name="sparkles" />
+                <div style={{ marginBottom: '12px' }}>
+                  <LumiMascot variant="fox" size={76} />
                 </div>
-                <span className="bento-category accent">CÔNG NGHỆ RAG TIÊN TIẾN</span>
-                <h3>Trợ giảng AI có dẫn nguồn bài học</h3>
+                <span className="bento-category accent">CÔNG NGHỆ RAG</span>
+                <h3>Trợ giảng AI có dẫn nguồn</h3>
                 <p>
-                  Giải đáp thắc mắc của học sinh ngay lập tức với cơ chế đối chiếu tài liệu đã duyệt.
-                  Từng câu trả lời đều chỉ rõ trang sách và đề cương bài học của giáo viên.
+                  Giải đáp tức thì theo đúng đề cương và trang sách thầy cô đã duyệt.
                 </p>
               </div>
 
@@ -765,9 +764,9 @@ export function LandingPage() {
                   <LandingIcon name="shieldCheck" />
                 </div>
                 <span className="bento-category">BẢO MẬT HỌC ĐƯỜNG</span>
-                <h3>Phân quyền chặt chẽ và Định danh an toàn</h3>
+                <h3>Phân quyền chặt chẽ, định danh an toàn</h3>
                 <p>
-                  Nhà trường kiểm soát 100% tài khoản lớp học. Không ai ngoài thành viên được phân công có thể xem tài liệu hoặc tham gia thảo luận của lớp.
+                  Chỉ thành viên chính thức trong danh sách lớp mới xem được học liệu và thảo luận.
                 </p>
               </div>
             </div>
