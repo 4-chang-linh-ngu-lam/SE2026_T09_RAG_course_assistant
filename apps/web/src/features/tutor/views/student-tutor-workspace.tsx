@@ -1415,8 +1415,13 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                         key={msg.id}
                         className={`tutor-msg-wrapper ${isAssistant ? 'assistant' : 'student'}`}
                       >
+                        {isAssistant && (
+                          <div className="tutor-msg-fox-rail" aria-hidden="true">
+                            <LumiMascot variant="fox" size={56} />
+                          </div>
+                        )}
+                        <div className="tutor-msg-body-col">
                         <div className="msg-header">
-                          {isAssistant && <span className="msg-avatar-badge" aria-hidden="true"><Icon name="sparkles" /></span>}
                           <strong>{isAssistant ? 'Trợ lý Lumi' : 'Bạn'}</strong>
                           {isAssistant && msg.stepNumber && (
                             <span className="step-badge">
@@ -1589,6 +1594,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                             </div>
                           )}
                         </div>
+                        </div>
                       </div>
                     );
                   })}
@@ -1611,10 +1617,11 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
               {/* Live Streaming Bubble */}
               {isStreaming && (
                 <div className="tutor-msg-wrapper assistant streaming" role="status" aria-live="polite">
+                  <div className="tutor-msg-fox-rail" aria-hidden="true">
+                    <LumiMascot variant="fox" size={56} />
+                  </div>
+                  <div className="tutor-msg-body-col">
                   <div className="msg-header">
-                    <span className="msg-avatar-badge" aria-hidden="true">
-                      <Icon name="sparkles" />
-                    </span>
                     <strong>Trợ lý Lumi</strong>
                     <span className="badge info animate-pulse">Đang giải đáp…</span>
                   </div>
@@ -1639,6 +1646,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
                         </span>
                       </div>
                     )}
+                  </div>
                   </div>
                 </div>
               )}

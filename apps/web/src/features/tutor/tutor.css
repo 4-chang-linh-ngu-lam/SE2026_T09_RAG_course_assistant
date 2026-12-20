@@ -716,7 +716,43 @@
 
 .tutor-msg-wrapper.assistant {
   align-self: flex-start;
+  flex-direction: row;
   align-items: flex-start;
+  gap: 12px;
+  max-width: min(94%, 760px);
+}
+
+.tutor-msg-fox-rail {
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.tutor-msg-fox-rail .lumi-mascot-svg {
+  border-radius: 16px;
+  filter: drop-shadow(0 4px 10px rgba(13, 148, 136, 0.16));
+}
+
+.tutor-msg-body-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tutor-msg-wrapper.student .tutor-msg-body-col {
+  align-items: flex-end;
+}
+
+@media (max-width: 480px) {
+  .tutor-msg-wrapper.assistant {
+    gap: 8px;
+  }
+
+  .tutor-msg-fox-rail .lumi-mascot-svg {
+    width: 42px;
+    height: 42px;
+  }
 }
 
 .msg-header {
@@ -851,10 +887,9 @@
 
 .tutor-msg-wrapper.assistant .msg-bubble {
   background: #ffffff;
-  border-color: var(--border, #e2e8f0);
-  border-left: 3px solid var(--ai, #0d9488);
+  border: 1px solid var(--ai-border, #99f6e4);
   border-radius: 14px 14px 14px 4px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  box-shadow: 0 2px 8px -2px rgba(13, 148, 136, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 .step-badge {
