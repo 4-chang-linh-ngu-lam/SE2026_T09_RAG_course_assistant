@@ -139,6 +139,7 @@ def test_document_scope_validation_preserves_canonical_page_mapping(tmp_path, ai
                     "document_id": str(doc_id),
                     "version_id": str(ver_id),
                     "index_ref": "index-ref",
+                    "title": None,
                 }
             ],
         }

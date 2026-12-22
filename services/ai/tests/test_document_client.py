@@ -20,7 +20,7 @@ def _settings(**overrides) -> Settings:
     return Settings(**defaults)
 
 
-def test_http_document_client_parses_document_active_grants_items():
+def test_http_document_client_parses_document_active_grants_items(ai_service_auth):
     class_id, school_id = uuid4(), uuid4()
     doc_id, version_id = uuid4(), uuid4()
     correlation_id = str(uuid4())
@@ -29,7 +29,7 @@ def test_http_document_client_parses_document_active_grants_items():
     def handler(request: httpx.Request) -> httpx.Response:
         captured["path"] = request.url.path
         captured["params"] = dict(request.url.params)
-        captured["key"] = request.headers.get("x-service-key")
+        captured["bearer"] = request.headers.get("authorization", "").startswith("Bearer ")
         captured["correlation"] = request.headers.get("x-correlation-id")
         return httpx.Response(
             200,
@@ -54,7 +54,7 @@ def test_http_document_client_parses_document_active_grants_items():
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(handler), base_url="http://document.test"
         ) as client:
-            return await HttpDocumentClient(client, _settings()).active_grants(
+            return await HttpDocumentClient(client, _settings(**ai_service_auth)).active_grants(
                 class_id, school_id, correlation_id
             )
 
@@ -62,7 +62,7 @@ def test_http_document_client_parses_document_active_grants_items():
     assert captured == {
         "path": f"/internal/v1/classes/{class_id}/documents/active-grants",
         "params": {"school_id": str(school_id)},
-        "key": "doc-secret-key",
+        "bearer": True,
         "correlation": correlation_id,
     }
     assert snapshot == GrantSnapshot(
@@ -81,7 +81,7 @@ def test_http_document_client_parses_document_active_grants_items():
     assert snapshot.canonical_sha256(doc_id) is None
 
 
-def test_http_document_client_preserves_legacy_grant_snapshot_payload():
+def test_http_document_client_preserves_legacy_grant_snapshot_payload(ai_service_auth):
     class_id, school_id = uuid4(), uuid4()
     doc_id, version_id = uuid4(), uuid4()
 
@@ -105,7 +105,7 @@ def test_http_document_client_preserves_legacy_grant_snapshot_payload():
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(handler), base_url="http://document.test"
         ) as client:
-            return await HttpDocumentClient(client, _settings()).active_grants(
+            return await HttpDocumentClient(client, _settings(**ai_service_auth)).active_grants(
                 class_id, school_id, str(uuid4())
             )
 
@@ -166,7 +166,7 @@ def test_http_document_client_fails_closed_on_invalid_active_grants(case: str):
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-def test_class_only_snapshot_rejects_private_library_grants(legacy):
+def test_class_only_snapshot_rejects_private_library_grants(legacy, ai_service_auth):
     school, klass, doc, version = (uuid4() for _ in range(4))
     if legacy:
         payload = {
@@ -199,7 +199,7 @@ def test_class_only_snapshot_rejects_private_library_grants(legacy):
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
         ) as http:
-            client = HttpDocumentClient(http, _settings())
+            client = HttpDocumentClient(http, _settings(**ai_service_auth))
             with pytest.raises(AppError) as invalid:
                 await client.active_grants(klass, school, "class-only")
             assert invalid.value.status_code == 503

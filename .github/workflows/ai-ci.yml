@@ -53,6 +53,7 @@ jobs:
           python -m alembic upgrade head
           python -m alembic check
           python -m alembic heads --verbose
+          python -c "import os, psycopg; conn = psycopg.connect(os.environ['AI_DATABASE_URL'].replace('+psycopg', ''), autocommit=True); conn.execute('DROP SCHEMA IF EXISTS ai CASCADE'); conn.close()"
       - name: Full AI pytest suite (including PostgreSQL 16 tests)
         run: pytest -q --junitxml=test-results.xml
       - name: Run Tutor production mock eval

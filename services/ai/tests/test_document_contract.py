@@ -117,6 +117,7 @@ def test_document_citation_revalidates_scope_before_returning_location(ai_servic
                     "document_id": str(document_id),
                     "version_id": str(version_id),
                     "index_ref": "generation/document/version/index",
+                    "title": None,
                 }
             ],
         }

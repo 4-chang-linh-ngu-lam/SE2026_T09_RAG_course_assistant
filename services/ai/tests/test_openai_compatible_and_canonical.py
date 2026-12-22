@@ -421,7 +421,7 @@ def test_openai_compatible_snaps_partial_quote_to_schema_enum():
 
 
 @pytest.mark.anyio
-async def test_canonical_artifact_uses_extended_timeout_and_resolves_page():
+async def test_canonical_artifact_uses_extended_timeout_and_resolves_page(ai_service_auth):
     from types import SimpleNamespace
 
     from app.integrations.document_client import GrantSnapshot, HttpDocumentClient
@@ -451,6 +451,7 @@ async def test_canonical_artifact_uses_extended_timeout_and_resolves_page():
                 document_mode="http",
                 document_api_url="http://document.test",
                 document_service_key="doc-secret",
+                **ai_service_auth,
             ),
         )
         grant = ActiveGrant(document_id=doc_id, document_version_id=ver_id, source_id=str(ver_id))
@@ -527,7 +528,9 @@ def test_fit_quotable_evidence_stays_under_snippet_budget():
 
 
 @pytest.mark.anyio
-async def test_canonical_artifact_500_raises_503_while_404_returns_none_and_locate_reuses_snapshot():
+async def test_canonical_artifact_500_raises_503_while_404_returns_none_and_locate_reuses_snapshot(
+    ai_service_auth,
+):
     from types import SimpleNamespace
 
     from app.integrations.document_client import GrantSnapshot, HttpDocumentClient
@@ -572,6 +575,7 @@ async def test_canonical_artifact_500_raises_503_while_404_returns_none_and_loca
                 document_api_url="http://document.test",
                 document_service_key="doc-secret",
                 document_locate_path="/internal/test/locate",
+                **ai_service_auth,
             ),
         )
         grant = ActiveGrant(document_id=doc_id, document_version_id=ver_id, source_id=str(ver_id))
@@ -593,6 +597,7 @@ async def test_canonical_artifact_500_raises_503_while_404_returns_none_and_loca
                 document_mode="http",
                 document_api_url="http://document.test",
                 document_service_key="doc-secret",
+                **ai_service_auth,
             ),
         )
         assert await client_404.canonical_artifact(missing_grant, "corr-404") is None

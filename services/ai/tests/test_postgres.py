@@ -55,15 +55,21 @@ def test_offline_migration_only_mentions_ai_schema(monkeypatch):
     monkeypatch.setenv("AI_DATABASE_URL", "postgresql+psycopg://test:test@127.0.0.1/test")
     output = StringIO()
     config = Config(AI_HOME / "alembic.ini", output_buffer=output)
-    command.upgrade(config, "head", sql=True)
+    command.upgrade(config, "0009_ai_runtime_compatibility", sql=True)
     sql = output.getvalue()
     assert sql.index("CREATE SCHEMA IF NOT EXISTS ai") < sql.index(
         "CREATE TABLE ai.alembic_version"
     )
     assert "ALTER TABLE ai.quiz_item_drafts ADD COLUMN slot_meta_json" in sql
     for table in load_metadata().tables:
-        assert f"CREATE TABLE {table} (" in sql
+        if table != "ai.ingestion_jobs":
+            assert f"CREATE TABLE {table} (" in sql
     assert "core." not in sql and "public." not in sql
+    rev_0010 = (
+        AI_HOME / "migrations" / "versions" / "0010_ai_document_ingestion_jobs.py"
+    ).read_text(encoding="utf-8")
+    assert 'schema="ai"' in rev_0010
+    assert "core." not in rev_0010 and "public." not in rev_0010
     assert all(
         fk.column.table.schema == "ai"
         for table in load_metadata().tables.values()

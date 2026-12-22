@@ -198,7 +198,7 @@ def test_idle_model_unload_releases_models_and_retrievers_safely(tmp_path, monke
 
 
 def test_worker_retry_next_index_skips_retriever_cache_and_reranker(
-    sqlite_db, tmp_path, monkeypatch
+    sqlite_db, tmp_path, monkeypatch, ai_service_auth
 ):
     doc_id, ver_id = uuid4(), uuid4()
     canonical = {
@@ -234,6 +234,7 @@ def test_worker_retry_next_index_skips_retriever_cache_and_reranker(
         ai_embedding_revision="rev1",
         ai_embedding_variant="onnx",
         ai_embedding_batch_size=2,
+        **ai_service_auth,
     )
     stub_encoder = _RecordingEncoder()
     monkeypatch.setattr(RagRuntime, "encoder", lambda self: stub_encoder)

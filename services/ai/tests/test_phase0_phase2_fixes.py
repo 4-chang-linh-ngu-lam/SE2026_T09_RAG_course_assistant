@@ -102,16 +102,15 @@ def _docker_ignored(rel_posix: str, rules: list[str]) -> bool:
 def test_dockerfile_dockerignore_keeps_projection_and_latex_allowlist():
     ignore_path = Path(__file__).resolve().parents[1] / "Dockerfile.dockerignore"
     rules = ignore_path.read_text(encoding="utf-8").splitlines()
-    assert not _docker_ignored("rag/idp/canonical/projection.py", rules)
-    assert not _docker_ignored("rag/generation/contracts/latex_allowlist.json", rules)
-    assert not _docker_ignored("ai/app/main.py", rules)
-    # IDP package initializer and OCR backends stay excluded from the lean AI image.
-    assert _docker_ignored("rag/idp/__init__.py", rules)
-    assert _docker_ignored("rag/idp/canonical/__init__.py", rules)
-    assert _docker_ignored("rag/idp/backends/native/foo.py", rules)
+    assert not _docker_ignored("services/rag/idp/canonical/projection.py", rules)
+    assert not _docker_ignored("services/rag/generation/contracts/latex_allowlist.json", rules)
+    assert not _docker_ignored("services/ai/app/main.py", rules)
+    assert not _docker_ignored("packages/service-auth/pyproject.toml", rules)
+    assert _docker_ignored("apps/web/package.json", rules)
+    assert _docker_ignored("services/ai/.env", rules)
 
 
-def test_app_error_code_and_export_drafts_batch_partial_failure(sqlite_db):
+def test_app_error_code_and_export_drafts_batch_partial_failure(sqlite_db, ai_service_auth):
     assert AppError(403).code == "FORBIDDEN"
     assert AppError(409).code == "CONFLICT"
     assert AppError(999).code == "HTTP_ERROR"
@@ -217,6 +216,7 @@ def test_app_error_code_and_export_drafts_batch_partial_failure(sqlite_db):
         learning_api_url="http://learning.test",
         learning_service_key="learn-key",
         learning_quiz_export_path="/internal/test/export",
+        **ai_service_auth,
     )
     user = CurrentUser(id=teacher_id, school_id=school_id, roles=("LECTURER",), status="ACTIVE")
 
@@ -647,7 +647,7 @@ def test_index_build_backoff_exhaustion_deterministic_lease_and_put_eviction(sql
             assert gen2 in app.state.runtime._retrievers
 
 
-def test_co_lecturer_teacher_library_isolation_and_paper_approved_by(sqlite_db):
+def test_co_lecturer_teacher_library_isolation_and_paper_approved_by(sqlite_db, ai_service_auth):
     school_id, class_id = uuid4(), uuid4()
     teacher_a, teacher_b = uuid4(), uuid4()
     doc_cls, ver_cls = uuid4(), uuid4()
@@ -800,6 +800,7 @@ def test_co_lecturer_teacher_library_isolation_and_paper_approved_by(sqlite_db):
         learning_mode="http",
         learning_api_url="http://learning.test",
         learning_service_key="learn-key",
+        **ai_service_auth,
     )
     app = create_app(settings)
     hdr_a = {"Authorization": "Bearer tok-a"}
