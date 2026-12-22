@@ -19,6 +19,7 @@ from rag.generation.tasks.quiz.blueprint import (
     parse_quiz_spec,
 )
 from rag.generation.tasks.quiz.presets import list_presets
+from rag.serving.cache_quota import QuotaExceededError
 
 from app.common.api import ERROR_RESPONSES, Actor, ApiServices, Credentials
 from app.common.class_access import require_active_teacher
@@ -729,6 +730,28 @@ async def _run_job(api: ApiServices, user: Actor, class_id: UUID, job_id: UUID) 
         return
 
 
+async def _enforce_quiz_quota(api: ApiServices, class_id: UUID, user_id: UUID) -> None:
+    """Apply the shared Redis/in-memory rate limiter to expensive quiz generation calls."""
+    limiter = (
+        api.runtime.quota_limiter()
+        if callable(getattr(api.runtime, "quota_limiter", None))
+        else None
+    )
+    if limiter is None:
+        return
+    runtime_metrics = getattr(api.runtime, "metrics", None)
+    try:
+        await run_in_threadpool(limiter.check_and_consume, str(class_id), str(user_id))
+    except QuotaExceededError as exc:
+        if hasattr(runtime_metrics, "record_quota"):
+            runtime_metrics.record_quota("rejected")
+        raise AppError(
+            429, headers={"Retry-After": str(exc.retry_after_seconds)}
+        ) from None
+    if hasattr(runtime_metrics, "record_quota"):
+        runtime_metrics.record_quota("allowed")
+
+
 @router.post("/quiz/jobs", status_code=202)
 async def submit_job(
     class_id: UUID,
@@ -738,6 +761,7 @@ async def submit_job(
     credentials: Credentials,
     api: ApiServices,
 ) -> JobCreated:
+    await _enforce_quiz_quota(api, class_id, user.id)
     spec = await _spec_data(class_id, body, user, credentials, api)
     job_id = await enqueue_job(
         api.require_db(),
@@ -872,6 +896,7 @@ async def regenerate_job_cell(
     api: ApiServices,
     body: RegenerateRequest | None = None,
 ) -> list[DraftView]:
+    await _enforce_quiz_quota(api, class_id, user.id)
     rows = await regenerate_cell(
         api.runtime,
         api.require_db(),
@@ -947,6 +972,7 @@ async def regenerate_item(
     api: ApiServices,
     body: RegenerateRequest | None = None,
 ) -> DraftView:
+    await _enforce_quiz_quota(api, class_id, user.id)
     item = await regenerate_draft(
         api.runtime,
         api.require_db(),
