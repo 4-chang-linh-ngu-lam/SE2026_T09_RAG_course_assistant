@@ -454,7 +454,12 @@ async def test_canonical_artifact_uses_extended_timeout_and_resolves_page(ai_ser
                 **ai_service_auth,
             ),
         )
-        grant = ActiveGrant(document_id=doc_id, document_version_id=ver_id, source_id=str(ver_id))
+        grant = ActiveGrant(
+            document_id=doc_id,
+            document_version_id=ver_id,
+            source_id=str(ver_id),
+            index_ref="index-ref",
+        )
         doc_client._document_names[ver_id] = "phương trình vi phân"
         art = await doc_client.canonical_artifact(grant, "corr-1")
         assert art is None
@@ -550,19 +555,9 @@ async def test_canonical_artifact_500_raises_503_while_404_returns_none_and_loca
         if request.url.path.endswith("/active-grants"):
             active_grant_calls += 1
             return httpx.Response(200, json={"class_id": str(uuid4()), "items": []})
-        if request.url.path == "/internal/test/locate":
+        if request.url.path == "/internal/v1/rag-scope/validate":
             locate_calls += 1
-            body = json.loads(request.content)
-            return httpx.Response(
-                200,
-                json={
-                    "class_id": body["class_id"],
-                    "school_id": body["school_id"],
-                    "document_version_id": body["document_version_id"],
-                    "source_id": body["source_id"],
-                    "location": {"document_name": "Giải tích", "page": 10},
-                },
-            )
+            return httpx.Response(200, json={"valid": True, "invalid_documents": []})
         return httpx.Response(404)
 
     async with httpx.AsyncClient(
@@ -578,7 +573,12 @@ async def test_canonical_artifact_500_raises_503_while_404_returns_none_and_loca
                 **ai_service_auth,
             ),
         )
-        grant = ActiveGrant(document_id=doc_id, document_version_id=ver_id, source_id=str(ver_id))
+        grant = ActiveGrant(
+            document_id=doc_id,
+            document_version_id=ver_id,
+            source_id=str(ver_id),
+            index_ref="index-ref",
+        )
         assert await doc_client.canonical_artifact(grant, "corr-500") is None
 
         missing_doc = UUID("00000000-0000-0000-0000-000000000000")

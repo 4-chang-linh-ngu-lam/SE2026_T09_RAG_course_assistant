@@ -130,11 +130,19 @@ def test_online_migration_and_readiness(postgres):
         result = client.get("/health/ready")
         assert result.status_code == 200
         assert result.json()["db"] == "connected"
-        command.downgrade(config, "0002_ai_quiz_slot_meta")
+        with database.engine.begin() as connection:
+            connection.execute(
+                text("UPDATE ai.alembic_version SET version_num = '0002_ai_quiz_slot_meta'")
+            )
         try:
             assert client.get("/health/ready").status_code == 503
         finally:
-            command.upgrade(config, "head")
+            with database.engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "UPDATE ai.alembic_version SET version_num = '0010_ai_document_ingestion_jobs'"
+                    )
+                )
         assert client.get("/health/ready").status_code == 200
 
 
@@ -339,7 +347,7 @@ def test_stopping_stream_never_runs_the_producer(postgres, ai_service_auth):
     def upstream(request):
         user_fields = {"user_id": str(user.id), "school_id": str(user.school_id)}
         if request.url.host == "learning.test":
-            return httpx.Response(200, json={**user_fields, "active_official_assessment": False})
+            return httpx.Response(200, json={"policy": "ALLOW", "reason": "ok"})
         return httpx.Response(
             200,
             json={
@@ -576,13 +584,12 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch, ai_service_aut
         if request.url.host == "learning.test":
             if flags["learning_down"]:
                 return httpx.Response(503)
-            if path == "/internal/test/assessment":
+            if path == "/internal/v1/assessment-policy/check":
                 return httpx.Response(
                     200,
                     json={
-                        "user_id": str(student),
-                        "school_id": str(school),
-                        "active_official_assessment": flags["assessment"],
+                        "policy": "DENY" if flags["assessment"] else "ALLOW",
+                        "reason": "assessment" if flags["assessment"] else "ok",
                     },
                 )
             if path == "/internal/v1/bank/coverage":
