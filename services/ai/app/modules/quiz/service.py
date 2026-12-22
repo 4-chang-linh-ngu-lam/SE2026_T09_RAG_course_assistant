@@ -1410,6 +1410,20 @@ async def run_queued_job(
         if scoped and not matrix_units:
             raise _QuizJobFailure("NO_USABLE_UNITS")
         pipeline = runtime.pipeline()
+        if (
+            job.job_mode == "THPT_EXAM"
+            and getattr(runtime.settings, "ai_quiz_insight_pipeline", False)
+            and getattr(pipeline, "generator", None) is not None
+        ):
+            from app.modules.quiz.insight_runner import run_insight_exam_job
+
+            insight_result = run_insight_exam_job(
+                pipeline.generator,
+                job_id=str(job_id),
+                cancelled=cancelled,
+                progress=progress,
+            )
+            return scoped, insight_result
         use_sentence_ids = (
             runtime.settings.ai_sentence_id_citations and _is_external_inference(pipeline)
         )
