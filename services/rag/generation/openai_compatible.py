@@ -854,6 +854,8 @@ class OpenAICompatibleGenerator:
         }
         is_google_ai = "generativelanguage.googleapis.com" in getattr(self, "base_url", "")
         is_openrouter = "openrouter.ai" in getattr(self, "base_url", "")
+        if enable_thinking and is_google_ai:
+            payload["max_tokens"] = max(budget, self.output_ceiling)
         if enable_thinking:
             if getattr(self, "is_nvidia_nim", False):
                 payload["chat_template_kwargs"] = {"enable_thinking": True}
@@ -893,7 +895,35 @@ class OpenAICompatibleGenerator:
             return ""
         msg = choices[0].get("message") or {}
         content = msg.get("content")
-        return content if isinstance(content, str) else ""
+        text = content if isinstance(content, str) else ""
+        # Fallback when thinking consumes the entire token budget on Google AI and yields empty content.
+        if (
+            not text.strip()
+            and enable_thinking
+            and is_google_ai
+            and (call_deadline is None or call_deadline - time.monotonic() > 2.0)
+        ):
+            fb_payload = dict(payload)
+            fb_payload["reasoning_effort"] = "none"
+            fb_payload["max_tokens"] = budget
+            fb_raw = self._execute_http(
+                fb_payload,
+                headers,
+                client=client,
+                using_default_opener=self.opener is self._default_opener,
+                breaker=getattr(self, "circuit_breaker", None),
+                call_deadline=call_deadline,
+                retry_transient=True,
+                transient_attempt=0,
+            )
+            fb_body = json.loads(fb_raw)
+            fb_choices = fb_body.get("choices") or []
+            if fb_choices and isinstance(fb_choices[0], dict):
+                fb_msg = fb_choices[0].get("message") or {}
+                fb_content = fb_msg.get("content")
+                if isinstance(fb_content, str):
+                    text = fb_content
+        return text
 
     def _execute_http_stream(
         self,
