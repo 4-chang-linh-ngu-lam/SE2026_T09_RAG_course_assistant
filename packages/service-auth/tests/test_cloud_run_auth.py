@@ -56,9 +56,10 @@ async def test_async_cloud_run_auth_caches_tokens_per_audience():
         await client.get("https://document-123456789.asia-southeast1.run.app/api/v1/documents")
 
     assert len(fetched) == 1
-    assert requests[0].headers["X-Serverless-Authorization"] == requests[1].headers[
-        "X-Serverless-Authorization"
-    ]
+    assert (
+        requests[0].headers["X-Serverless-Authorization"]
+        == requests[1].headers["X-Serverless-Authorization"]
+    )
 
 
 @pytest.mark.anyio
@@ -86,10 +87,15 @@ def test_disabled_cloud_run_auth_never_fetches_metadata_token():
         ["https://core-123456789.asia-southeast1.run.app"],
         token_fetcher=lambda audience: fetched.append(audience) or "header.payload.signature",
     )
-    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200)), auth=auth) as client:
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200)), auth=auth
+    ) as client:
         response = client.get(
             "https://core-123456789.asia-southeast1.run.app/health/ready",
-            headers={"Authorization": "Bearer user-jwt", "X-Serverless-Authorization": "Bearer caller-value"},
+            headers={
+                "Authorization": "Bearer user-jwt",
+                "X-Serverless-Authorization": "Bearer caller-value",
+            },
         )
 
     assert response.status_code == 200

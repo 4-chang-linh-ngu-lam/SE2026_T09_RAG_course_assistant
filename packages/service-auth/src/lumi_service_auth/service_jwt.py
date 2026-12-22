@@ -132,7 +132,9 @@ def _trusted_keys(config: ServiceAuthConfig) -> dict[str, _TrustedServiceKey]:
                 or not public_key_pem.startswith("-----BEGIN PUBLIC KEY-----")
                 or len(public_key_pem) > 8192
             ):
-                raise ServiceJwtConfigurationError("Trusted inline Service JWT public key is invalid")
+                raise ServiceJwtConfigurationError(
+                    "Trusted inline Service JWT public key is invalid"
+                )
             key_material = public_key_pem.encode("ascii")
         result[key_id] = _TrustedServiceKey(
             issuer=issuer,

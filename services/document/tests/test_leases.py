@@ -4,13 +4,12 @@ import os
 import uuid
 
 import pytest
-from sqlalchemy import create_engine, delete, update
-
 from services.document.metadata import (
     Document,
     DocumentVersion,
     PostgresDocumentRepository,
 )
+from sqlalchemy import create_engine, delete, update
 
 
 @pytest.mark.integration

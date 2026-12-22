@@ -37,7 +37,10 @@ def test_dispatch_uses_iam_authorized_bounded_job_and_stable_identity(target):
     assert first == second and third != first
     task = client.requests[0][0]["task"]
     assert task["http_request"]["url"].endswith("/jobs/lumi-mvp-document-worker:run")
-    assert task["http_request"]["oauth_token"]["service_account_email"] == target.invoker_service_account
+    assert (
+        task["http_request"]["oauth_token"]["service_account_email"]
+        == target.invoker_service_account
+    )
     assert task["http_request"]["body"] == b"{}"
     assert client.requests[0][1] == 5
 
@@ -63,7 +66,10 @@ def test_request_is_accepted_by_google_cloud_tasks_protobuf(target):
     enqueue_job(client, target, operation_id="event-1", dispatch_attempt=0)
     message = tasks.CreateTaskRequest(client.requests[0][0])
     assert message.task.http_request.http_method == tasks.HttpMethod.POST
-    assert message.task.http_request.oauth_token.scope == "https://www.googleapis.com/auth/cloud-platform"
+    assert (
+        message.task.http_request.oauth_token.scope
+        == "https://www.googleapis.com/auth/cloud-platform"
+    )
 
 
 def test_scheduled_task_keeps_aware_deadline_and_rejects_naive(target):
@@ -76,7 +82,13 @@ def test_scheduled_task_keeps_aware_deadline_and_rejects_naive(target):
     message = tasks.CreateTaskRequest(client.requests[0][0])
     assert message.task.schedule_time == deadline
     with pytest.raises(ValueError, match="timezone-aware"):
-        enqueue_job(client, target, operation_id="deadline", dispatch_attempt=0, schedule_time=datetime(2030, 1, 1))
+        enqueue_job(
+            client,
+            target,
+            operation_id="deadline",
+            dispatch_attempt=0,
+            schedule_time=datetime(2030, 1, 1),
+        )
 
 
 def test_dispatch_cycle_id_is_stable_within_hour_and_advances_next_hour():

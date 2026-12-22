@@ -802,12 +802,8 @@ def test_calendar_event_notification_and_inbox_query_filters(system, monkeypatch
     with TestClient(app) as client:
         all_inbox = client.get("/api/v1/notifications", headers=headers).json()
         assert len(all_inbox["items"]) == 2 and all_inbox["unread_count"] == 2
-        client.patch(
-            f"/api/v1/notifications/{student_cal_rows[0].id}/read", headers=headers
-        )
-        unread_only = client.get(
-            "/api/v1/notifications?unread_only=true", headers=headers
-        ).json()
+        client.patch(f"/api/v1/notifications/{student_cal_rows[0].id}/read", headers=headers)
+        unread_only = client.get("/api/v1/notifications?unread_only=true", headers=headers).json()
         assert unread_only["unread_count"] == 1
         assert [row["type"] for row in unread_only["items"]] == ["SOCIAL_POST_CREATED"]
         by_type = client.get(
@@ -819,5 +815,7 @@ def test_calendar_event_notification_and_inbox_query_filters(system, monkeypatch
             f"/api/v1/notifications?class_id={system.class_id}", headers=headers
         ).json()
         assert len(by_class["items"]) == 2
-        other_class = client.get(f"/api/v1/notifications?class_id={uuid4()}", headers=headers).json()
+        other_class = client.get(
+            f"/api/v1/notifications?class_id={uuid4()}", headers=headers
+        ).json()
         assert other_class["items"] == [] and other_class["unread_count"] == 1

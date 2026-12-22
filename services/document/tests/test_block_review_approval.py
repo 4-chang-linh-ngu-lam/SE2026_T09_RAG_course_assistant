@@ -169,6 +169,7 @@ def test_approve_blocks_uses_new_key_and_cleans_up_on_commit_rollback(
     old_sha = before.canonical_sha256
 
     from uuid import uuid4
+
     from app.modules.versions.service import approve_version_blocks
 
     actor = core.users["primary"]

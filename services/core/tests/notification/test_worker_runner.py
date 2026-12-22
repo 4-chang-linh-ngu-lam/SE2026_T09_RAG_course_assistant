@@ -23,14 +23,21 @@ def test_notifications_only_does_not_dispatch_credential_emails(monkeypatch):
 
 def test_background_worker_cli_selects_notifications_only_and_one_shot(monkeypatch):
     calls = []
-    monkeypatch.setattr(background_worker, "run_batch", lambda size, **kwargs: calls.append((size, kwargs)) or {
-        "notification_events": 0,
-        "credential_attempted": 0,
-        "credential_delivered": 0,
-        "credential_pending": 0,
-        "credential_cancelled": 0,
-        "credential_needs_reissue": 0,
-    })
+    monkeypatch.setattr(
+        background_worker,
+        "run_batch",
+        lambda size, **kwargs: (
+            calls.append((size, kwargs))
+            or {
+                "notification_events": 0,
+                "credential_attempted": 0,
+                "credential_delivered": 0,
+                "credential_pending": 0,
+                "credential_cancelled": 0,
+                "credential_needs_reissue": 0,
+            }
+        ),
+    )
 
     assert background_worker.main(["--once", "--notifications-only"]) == 0
     assert calls == [(100, {"include_credentials": False})]

@@ -138,7 +138,9 @@ def test_invalid_token_is_inactive_without_database_lookup(introspection, invali
 def test_invalid_access_token_alias_is_inactive_without_database_lookup(introspection):
     client, session, _ = introspection
 
-    assert_inactive(client.post(PATH, json={"access_token": "invalid.jwt"}, headers=SERVICE_HEADERS))
+    assert_inactive(
+        client.post(PATH, json={"access_token": "invalid.jwt"}, headers=SERVICE_HEADERS)
+    )
     session.execute.assert_not_called()
 
 

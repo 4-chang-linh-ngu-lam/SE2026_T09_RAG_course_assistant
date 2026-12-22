@@ -174,7 +174,9 @@ def verify_internal_service_key(
 
         # Compatibility is limited to the pre-existing class access route; all
         # other internal operations require a scoped Service JWT.
-        if request.url.path.startswith("/internal/v1/classes/") and request.url.path.endswith("/access"):
+        if request.url.path.startswith("/internal/v1/classes/") and request.url.path.endswith(
+            "/access"
+        ):
             return _verify_legacy_class_access_key(request)
         raise AppError(401)
 

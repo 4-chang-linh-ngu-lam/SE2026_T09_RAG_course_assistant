@@ -25,10 +25,14 @@ def service_jwt(tmp_path, monkeypatch):
             serialization.NoEncryption(),
         )
     )
-    public_pem = private_key.public_key().public_bytes(
-        serialization.Encoding.PEM,
-        serialization.PublicFormat.SubjectPublicKeyInfo,
-    ).decode()
+    public_pem = (
+        private_key.public_key()
+        .public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode()
+    )
     trusted = {
         "learning-test": {
             "issuer": "urn:lumi:service:learning",
@@ -86,7 +90,10 @@ def test_core_internal_access_accepts_scoped_service_jwt(service_jwt):
 
 def test_core_internal_access_rejects_wrong_audience_and_scope(service_jwt):
     path = "/internal/v1/classes/" + str(uuid4()) + "/access"
-    for token in (_token(service_jwt, audience="document"), _token(service_jwt, scope="core:auth:introspect")):
+    for token in (
+        _token(service_jwt, audience="document"),
+        _token(service_jwt, scope="core:auth:introspect"),
+    ):
         with pytest.raises(AppError) as error:
             verify_internal_service_key(
                 _request(path, token=token),

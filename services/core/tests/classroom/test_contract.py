@@ -80,9 +80,9 @@ def test_document_authorization_reuses_current_class_gate(
     session = object()
     monkeypatch.setattr(public, "check_class_action", check)
 
-    assert public.check_class_authorization_action(
-        class_id, user_id, action, session=session
-    ) is True
+    assert (
+        public.check_class_authorization_action(class_id, user_id, action, session=session) is True
+    )
     assert calls == [(class_id, user_id, expected_class_action, session)]
 
 

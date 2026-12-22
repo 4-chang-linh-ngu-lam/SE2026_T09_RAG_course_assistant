@@ -24,7 +24,9 @@ services:
       retries: 10
   migrate:
     image: ${CORE_IMAGE:-rag-course-core:local}
-    build: ./services/core
+    build:
+      context: .
+      dockerfile: services/core/Dockerfile
     command: ["python", "-m", "alembic", "upgrade", "head"]
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://rag_course:change-me-local-only@db:5432/rag_course}
@@ -41,7 +43,9 @@ services:
       - ALL
   core:
     image: ${CORE_IMAGE:-rag-course-core:local}
-    build: ./services/core
+    build:
+      context: .
+      dockerfile: services/core/Dockerfile
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://rag_course:change-me-local-only@db:5432/rag_course}
       CORS_ORIGINS: ${CORS_ORIGINS:-["http://localhost:3000"]}
@@ -88,7 +92,9 @@ services:
       start_period: 10s
   notification-worker:
     image: ${CORE_IMAGE:-rag-course-core:local}
-    build: ./services/core
+    build:
+      context: .
+      dockerfile: services/core/Dockerfile
     command: ["python", "-m", "app.background_worker"]
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://rag_course:change-me-local-only@db:5432/rag_course}

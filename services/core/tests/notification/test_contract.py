@@ -252,9 +252,12 @@ def test_expanded_learning_event_schemas_and_filters():
     class_id = uuid4()
     try:
         with TestClient(app) as client:
-            assert client.get(
-                f"/api/v1/notifications?unread_only=true&class_id={class_id}&type=ASSIGNMENT_GRADED"
-            ).status_code == 200
+            assert (
+                client.get(
+                    f"/api/v1/notifications?unread_only=true&class_id={class_id}&type=ASSIGNMENT_GRADED"
+                ).status_code
+                == 200
+            )
             service.list_notifications.assert_called_once_with(
                 actor.id,
                 Pagination(limit=20, cursor=None),

@@ -44,9 +44,7 @@ class RagApiClient:
         self.timeout_seconds = float(
             timeout_seconds if timeout_seconds is not None else settings.rag_api_timeout_seconds
         )
-        self._opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), _NoRedirect()
-        )
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
     def _headers(self, *, accept: str = "application/json") -> dict[str, str]:
         return {

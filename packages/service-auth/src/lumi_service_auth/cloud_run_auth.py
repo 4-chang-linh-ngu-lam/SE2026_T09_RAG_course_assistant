@@ -31,8 +31,7 @@ def _origin(
 def _fetch_metadata_token(audience: str) -> str:
     target = (
         "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/"
-        "default/identity?audience="
-        + quote(audience, safe="")
+        "default/identity?audience=" + quote(audience, safe="")
     )
     request = Request(target, headers={"Metadata-Flavor": "Google"})
     try:
@@ -101,12 +100,13 @@ class CloudRunIamAuth(httpx.Auth):
             try:
                 token = self._cached_token(origin)
             except CloudRunIdentityUnavailable as exc:
-                raise httpx.RequestError("Cloud Run IAM identity unavailable", request=request) from exc
+                raise httpx.RequestError(
+                    "Cloud Run IAM identity unavailable", request=request
+                ) from exc
             request.headers["X-Serverless-Authorization"] = f"Bearer {token}"
         else:
             request.headers.pop("X-Serverless-Authorization", None)
         yield request
-
 
     async def async_auth_flow(self, request: httpx.Request):
         origin = _origin(request.url, require_https=False, require_root=False)
@@ -114,7 +114,9 @@ class CloudRunIamAuth(httpx.Auth):
             try:
                 token = await self._async_token(origin)
             except CloudRunIdentityUnavailable as exc:
-                raise httpx.RequestError("Cloud Run IAM identity unavailable", request=request) from exc
+                raise httpx.RequestError(
+                    "Cloud Run IAM identity unavailable", request=request
+                ) from exc
             request.headers["X-Serverless-Authorization"] = f"Bearer {token}"
         else:
             request.headers.pop("X-Serverless-Authorization", None)
