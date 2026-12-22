@@ -96,13 +96,12 @@ def postgres():
             command.upgrade(config, "head")
             yield database, config, other_schema
         finally:
-            command.downgrade(config, "base")
+            command.downgrade(config, "0009_ai_runtime_compatibility")
             with database.engine.begin() as connection:
                 assert inspect(connection).has_table("sentinel", schema=other_schema)
                 connection.execute(text(f'DROP TABLE "{other_schema}".sentinel'))
                 connection.execute(text(f'DROP SCHEMA "{other_schema}"'))
-                connection.execute(text("DROP TABLE IF EXISTS ai.alembic_version"))
-                connection.execute(text("DROP SCHEMA IF EXISTS ai"))
+                connection.execute(text("DROP SCHEMA IF EXISTS ai CASCADE"))
             database.close()
 
 
@@ -515,7 +514,7 @@ def test_quiz_export_requires_approval_and_retries_the_same_item(postgres):
 
 
 @pytest.fixture
-def http_system(postgres, tmp_path, fixture_encoder, monkeypatch):
+def http_system(postgres, tmp_path, fixture_encoder, monkeypatch, ai_service_auth):
     secret = "test-core-jwt-secret-with-more-than-32"
     school, klass, student, teacher, admin, version, generation, receipt = (
         uuid4() for _ in range(8)
@@ -646,6 +645,7 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch):
         learning_active_assessment_path="/internal/test/assessment",
         learning_quiz_export_path="/internal/test/export",
         ai_inline_quiz_execution=True,
+        **ai_service_auth,
     )
     app = create_app(settings)
     with TestClient(app) as client:
