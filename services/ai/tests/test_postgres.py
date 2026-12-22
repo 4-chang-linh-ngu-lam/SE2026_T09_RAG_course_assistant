@@ -668,6 +668,9 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch, ai_service_aut
         monkeypatch.setattr(app.state, "document", HttpDocumentClient(http, settings))
         monkeypatch.setattr(app.state, "learning", HttpLearningClient(http, settings))
         runtime = app.state.runtime
+        runtime.store_canonical_records(
+            version, [{"page": 7, "text": "Plants convert light into chemical energy."}]
+        )
         monkeypatch.setattr(runtime, "encoder", lambda: fixture_encoder)
         index_path = f"/internal/v1/document-versions/{version}/index"
         body = {
