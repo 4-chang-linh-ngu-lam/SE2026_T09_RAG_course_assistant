@@ -530,7 +530,7 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch, ai_service_aut
     school, klass, student, teacher, admin, version, generation, receipt = (
         uuid4() for _ in range(8)
     )
-    source = TextDocument("textbook", "# Chapter\n\nPlants convert light into chemical energy.")
+    source = TextDocument(str(version), "# Chapter\n\nPlants convert light into chemical energy.")
     build_corpus(
         [source], tmp_path / str(generation), encoder=fixture_encoder,
         source_projection=PROJECTION_VERSION,
@@ -588,7 +588,7 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch, ai_service_aut
                 return httpx.Response(
                     200,
                     json={
-                        "policy": "DENY" if flags["assessment"] else "ALLOW",
+                        "policy": "BLOCK" if flags["assessment"] else "ALLOW",
                         "reason": "assessment" if flags["assessment"] else "ok",
                     },
                 )
@@ -713,10 +713,10 @@ def test_tutor_api_sse_checks_learning_scope_and_history(http_system, monkeypatc
                 },
             )
         assert task["grade"] == 8
-        assert {item["record"]["source_id"] for item in evidence} == {"textbook"}
+        assert {item["record"]["source_id"] for item in evidence} == {str(test.version)}
         quote = "Plants convert light into chemical energy."
         citation = {
-            "source_id": "textbook",
+            "source_id": str(test.version),
             "quote": quote,
             "source_spans": quote_spans(evidence[0], quote),
         }
@@ -834,7 +834,7 @@ def test_quiz_api_queues_lists_reviews_and_retries_export(http_system, monkeypat
     )
 
     def run(_pipeline, spec, units, **kwargs):
-        assert spec.grade == 8 and units[0].source_id == "textbook"
+        assert spec.grade == 8 and units[0].source_id == str(test.version)
         kwargs["progress"]({"kind": "item_done", "done": 1})
         return {
             "drafts": [
@@ -846,7 +846,7 @@ def test_quiz_api_queues_lists_reviews_and_retries_export(http_system, monkeypat
                     "seed": 0,
                     "item": {
                         "type": "single_choice",
-                        "evidence": [{"source_id": "textbook", "source_spans": [[0, 8]]}],
+                        "evidence": [{"source_id": str(test.version), "source_spans": [[0, 8]]}],
                     },
                 }
             ]
@@ -893,6 +893,7 @@ def test_deferred_build_lease_expires_and_rejects_stale_completion(postgres):
     database, _, _ = postgres
     doc, version = uuid4(), uuid4()
     with database.SessionLocal.begin() as session:
+        session.execute(text("DELETE FROM ai.indexed_document_versions"))
         record_rebuild_needed(session, version, "1" * 64, document_id=doc)
     first = claim_rebuild(database, 60)
     assert first[:2] == (doc, version)
