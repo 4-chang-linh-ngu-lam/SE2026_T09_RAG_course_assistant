@@ -38,9 +38,17 @@ def _fold_accents(text: str) -> str:
     return out.replace("đ", "d").replace("Đ", "D").lower()
 
 
-def _tokenize(text: str) -> set[str]:
+def _tokenize_ordered(text: str) -> list[str]:
     folded = _fold_accents(text)
-    return {tok for tok in _TOKEN_RE.findall(folded) if len(tok) >= 2}
+    return [tok for tok in _TOKEN_RE.findall(folded) if len(tok) >= 2]
+
+
+def _tokenize(text: str) -> set[str]:
+    return set(_tokenize_ordered(text))
+
+
+def _bigrams(tokens: list[str]) -> set[str]:
+    return {f"{tokens[i]} {tokens[i + 1]}" for i in range(len(tokens) - 1)}
 
 
 @dataclass
@@ -106,8 +114,9 @@ class KnowledgeGraphEngine:
             self._out_edges.setdefault(edge.src_id, []).append(edge)
             self._in_edges.setdefault(edge.dst_id, []).append(edge)
 
-        # Precompute normalized token sets and IDF weights for sub-ms entry retrieval.
+        # Precompute normalized token sets, bigrams, and IDF weights for sub-ms entry retrieval.
         self._node_tokens: dict[str, set[str]] = {}
+        self._node_bigrams: dict[str, set[str]] = {}
         self._node_phrases: dict[str, tuple[str, ...]] = {}
         df: dict[str, int] = {}
         for nid, node in self.nodes.items():
@@ -117,8 +126,10 @@ class KnowledgeGraphEngine:
                 node.trigger_pattern,
                 node.summary_card,
             ])
-            toks = _tokenize(text_blob)
+            ordered = _tokenize_ordered(text_blob)
+            toks = set(ordered)
             self._node_tokens[nid] = toks
+            self._node_bigrams[nid] = _bigrams(ordered)
             self._node_phrases[nid] = tuple(
                 _fold_accents(p) for p in (node.title, *node.keywords) if p.strip()
             )
@@ -155,16 +166,27 @@ class KnowledgeGraphEngine:
             return False
         return True
 
-    def _score_node(self, node: KgNode, q_tokens: set[str], q_folded: str) -> float:
+    def _score_node(
+        self,
+        node: KgNode,
+        q_tokens: set[str],
+        q_folded: str,
+        q_bigrams: set[str] | None = None,
+    ) -> float:
         toks = self._node_tokens.get(node.id, set())
         overlap = q_tokens & toks
         if not overlap:
             return 0.0
         score = sum(self._idf.get(t, 1.0) for t in overlap)
-        # Boost exact keyword / title phrase hits (e.g. "đạo hàm hàm hợp", "ghép trục").
+        # Boost contiguous Vietnamese bigram matches (e.g. "xac suat", "dieu kien", "tich phan").
+        if q_bigrams:
+            bg_overlap = q_bigrams & self._node_bigrams.get(node.id, set())
+            score += 2.0 * len(bg_overlap)
+        # Boost exact keyword / title phrase hits proportional to phrase length.
         for phrase in self._node_phrases.get(node.id, ()):
             if len(phrase) >= 4 and phrase in q_folded:
-                score += 4.5
+                n_words = max(1, len(phrase.split()))
+                score += min(9.0, 2.2 * n_words)
         return score
 
     def query(
@@ -181,7 +203,9 @@ class KnowledgeGraphEngine:
     ) -> KgQueryResult:
         t0 = time.perf_counter()
         combined = f"{question}\n{context_excerpt[:600]}" if context_excerpt else question
-        q_tokens = _tokenize(combined)
+        q_ordered = _tokenize_ordered(combined)
+        q_tokens = set(q_ordered)
+        q_bigrams = _bigrams(q_ordered)
         q_folded = _fold_accents(combined)
         if not q_tokens:
             return KgQueryResult(elapsed_ms=0.0)
@@ -203,7 +227,7 @@ class KnowledgeGraphEngine:
         for node in self.nodes.values():
             if not self._allowed(node, subject=subject, max_grade=max_grade, class_id=class_id):
                 continue
-            sc = self._score_node(node, q_tokens, q_folded)
+            sc = self._score_node(node, q_tokens, q_folded, q_bigrams)
             if sc <= 1.5:
                 continue
             if node.node_type == "method":
@@ -212,7 +236,9 @@ class KnowledgeGraphEngine:
                 scored_concepts.append((sc, node))
 
         scored_concepts.sort(key=lambda x: (-x[0], -x[1].grade, x[1].id))
-        entry_nodes = [n for _, n in scored_concepts[:max_entries]]
+        best_concept_score = scored_concepts[0][0] if scored_concepts else 0.0
+        min_entry_score = max(1.5, 0.35 * best_concept_score)
+        entry_nodes = [n for sc, n in scored_concepts if sc >= min_entry_score][:max_entries]
         entry_ids = {n.id for n in entry_nodes}
 
         # 2. Traverse REQUIRES (1-2 hops backward) for prerequisite gap filling.
