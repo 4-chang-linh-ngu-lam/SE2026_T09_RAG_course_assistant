@@ -44,6 +44,7 @@ class IngestionJob(Base, UUIDPrimaryKey, CreatedAt, UpdatedAt):
             IngestionJobStatus,
             native_enum=False,
             create_constraint=True,
+            length=16,
             name="ai_ingestion_job_status",
         ),
         nullable=False,

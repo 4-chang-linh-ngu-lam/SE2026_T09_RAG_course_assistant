@@ -463,17 +463,12 @@ def test_run_job_parallel_slots_match_sequential_and_execute_concurrently(record
     )
     assert [e["done"] for e in seq_resume_events if e["kind"] == "item_done"] == [len(seq["drafts"])]
     assert [e["done"] for e in par_resume_events if e["kind"] == "item_done"] == [len(seq["drafts"])]
-    def _strip_timing(drafts):
-        cleaned = []
-        for draft in drafts:
-            item = dict(draft)
-            if "generation_records" in item:
-                item["generation_records"] = [
-                    {k: v for k, v in rec.items() if k != "queue_wait_seconds"}
-                    for rec in item["generation_records"]
-                ]
-            cleaned.append(item)
-        return cleaned
+    def _strip_timing(obj):
+        if isinstance(obj, dict):
+            return {k: _strip_timing(v) for k, v in obj.items() if k != "queue_wait_seconds"}
+        if isinstance(obj, list):
+            return [_strip_timing(v) for v in obj]
+        return obj
 
     assert _strip_timing(seq_resume["drafts"]) == _strip_timing(par_resume["drafts"])
 
