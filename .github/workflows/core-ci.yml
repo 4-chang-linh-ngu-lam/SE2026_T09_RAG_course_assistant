@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -r services/rag/requirements-data-dev.txt httpx python-docx pdfplumber pypdf beautifulsoup4 openpyxl tabulate
+      - run: python -m pip install -r services/rag/requirements-data-dev.txt httpx tiktoken python-docx pdfplumber pypdf beautifulsoup4 openpyxl tabulate
       - run: python -m pytest -c services/rag/pytest.ini services/rag/tests -q -p no:cacheprovider
 
   core-tests:

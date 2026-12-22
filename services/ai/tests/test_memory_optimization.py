@@ -292,9 +292,9 @@ def test_lifespan_starts_and_cancels_idle_reaper():
 def test_quiz_and_learning_corpus_reads_never_load_onnx_models(sqlite_db, tmp_path):
     from hashlib import sha256
 
+    from rag.generation.tasks.quiz.blueprint import parse_quiz_spec
     from rag.indexing.canonical_text import PROJECTION_VERSION
     from rag.indexing.rag_corpus import TextDocument, build_corpus
-    from rag.generation.tasks.quiz.blueprint import parse_quiz_spec
 
     from app.integrations.document_client import ActiveGrant, GrantSnapshot
     from app.modules.quiz.service import load_quiz_units

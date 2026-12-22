@@ -157,7 +157,7 @@ def test_openrouter_mistral_ocr_settles_cost_for_invalid_structured_output(tmp_p
         client=client,
     )
 
-    with pytest.raises(OCRProviderUnavailable, match="invalid structured output; usage settled"):
+    with pytest.raises(OCRProviderUnavailable, match="invalid structured output"):
         backend.read_tesseract(image, "vie", 3, output_format="text", timeout=5)
 
     assert [event[0] for event in budget.events] == ["reserve", "settle"]

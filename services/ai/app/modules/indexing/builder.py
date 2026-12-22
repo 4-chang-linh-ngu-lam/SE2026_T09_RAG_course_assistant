@@ -170,7 +170,7 @@ async def build_and_publish_version(
     try:
         include_held = bool(getattr(runtime.settings, "ai_ingestion_relax_quality_gate", False))
         full_text, _ = await run_in_threadpool(
-            lambda: canonical_to_markdown(artifact, include_held=include_held)
+            canonical_to_markdown, artifact, include_held=include_held
         )
     except ValueError:
         del artifact

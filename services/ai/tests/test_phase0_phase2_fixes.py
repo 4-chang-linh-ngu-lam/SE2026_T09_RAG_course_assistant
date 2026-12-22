@@ -5,10 +5,10 @@ import fnmatch
 import json
 import logging
 import time
-from collections import deque
 from pathlib import Path
 from threading import Event, Lock, Thread
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import AsyncMock
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -16,7 +16,7 @@ import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from rag.generation.pipeline import GenerationCancelled, GroundedTaskPipeline, TaskResult
+from rag.generation.pipeline import GroundedTaskPipeline
 from rag.generation.runtime.scheduler import (
     P0_INTERACTIVE,
     P2_BACKGROUND,
@@ -31,9 +31,9 @@ import app.background_worker as worker
 from app.common.errors import AppError
 from app.common.logging import RedactionFilter
 from app.config import Settings
-from app.integrations.core_client import ClassAction, CoreClient, CurrentUser
+from app.integrations.core_client import CoreClient, CurrentUser
 from app.integrations.document_client import ActiveGrant, GrantSnapshot, HttpDocumentClient
-from app.integrations.learning_client import HttpLearningClient, QuizExportReceipt
+from app.integrations.learning_client import HttpLearningClient
 from app.main import create_app
 from app.modules.indexing import corpora
 from app.modules.indexing.builder import retry_next_index
@@ -371,14 +371,15 @@ def test_distributed_slot_scheduler_cross_process_priority_timeout_and_cancel():
 
     # Timeout and cancellation checks.
     with worker_sched.slot(P2_BACKGROUND, timeout=1.0):
-        with pytest.raises(SchedulerBusy):
-            with api_sched.slot(P0_INTERACTIVE, timeout=0.03):
-                pass
+        with pytest.raises(SchedulerBusy), api_sched.slot(P0_INTERACTIVE, timeout=0.03):
+            pass
         cancel_ev = Event()
         cancel_ev.set()
-        with pytest.raises(SlotCancelled):
-            with api_sched.slot(P0_INTERACTIVE, timeout=1.0, cancelled=cancel_ev):
-                pass
+        with (
+            pytest.raises(SlotCancelled),
+            api_sched.slot(P0_INTERACTIVE, timeout=1.0, cancelled=cancel_ev),
+        ):
+            pass
     assert backend.held_slots == set()
     assert backend.is_interactive_gate_free()
 
@@ -541,13 +542,17 @@ def test_index_build_backoff_exhaustion_deterministic_lease_and_put_eviction(sql
     # Deterministic ValueError in retry_next_index marks INDEX_BUILD_INVALID without crashing loop.
     class StubEnc:
         class C:
-            identity = {"kind": "test_words", "unit": "tokens", "version": 1}
+            identity: ClassVar[dict] = {"kind": "test_words", "unit": "tokens", "version": 1}
 
             def count(self, t):
                 return max(1, len(t.split()))
 
         counter = C()
-        identity = {"adapter": "test-stub-bge", "dimension": 4, "passage_prefix": ""}
+        identity: ClassVar[dict] = {
+            "adapter": "test-stub-bge",
+            "dimension": 4,
+            "passage_prefix": "",
+        }
 
         def encode(self, texts, **_k):
             vectors = np.ones((len(texts), 4), dtype=np.float32)
@@ -647,7 +652,6 @@ def test_co_lecturer_teacher_library_isolation_and_paper_approved_by(sqlite_db):
     teacher_a, teacher_b = uuid4(), uuid4()
     doc_cls, ver_cls = uuid4(), uuid4()
     doc_lib, ver_lib = uuid4(), uuid4()
-    current_teacher = {"id": teacher_a}
     exported_papers: list[dict] = []
 
     def upstream(request: httpx.Request) -> httpx.Response:
@@ -1020,7 +1024,7 @@ def test_ensure_canonical_cache_holds_models_explain_bounds_and_source_cache(
 
         class FakeGen:
             context_tokens = 4096
-            identity = {"model_sha256": "a" * 64}
+            identity: ClassVar[dict] = {"model_sha256": "a" * 64}
 
             def count_messages(self, _m):
                 return 64

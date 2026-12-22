@@ -103,7 +103,7 @@ jobs:
       - name: Test Document suite
         working-directory: services/document
         env:
-          PYTHONPATH: ../..
+          PYTHONPATH: tests:../..
         run: python -m pytest tests -q -p no:cacheprovider --ignore=tests/test_leases.py
       - name: Validate Compose configuration
         run: docker compose config --quiet
