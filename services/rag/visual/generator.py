@@ -13,7 +13,7 @@ from rag.visual.spec import (
     validate_visual_code_safety,
 )
 
-_VISUAL_CODER_SYSTEM = """Bạn là Visual Coder cho gia sư AI Lumi (Toán, Lý, Hóa, Khoa học, Tin học THPT/THCS).
+_VISUAL_CODER_SYSTEM = r"""Bạn là Visual Coder cho gia sư AI Lumi (Toán, Lý, Hóa, Khoa học, Tin học THPT/THCS).
 Nhiệm vụ: sinh MỘT đối tượng JSON hợp lệ (không bọc markdown ```) để dựng hình minh họa tương tác trực quan chạy trong iframe sandbox:
 {
   "title": "Tiêu đề ngắn gọn tiếng Việt (<= 80 ký tự)",
