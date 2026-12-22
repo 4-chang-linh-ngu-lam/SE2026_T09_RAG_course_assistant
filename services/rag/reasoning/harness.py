@@ -58,6 +58,11 @@ _BRANCH_PROMPTS: tuple[tuple[str, float, str], ...] = (
         0.15,
         "GÓC NHÌN 3 (PURE PAL / SYMPY ORACLE): KHÔNG nhẩm tay tham số! Dùng `sp.solve` hoặc thử lớp hàm giải tích chuẩn (đa thức, phân thức $(x+a)^n$, lượng giác, mũ) với hệ số ẩn rồi bắt SymPy giải chính xác hệ điều kiện của đề bài, `assert` đủ mọi giả thiết và tính đáp số chính xác.",
     ),
+    (
+        "direct_simulation",
+        0.2,
+        "GÓC NHÌN 4 (MÔ PHỎNG TRỰC TIẾP / BRUTE-FORCE / LƯỚI SỐ): KHÔNG dùng công thức tắt hay suy luận hình học mồm! Dịch sát lời văn gốc sang code Python: nếu tổ hợp/xác suất hãy duyệt toàn bộ cấu hình (`itertools.product`/`combinations`); nếu diện tích miền bất đẳng thức hãy tích phân/quét lưới mịn trực tiếp từ bất đẳng thức gốc; nếu cực trị/phương trình hãy giải chính xác và kiểm tra trên miền thực tế.",
+    ),
 )
 
 _REASONER_SCHEMA: dict[str, Any] = {
@@ -387,10 +392,11 @@ def _solve_adaptive_tir(
         v1 = verify_candidate_independently(
             question,
             candidate_answer=t1.answer,
-            candidate_summary=f"{t1.strategy}\n{t1.transcript[-1200:]}\nCode:\n{t1.last_code[:500]}",
+            candidate_summary="",
             generator=generator,
             timeout_s=min(15.0, rem * 0.4),
             sandbox_timeout_s=sandbox_timeout_s,
+            blind=True,
         )
         if v1.passed:
             return ReasoningHarnessResult(
@@ -451,8 +457,8 @@ def _solve_adaptive_tir(
 
     prior_fb = "\n".join(feedback_notes)
     deep_specs = [
+        ("tir_simulation", 0.2, _BRANCH_PROMPTS[3][2]),
         ("tir_inequality", 0.35, _BRANCH_PROMPTS[1][2]),
-        ("tir_oracle", 0.15, _BRANCH_PROMPTS[2][2]),
     ]
     deep_budget = min(rem - 6.0, max(12.0, rem * 0.72))
     deep_results: list[TirTrajectoryResult] = []
@@ -512,10 +518,11 @@ def _solve_adaptive_tir(
         v2 = verify_candidate_independently(
             question,
             candidate_answer=cand.answer,
-            candidate_summary=f"{cand.strategy}\n{cand.transcript[-1200:]}\nCode:\n{cand.last_code[:500]}",
+            candidate_summary="",
             generator=generator,
             timeout_s=min(15.0, rem_v),
             sandbox_timeout_s=sandbox_timeout_s,
+            blind=True,
         )
         if v2.passed:
             final_ans = v2.verified_answer or cand.answer
