@@ -673,12 +673,34 @@ class RagRuntime:
                     if self.settings.ai_qdrant_api_key is not None
                     else runtime_secret("AI_QDRANT_API_KEY")
                 )
-                client = QdrantClient(
-                    url=url,
-                    api_key=api_key,
-                    timeout=self.settings.ai_qdrant_timeout_seconds,
-                    check_compatibility=False,
+                import warnings
+                from urllib.parse import urlsplit
+
+                parsed_q = urlsplit(str(url))
+                host = (parsed_q.hostname or "").lower()
+                is_internal_http = parsed_q.scheme == "http" and (
+                    host in {"localhost", "127.0.0.1", "::1"} or ("." not in host and bool(host))
                 )
+                if is_internal_http:
+                    with warnings.catch_warnings():
+                        warnings.filterwarnings(
+                            "ignore",
+                            message=r"Api key is used with an insecure connection\.",
+                            category=UserWarning,
+                        )
+                        client = QdrantClient(
+                            url=url,
+                            api_key=api_key,
+                            timeout=self.settings.ai_qdrant_timeout_seconds,
+                            check_compatibility=False,
+                        )
+                else:
+                    client = QdrantClient(
+                        url=url,
+                        api_key=api_key,
+                        timeout=self.settings.ai_qdrant_timeout_seconds,
+                        check_compatibility=False,
+                    )
                 self._qdrant_index = QdrantCorpusIndex(
                     client,
                     max_groups=self.settings.ai_qdrant_max_groups,
