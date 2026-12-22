@@ -91,6 +91,11 @@ from app.modules.tutor.reranking import (
     _score_groups_with_status,
     select_dynamic_topk,
 )
+from app.modules.tutor.scope_gate import (
+    ScopeDecision,
+    filter_relevant_evidence,
+    route_turn_scope,
+)
 from app.modules.tutor.routing import (
     _CLARIFY_RE,  # noqa: F401
     _CONCEPTUAL_RE,
@@ -3107,6 +3112,48 @@ def _generate_turn(
             extra_provenance,
             step_session=session_to_keep,
         )
+    scope_decision = ScopeDecision(clean_query=standalone)
+    scope_gen = getattr(pipeline, "generator", None)
+    if (
+        operation == "ASK"
+        and config.allow_general_knowledge
+        and _is_external_inference(pipeline)
+        and scope_gen is not None
+    ):
+        doc_titles = [
+            str(getattr(g, "title", "") or getattr(g, "filename", "") or "")
+            for g in getattr(scope, "grants", ())
+        ]
+        scope_decision = route_turn_scope(
+            question,
+            history,
+            doc_titles,
+            generator=scope_gen,
+        )
+        if not scope_decision.use_course_docs:
+            # Drop off-topic document chunks and avoid re-priming the model with them.
+            evidence = []
+            _metrics["scope_gate"] = "general_knowledge"
+            generation_context_hint = (
+                f"Lưu ý phạm vi: Tài liệu đang mở không phù hợp hoặc học sinh muốn tách khỏi tài liệu. "
+                f"Trả lời thẳng từ kiến thức nền chuẩn THPT (tránh nhắc tới: "
+                f"{', '.join(scope_decision.excluded_topics) or 'chủ đề lạc đề của tài liệu'})."
+            )
+        elif evidence:
+            filtered_ev = filter_relevant_evidence(
+                scope_decision.clean_query or standalone,
+                scope_decision.excluded_topics,
+                evidence,
+                generator=scope_gen,
+            )
+            if not filtered_ev:
+                _metrics["scope_gate"] = "dropped_irrelevant_docs"
+                generation_context_hint = (
+                    "Lưu ý phạm vi: Các đoạn trích tìm được trong tài liệu đang mở chỉ nhắc thoáng qua "
+                    "từ khóa mà không trực tiếp giải thích câu hỏi. Bỏ qua tài liệu và trả lời trực tiếp "
+                    "từ kiến thức nền chuẩn THPT."
+                )
+            evidence = filtered_ev
     if cancelled.is_set():
         raise AppError(409)
     if figure_reader is not None and operation == "ASK" and evidence:
