@@ -721,7 +721,7 @@ def test_tutor_api_sse_checks_learning_scope_and_history(http_system, monkeypatc
         citation = {
             "source_id": str(test.version),
             "quote": quote,
-            "source_spans": quote_spans(evidence[0], quote),
+            "source_spans": [{**span, "page": 7} for span in quote_spans(evidence[0], quote)],
         }
         if spec.name == "qa.quick":
             value = {
