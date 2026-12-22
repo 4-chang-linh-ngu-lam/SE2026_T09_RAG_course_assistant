@@ -504,6 +504,48 @@ def test_insight_runner_converts_candidate_and_renders_exam_html():
     assert "S.ABCD" in html
 
 
+def test_normalize_candidate_style_syncs_statements_and_preserves_truth():
+    from rag.generation.tasks.quiz.insight_gen import (
+        GeneratedCandidate,
+        normalize_candidate_style,
+    )
+
+    cand = GeneratedCandidate(
+        slot_id="p2-c1",
+        item_type="true_false_4",
+        stem="Xét hàm số $p(t)$ với $t > 0$.",
+        answer="ĐĐSĐ",
+        core_insight="So sánh đạo hàm",
+        sympy_code="print('ĐĐSĐ')",
+        sandbox_ok=True,
+        sandbox_stdout="ĐĐSĐ",
+        sandbox_stderr="",
+        statements=[
+            {"label": "a", "text": "Ý a cũ", "truth": True},
+            {"label": "b", "text": "Ý b cũ", "truth": True},
+            {"label": "c", "text": "Ý c cũ", "truth": False},
+            {"label": "d", "text": "Ý d cũ", "truth": True},
+        ],
+        compact_solution=["Bước 1: ĐĐSĐ."],
+    )
+    gen = MagicMock()
+    gen.generate_text.return_value = (
+        '```json\n'
+        '{"stem":"Xét hàm số $p(t)$ trên $(0; +\\infty)$.","core_insight":"Xét dấu đạo hàm",'
+        '"compact_solution":["Bước 1: p(t) tăng."],'
+        '"statements":['
+        '{"label":"a","text":"Ý a mới","truth":false},'
+        '{"label":"b","text":"Ý b mới","truth":true},'
+        '{"label":"c","text":"Ý c mới","truth":true},'
+        '{"label":"d","text":"Ý d mới","truth":true}'
+        ']}\n```'
+    )
+    out = normalize_candidate_style(cand, generator=gen, sandbox_stdout="p'(t) > 0")
+    assert [s["text"] for s in out.statements] == ["Ý a mới", "Ý b mới", "Ý c mới", "Ý d mới"]
+    # Ground-truth booleans from Python sandbox must NEVER be overwritten by the editor LLM.
+    assert [s["truth"] for s in out.statements] == [True, True, False, True]
+
+
 
 
 

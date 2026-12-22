@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from rag.reasoning.sandbox import run_python_sandbox
@@ -620,6 +620,8 @@ _GDPT_EDITOR_SYSTEM = (
     "- Giữ nguyên 100% bài toán gốc, số liệu, điều kiện biên và đáp số cuối (`answer` không đổi).\n"
     "- Tự kiểm tra logic từng câu trước khi xuất: mọi con số và nhận xét trung gian phải đúng toán học 100%, "
     "**CHỈ sử dụng con số có mặt trong đề bài hoặc `[SỐ LIỆU ĐÃ KIỂM CHỨNG]`** (tuyệt đối không tự bịa số xấp xỉ).\n"
+    "- Nếu đề là dạng Đúng/Sai 4 ý có `[4 MỆNH ĐỀ ĐÚNG/SAI]` tách riêng: **KHÔNG** nhồi hoặc viết lại `a) b) c) d)` bên trong `stem` làm lệch `statements`; "
+    "giữ nguyên tuyệt đối thứ tự và giá trị đúng/sai (`truth`) của từng ý.\n"
     "- Lời giải gọn đẹp trong **4–6 bước** (không quá 7 dòng), trình bày đủ rõ phép biến đổi/công thức, "
     "viết 100% bằng tiếng Việt chuẩn LaTeX `$...$` (tuyệt đối không lẫn ngoại ngữ).\n"
     'Trả về DUY NHẤT 1 khối JSON bọc trong ```json ... ```:\n'
@@ -675,6 +677,90 @@ def normalize_curriculum_style(
         else solution
     )
     return new_stem, new_ins, new_sol
+
+
+def normalize_candidate_style(
+    cand: GeneratedCandidate,
+    *,
+    generator: Any,
+    sandbox_stdout: str = "",
+    timeout_s: float = 75.0,
+) -> GeneratedCandidate:
+    """Normalize *cand* into GDPT 2018 textbook voice while keeping ``statements`` synced."""
+    if generator is None or not callable(getattr(generator, "generate_text", None)):
+        return cand
+    if not cand.statements:
+        p_stem, p_ins, p_sol = normalize_curriculum_style(
+            cand.stem,
+            cand.core_insight,
+            cand.compact_solution,
+            cand.answer,
+            generator=generator,
+            sandbox_stdout=sandbox_stdout,
+            timeout_s=timeout_s,
+        )
+        return replace(cand, stem=p_stem, core_insight=p_ins, compact_solution=p_sol)
+
+    sb_block = (
+        f"[SỐ LIỆU ĐÃ KIỂM CHỨNG BẰNG PYTHON]:\n{sandbox_stdout.strip()[:1000]}\n\n"
+        if (sandbox_stdout or "").strip()
+        else ""
+    )
+    stmt_lines = "\n".join(
+        f"- {s.get('label', chr(97 + i))}) [{'Đ' if s.get('truth') else 'S'}] {s.get('text', '')}"
+        for i, s in enumerate(cand.statements)
+        if isinstance(s, dict)
+    )
+    user_prompt = (
+        f"[ĐỀ BÀI GỐC (chỉ phần dẫn, KHÔNG nhồi a/b/c/d vào stem)]:\n{cand.stem}\n\n"
+        f"[4 MỆNH ĐỀ ĐÚNG/SAI — GIỮ NGUYÊN THỨ TỰ & TRUTH]:\n{stmt_lines}\n\n"
+        f"[INSIGHT GỐC]:\n{cand.core_insight}\n\n"
+        f"[LỜI GIẢI GỐC]:\n" + "\n".join(f"- {s}" for s in cand.compact_solution) + "\n\n"
+        f"{sb_block}"
+        f"[ĐÁP SỐ BẤT BIẾN]: {cand.answer}\n\n"
+        "Trả về JSON có đủ 4 khóa: `stem`, `statements` (giữ nguyên `label` và `truth` boolean), `core_insight`, `compact_solution`."
+    )
+    raw = generator.generate_text(
+        [
+            {"role": "system", "content": _GDPT_EDITOR_SYSTEM},
+            {"role": "user", "content": user_prompt},
+        ],
+        max_new_tokens=4096,
+        temperature=0.2,
+        timeout=timeout_s,
+        enable_thinking=True,
+    )
+    obj = _parse_json_payload(raw or "")
+    if not obj:
+        return cand
+    new_stem = _sanitize_math_text(str(obj.get("stem") or "").strip()) or cand.stem
+    new_ins = _sanitize_math_text(str(obj.get("core_insight") or "").strip()) or cand.core_insight
+    raw_sol = obj.get("compact_solution")
+    new_sol = (
+        [_sanitize_math_text(str(s)) for s in raw_sol if str(s).strip()]
+        if isinstance(raw_sol, list) and raw_sol
+        else cand.compact_solution
+    )
+    raw_stmts = obj.get("statements")
+    new_stmts = cand.statements
+    if isinstance(raw_stmts, list) and len(raw_stmts) == len(cand.statements):
+        synced: list[dict[str, Any]] = []
+        for orig, updated in zip(cand.statements, raw_stmts):
+            if not isinstance(orig, dict):
+                synced.append(orig)
+                continue
+            new_text = (
+                _sanitize_math_text(str(updated.get("text") or "").strip())
+                if isinstance(updated, dict)
+                else ""
+            )
+            synced.append({
+                "label": orig.get("label"),
+                "text": new_text or orig.get("text", ""),
+                "truth": orig.get("truth"),
+            })
+        new_stmts = synced
+    return replace(cand, stem=new_stem, core_insight=new_ins, compact_solution=new_sol, statements=new_stmts)
 
 
 _REPAIR_SYSTEM = (

@@ -10,7 +10,7 @@ from rag.generation.tasks.quiz.architect import ExamSlotPlan, plan_exam_architec
 from rag.generation.tasks.quiz.insight_gen import (
     GeneratedCandidate,
     generate_insight_item,
-    normalize_curriculum_style,
+    normalize_candidate_style,
     propose_deep_ideas,
     repair_from_audit,
 )
@@ -102,19 +102,10 @@ def _generate_one_slot(
         if cand is None or not cand.sandbox_ok:
             continue
 
-        p_stem, p_insight, p_sol = normalize_curriculum_style(
-            cand.stem,
-            cand.core_insight,
-            cand.compact_solution,
-            cand.answer,
+        polished = normalize_candidate_style(
+            cand,
             generator=generator,
             sandbox_stdout=cand.sandbox_stdout or "",
-        )
-        polished = replace(
-            cand,
-            stem=p_stem,
-            core_insight=p_insight,
-            compact_solution=p_sol,
         )
         gate = evaluate_candidate(
             slot,
