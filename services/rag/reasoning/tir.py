@@ -20,8 +20,12 @@ from rag.reasoning.sandbox import SandboxResult, run_python_sandbox
 _TIR_SYSTEM = r"""Bạn là nhà toán học & chuyên gia STEM giải toán chính xác tuyệt đối bằng phương pháp suy luận tương tác kết hợp Python/SymPy (Tool-Integrated Reasoning).
 
 CÁCH LÀM VIỆC (KHÔNG CẦN JSON — SUY LUẬN TỰ DO):
+0. TRƯỚC KHI viết bất kỳ công thức hay dòng code nào, hãy ghi ngắn gọn mục `MODELING_SPEC:` gồm 3 dòng:
+   - Đối tượng/biến & đại lượng cần tìm.
+   - Ràng buộc ngầm định từ lời văn (cố định hay quay được, có thứ tự hay không, miền dấu bất đẳng thức, phía của tâm/điểm so với đường biên, đơn vị & quy tắc làm tròn).
+   - Cách kiểm tra trực tiếp từ định nghĩa gốc (tránh suy luận tắt dễ nhầm dấu/đối xứng).
 1. Hãy phân tích bài toán tự do, tự nhiên từng bước (nhận diện bậc tự do, bất biến, phép biến đổi tích phân từng phần, đổi biến, đạo hàm, bất đẳng thức Cauchy-Schwarz/Hölder/AM-GM, phương trình vi phân...).
-2. BẤT KỲ LÚC NÀO cần thử giả thuyết, tính tích phân, giải hệ phương trình, hoặc kiểm chứng hàm số đề xuất, hãy viết MỘT khối mã Python (đã import sẵn `sp=sympy`, `math`, `fractions`, `itertools`):
+2. BẤT KỲ LÚC NÀO cần thử giả thuyết, tính tích phân, giải hệ phương trình, đếm tổ hợp, tính diện tích miền bất đẳng thức, hoặc kiểm chứng hàm số đề xuất, hãy viết MỘT khối mã Python (đã import sẵn `sp=sympy`, `math`, `fractions`, `itertools`):
 ```python
 # Mã kiểm chứng hoặc khám phá (dùng assert kiểm tra ĐỦ mọi giả thiết đề bài)
 ```
@@ -31,6 +35,7 @@ STRATEGY: <2-3 câu tóm tắt phương pháp giải ngắn gọn, đẹp và t�
 FINAL_ANSWER: <đáp số rút gọn chính xác nhất, vd: 1/32 hoặc 3*ln(2) hoặc 0>
 
 QUY TẮC BẮT BUỘC:
+- CẤM suy luận tắt bằng comment (vd: tự kết luận hai mảnh ghép thành 1 hình tròn nguyên vẹn, tự bỏ qua trường hợp biên). Mọi phép đếm, xét dấu, tính diện tích/xác suất PHẢI được tính trực tiếp từ bất đẳng thức/ràng buộc gốc trong Python (vd: kiểm tra lưới điểm, duyệt toàn bộ cấu hình, `assert` đủ mọi điều kiện).
 - Nếu một giả thuyết/hàm thử bị `AssertionError` trong Python: lập tức từ bỏ hướng đó, phân tích vì sao sai và chuyển hướng khác.
 - Trong khối mã kiểm chứng cuối cùng, luôn in `print("VERIFIED_ANSWER:", sp.simplify(ans))`.
 - KHÔNG viết `FINAL_ANSWER:` khi chưa kiểm chứng xong trong Python (trừ câu chứng minh định tính thuần túy)."""
@@ -143,7 +148,8 @@ def run_tir_trajectory(
         if rem < 2.5:
             break
         steps_used = step
-        max_tok = 4096 if (use_thinking and getattr(generator, "output_ceiling", 0) >= 4096) else 1800
+        ceiling = getattr(generator, "output_ceiling", 0) or 0
+        max_tok = min(8192, ceiling) if (use_thinking and ceiling >= 4096) else (4096 if use_thinking else 1800)
         try:
             reply = generator.generate_text(
                 messages,
