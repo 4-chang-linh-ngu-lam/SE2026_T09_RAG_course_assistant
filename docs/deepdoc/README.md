@@ -26,9 +26,9 @@ py -3.12 -m venv .venv
 .venv/Scripts/python.exe -m pytest -q -ra -p no:cacheprovider
 ```
 
-## Trạng thái cập nhật hiện tại
+## Trạng thái cập nhật hiện tại (2026-12-23)
 
-- **Kiểm thử tự động**: Bộ test `services/rag` trên nhánh `feature/lumi-web-deepdoc-rag` đạt **`295 passed, 0 failed`** (`28.38s`, Windows Python 3.12).
-- **Chunking**: dùng **`idp-text-chunking-10`**. Các bundle tạo trước `idp-text-chunking-10` sẽ không qua bước kiểm tra và cần dựng lại từ tài liệu nguồn bằng `build_corpus`.
-- **Retrieval & Hiệu năng**: trên bộ 100 câu hỏi chuẩn hóa `rag-100` (90 positive / 10 negative, BGE-M3 ONNX CPU trên 2 tài liệu `native` + `scan`), bản cập nhật mới nâng `quotable_support` từ `63 → 70` (single-doc) và `59 → 66` (class-wide), đồng thời giảm độ trễ median từ `120.05 ms → 95.25 ms` (single-doc) và `355.9 ms → 94.15 ms` (class-wide, nhanh hơn **3.78×**). Xem chi tiết số liệu đo thực tế tại [rag-update-comparison.md](rag-update-comparison.md).
-- **Ghi chú tích hợp**: nhánh `feature/lumi-web-deepdoc-rag` chứa thư viện `services/rag` và tài liệu `docs/deepdoc`. Khi ghép với `services/ai` và `services/document`, giữ đồng bộ bản chiếu `canonical_to_markdown` và kiểm thử parity tương ứng.
+- **Tích hợp trên `main` & Production:** Toàn bộ thư viện `services/rag` đã hợp nhất vào `main` và đang chạy live trong `lumi-mvp-ai` & `lumi-mvp-ai-worker` trên Cloud Run (`asia-southeast1`).
+- **Pipeline Office → PDF → Vision OCR:** Tài liệu `.docx`/`.pptx` được `lumi-mvp-document` chuyển sang PDF bằng LibreOffice (dùng chung cho cả xem trước giữ nguyên định dạng lẫn đầu vào AI). Với `AI_OCR_VISUAL_PAGES=true`, trang đề được đọc trực tiếp bằng **`google/gemini-3.8-flash`** (Google Vertex qua OpenRouter, độ phân giải `1600px`), bảo toàn thứ tự đọc từ trên xuống dưới, công thức MathType và mô tả hình học có gắn nhãn (`[Hình 1: ...]`, `[Hình A: ...]`).
+- **Retrieval & Grounding:** Hỗ trợ khóa tài liệu đích khi lớp có nhiều tài liệu (`_narrow_active_by_named_document` đối chiếu tiêu đề chính trước dấu `—` và tiêu đề/tên trường ở trang 1), cưỡng chế `guidance_only` cho câu hỏi phụ trong phiên `STEP_BY_STEP` để không lộ đáp án sớm, và gắn tên tài liệu thật vào trích dẫn.
+- **Chunking & Benchmark lịch sử:** Dùng **`idp-text-chunking-10`**. Kết quả đo benchmark lịch sử trên `rag-100` (BGE-M3 ONNX CPU, `295 passed, 0 failed`) xem tại [rag-update-comparison.md](rag-update-comparison.md).

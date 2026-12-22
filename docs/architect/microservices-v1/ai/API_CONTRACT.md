@@ -1,6 +1,6 @@
 # AI Service — Hợp đồng API (API_CONTRACT)
 
-**Phiên bản:** `0.1.0-IMPLEMENTED` · **Cập nhật:** `2026-12-13`
+**Phiên bản:** `0.1.0-IMPLEMENTED` · **Cập nhật:** `2026-12-23`
 **Hợp đồng cấp service (chi tiết schema):** [services/ai/API_CONTRACT.md](../../../../services/ai/API_CONTRACT.md)  
 **Tài liệu liên quan:** [DESIGN.md](DESIGN.md), [FOLDER_STRUCTURE.md](FOLDER_STRUCTURE.md), [Core API_CONTRACT](../core/API_CONTRACT.md), [Document API_CONTRACT](../document/API_CONTRACT.md), [Learning API_CONTRACT](../learning/API_CONTRACT.md).
 
@@ -9,7 +9,7 @@
 ## 1. Quy ước chung & Proxy Web
 
 - **Base paths:**
-  - Public API (trình duyệt đi qua Next.js allowlist proxy `/api/ai/v1/...`, tổng cộng 24 operations được kiểm tra chặt trong `apps/web/src/lib/api/ai-operations.ts` & `proxy.ts`): `/api/v1/...`, Bearer JWT từ Core (introspect tập trung qua Core `POST /internal/v1/auth/introspect` + `GET /internal/v1/classes/{id}/access`).
+  - Public API (trình duyệt đi qua Next.js allowlist proxy `/api/ai/v1/...`, tổng cộng 26 operations được kiểm tra chặt trong `apps/web/src/lib/api/ai-operations.ts` & `proxy.ts`): `/api/v1/...`, Bearer JWT từ Core (introspect tập trung qua Core `POST /internal/v1/auth/introspect` + `GET /internal/v1/classes/{id}/access`).
   - Internal API: `/internal/v1/...` dùng header `X-Service-Key` (`AI_INTERNAL_SERVICE_SECRET` hoặc `AI_ANALYTICS_SERVICE_SECRET` riêng cho analytics topic summary). Bị chặn tại Web proxy.
   - Health API: `/health/live`, `/health/ready`.
 - **Correlation & Error Envelope:** mọi phản hồi gắn `X-Correlation-ID` (UUID) và lỗi dạng `{"error": {"code": "...", "message": "...", "correlation_id": "..."}}` bằng tiếng Việt, không phản chiếu input/prompt/quote nhạy cảm.
@@ -33,6 +33,8 @@
 |---|---|---|
 | `GET /classes/{class_id}/tutor/conversations` | Chủ sở hữu (`use_ai_tutor` hoặc `read_own_history`) | Danh sách hội thoại thuộc user trong lớp, mới nhất trước (`limit` mặc định 50, tối đa 100). |
 | `POST /classes/{class_id}/tutor/conversations` | Học sinh ACTIVE (`use_ai_tutor` + kiểm tra D6 `false`) | `{title, default_mode?}` → `201 {id}` (`QUICK_QA` hoặc `STEP_BY_STEP`). Nếu đang có assessment chính thức trả `403`; lớp `ARCHIVED` trả `409`/`403`. |
+| `PUT /tutor/conversations/{conversation_id}` | Chủ hội thoại (`read_own_history`, `STUDENT`) | `{title}` (1–200 ký tự) → `200 ConversationSummary`. Fail-closed `404` nếu không thuộc chủ sở hữu. |
+| `DELETE /tutor/conversations/{conversation_id}` | Chủ hội thoại (`read_own_history`, `STUDENT`) | `200 {"deleted": true}`. Hủy stream đang chạy (nếu có) và xóa vĩnh viễn hội thoại cùng toàn bộ tin nhắn (`ON DELETE CASCADE`). Fail-closed `404` với người dùng khác. |
 | `GET /tutor/conversations/{conversation_id}/messages` | Chủ hội thoại (`read_own_history` + D6 `false`) | Danh sách tin nhắn mới nhất theo thứ tự thời gian. Tự động đối chiếu Document `active-grants` để che quote/location nếu nguồn bị thu hồi (`masked: true`). **Đã đồng bộ code 2026-12-13 (`D6`):** kiểm tra `assessment-lock` trước khi trả lịch sử hội thoại, trả `403 ASSESSMENT_LOCK_ACTIVE` kèm `active_assessment_id`/`active_assessment_title` (fail-closed `503` khi Learning lỗi). |
 | `POST /tutor/conversations/{conversation_id}/messages` | Chủ hội thoại (`use_ai_tutor` + D6 `false` + lớp ACTIVE) | `{operation?: "ASK"\|"CHECK"\|"HINT"\|"REVEAL", mode?, text?, retry_of_message_id?}` → `200 text/event-stream` (`event: start`, tùy chọn `event: status` với `stage: "retrieving"\|"generating"\|"locating"`, và `event: message` ở `COMPLETED\|STOPPED\|FAILED`). Kiểm tra lại grant/session trước khi phát. `rendered.step` trả `allow_solution_reveal`, `valid_attempts`, `hint_reveal_after`, `attempts_until_reveal`, `can_reveal_solution`; `REVEAL` trả `403 REVEAL_REQUIRES_ATTEMPTS` / `SOLUTION_REVEAL_DISABLED` nếu chưa đủ điều kiện; từ chối an toàn cho học sinh trả `rendered.refusal_reason = "safety_blocked"`. |
 | `POST /tutor/conversations/{conversation_id}/messages/{message_id}/stop` | Chủ hội thoại | `200 {"stopped": bool}` chuyển lượt đang `STREAMING` sang `STOPPED` và báo hủy producer. |

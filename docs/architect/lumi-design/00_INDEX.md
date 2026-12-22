@@ -12,7 +12,7 @@
 | Phạm vi | Core, Web, Document, Learning, Learner Intelligence; **không đặc tả AI Service** |
 | Ngôn ngữ | Tiếng Việt trang trọng, thống nhất; chỉ giữ thuật ngữ kỹ thuật và tên chuẩn khi cần |
 
-> **Ghi nhận mới khi hợp nhất:** Theo cập nhật trên `main` ngày 31/10/2026, mẫu thư mời và khôi phục tài khoản nhân sự đã được triển khai lên Cloud Run Production mock từ commit `a01985e`. API và tác vụ xử lý nền đã nhận cấu hình `PUBLIC_WEB_URL` trỏ đến Vercel Production; **chưa xác minh nội dung một thư thực nhận mới sau triển khai**. Các sơ đồ và phần thiết kế bên dưới giữ nguyên mốc nghiên cứu gốc, không phải xác nhận môi trường thực tế đã được kiểm thử lại.
+> **Ghi nhận mới nhất (2026-12-23):** Toàn bộ 5 microservices (`Core`, `Document`, `Learning`, `Notification`, `AI/RAG`), `Gateway` và `Web/BFF` đã được triển khai live trên Production (`https://lumiforbrightfuture.io.vn`). Xem chi tiết trạng thái vận hành hiện hành tại [17_MVP_OPERATIONS_RUNBOOK.md](../system-integration/17_MVP_OPERATIONS_RUNBOOK.md), [IMPLEMENTATION_ROADMAP.md](../microservices-v1/IMPLEMENTATION_ROADMAP.md) và các `API_CONTRACT.md` theo từng service. Các tệp `01_BRD.md`–`27_CONVENTIONS_AND_VIETNAMESE_STYLE.md` bên dưới được giữ nguyên làm **baseline thiết kế v2.1 (mốc 31/10/2026)** để phục vụ truy vết lịch sử.
 
 ## 1. Mục đích và cách sử dụng
 

@@ -61,3 +61,16 @@ MVP Lumi hướng tới lớp chính khóa THCS/THPT (khối 6–12), không ph�
 | **G5 — Learner Intelligence** | `DEFERRED / NOT IMPLEMENTED` (`TASK-020`); giữ ẩn `s.progress`, `t.analytics`, `a.reports` trên UI live (`route-availability.ts`) | Thiết kế chi tiết + triển khai `services/learner_intelligence/`, báo cáo PDF/Excel, đánh giá `QAS-11` |
 
 [Danh mục task](../../../tasks/README.md) ghi hiện trạng và phụ thuộc của `TASK-001–020` (đã đồng bộ ngày `2026-11-22`). Các checklist nghiệm thu G1–G5 và quyết định còn mở vẫn là cổng xác nhận chính thức trước khi công bố hoàn tất toàn hệ thống.
+
+## Cập nhật hiện trạng triển khai Production (`2026-12-23`)
+
+Toàn bộ 5 backend microservices + Gateway + Web/BFF đã được triển khai và kiểm chứng chạy thực tế trên Production (`https://lumiforbrightfuture.io.vn`, Cloud Run `asia-southeast1`, Neon PostgreSQL 16, GCS, Vercel):
+
+| Thành phần | Trạng thái thực tế (`2026-12-23`) |
+|---|---|
+| **Core (`lumi-mvp-core`)** | Live `200 OK`: Auth/JWT, RBAC, Admin users/catalog/classes/homerooms (`AUTO`/`MANUAL` sync), Feed, Calendar, Notifications, Audit Events, Data Requests. |
+| **Document (`lumi-mvp-document`)** | Live `200 OK`: Library, `/documents/policy`, LibreOffice PDF preview giữ nguyên định dạng gốc, Cloud Tasks delayed auto-followup (không cần cron), ClamAV auto-refresh 3 ngày/lần, Personal Notes & Document Bookmarks (migrations `0003`–`0004`). |
+| **AI & RAG (`lumi-mvp-ai`)** | Live `200 OK`: Vision OCR `google/gemini-3.8-flash` (`1600px`, mô tả hình học), Tutor Socratic (`STEP_BY_STEP` & `QUICK_QA`, khóa tiết lộ đáp án ở câu hỏi phụ trong phiên step, khóa đúng tài liệu đích theo tên đề/trang 1), đổi tên nhanh (`PUT`) & xóa hội thoại (`DELETE`), Exam Studio. |
+| **Learning (`lumi-mvp-learning`)** | Live `200 OK`: Activities, Assessments (khóa Tutor D6), Assignments, Practices, Grading Queue, Question Bank, Class/Student/School Analytics & Recommendations. |
+| **Notification (`lumi-mvp-notification`)** | Live trên Cloud Run cùng `event_inbox` & worker. |
+| **Web / BFF (`apps/web`)** | Live trên Vercel Production (`https://lumiforbrightfuture.io.vn`): `npm run check` đạt **`381/381` unit tests**, trang Landing `/gioi-thieu`, font `Be Vietnam Pro`, bộ linh thú Lumi tương tác (PR #55), đồng bộ dữ liệu real-time không cần F5, KaTeX `$1$`, UI đổi tên & xóa hội thoại. |

@@ -2,14 +2,20 @@
 
 Tài liệu vận hành cho project MVP cô lập `lumi-mvp-se2026-20261205` tại `asia-southeast1`; tuyệt đối không dùng project/Core staging hoặc Production. **Trạng thái mới nhất:** xem [Phase 6 Checkpoint D, Section 24](13_TEAM_CONSOLIDATION_REPORT.md#24-phase-6-checkpoint-d--runtime-gates-and-data-readiness-2026-12-06). Snapshot và inventory kế hoạch cũ bên dưới không phải as-built; không chạy lại lệnh provision/bootstrap từ trạng thái cũ.
 
-## Trạng thái hiện tại
+## Trạng thái hiện tại (cập nhật 2026-12-23)
 
-- Năm backend service Core, Document, Learning, Notification, AI và Gateway đang Ready trong Cloud Run. Gateway ingress hiện `all`; Gateway public root trả 200 khi MVP ON. Backend direct health requests chưa xác thực trả 403.
-- Neon PG16 riêng có năm service databases/roles và các migration đã hoàn tất; PostgreSQL integration suites chưa chạy.
-- Năm Cloud Tasks queues đang RUNNING; năm reconciliation schedulers đang PAUSED để tránh lịch chạy nền trong lúc chờ owner activation. Không có pending Cloud Tasks tại lần kiểm tra gần nhất.
-- AI external inference bị tắt; không có paid inference. ClamAV signature snapshot đã refresh; điều này chưa phải upload/scan/ingestion E2E.
-- Admin đã đăng nhập; có hai tài khoản Student (một active demo, một pending), một Admin; chưa có Teacher, homeroom, year, course class hoặc subject catalog.
-- Chi phí billing thực tế chưa xác minh. Mọi thao tác tiếp theo chỉ nhắm project MVP; không dùng hoặc sửa project Production/Core hiện hữu.
+- **Public Production:** `https://lumiforbrightfuture.io.vn` (Vercel Production, `Ignored Build Step = Automatic` tự deploy từ `main`) đi qua `lumi-mvp-gateway` vào 5 Cloud Run backend services (`lumi-mvp-core`, `lumi-mvp-document`, `lumi-mvp-learning`, `lumi-mvp-notification`, `lumi-mvp-ai`) tại `asia-southeast1`. Backend direct requests không có IAM token trả `403`.
+- **Auto-freeze & Tối ưu chi phí (\$0 idle):**
+  - Toàn bộ 6/6 Cloud Run services cấu hình `minScale = 0` (cả cấp service lẫn revision), `cpu-throttling = true`, `--cpu-boost`.
+  - 5/5 Cloud Scheduler `reconcile` jobs (`core`, `document`, `learning`, `notification`, `ai`) đang ở trạng thái `PAUSED` để tránh đánh thức Cloud Run và Neon Postgres ngoài giờ dùng.
+  - `lumi-mvp-document-worker` tự đặt delayed Cloud Tasks (`schedule_time`, lần đầu +12s, tối đa 20 lần) khi ingestion `ACCEPTED/PROCESSING` nên luồng upload → OCR → `SUCCEEDED` hoàn toàn tự động theo sự kiện mà không cần bật cron.
+  - **ClamAV auto-refresh:** job `lumi-mvp-clamav-refresh-schedule` (`ENABLED`, lịch `0 3 */3 * *` giờ VN — 3 ngày/lần) tự làm mới chữ ký ClamAV vào GCS (không đánh thức Neon Postgres); `DOCUMENT_MALWARE_SIGNATURES_MAX_AGE_SECONDS = 604800` (7 ngày).
+- **Neon PostgreSQL 16:** 5 database riêng (`core`, `document`, `learning`, `notification`, `ai`) đã chạy đủ migrations mới nhất (bao gồm `document` migrations `0003` & `0004` cho `personal_notes` và `document_bookmarks`).
+- **AI / RAG / OCR Production:**
+  - **Vision OCR:** `google/gemini-3.8-flash` (Google Vertex qua OpenRouter, độ phân giải `1600px`, giữ nguyên thứ tự dòng, mô tả hình học; kết hợp LibreOffice chuyển file Office sang PDF trước khi OCR & xem trước).
+  - **Tutor Chat:** `openai/gpt-5.5` (flex tier); **Embedding:** `openai/text-embedding-3-small`; **Reranker:** `cohere/rerank-5-fast`.
+  - **Kiểm soát ngân sách:** OpenRouter budget ledger khóa ở trần `\$2.50` (có job `lumi-mvp-ai-budget-reconcile-tc01` xử lý hold `UNKNOWN`); GCP spend cap dự án và Cloud Run đặt ở `162,000 VND` (`\$6.00/tháng`).
+- **Dữ liệu Production hiện có:** đủ 3 vai trò (`ADMIN`, `LECTURER`, `STUDENT`), năm học `2026-2027` HK1, môn Toán, các lớp khối 6 (`Toán 6`, `Toán 6A-P6-DEMO`, `Toán 6B-P6-CROSS-DEMO`) và 5 lớp khối 10–12 (`10A1`, `10A2`, `11A1`, `11A2`, `12A1`) cùng tài liệu đã OCR & lập chỉ mục sẵn sàng cho AI Tutor.
 
 ## Inventory dự kiến (planning snapshot, không phải as-built)
 
