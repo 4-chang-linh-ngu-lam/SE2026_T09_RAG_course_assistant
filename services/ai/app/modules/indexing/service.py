@@ -327,6 +327,8 @@ def mark_generation_needs_rebuild(
             retry_after=None,
             corpus_generation_id=None,
             artifact_path=None,
+            artifact_manifest_key=None,
+            artifact_manifest_sha256=None,
             error_code=error_code,
             build_requested_at=datetime.now(UTC),
             build_attempts=0,

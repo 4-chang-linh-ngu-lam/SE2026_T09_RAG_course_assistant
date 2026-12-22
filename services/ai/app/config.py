@@ -142,6 +142,7 @@ class Settings(BaseSettings):
     ai_rag_workers: int = Field(default=4, ge=2, le=32)
     ai_background_workers: int = Field(default=2, ge=1, le=16)
     ai_inline_quiz_execution: bool | None = None
+    ai_quiz_insight_pipeline: bool = False
     ai_rag_admission_seconds: float = Field(default=3, gt=0, le=30)
     ai_llm_slots: int | None = Field(default=None, ge=1, le=32)
     ai_worker_llm_slots: int | None = Field(default=None, ge=1, le=32)
@@ -165,7 +166,7 @@ class Settings(BaseSettings):
     ai_soft_landing_enabled: bool = True
     ai_global_bm25_enabled: bool = True
     ai_legacy_topic_summary_enabled: bool = False
-    ai_turn_deadline_seconds: float = Field(default=25.0, gt=3, le=120)
+    ai_turn_deadline_seconds: float = Field(default=120.0, gt=3, le=300)
     # End-to-end budget of the Learning-facing endpoints (explain-mistake, grade-hint).
     # Keep it below Learning's LEARNING_AI_TIMEOUT_SECONDS (25 s), itself below the web's 30 s.
     ai_internal_deadline_seconds: float = Field(default=20.0, ge=3, le=60)
