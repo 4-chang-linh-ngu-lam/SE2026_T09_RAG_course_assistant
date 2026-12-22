@@ -118,22 +118,38 @@ def verify_candidate_independently(
     question: str,
     *,
     candidate_answer: str,
-    candidate_summary: str,
+    candidate_summary: str = "",
     generator: Any,
     timeout_s: float = 15.0,
     sandbox_timeout_s: float = 4.0,
+    blind: bool = False,
 ) -> VerificationOutcome:
-    """Independently verify a candidate solution against EVERY hypothesis of *question*."""
+    """Independently verify a candidate solution against EVERY hypothesis of *question*.
+
+    When ``blind=True``, the verifier does NOT see ``candidate_summary`` or solver code
+    to avoid confirmation bias on problem formalization/modeling errors.
+    """
     if generator is None or not (question or "").strip():
         return VerificationOutcome(False, "", "missing_generator_or_question")
 
-    user_prompt = (
-        f"ĐỀ BÀI GỐC:\n{question.strip()}\n\n"
-        f"ỨNG VIÊN CẦN KIỂM CHỨNG ĐỘC LẬP:\n"
-        f"- Đáp số ứng viên đề xuất: {candidate_answer}\n"
-        f"- Tóm tắt hàm/tham số/hướng giải của ứng viên: {candidate_summary[:900]}\n\n"
-        "Hãy viết verify_code kiểm tra ĐỦ 100% mọi giả thiết của đề bài gốc bằng assert rồi tính lại đáp số."
-    )
+    if blind or not (candidate_summary or "").strip():
+        user_prompt = (
+            f"ĐỀ BÀI GỐC:\n{question.strip()}\n\n"
+            f"ĐÁP SỐ CẦN KIỂM CHỨNG MÙ (KHÔNG CÓ CODE SOLVER):\n"
+            f"- Đáp số ứng viên đề xuất: {candidate_answer}\n\n"
+            "Hãy TỰ mô hình hóa lại bài toán từ đầu sát lời văn gốc (ưu tiên mô phỏng trực tiếp, "
+            "duyệt toàn bộ trường hợp, quét lưới điểm / tích phân số từ bất đẳng thức gốc nếu là bài "
+            "tổ hợp/xác suất/diện tích/hình học), viết verify_code với assert kiểm tra đủ mọi điều kiện "
+            "đề bài và đối chiếu độc lập với đáp số ứng viên."
+        )
+    else:
+        user_prompt = (
+            f"ĐỀ BÀI GỐC:\n{question.strip()}\n\n"
+            f"ỨNG VIÊN CẦN KIỂM CHỨNG ĐỘC LẬP:\n"
+            f"- Đáp số ứng viên đề xuất: {candidate_answer}\n"
+            f"- Tóm tắt hàm/tham số/hướng giải của ứng viên: {candidate_summary[:900]}\n\n"
+            "Hãy viết verify_code kiểm tra ĐỦ 100% mọi giả thiết của đề bài gốc bằng assert rồi tính lại đáp số."
+        )
     messages = [
         {"role": "system", "content": _VERIFIER_SYSTEM},
         {"role": "user", "content": user_prompt},
