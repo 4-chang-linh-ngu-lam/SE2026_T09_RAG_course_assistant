@@ -142,7 +142,7 @@ class Settings(BaseSettings):
     ai_rag_workers: int = Field(default=4, ge=2, le=32)
     ai_background_workers: int = Field(default=2, ge=1, le=16)
     ai_inline_quiz_execution: bool | None = None
-    ai_quiz_insight_pipeline: bool = False
+    ai_quiz_insight_pipeline: bool = True
     ai_rag_admission_seconds: float = Field(default=3, gt=0, le=30)
     ai_llm_slots: int | None = Field(default=None, ge=1, le=32)
     ai_worker_llm_slots: int | None = Field(default=None, ge=1, le=32)
