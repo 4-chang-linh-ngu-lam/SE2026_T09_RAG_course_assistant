@@ -502,7 +502,42 @@ function toIso(value: string | undefined): string {
 }
 
 export function createLiveCore(session: LiveIdentitySession) {
+  const CLASS_TTL_MS = 60_000;
+  const EVENTS_TTL_MS = 30_000;
+  const POSTS_TTL_MS = 20_000;
+  const NOTIF_TTL_MS = 15_000;
+
   const classCache = new Map<string, { expiresAt: number; map: Map<string, ClassSummary> }>();
+  const readCache = new Map<string, { expiresAt: number; value: unknown }>();
+  const inflight = new Map<string, Promise<unknown>>();
+
+  function invalidatePrefix(prefix: string) {
+    for (const key of readCache.keys()) {
+      if (key.startsWith(prefix)) readCache.delete(key);
+    }
+    for (const key of inflight.keys()) {
+      if (key.startsWith(prefix)) inflight.delete(key);
+    }
+  }
+
+  async function cachedRead<T>(key: string, ttlMs: number, loader: () => Promise<T>, force = false): Promise<T> {
+    if (!force) {
+      const hit = readCache.get(key);
+      if (hit && hit.expiresAt > Date.now()) return hit.value as T;
+    }
+    const pending = inflight.get(key);
+    if (pending) return pending as Promise<T>;
+    const promise = loader()
+      .then(value => {
+        readCache.set(key, { expiresAt: Date.now() + ttlMs, value });
+        return value;
+      })
+      .finally(() => {
+        if (inflight.get(key) === promise) inflight.delete(key);
+      });
+    inflight.set(key, promise);
+    return promise;
+  }
 
   async function actor(): Promise<User> {
     const current = session.currentUser() ?? await session.identity.restore();
@@ -510,65 +545,91 @@ export function createLiveCore(session: LiveIdentitySession) {
     return current;
   }
 
-  async function readClasses(signal?: AbortSignal) {
-    return session.authenticated(request => allPages(request, 'classes', decodeClass, undefined, {}, signal));
+  async function readClasses(_signal?: AbortSignal): Promise<ClassSummary[]> {
+    const current = await actor();
+    const map = await readCachedClassMap(current.id);
+    return Array.from(map.values());
   }
 
-  async function readCachedClassMap(actorId: string, signal?: AbortSignal, force = false): Promise<Map<string, ClassSummary>> {
+  async function readCachedClassMap(actorId: string, _signal?: AbortSignal, force = false): Promise<Map<string, ClassSummary>> {
     const cached = classCache.get(actorId);
     if (!force && cached && cached.expiresAt > Date.now()) return cached.map;
+    const key = `classes:${actorId}`;
     try {
-      const classes = await readClasses(signal);
+      const classes = await cachedRead(
+        key,
+        CLASS_TTL_MS,
+        () => session.authenticated(request => allPages(request, 'classes', decodeClass, undefined, {})),
+        force,
+      );
       const map = new Map(classes.map(cls => [cls.id, cls]));
-      classCache.set(actorId, { expiresAt: Date.now() + 60_000, map });
+      classCache.set(actorId, { expiresAt: Date.now() + CLASS_TTL_MS, map });
       return map;
     } catch {
       return cached?.map ?? new Map<string, ClassSummary>();
     }
   }
 
-  async function readClass(classId: string, signal?: AbortSignal) {
-    return session.authenticated(async request => decodeClass(await request('classDetail', { pathParams: { classId }, signal })));
+  async function readClass(classId: string, _signal?: AbortSignal) {
+    const current = await actor();
+    return cachedRead(
+      `classDetail:${current.id}:${classId}`,
+      CLASS_TTL_MS,
+      () => session.authenticated(async request => decodeClass(await request('classDetail', { pathParams: { classId } }))),
+    );
   }
 
-  async function readClassMembers(classId: string, signal?: AbortSignal) {
-    return session.authenticated(async request => {
-      const values = await request('classMembers', { pathParams: { classId }, signal });
-      if (!Array.isArray(values)) return invalid();
-      return values.map(value => {
-        const source = record(value);
-        return { id: string(source.student_id), displayName: optionalString(source.student_display_name) };
-      }).sort((a, b) => (a.displayName ?? '').localeCompare(b.displayName ?? '', 'vi') || a.id.localeCompare(b.id));
-    });
+  async function readClassMembers(classId: string, _signal?: AbortSignal) {
+    const current = await actor();
+    return cachedRead(
+      `members:${current.id}:${classId}`,
+      CLASS_TTL_MS,
+      () => session.authenticated(async request => {
+        const values = await request('classMembers', { pathParams: { classId } });
+        if (!Array.isArray(values)) return invalid();
+        return values.map(value => {
+          const source = record(value);
+          return { id: string(source.student_id), displayName: optionalString(source.student_display_name) };
+        }).sort((a, b) => (a.displayName ?? '').localeCompare(b.displayName ?? '', 'vi') || a.id.localeCompare(b.id));
+      }),
+    );
   }
 
   async function readPosts(classId: string, cursor?: string, signal?: AbortSignal): Promise<Page<FeedPost>> {
-    return session.authenticated(async request => {
-      const current = await actor();
-      const classData = record(await request('classDetail', { pathParams: { classId }, signal }));
-      const canModerate = classData.teaching_role === 'PRIMARY' || classData.teaching_role === 'ASSISTING';
-      const posts = page(await request('posts', { pathParams: { classId }, query: { limit: 20, cursor }, signal }), item => item);
+    const current = await actor();
+    const loader = () => session.authenticated(async request => {
+      const classData = await readClass(classId);
+      const canModerate = classData.teachingRole === 'PRIMARY' || classData.teachingRole === 'ASSISTING';
+      const posts = page(await request('posts', { pathParams: { classId }, query: { limit: 20, cursor }, signal: cursor ? signal : undefined }), item => item);
       const items = await Promise.all(posts.items.map(async value => {
         const post = record(value);
         const postId = string(post.id);
-        const comments = page(await request('comments', { pathParams: { classId, postId }, query: { limit: 20 }, signal }), item => decodeComment(item, postId, current, canModerate));
+        const comments = page(await request('comments', { pathParams: { classId, postId }, query: { limit: 20 }, signal: cursor ? signal : undefined }), item => decodeComment(item, postId, current, canModerate));
         return decodePost(value, current, comments.items, comments.next_cursor, canModerate);
       }));
       return { items, next_cursor: posts.next_cursor };
     });
+    if (cursor) return loader();
+    return cachedRead(`posts:${classId}:${current.id}`, POSTS_TTL_MS, loader);
   }
 
   async function readComments(classId: string, postId: string, cursor?: string, signal?: AbortSignal): Promise<Page<FeedComment>> {
     return session.authenticated(async request => {
       const current = await actor();
-      const classData = record(await request('classDetail', { pathParams: { classId }, signal }));
-      const canModerate = classData.teaching_role === 'PRIMARY' || classData.teaching_role === 'ASSISTING';
+      const classData = await readClass(classId, signal);
+      const canModerate = classData.teachingRole === 'PRIMARY' || classData.teachingRole === 'ASSISTING';
       return page(await request('comments', { pathParams: { classId, postId }, query: { limit: 20, cursor }, signal }), item => decodeComment(item, postId, current, canModerate));
     });
   }
 
-  async function readEvents(classId: string, className?: string, signal?: AbortSignal, range?: { from: string; to: string }): Promise<CalendarEvent[]> {
-    return session.authenticated(request => allPages(request, 'calendarEvents', item => decodeCalendarEvent(item, className), { classId }, range, signal));
+  async function readEvents(classId: string, className?: string, _signal?: AbortSignal, range?: { from: string; to: string }): Promise<CalendarEvent[]> {
+    const current = await actor();
+    const key = `events:${classId}:${current.id}:${range?.from ?? ''}:${range?.to ?? ''}`;
+    return cachedRead(
+      key,
+      EVENTS_TTL_MS,
+      () => session.authenticated(request => allPages(request, 'calendarEvents', item => decodeCalendarEvent(item, className), { classId }, range)),
+    );
   }
 
   async function readRecentClassPosts(classes: ClassSummary[], current: User, signal?: AbortSignal) {
@@ -653,7 +714,7 @@ export function createLiveCore(session: LiveIdentitySession) {
     }
     if (routeId === 'account.notifications') {
       const [classesById, inbox] = await Promise.all([
-        readCachedClassMap(current.id, signal, true),
+        readCachedClassMap(current.id, signal),
         session.authenticated(request => allNotificationPages(request, signal)),
       ]);
       const notifications = inbox.items.map(item => decodeNotification(item, current, classesById));
@@ -676,19 +737,27 @@ export function createLiveCore(session: LiveIdentitySession) {
       listPosts: readPosts,
       listComments: readComments,
       async createPost(classId: string, content: string) {
-        return session.authenticated(async request => decodePost(await request('createPost', { pathParams: { classId }, body: { body: content } }), await actor()), true);
+        const created = await session.authenticated(async request => decodePost(await request('createPost', { pathParams: { classId }, body: { body: content } }), await actor()), true);
+        invalidatePrefix(`posts:${classId}:`);
+        return created;
       },
       async updatePost(classId: string, postId: string, content: string) {
-        return session.authenticated(async request => decodePost(await request('updatePost', { pathParams: { classId, postId }, body: { body: content } }), await actor()), true);
+        const updated = await session.authenticated(async request => decodePost(await request('updatePost', { pathParams: { classId, postId }, body: { body: content } }), await actor()), true);
+        invalidatePrefix(`posts:${classId}:`);
+        return updated;
       },
       async deletePost(classId: string, postId: string) {
         await session.authenticated(request => request('deletePost', { pathParams: { classId, postId } }), true);
+        invalidatePrefix(`posts:${classId}:`);
       },
       async createComment(classId: string, postId: string, content: string) {
-        return session.authenticated(async request => decodeComment(await request('createComment', { pathParams: { classId, postId }, body: { body: content } }), postId, await actor()), true);
+        const created = await session.authenticated(async request => decodeComment(await request('createComment', { pathParams: { classId, postId }, body: { body: content } }), postId, await actor()), true);
+        invalidatePrefix(`posts:${classId}:`);
+        return created;
       },
       async deleteComment(classId: string, postId: string, commentId: string) {
         await session.authenticated(request => request('deleteComment', { pathParams: { classId, postId, commentId } }), true);
+        invalidatePrefix(`posts:${classId}:`);
       },
     },
     calendar: {
@@ -696,6 +765,7 @@ export function createLiveCore(session: LiveIdentitySession) {
         const classId = event.classId;
         if (!classId) throw new ApiError('VALIDATION_ERROR', 'Hãy chọn lớp trước khi tạo sự kiện.', 422);
         const response = await session.authenticated(request => request('createCalendarEvent', { pathParams: { classId }, body: { title: event.title, description: event.description ?? null, starts_at: toIso(event.start), ends_at: toIso(event.end) } }), true);
+        invalidatePrefix(`events:${classId}:`);
         return decodeCalendarEvent(response, event.className);
       },
       async updateEvent(id: string, patch: Partial<CalendarEvent>, classId?: string) {
@@ -706,27 +776,30 @@ export function createLiveCore(session: LiveIdentitySession) {
         if (patch.start !== undefined) body.starts_at = toIso(patch.start);
         if (patch.end !== undefined) body.ends_at = toIso(patch.end);
         const response = await session.authenticated(request => request('updateCalendarEvent', { pathParams: { classId, eventId: id }, body }), true);
+        invalidatePrefix(`events:${classId}:`);
         return decodeCalendarEvent(response, patch.className);
       },
       async deleteEvent(id: string, classId?: string) {
         if (!classId) throw new ApiError('VALIDATION_ERROR', 'Không xác định được lớp sở hữu sự kiện.', 422);
         await session.authenticated(request => request('deleteCalendarEvent', { pathParams: { classId, eventId: id } }), true);
+        invalidatePrefix(`events:${classId}:`);
       },
     },
     notifications: {
       async listPage(options?: Parameters<DataAdapter['notifications']['listPage']>[0]) {
-        return session.authenticated(async request => {
-          const current = await actor();
-          const query: Record<string, string | number | undefined> = {
-            limit: options?.limit ?? 20,
-            cursor: options?.cursor,
-            ...(options?.unreadOnly ? { unread_only: 'true' } : {}),
-            ...(options?.classId ? { class_id: options.classId } : {}),
-            ...(options?.type ? { type: options.type } : {}),
-          };
+        const current = await actor();
+        const query: Record<string, string | number | undefined> = {
+          limit: options?.limit ?? 20,
+          cursor: options?.cursor,
+          ...(options?.unreadOnly ? { unread_only: 'true' } : {}),
+          ...(options?.classId ? { class_id: options.classId } : {}),
+          ...(options?.type ? { type: options.type } : {}),
+        };
+        const cacheKey = `notifications:${current.id}:${JSON.stringify(query)}`;
+        const loader = () => session.authenticated(async request => {
           const [classesById, raw] = await Promise.all([
-            readCachedClassMap(current.id, options?.signal),
-            request('notifications', { query, signal: options?.signal }),
+            readCachedClassMap(current.id),
+            request('notifications', { query }),
           ]);
           const source = record(raw);
           if (!Array.isArray(source.items) || typeof source.unread_count !== 'number'
@@ -737,12 +810,16 @@ export function createLiveCore(session: LiveIdentitySession) {
             nextCursor: optionalString(source.next_cursor) ?? null,
           };
         });
+        if (options?.cursor) return loader();
+        return cachedRead(cacheKey, NOTIF_TTL_MS, loader);
       },
       async markAsRead(id: string) {
         await session.authenticated(request => request('markNotificationRead', { pathParams: { notificationId: id } }), true);
+        invalidatePrefix('notifications:');
       },
       async markAllAsRead() {
         await session.authenticated(request => request('markAllNotificationsRead'), true);
+        invalidatePrefix('notifications:');
       },
     },
     workspace: { load: loadWorkspace },
