@@ -1,0 +1,47 @@
+{
+  "schema_version": "difficulty-anchors-1",
+  "anchors": [
+    {
+      "id": "de01_p3_c4",
+      "tier": "9.5_10",
+      "topic_cluster": "to_hop_logic_khong_gian",
+      "stem": "Mỗi mặt trong 6 mặt của một khối lập phương đặt cố định trên bàn thử nghiệm được sơn một trong hai màu: Đỏ hoặc Xanh. Tại 4 đỉnh của mặt trên khối lập phương gắn 4 cảm biến quang học; mỗi cảm biến chỉ quan sát được đúng 3 mặt của khối lập phương chung đỉnh với nó. Biết rằng số mặt màu Đỏ mà 4 cảm biến quan sát được lần lượt là 0, 1, 1 và 2 (theo một thứ tự nào đó). Hỏi có tất cả bao nhiêu cách sơn màu 6 mặt của khối lập phương cố định đó thỏa mãn điều kiện đã cho?",
+      "core_leap": "Phải chuyển ràng buộc ngôn ngữ sang đồ thị liên thuộc đỉnh-mặt, nhận ra khối cố định (không chia đối xứng quay) và mặt đáy hoàn toàn tự do (nhân 2)."
+    },
+    {
+      "id": "th_p3_c6",
+      "tier": "9.0_10",
+      "topic_cluster": "oxyz_cuc_tri_dai_so",
+      "stem": "Trong không gian Oxyz, cho ba điểm A(-1; -4; 4), B(-1; -2; 4) và C(0; -4; 4). Mặt phẳng (P) có dạng ax + 2025y + cz + d = 0 đi qua điểm A sao cho hai điểm B, C nằm về cùng một phía. Đặt h1 = d(B, (P)) và h2 = d(C, (P)). Khi biểu thức 2025*h1 + 2026*h2 đạt giá trị lớn nhất, giá trị của biểu thức T = -9a + 10c + d bằng bao nhiêu?",
+      "core_leap": "Phải thế điều kiện đi qua A sớm để phát hiện sự triệt tiêu hoàn toàn tham số a, c trong d(B,(P)), kết hợp điều kiện cùng phía (tích dấu > 0) để rút gọn về cực trị 1 biến."
+    },
+    {
+      "id": "na_p3_c5",
+      "tier": "9.0_9.5",
+      "topic_cluster": "to_hop_xac_suat_bernoulli",
+      "stem": "Có 22 chiếc đèn được bố trí cách đều nhau trên một vòng tròn lớn. Mỗi lần bấm nút, máy tính chọn ngẫu nhiên 3 chiếc đèn để thắp sáng đồng thời. Nếu tâm vòng tròn nằm hoàn toàn bên trong tam giác tạo bởi 3 bóng đèn đó thì người chơi nhận 1 phần quà. Người chơi thực hiện 5 lần bấm nút. Tính xác suất để giành được ít nhất 2 phần quà (làm tròn đến hàng phần trăm).",
+      "core_leap": "Phải dịch điều kiện hình học 'tâm nằm hoàn toàn trong tam giác' sang bài toán đếm bù tam giác tù/vuông trên vòng tròn chẵn 22 điểm, rồi mới ghép vào mô hình Bernoulli 5 phép thử."
+    },
+    {
+      "id": "de01_p3_c5",
+      "tier": "9.0_9.5",
+      "topic_cluster": "tich_phan_hinh_phang",
+      "stem": "Trong mặt phẳng tọa độ Oxy, gọi (H) là miền phẳng gồm tất cả các điểm M(x; y) thỏa mãn bất đẳng thức: x^2 + y^2 - 6y + 2|x - y + 3| + 7 <= 0. Tính diện tích của miền (H) (làm tròn đến hàng phần trăm).",
+      "core_leap": "Chuyển đổi đại số sang hình học 2 nửa mặt phẳng cắt hai đường tròn, đồng thời vượt qua bẫy đối xứng thị giác bằng cách kiểm tra đúng phía của tâm so với đường thẳng biên (2 viên phân nhỏ, không phải 1 hình tròn)."
+    },
+    {
+      "id": "geo_p3_cone_sphere",
+      "tier": "9.0_10",
+      "topic_cluster": "cau_non_tru_toi_uu",
+      "stem": "Một khối nón tròn xoay có bán kính đáy R và chiều cao h được úp ngược bên trong một chỏm cầu cố định bán kính R_0 sao cho đường tròn đáy nón tiếp xúc đều với mặt cầu và đỉnh nón nằm trên trục đối xứng. Khi chiều cao và bán kính đáy thay đổi nhưng vẫn tiếp xúc trong mặt cầu, tìm giá trị lớn nhất của tỉ số thể tích khối nón và phần còn trống bên trong nửa cầu (làm tròn đến hàng phần trăm).",
+      "core_leap": "Chuyển ràng buộc tiếp xúc 3D cầu–nón sang mặt cắt kinh tuyến 2D (tam giác cân nội tiếp đường tròn), đặt ẩn theo góc ở tâm hoặc chiều cao để triệt tiêu R_0 và phát hiện bẫy nghiệm cực trị nằm sát biên hình học."
+    },
+    {
+      "id": "calc_p3_deriv_optim",
+      "tier": "9.0_9.5",
+      "topic_cluster": "dao_ham_toi_uu_thuc_te",
+      "stem": "Một trạm biến áp đặt trên bờ sông thẳng cần kéo cáp điện tới một nhà máy nằm cách bờ sông 3 km và cách hình chiếu của trạm dọc bờ sông 8 km. Chi phí lắp đặt cáp ngầm dưới đất trên bờ rẻ hơn cáp ngầm dưới đáy sông theo tỉ lệ 3 : 5. Ngoài ra, do vướng đoạn kè đá dài 2 km gần nhà máy không thể đào cáp bờ, hãy xác định vị trí điểm chuyển tiếp trên bờ để tổng chi phí thi công là nhỏ nhất.",
+      "core_leap": "Phải phát hiện đoạn cấm đào làm điểm dừng tối ưu tự do (định luật khúc xạ Snell) có thể rơi ra ngoài miền hợp lệ, buộc kiểm tra ranh giới đoạn cấm và so sánh chi phí biên thay vì chỉ giải f'(x) = 0."
+    }
+  ]
+}
