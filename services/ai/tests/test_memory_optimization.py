@@ -250,8 +250,11 @@ def test_worker_retry_next_index_skips_retriever_cache_and_reranker(
     runtime = RagRuntime(settings)
 
     async def exercise():
+        from unittest.mock import AsyncMock
+
         http = httpx.AsyncClient(transport=httpx.MockTransport(doc_handler))
         document = HttpDocumentClient(http, settings)
+        document.canonical_artifact = AsyncMock(return_value=canonical)  # type: ignore[method-assign]
         try:
             outcome = await request_index_build(
                 sqlite_db,

@@ -118,6 +118,7 @@ def test_online_migration_and_readiness(postgres):
                 "external_ai_budget_state",
                 "generation_provenance",
                 "indexed_document_versions",
+                "ingestion_jobs",
                 "messages",
                 "quiz_item_drafts",
                 "quiz_jobs",
@@ -306,7 +307,7 @@ def test_failed_and_stale_index_builds_never_replace_ready_generation(
         assert Path(index.artifact_path).is_dir()
 
 
-def test_stopping_stream_never_runs_the_producer(postgres):
+def test_stopping_stream_never_runs_the_producer(postgres, ai_service_auth):
     database, _, _ = postgres
     user = CurrentUser(id=uuid4(), school_id=uuid4(), status="ACTIVE", roles=("STUDENT",))
     settings = Settings(
@@ -315,6 +316,7 @@ def test_stopping_stream_never_runs_the_producer(postgres):
         learning_mode="http",
         learning_api_url="http://learning.test",
         learning_active_assessment_path="/internal/test/assessment",
+        **ai_service_auth,
     )
     with database.SessionLocal.begin() as session:
         conversation = Conversation(
@@ -394,7 +396,7 @@ def test_stopping_stream_never_runs_the_producer(postgres):
     assert not calls
 
 
-def test_quiz_export_requires_approval_and_retries_the_same_item(postgres):
+def test_quiz_export_requires_approval_and_retries_the_same_item(postgres, ai_service_auth):
     database, _, _ = postgres
     user = CurrentUser(id=uuid4(), school_id=uuid4(), status="ACTIVE", roles=("LECTURER",))
     class_id, receipt_id = uuid4(), uuid4()
@@ -410,6 +412,7 @@ def test_quiz_export_requires_approval_and_retries_the_same_item(postgres):
         learning_mode="http",
         learning_api_url="http://learning.test",
         learning_quiz_export_path="/internal/test/export",
+        **ai_service_auth,
     )
     with database.SessionLocal.begin() as session:
         job = QuizJob(
@@ -550,21 +553,26 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch, ai_service_aut
         if request.url.host == "document.test":
             if flags["document_down"]:
                 return httpx.Response(503)
-            snapshot = {"class_id": str(klass), "school_id": str(school)}
-            if path.endswith("/active-grants"):
-                return httpx.Response(
-                    200, json={**snapshot, "grants": [] if flags["revoked"] else [relevant]}
+            if path.endswith("/rag-scope"):
+                docs = (
+                    []
+                    if flags["revoked"]
+                    else [
+                        {
+                            "document_id": relevant["document_id"],
+                            "version_id": relevant["document_version_id"],
+                            "index_ref": f"index/{relevant['document_version_id']}",
+                            "title": "Textbook",
+                        }
+                    ]
                 )
-            keys = json.loads(request.content)
-            assert keys["source_spans"][0][0] < keys["source_spans"][0][1]
-            return httpx.Response(
-                200,
-                json={
-                    **snapshot,
-                    **relevant,
-                    "location": {"document_name": "Textbook", "page": 7},
-                },
-            )
+                return httpx.Response(200, json={"classroom_id": str(klass), "documents": docs})
+            if path.endswith("/rag-scope/validate"):
+                return httpx.Response(
+                    200,
+                    json={"valid": not flags["revoked"], "invalid_documents": []},
+                )
+            return httpx.Response(404)
         if request.url.host == "learning.test":
             if flags["learning_down"]:
                 return httpx.Response(503)
@@ -606,18 +614,15 @@ def http_system(postgres, tmp_path, fixture_encoder, monkeypatch, ai_service_aut
                 },
             )
         if path == "/internal/v1/auth/introspect":
-            token = json.loads(request.content)["token"]
+            token = json.loads(request.content)["access_token"]
             user = by_token[token]
             return httpx.Response(
                 200,
                 json={
                     "active": True,
-                    "user": {
-                        "id": str(user),
-                        "school_id": str(school),
-                        "roles": [roles[user]],
-                        "status": "ACTIVE",
-                    },
+                    "sub": str(user),
+                    "school_id": str(school),
+                    "roles": [roles[user]],
                 },
             )
         assert path == f"/api/v1/classes/{klass}"

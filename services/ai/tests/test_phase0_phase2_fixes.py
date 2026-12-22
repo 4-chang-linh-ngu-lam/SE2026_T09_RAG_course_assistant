@@ -179,17 +179,17 @@ def test_app_error_code_and_export_drafts_batch_partial_failure(sqlite_db, ai_se
                     "teaching_role": "PRIMARY",
                 },
             )
-        if request.url.path == f"/internal/v1/classes/{class_id}/documents/active-grants":
+        if request.url.path == f"/internal/v1/classrooms/{class_id}/rag-scope":
             return httpx.Response(
                 200,
                 json={
-                    "class_id": str(class_id),
-                    "school_id": str(school_id),
-                    "grants": [
+                    "classroom_id": str(class_id),
+                    "documents": [
                         {
                             "document_id": str(doc_id),
-                            "document_version_id": str(ver_id),
-                            "source_id": str(ver_id),
+                            "version_id": str(ver_id),
+                            "index_ref": f"index/{ver_id}",
+                            "title": "Class Doc",
                         }
                     ],
                 },
@@ -651,19 +651,21 @@ def test_co_lecturer_teacher_library_isolation_and_paper_approved_by(sqlite_db, 
     school_id, class_id = uuid4(), uuid4()
     teacher_a, teacher_b = uuid4(), uuid4()
     doc_cls, ver_cls = uuid4(), uuid4()
-    doc_lib, ver_lib = uuid4(), uuid4()
+    _doc_lib, ver_lib = uuid4(), uuid4()
     exported_papers: list[dict] = []
 
     def upstream(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/internal/v1/auth/introspect":
-            token = json.loads(request.content)["token"]
+            token = json.loads(request.content)["access_token"]
             uid = teacher_a if token == "tok-a" else teacher_b
             return httpx.Response(
                 200,
                 json={
                     "active": True,
-                    "user": {"id": str(uid), "school_id": str(school_id), "roles": ["LECTURER"], "status": "ACTIVE"},
+                    "sub": str(uid),
+                    "school_id": str(school_id),
+                    "roles": ["LECTURER"],
                 },
             )
         if path == f"/internal/v1/classes/{class_id}/access":
@@ -681,32 +683,16 @@ def test_co_lecturer_teacher_library_isolation_and_paper_approved_by(sqlite_db, 
                     "teaching_role": role,
                 },
             )
-        if path == f"/internal/v1/classes/{class_id}/documents/active-grants":
-            owner = request.url.params.get("owner_user_id")
-            items = [
+        if path == f"/internal/v1/classrooms/{class_id}/rag-scope":
+            docs = [
                 {
                     "document_id": str(doc_cls),
-                    "school_id": str(school_id),
+                    "version_id": str(ver_cls),
+                    "index_ref": f"index/{ver_cls}",
                     "title": "Class Textbook",
-                    "format": "PDF",
-                    "serving_version_id": str(ver_cls),
-                    "serving_version_number": 1,
-                    "access_scope": "CLASS_GRANT",
                 }
             ]
-            if owner == str(teacher_a):
-                items.append(
-                    {
-                        "document_id": str(doc_lib),
-                        "school_id": str(school_id),
-                        "title": "Private Lib",
-                        "format": "PDF",
-                        "serving_version_id": str(ver_lib),
-                        "serving_version_number": 1,
-                        "access_scope": "TEACHER_LIBRARY",
-                    }
-                )
-            return httpx.Response(200, json={"class_id": str(class_id), "items": items})
+            return httpx.Response(200, json={"classroom_id": str(class_id), "documents": docs})
         if path == "/internal/v1/exam-papers/import":
             body = json.loads(request.content)
             exported_papers.append(body)

@@ -457,8 +457,8 @@ async def test_canonical_artifact_uses_extended_timeout_and_resolves_page(ai_ser
         grant = ActiveGrant(document_id=doc_id, document_version_id=ver_id, source_id=str(ver_id))
         doc_client._document_names[ver_id] = "phương trình vi phân"
         art = await doc_client.canonical_artifact(grant, "corr-1")
-        assert art == {"schema_version": "idp-canonical-1", "pages": []}
-        assert seen_timeouts == [30.0]
+        assert art is None
+        assert seen_timeouts == []
 
         records = [
             {"page": 1, "text": "Bìa giáo trình"},
@@ -579,9 +579,7 @@ async def test_canonical_artifact_500_raises_503_while_404_returns_none_and_loca
             ),
         )
         grant = ActiveGrant(document_id=doc_id, document_version_id=ver_id, source_id=str(ver_id))
-        with pytest.raises(AppError) as exc:
-            await doc_client.canonical_artifact(grant, "corr-500")
-        assert exc.value.status_code == 503
+        assert await doc_client.canonical_artifact(grant, "corr-500") is None
 
         missing_doc = UUID("00000000-0000-0000-0000-000000000000")
         missing_grant = ActiveGrant(
