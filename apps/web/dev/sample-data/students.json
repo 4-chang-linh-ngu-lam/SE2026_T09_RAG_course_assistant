@@ -1,0 +1,222 @@
+[
+  {
+    "id": "00000000-0000-4000-8000-000000001001",
+    "username": "nguyen.minh.anh10a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Nguyễn Minh Anh",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "10A1",
+    "grade": 10
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001002",
+    "username": "tran.minh.quan10a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Trần Minh Quân",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "10A1",
+    "grade": 10
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001003",
+    "username": "le.thao.vy10a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Lê Thảo Vy",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "10A1",
+    "grade": 10
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001004",
+    "username": "pham.gia.huy10a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Phạm Gia Huy",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "10A1",
+    "grade": 10
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001005",
+    "username": "hoang.khanh.linh10a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Hoàng Khánh Linh",
+    "roles": ["STUDENT"],
+    "status": "PENDING_VERIFICATION",
+    "homeroom": "10A1",
+    "grade": 10
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001006",
+    "username": "vu.duc.anh10a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Vũ Đức Anh",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "10A1",
+    "grade": 10
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001007",
+    "username": "dang.ngoc.han10a2",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Đặng Ngọc Hân",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "10A2",
+    "grade": 10
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001008",
+    "username": "bui.quoc.bao10a2",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Bùi Quốc Bảo",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "10A2",
+    "grade": 10
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001009",
+    "username": "do.phuong.nhi10a2",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Đỗ Phương Nhi",
+    "roles": ["STUDENT"],
+    "status": "PENDING_VERIFICATION",
+    "homeroom": "10A2",
+    "grade": 10
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001010",
+    "username": "ngo.tuan.kiet10a2",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Ngô Tuấn Kiệt",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "10A2",
+    "grade": 10
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001011",
+    "username": "duong.mai.chi11a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Dương Mai Chi",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "11A1",
+    "grade": 11
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001012",
+    "username": "ly.hoang.phuc11a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Lý Hoàng Phúc",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "11A1",
+    "grade": 11
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001013",
+    "username": "nguyen.ha.my11a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Nguyễn Hà My",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "11A1",
+    "grade": 11
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001014",
+    "username": "tran.nhat.minh11a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Trần Nhật Minh",
+    "roles": ["STUDENT"],
+    "status": "LOCKED",
+    "homeroom": "11A1",
+    "grade": 11
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001015",
+    "username": "pham.thanh.truc11a2",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Phạm Thanh Trúc",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "11A2",
+    "grade": 11
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001016",
+    "username": "le.anh.khoa11a2",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Lê Anh Khoa",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "11A2",
+    "grade": 11
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001017",
+    "username": "vo.ngoc.diep12a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Võ Ngọc Diệp",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "12A1",
+    "grade": 12
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001018",
+    "username": "truong.gia.khanh12a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Trương Gia Khánh",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "12A1",
+    "grade": 12
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001019",
+    "username": "dinh.thuy.duong12a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Đinh Thùy Dương",
+    "roles": ["STUDENT"],
+    "status": "PENDING_VERIFICATION",
+    "homeroom": "12A1",
+    "grade": 12
+  },
+  {
+    "id": "00000000-0000-4000-8000-000000001020",
+    "username": "huynh.tien.dat12a1",
+    "email": null,
+    "school_id": "00000000-0000-4000-8000-000000000001",
+    "display_name": "Huỳnh Tiến Đạt",
+    "roles": ["STUDENT"],
+    "status": "ACTIVE",
+    "homeroom": "12A1",
+    "grade": 12
+  }
+]

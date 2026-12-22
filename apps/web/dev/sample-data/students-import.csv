@@ -1,0 +1,21 @@
+username,display_name,homeroom,grade,status
+nguyen.minh.anh10a1,Nguyễn Minh Anh,10A1,10,ACTIVE
+tran.minh.quan10a1,Trần Minh Quân,10A1,10,ACTIVE
+le.thao.vy10a1,Lê Thảo Vy,10A1,10,ACTIVE
+pham.gia.huy10a1,Phạm Gia Huy,10A1,10,ACTIVE
+hoang.khanh.linh10a1,Hoàng Khánh Linh,10A1,10,PENDING_VERIFICATION
+vu.duc.anh10a1,Vũ Đức Anh,10A1,10,ACTIVE
+dang.ngoc.han10a2,Đặng Ngọc Hân,10A2,10,ACTIVE
+bui.quoc.bao10a2,Bùi Quốc Bảo,10A2,10,ACTIVE
+do.phuong.nhi10a2,Đỗ Phương Nhi,10A2,10,PENDING_VERIFICATION
+ngo.tuan.kiet10a2,Ngô Tuấn Kiệt,10A2,10,ACTIVE
+duong.mai.chi11a1,Dương Mai Chi,11A1,11,ACTIVE
+ly.hoang.phuc11a1,Lý Hoàng Phúc,11A1,11,ACTIVE
+nguyen.ha.my11a1,Nguyễn Hà My,11A1,11,ACTIVE
+tran.nhat.minh11a1,Trần Nhật Minh,11A1,11,LOCKED
+pham.thanh.truc11a2,Phạm Thanh Trúc,11A2,11,ACTIVE
+le.anh.khoa11a2,Lê Anh Khoa,11A2,11,ACTIVE
+vo.ngoc.diep12a1,Võ Ngọc Diệp,12A1,12,ACTIVE
+truong.gia.khanh12a1,Trương Gia Khánh,12A1,12,ACTIVE
+dinh.thuy.duong12a1,Đinh Thùy Dương,12A1,12,PENDING_VERIFICATION
+huynh.tien.dat12a1,Huỳnh Tiến Đạt,12A1,12,ACTIVE
