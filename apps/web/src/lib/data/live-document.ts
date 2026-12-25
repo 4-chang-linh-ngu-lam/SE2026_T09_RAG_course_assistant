@@ -506,6 +506,25 @@ function routeVersion(value: string | undefined): number | undefined {
 }
 
 export function createLiveDocument(session: LiveIdentitySession, classes: ClassReads) {
+  const DOCS_TTL_MS = 45_000;
+  const docsCache = new Map<string, { expiresAt: number; value: DocumentItem[] }>();
+  const docsInflight = new Map<string, Promise<DocumentItem[]>>();
+
+  function invalidateDocs(classId?: string) {
+    if (!classId) {
+      docsCache.clear();
+      docsInflight.clear();
+      return;
+    }
+    const suffix = `:${classId}`;
+    for (const key of docsCache.keys()) {
+      if (key.endsWith(suffix)) docsCache.delete(key);
+    }
+    for (const key of docsInflight.keys()) {
+      if (key.endsWith(suffix)) docsInflight.delete(key);
+    }
+  }
+
   const document: DataAdapter['document'] = {
     async listClassDocuments(classId, signal) {
       return listClassDocuments(classId, signal);
@@ -591,6 +610,7 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
         const failure = uncertain ?? rejected[0];
         if (failure) throw failure.reason;
       }, true);
+      targets.forEach(classId => invalidateDocs(classId));
     },
     async revokeShare(documentId, classId) {
       await session.authenticated(async request => {
@@ -610,10 +630,12 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
           await request('revokeClassDocument', { pathParams: { documentId, classId } });
         }
       }, true);
+      invalidateDocs(classId);
     },
     async deleteDocument(documentId, options) {
       const query = options?.confirmMultiClass ? { confirm_multi_class: 'true' } : undefined;
       await session.authenticated(request => request('deleteDocument', { pathParams: { documentId }, query }), true);
+      invalidateDocs();
     },
     async saveNote(input) {
       return session.authenticated(async request => {
@@ -679,11 +701,24 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
     },
   };
 
-  function listClassDocuments(classId: string, signal?: AbortSignal): Promise<DocumentItem[]> {
-    return session.authenticated(async request => {
-      const rows = await readPages(request, 'classDocuments', record, signal, { classId });
-      return Promise.all(rows.map(row => loadDocumentItem(request, row, signal, classId)));
+  function listClassDocuments(classId: string, _signal?: AbortSignal): Promise<DocumentItem[]> {
+    const actorId = session.currentUser()?.id ?? 'anon';
+    const key = `${actorId}:${classId}`;
+    const hit = docsCache.get(key);
+    if (hit && hit.expiresAt > Date.now()) return Promise.resolve(hit.value);
+    const pending = docsInflight.get(key);
+    if (pending) return pending;
+    const promise = session.authenticated(async request => {
+      const rows = await readPages(request, 'classDocuments', record, undefined, { classId });
+      return Promise.all(rows.map(row => loadDocumentItem(request, row, undefined, classId)));
+    }).then(items => {
+      docsCache.set(key, { expiresAt: Date.now() + DOCS_TTL_MS, value: items });
+      return items;
+    }).finally(() => {
+      if (docsInflight.get(key) === promise) docsInflight.delete(key);
     });
+    docsInflight.set(key, promise);
+    return promise;
   }
 
   async function listClassNotes(classId: string, signal?: AbortSignal): Promise<PersonalNoteItem[]> {

@@ -358,6 +358,8 @@ label select {
   gap: 11px;
   color: var(--ink);
   min-height: 44px;
+  max-width: 100%;
+  min-width: 0;
   border-radius: var(--radius-md);
 }
 
@@ -377,10 +379,11 @@ label select {
   flex-direction: column;
   gap: 1px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .brand strong {
-  font-size: 21px;
+  font-size: clamp(18px, 1.3vw, 21px);
   line-height: 1.1;
   letter-spacing: -0.025em;
   font-weight: 700;
@@ -389,10 +392,11 @@ label select {
 
 .brand small {
   display: block;
-  font-size: 11px;
+  font-size: clamp(10.5px, 0.72vw, 11.5px);
   line-height: 1.25;
   color: var(--muted);
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 /* Shared Surfaces, Buttons, Notices, State Panels */

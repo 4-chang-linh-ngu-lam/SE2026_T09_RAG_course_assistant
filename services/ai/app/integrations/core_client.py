@@ -1,3 +1,5 @@
+import hashlib
+import time
 from enum import StrEnum
 from typing import Literal
 from uuid import UUID
@@ -58,15 +60,36 @@ class _IntrospectResponse(BaseModel):
     school_id: UUID | None = None
 
 
+_BURST_CACHE_TTL_S = 3.0
+_BURST_CACHE_MAX_ENTRIES = 512
+
+
 class CoreClient:
     def __init__(self, client: httpx.AsyncClient, settings: Settings):
         self.client = client
         self.settings = settings
         self.origin = settings.core_api_url
+        self._introspect_cache: dict[str, tuple[float, CurrentUser]] = {}
+        self._access_cache: dict[tuple[UUID, UUID, ClassAction], tuple[float, AccessDecision]] = {}
+
+    @staticmethod
+    def _prune_cache(cache: dict, now: float) -> None:
+        if len(cache) < _BURST_CACHE_MAX_ENTRIES:
+            return
+        expired = [k for k, (exp, _) in cache.items() if exp <= now]
+        for k in expired:
+            cache.pop(k, None)
+        if len(cache) >= _BURST_CACHE_MAX_ENTRIES:
+            cache.clear()
 
     async def introspect_token(self, token: str, correlation_id: str) -> CurrentUser:
         if not token or not token.strip() or len(token) > 4096:
             raise AppError(401)
+        token_key = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        now = time.monotonic()
+        cached = self._introspect_cache.get(token_key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
         result = await request_model(
             self.client,
             self.origin,
@@ -87,12 +110,15 @@ class CoreClient:
             raise AppError(401)
         if result.sub is None or result.roles is None or not result.roles:
             raise AppError(503)
-        return CurrentUser(
+        user = CurrentUser(
             id=result.sub,
             roles=tuple(result.roles),
             school_id=result.school_id,
             status="ACTIVE",
         )
+        self._prune_cache(self._introspect_cache, now)
+        self._introspect_cache[token_key] = (now + _BURST_CACHE_TTL_S, user)
+        return user
 
     async def verify_session(self, token: str, user_id: UUID, correlation_id: str) -> CurrentUser:
         user = await self.introspect_token(token, correlation_id)
@@ -121,6 +147,11 @@ class CoreClient:
     ) -> AccessDecision:
         if user.school_id is None or user.status != "ACTIVE":
             raise AppError(404)
+        cache_key = (user.id, class_id, action)
+        now = time.monotonic()
+        cached = self._access_cache.get(cache_key)
+        if cached is not None and cached[0] > now and cached[1].school_id == user.school_id:
+            return cached[1]
         decision = await request_model(
             self.client,
             self.origin,
@@ -140,4 +171,7 @@ class CoreClient:
             raise AppError(503)
         if decision.allowed and decision.school_id != user.school_id:
             raise AppError(503)
+        if decision.allowed:
+            self._prune_cache(self._access_cache, now)
+            self._access_cache[cache_key] = (now + _BURST_CACHE_TTL_S, decision)
         return decision
