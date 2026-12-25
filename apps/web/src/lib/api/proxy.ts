@@ -111,6 +111,12 @@ export function createCoreProxy(resolver: OriginResolver | UpstreamResolvers, fe
       for (const name of allowedHeaders) { const value = upstream.headers.get(name); if (value) responseHeaders.set(name, value); }
       if (service === 'core') {
         for (const cookie of upstream.headers.getSetCookie()) responseHeaders.append('Set-Cookie', cookie);
+        const secureAttr = publicOrigin.startsWith('https://') ? '; Secure' : '';
+        if ((operation === 'login' || operation === 'refresh') && upstream.ok) {
+          responseHeaders.append('Set-Cookie', `lumi_session=1; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secureAttr}`);
+        } else if (operation === 'logout' || operation === 'logoutAll' || (operation === 'refresh' && upstream.status === 401)) {
+          responseHeaders.append('Set-Cookie', `lumi_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureAttr}`);
+        }
       }
       const responseBody = upstream.status === 204 ? null : download && upstream.ok ? upstream.body : await upstream.arrayBuffer();
       return new Response(responseBody, { status: upstream.status, headers: responseHeaders });

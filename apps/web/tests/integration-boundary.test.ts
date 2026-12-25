@@ -95,7 +95,11 @@ test('proxy preserves backend cookies, origin, retry/correlation metadata withou
   }) as typeof fetch);
   const response = await proxy(new Request('http://localhost:3000/api/v1/auth/login', { method: 'POST', headers: { Origin: 'http://localhost:3000', 'X-Service-Key': 'must-not-forward' }, body: '{}' }), ['auth','login']);
   assert.equal(response.status, 200); assert.equal(forwarded!.get('Origin'), 'http://localhost:3000'); assert.equal(forwarded!.has('X-Service-Key'), false);
-  assert.equal(response.headers.getSetCookie().length, 1); assert.equal(response.headers.get('Cache-Control'), 'no-store'); assert.equal(response.headers.get('X-Correlation-ID'), 'correlation');
+  const setCookies = response.headers.getSetCookie();
+  assert.equal(setCookies.length, 2);
+  assert.ok(setCookies.some(c => c.startsWith('refresh_token=')));
+  assert.ok(setCookies.some(c => c.startsWith('lumi_session=1;')));
+  assert.equal(response.headers.get('Cache-Control'), 'no-store'); assert.equal(response.headers.get('X-Correlation-ID'), 'correlation');
 });
 test('upstream outage produces 503, does not fall back to local data', async () => {
   const proxy = createCoreProxy(() => 'http://core:8000', (async () => { throw new TypeError('down'); }) as typeof fetch);
