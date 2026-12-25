@@ -54,6 +54,8 @@ jobs:
           alembic check
           alembic heads --verbose
       - name: Full Learning tests (including QAS-03 race & PostgreSQL migrations)
+        env:
+          PYTHONPATH: .:..
         run: pytest -q --junitxml=test-results.xml
       - name: Upload test evidence
         if: always()
