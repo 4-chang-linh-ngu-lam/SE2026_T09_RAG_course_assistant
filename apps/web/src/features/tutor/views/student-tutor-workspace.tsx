@@ -456,7 +456,7 @@ export function StudentTutorWorkspace({ data, params, reload }: Props) {
     const capturedClassId = activeClassId;
     const IDLE_FREEZE_MS = 3 * 60 * 1000;
     const MIN_SYNC_GAP_MS = 5000;
-    const ACTIVE_POLL_MS = 20_000;
+    const ACTIVE_POLL_MS = 45_000;
 
     const runSync = (force = false) => {
       if (scopeIdRef.current !== capturedScopeId) return;

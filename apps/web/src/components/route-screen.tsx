@@ -116,7 +116,7 @@ function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams})
     if(LIVE_REFRESH_EXCLUDED_ROUTES.has(routeId))return;
 
     const IDLE_FREEZE_MS=3*60*1000;
-    const MIN_SYNC_GAP_MS=8000;
+    const MIN_SYNC_GAP_MS=15_000;
     const triggerRefresh=()=>{
       if(typeof document!=='undefined'&&document.visibilityState!=='visible')return;
       const now=Date.now();
@@ -135,7 +135,7 @@ function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams})
     window.addEventListener('focus',handleFocusOrVisible);
     document.addEventListener('visibilitychange',handleFocusOrVisible);
 
-    const pollMs=docProcessingActive?12_000:LIVE_PERIODIC_REFRESH_ROUTES.has(routeId)?30_000:0;
+    const pollMs=docProcessingActive?15_000:LIVE_PERIODIC_REFRESH_ROUTES.has(routeId)?60_000:0;
     const timer=pollMs>0?window.setInterval(()=>{
       if(document.visibilityState!=='visible')return;
       if(!docProcessingActive&&Date.now()-lastActivityRef.current>IDLE_FREEZE_MS)return;

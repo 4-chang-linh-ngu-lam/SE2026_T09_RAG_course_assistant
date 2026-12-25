@@ -15,8 +15,8 @@ import { errorMessage } from '@/lib/api/errors';
 import type { NotificationItem } from '@/lib/domain';
 import { useSession } from './session-provider';
 
-const POLL_INTERVAL_MS = 30_000;
-const VISIBILITY_THROTTLE_MS = 10_000;
+const POLL_INTERVAL_MS = 60_000;
+const VISIBILITY_THROTTLE_MS = 20_000;
 const RECENT_LIMIT = 8;
 
 export type NotificationBadgeContextValue = {
