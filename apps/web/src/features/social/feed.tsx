@@ -103,7 +103,7 @@ export function ClassFeedFeature({ data, role, user, params, reload }: Props) {
     }
   }
 
-  async function handleLoadMoreComments(postId: string, cursor: string) {
+  async function handleLoadMoreComments(postId: string, cursor?: string) {
     if (!params.classId || loadingCommentsId) return;
     setLoadingCommentsId(postId);
     setErrorTarget({ kind: 'post', postId });
@@ -111,7 +111,13 @@ export function ClassFeedFeature({ data, role, user, params, reload }: Props) {
     try {
       const page = await adapter.social.listComments(params.classId, postId, cursor);
       setLocalPosts(current => (current ?? posts).map(post => post.id === postId
-        ? { ...post, comments: mergeFeedComments(post.comments, page.items), commentsNextCursor: page.next_cursor }
+        ? {
+            ...post,
+            comments: cursor ? mergeFeedComments(post.comments, page.items) : page.items,
+            commentsNextCursor: page.next_cursor,
+            commentsLoaded: true,
+            commentCount: cursor ? Math.max(post.commentCount ?? 0, mergeFeedComments(post.comments, page.items).length) : page.next_cursor ? Math.max(post.commentCount ?? 0, page.items.length) : page.items.length,
+          }
         : post));
     } catch (err: unknown) {
       setErrorTarget({ kind: 'post', postId });
@@ -129,7 +135,13 @@ export function ClassFeedFeature({ data, role, user, params, reload }: Props) {
     try {
       const updated = await adapter.social.updatePost(params.classId, postId, editContent.trim());
       setLocalPosts(current => updateFeedPosts(current, readyData.feedPosts, existing => existing.map(post => post.id === postId
-        ? { ...updated, comments: post.comments, commentsNextCursor: post.commentsNextCursor }
+        ? {
+            ...updated,
+            comments: post.comments,
+            commentsNextCursor: post.commentsNextCursor,
+            ...(post.commentsLoaded !== undefined ? { commentsLoaded: post.commentsLoaded } : {}),
+            ...(typeof post.commentCount === 'number' ? { commentCount: post.commentCount } : {}),
+          }
         : post)));
       setEditingPostId(null);
       setEditContent('');
@@ -168,7 +180,11 @@ export function ClassFeedFeature({ data, role, user, params, reload }: Props) {
     try {
       const created = await adapter.social.createComment(params.classId, postId, text);
       setLocalPosts(current => updateFeedPosts(current, readyData.feedPosts, existing => existing.map(post => post.id === postId
-        ? { ...post, comments: mergeFeedComments(post.comments, [created]) }
+        ? {
+            ...post,
+            comments: mergeFeedComments(post.comments, [created]),
+            ...(typeof post.commentCount === 'number' ? { commentCount: post.commentCount + 1 } : {}),
+          }
         : post)));
       setCommentInputs(prev => ({ ...prev, [postId]: '' }));
     } catch (err: unknown) {
@@ -191,7 +207,11 @@ export function ClassFeedFeature({ data, role, user, params, reload }: Props) {
       } else {
         await adapter.social.deleteComment(params.classId, deleteTarget.postId, deleteTarget.commentId);
         setLocalPosts(current => updateFeedPosts(current, readyData.feedPosts, existing => existing.map(post => post.id === deleteTarget.postId
-          ? { ...post, comments: post.comments.filter(comment => comment.id !== deleteTarget.commentId) }
+          ? {
+              ...post,
+              comments: post.comments.filter(comment => comment.id !== deleteTarget.commentId),
+              ...(typeof post.commentCount === 'number' ? { commentCount: Math.max(0, post.commentCount - 1) } : {}),
+            }
           : post)));
       }
       setDeleteTarget(null);
@@ -353,8 +373,24 @@ export function ClassFeedFeature({ data, role, user, params, reload }: Props) {
                 <div className="feed-comments-region">
                   <div className="feed-comments-header">
                     <span className="muted" style={{ fontWeight: 600, fontSize: '12px' }}>
-                      Bình luận ({post.comments.length}{post.commentsNextCursor ? '+' : ''})
+                      {post.commentsLoaded === false
+                        ? (typeof post.commentCount === 'number' ? `Bình luận (${post.commentCount})` : 'Bình luận')
+                        : `Bình luận (${post.comments.length}${post.commentsNextCursor ? '+' : ''})`}
                     </span>
+                    {post.commentsLoaded === false && (typeof post.commentCount === 'number' ? post.commentCount > post.comments.length : true) && (
+                      <button
+                        className="text-link-btn"
+                        type="button"
+                        disabled={loadingCommentsId === post.id}
+                        onClick={() => void handleLoadMoreComments(post.id)}
+                      >
+                        {loadingCommentsId === post.id
+                          ? 'Đang tải…'
+                          : typeof post.commentCount === 'number'
+                            ? (post.comments.length > 0 ? `Xem tất cả ${post.commentCount} bình luận` : `Xem ${post.commentCount} bình luận`)
+                            : 'Xem bình luận'}
+                      </button>
+                    )}
                   </div>
 
                   <div className="feed-comments-list">

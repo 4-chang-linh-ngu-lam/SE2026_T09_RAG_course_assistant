@@ -84,9 +84,18 @@ function decodeComment(value: unknown, postId: string, actor: User, canModerate 
   };
 }
 
-function decodePost(value: unknown, actor: User, comments: FeedComment[] = [], commentsNextCursor: string | null = null, canModerate = false): FeedPost {
+function decodePost(
+  value: unknown,
+  actor: User,
+  comments: FeedComment[] = [],
+  commentsNextCursor: string | null = null,
+  canModerate = false,
+  commentsLoaded = true,
+): FeedPost {
   const source = record(value), author = record(source.author);
   const authorId = string(author.id), classId = string(source.class_id);
+  const rawCount = source.comment_count;
+  const commentCount = typeof rawCount === 'number' && Number.isInteger(rawCount) && rawCount >= 0 ? rawCount : undefined;
   return {
     id: string(source.id),
     classId,
@@ -99,6 +108,8 @@ function decodePost(value: unknown, actor: User, comments: FeedComment[] = [], c
     canDelete: authorId === actor.id || canModerate,
     comments,
     commentsNextCursor,
+    ...(commentCount !== undefined ? { commentCount } : {}),
+    commentsLoaded,
   };
 }
 
@@ -598,16 +609,13 @@ export function createLiveCore(session: LiveIdentitySession) {
   async function readPosts(classId: string, cursor?: string, signal?: AbortSignal): Promise<Page<FeedPost>> {
     const current = await actor();
     const loader = () => session.authenticated(async request => {
-      const classData = await readClass(classId);
+      const [classData, rawPosts] = await Promise.all([
+        readClass(classId),
+        request('posts', { pathParams: { classId }, query: { limit: 20, cursor }, signal: cursor ? signal : undefined }),
+      ]);
       const canModerate = classData.teachingRole === 'PRIMARY' || classData.teachingRole === 'ASSISTING';
-      const posts = page(await request('posts', { pathParams: { classId }, query: { limit: 20, cursor }, signal: cursor ? signal : undefined }), item => item);
-      const items = await Promise.all(posts.items.map(async value => {
-        const post = record(value);
-        const postId = string(post.id);
-        const comments = page(await request('comments', { pathParams: { classId, postId }, query: { limit: 20 }, signal: cursor ? signal : undefined }), item => decodeComment(item, postId, current, canModerate));
-        return decodePost(value, current, comments.items, comments.next_cursor, canModerate);
-      }));
-      return { items, next_cursor: posts.next_cursor };
+      const posts = page(rawPosts, item => decodePost(item, current, [], null, canModerate, false));
+      return { items: posts.items, next_cursor: posts.next_cursor };
     });
     if (cursor) return loader();
     return cachedRead(`posts:${classId}:${current.id}`, POSTS_TTL_MS, loader);
@@ -616,9 +624,12 @@ export function createLiveCore(session: LiveIdentitySession) {
   async function readComments(classId: string, postId: string, cursor?: string, signal?: AbortSignal): Promise<Page<FeedComment>> {
     return session.authenticated(async request => {
       const current = await actor();
-      const classData = await readClass(classId, signal);
+      const [classData, rawComments] = await Promise.all([
+        readClass(classId, signal),
+        request('comments', { pathParams: { classId, postId }, query: { limit: 20, cursor }, signal }),
+      ]);
       const canModerate = classData.teachingRole === 'PRIMARY' || classData.teachingRole === 'ASSISTING';
-      return page(await request('comments', { pathParams: { classId, postId }, query: { limit: 20, cursor }, signal }), item => decodeComment(item, postId, current, canModerate));
+      return page(rawComments, item => decodeComment(item, postId, current, canModerate));
     });
   }
 
@@ -682,12 +693,12 @@ export function createLiveCore(session: LiveIdentitySession) {
     if (routeId === 's.overview' || routeId === 't.overview') {
       const classId = params.classId;
       if (!classId) return { kind: 'unavailable', message: 'Thiếu mã lớp trong đường dẫn.' };
-      const [classSummary, posts] = await Promise.all([
+      const [classSummary, posts, classMembers] = await Promise.all([
         readClass(classId, signal),
         session.authenticated(request => request('posts', { pathParams: { classId }, query: { limit: 1 }, signal })).then(value => page(value, item => decodePost(item, current))),
+        routeId === 't.overview' ? readClassMembers(classId, signal) : Promise.resolve(undefined),
       ]);
       const latest = posts.items[0];
-      const classMembers = routeId === 't.overview' ? await readClassMembers(classId, signal) : undefined;
       return { kind: 'ready', classSummary, classMembers, pendingCapabilities, classOverview: {
         summary: classSummary,
         ...(latest ? { announcement: { id: latest.id, authorName: latest.authorName, authorRole: '', authorInitials: latest.authorName.trim().split(/\s+/).slice(-2).map(part => part[0]).join(''), timeAgo: new Date(latest.createdAt).toLocaleString('vi-VN'), title: 'Bài viết mới nhất', content: latest.content } } : {}),

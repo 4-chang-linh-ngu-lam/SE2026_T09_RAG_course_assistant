@@ -49,6 +49,7 @@ class PostResponse(BaseModel):
     body: str
     created_at: datetime
     updated_at: datetime
+    comment_count: int = 0
 
 
 class PostListResponse(Page[PostResponse]):

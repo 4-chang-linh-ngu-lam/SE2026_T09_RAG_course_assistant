@@ -20,7 +20,7 @@ function harness(role: 'STUDENT' | 'LECTURER' = 'STUDENT', notifications: unknow
     if (url.pathname === `/api/v1/classes/${classId}`) return Response.json({ id: classId, school_id: '00000000-0000-4000-8000-000000000004', academic_year_id: '00000000-0000-4000-8000-000000000005', semester_id: '00000000-0000-4000-8000-000000000006', course_id: '00000000-0000-4000-8000-000000000007', homeroom_class_id: null, name: 'Toán 9A', grade_level: 9, enrollment_mode: 'AUTO', status: 'ACTIVE', version: 1, teaching_role: role === 'LECTURER' ? 'PRIMARY' : null, student_count: 20, primary_teacher_name: 'Teacher A' });
     if (url.pathname.endsWith('/members')) return Response.json([{student_id: actorId, student_display_name: 'Student A'}]);
     if (url.pathname.endsWith('/calendar')) return Response.json({items: [], next_cursor: null});
-    if (url.pathname === `/api/v1/classes/${classId}/posts`) return Response.json({ items: [{ id: postId, class_id: classId, author: { id: actorId, display_name: 'Học sinh' }, body: 'Bài viết thật từ Core', created_at: '2026-10-28T10:00:00Z', updated_at: '2026-10-28T10:00:00Z' }], next_cursor: null });
+    if (url.pathname === `/api/v1/classes/${classId}/posts`) return Response.json({ items: [{ id: postId, class_id: classId, author: { id: actorId, display_name: 'Học sinh' }, body: 'Bài viết thật từ Core', created_at: '2026-10-28T10:00:00Z', updated_at: '2026-10-28T10:00:00Z', comment_count: 1 }], next_cursor: null });
     if (url.pathname === `/api/v1/classes/${classId}/posts/${postId}/comments`) return Response.json({ items: [{ id: '00000000-0000-4000-8000-000000000008', post_id: postId, author: { id: actorId, display_name: 'Học sinh' }, body: 'Bình luận Core', created_at: '2026-10-28T10:01:00Z', updated_at: '2026-10-28T10:01:00Z' }], next_cursor: null });
     if (url.pathname === '/api/v1/notifications') return Response.json({ items: notifications, unread_count: 7, next_cursor: null });
     if (url.pathname === '/api/v1/notifications/read-all' && method === 'POST') return new Response(null, { status: 204 });
@@ -40,7 +40,12 @@ test('live workspace decodes class feed and comments from documented Core operat
   assert.equal(result.feedPosts?.[0].content, 'Bài viết thật từ Core');
   assert.equal(result.feedPosts?.[0].authorRole, undefined);
   assert.equal(result.feedPosts?.[0].canEdit, true);
-  assert.equal(result.feedPosts?.[0].comments[0].content, 'Bình luận Core');
+  assert.equal(result.feedPosts?.[0].commentCount, 1);
+  assert.equal(result.feedPosts?.[0].commentsLoaded, false);
+  assert.equal(result.feedPosts?.[0].comments.length, 0);
+  assert.equal(calls.some(call => call.path.includes('/comments')), false);
+  const commentsPage = await core.social.listComments(classId, postId);
+  assert.equal(commentsPage.items[0].content, 'Bình luận Core');
   assert.ok(calls.every(call => call.method === 'POST' || call.authorization === 'Bearer access-test'));
 });
 

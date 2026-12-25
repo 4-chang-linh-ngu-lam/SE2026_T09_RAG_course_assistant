@@ -10,6 +10,7 @@ from app.common.auth_dependencies import CurrentUser, get_current_user
 from app.common.db import get_db
 from app.common.errors import ErrorEnvelope
 from app.common.pagination import Pagination, get_pagination
+from app.modules.social.comments import public as comments_public
 from app.modules.social.feed.schemas import (
     PostCreateRequest,
     PostListResponse,
@@ -64,7 +65,19 @@ def list_posts(
     pagination: PageParam,
     service: Service,
 ) -> Response:
-    return _json(service.list_posts(class_id, pagination, user))
+    page = service.list_posts(class_id, pagination, user)
+    if page.items:
+        counts = comments_public.count_comments_by_posts(
+            [item.id for item in page.items], session=service.session
+        )
+        page = PostListResponse(
+            items=[
+                item.model_copy(update={"comment_count": counts.get(item.id, 0)})
+                for item in page.items
+            ],
+            next_cursor=page.next_cursor,
+        )
+    return _json(page)
 
 
 @router.post("/classes/{class_id}/posts", response_model=PostResponse, status_code=201)

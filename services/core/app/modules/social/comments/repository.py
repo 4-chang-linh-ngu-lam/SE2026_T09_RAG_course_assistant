@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.common.errors import AppError
@@ -53,3 +53,16 @@ class CommentsRepository:
                 query.order_by(PostComment.created_at.asc(), PostComment.id.asc()).limit(limit + 1)
             )
         )
+
+    def count_by_posts(self, post_ids: list[UUID]) -> dict[UUID, int]:
+        if not post_ids:
+            return {}
+        rows = self.session.execute(
+            select(PostComment.post_id, func.count(PostComment.id))
+            .where(
+                PostComment.post_id.in_(post_ids),
+                PostComment.deleted_at.is_(None),
+            )
+            .group_by(PostComment.post_id)
+        ).all()
+        return {post_id: int(count) for post_id, count in rows}

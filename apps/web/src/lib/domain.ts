@@ -47,6 +47,8 @@ export type FeedPost = {
   canDelete?: boolean;
   comments: FeedComment[];
   commentsNextCursor?: string | null;
+  commentCount?: number;
+  commentsLoaded?: boolean;
 };
 
 export type CalendarEvent = {
