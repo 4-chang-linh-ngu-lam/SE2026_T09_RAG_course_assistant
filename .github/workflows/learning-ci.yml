@@ -46,6 +46,7 @@ jobs:
           python-version: "3.12"
       - run: pip install -e ../../packages/service-auth
       - run: pip install -e '.[dev]'
+      - run: pip install 'pillow>=11,<14' 'opencv-python-headless>=4.10,<6' 'pymupdf>=1.25,<3'
       - name: Lint
         run: ruff check app migrations tests
       - name: Apply migrations and detect drift
@@ -55,7 +56,7 @@ jobs:
           alembic heads --verbose
       - name: Full Learning tests (including QAS-03 race & PostgreSQL migrations)
         env:
-          PYTHONPATH: .:..
+          PYTHONPATH: .:..:../rag
         run: pytest -q --junitxml=test-results.xml
       - name: Upload test evidence
         if: always()
