@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select
@@ -54,7 +55,7 @@ class CommentsRepository:
             )
         )
 
-    def count_by_posts(self, post_ids: list[UUID]) -> dict[UUID, int]:
+    def count_by_posts(self, post_ids: Sequence[UUID]) -> dict[UUID, int]:
         if not post_ids:
             return {}
         rows = self.session.execute(
