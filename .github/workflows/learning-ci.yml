@@ -67,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build Learning Docker image
-        run: docker build -t rag-course-learning:ci services/learning
+        run: docker build -f services/learning/Dockerfile -t rag-course-learning:ci .
   web-check-and-build:
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -216,8 +216,7 @@ test('integrations marks learningDeadlineProjection as contracted', () => {
 });
 
 test('s.tutor deep-links citations to s.reader, loads Document classHasSources & quickNotes, and isolates 503 vs 401', async () => {
-  let docsMode: 'ok' | 'empty' | '503' | '401' = 'ok';
-  const h = createHarness('STUDENT', {
+  const makeTutorHarness = (docsMode: 'ok' | 'empty' | '503' | '401') => createHarness('STUDENT', {
     [`GET /api/ai/v1/classes/${classId}/tutor/conversations`]: () =>
       Response.json([{ id: convId, class_id: classId, title: 'Ôn tập', default_mode: 'STEP_BY_STEP', updated_at: now }]),
     [`GET /api/ai/v1/tutor/conversations/${convId}/messages`]: () =>
@@ -272,6 +271,7 @@ test('s.tutor deep-links citations to s.reader, loads Document classHasSources &
     },
   });
 
+  const h = makeTutorHarness('ok');
   const ready = await h.ai.workspace.load('s.tutor', { classId });
   assert.equal(ready.kind, 'ready');
   if (ready.kind !== 'ready') return;
@@ -284,13 +284,11 @@ test('s.tutor deep-links citations to s.reader, loads Document classHasSources &
   assert.equal(tutor.citations[0].readerHref, `/student/classes/${classId}/documents/${docId}?version=2&page=3&quote=${new URLSearchParams({ quote: tutor.citations[0].excerpt }).get('quote') ? new URLSearchParams({ quote: tutor.citations[0].excerpt }).toString().slice(6) : ''}`);
   assert.equal(tutor.citations[1].readerHref, `/student/classes/${classId}/documents`);
 
-  docsMode = 'empty';
-  const noSources = await h.ai.workspace.load('s.tutor', { classId });
+  const noSources = await makeTutorHarness('empty').ai.workspace.load('s.tutor', { classId });
   assert.equal(noSources.kind === 'ready' && noSources.tutorWorkspace?.classHasSources, false);
   assert.deepEqual(noSources.kind === 'ready' ? noSources.tutorWorkspace?.classDocuments : null, []);
 
-  docsMode = '503';
-  const degraded = await h.ai.workspace.load('s.tutor', { classId });
+  const degraded = await makeTutorHarness('503').ai.workspace.load('s.tutor', { classId });
   assert.equal(degraded.kind, 'ready');
   if (degraded.kind === 'ready') {
     assert.equal(degraded.tutorWorkspace?.classHasSources, true);
@@ -298,15 +296,13 @@ test('s.tutor deep-links citations to s.reader, loads Document classHasSources &
     assert.deepEqual(degraded.tutorWorkspace?.quickNotes, []);
   }
 
-  docsMode = '401';
-  await assert.rejects(h.ai.workspace.load('s.tutor', { classId }), (err: unknown) => err instanceof ApiError && err.status === 401);
-  assert.equal(h.lostCount(), 1);
+  const expired = makeTutorHarness('401');
+  await assert.rejects(expired.ai.workspace.load('s.tutor', { classId }), (err: unknown) => err instanceof ApiError && err.status === 401);
+  assert.equal(expired.lostCount(), 1);
 });
 
 test('s.overview and s.home enrich live materials, upcoming activities, recent studies & tutorSuggestions with 503 fault isolation', async () => {
-  let failLearning = false;
-  let failDoc = false;
-  const h = createHarness('STUDENT', {
+  const makeStudentHarness = (failDoc: boolean, failLearning: boolean) => createHarness('STUDENT', {
     [`GET /api/v1/classes/${classId}/documents`]: () =>
       failDoc
         ? Response.json({ error: { code: 'UNAVAILABLE', message: 'down' } }, { status: 503 })
@@ -329,6 +325,7 @@ test('s.overview and s.home enrich live materials, upcoming activities, recent s
       Response.json({ classId: secondClassId, completedHistoryCount: 0, history: [], activities: [] }),
   });
 
+  const h = makeStudentHarness(false, false);
   const baseOverview = await h.core.workspace.load('s.overview', { classId });
   const overview = await h.dashboard.enrich('s.overview', { classId }, baseOverview);
   assert.equal(overview.kind, 'ready');
@@ -357,9 +354,8 @@ test('s.overview and s.home enrich live materials, upcoming activities, recent s
     assert.equal(home.studentHome?.tutorSuggestions.length, 2);
   }
 
-  failDoc = true;
-  failLearning = true;
-  const degraded = await h.dashboard.enrich('s.overview', { classId }, await h.core.workspace.load('s.overview', { classId }));
+  const degradedHarness = makeStudentHarness(true, true);
+  const degraded = await degradedHarness.dashboard.enrich('s.overview', { classId }, await degradedHarness.core.workspace.load('s.overview', { classId }));
   assert.equal(degraded.kind, 'ready');
   if (degraded.kind === 'ready') {
     assert.deepEqual(degraded.classOverview?.recentMaterials, []);
@@ -368,7 +364,6 @@ test('s.overview and s.home enrich live materials, upcoming activities, recent s
 });
 
 test('t.overview and t.home enrich activities & pendingGrading metrics and keep metrics undefined on Learning 503', async () => {
-  let mode: 'ok' | '503' | '401' = 'ok';
   const queueResponse = (targetClassId: string, ungradedCount: number, openAppealCount: number) =>
     Response.json({
       items: Array.from({ length: ungradedCount }, () => ({
@@ -408,7 +403,7 @@ test('t.overview and t.home enrich activities & pendingGrading metrics and keep 
       proposals: [],
     });
 
-  const h = createHarness('LECTURER', {
+  const makeTeacherHarness = (mode: 'ok' | '503' | '401') => createHarness('LECTURER', {
     [`GET /api/learning/v1/classes/${classId}/activities`]: () => {
       if (mode === '503') return Response.json({ error: { code: 'UNAVAILABLE', message: 'down' } }, { status: 503 });
       if (mode === '401') return Response.json({ error: { code: 'UNAUTHENTICATED', message: 'expired' } }, { status: 401 });
@@ -447,6 +442,7 @@ test('t.overview and t.home enrich activities & pendingGrading metrics and keep 
         : queueResponse(secondClassId, 1, 0),
   });
 
+  const h = makeTeacherHarness('ok');
   const overview = await h.dashboard.enrich('t.overview', { classId }, await h.core.workspace.load('t.overview', { classId }));
   assert.equal(overview.kind, 'ready');
   if (overview.kind === 'ready') {
@@ -461,17 +457,17 @@ test('t.overview and t.home enrich activities & pendingGrading metrics and keep 
     assert.equal(home.teacherHome?.stats?.pendingGrading, 4);
   }
 
-  mode = '503';
-  const degradedHome = await h.dashboard.enrich('t.home', {}, await h.core.workspace.load('t.home', {}));
+  const degradedHarness = makeTeacherHarness('503');
+  const degradedHome = await degradedHarness.dashboard.enrich('t.home', {}, await degradedHarness.core.workspace.load('t.home', {}));
   assert.equal(degradedHome.kind === 'ready' && degradedHome.teacherHome?.stats?.pendingGrading, undefined);
 
-  const degradedOverview = await h.dashboard.enrich('t.overview', { classId }, await h.core.workspace.load('t.overview', { classId }));
+  const degradedOverview = await degradedHarness.dashboard.enrich('t.overview', { classId }, await degradedHarness.core.workspace.load('t.overview', { classId }));
   assert.equal(degradedOverview.kind === 'ready' && degradedOverview.teacherMetrics, undefined);
 
-  mode = '401';
+  const expiredHarness = makeTeacherHarness('401');
   await assert.rejects(
-    h.dashboard.enrich('t.overview', { classId }, await h.core.workspace.load('t.overview', { classId })),
+    expiredHarness.dashboard.enrich('t.overview', { classId }, await expiredHarness.core.workspace.load('t.overview', { classId })),
     (err: unknown) => err instanceof ApiError && err.status === 401,
   );
-  assert.equal(h.lostCount(), 1);
+  assert.equal(expiredHarness.lostCount(), 1);
 });

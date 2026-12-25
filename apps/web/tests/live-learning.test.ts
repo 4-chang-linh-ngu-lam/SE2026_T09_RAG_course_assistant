@@ -635,9 +635,7 @@ test('live assignment grading and correction include scoped submissions, files a
 
 test('live assignment editor merges recipient state with Core enrollment and works without roster names', async () => {
   const enrolled = id(56), retained = id(57);
-  let missingRoster = false;
-  let explicit = true;
-  const h = harness({
+  const makeEditorHarness = (explicit: boolean, missingRoster: boolean) => harness({
     [`GET ${assignment}`]: json({ assignment: definition, submissions: [], can_submit: false, submit_blocked_reason: null }),
     [`GET ${assignment}/recipients`]: () => Response.json({
       class_id: classId, assignment_id: assignmentId, revision: definition.revision, default_assigned: !explicit,
@@ -647,21 +645,19 @@ test('live assignment editor merges recipient state with Core enrollment and wor
       { student_id: actorId, student_display_name: 'An' }, { student_id: enrolled, student_display_name: 'Bình' },
     ]),
   });
-  async function openEditor() {
-    const page = await h.assignment.load('t.assignmentEditor', assignmentScope);
+  async function openEditor(target: ReturnType<typeof makeEditorHarness>) {
+    const page = await target.assignment.load('t.assignmentEditor', assignmentScope);
     if (page.kind !== 'editor') return assert.fail('Missing assignment editor');
     return page;
   }
-  assert.deepEqual((await openEditor()).audience, [
+  const h = makeEditorHarness(true, false);
+  assert.deepEqual((await openEditor(h)).audience, [
     { userId: actorId, assigned: true, displayName: 'An' },
     { userId: enrolled, assigned: false, displayName: 'Bình' },
     { userId: retained, assigned: true },
   ]);
-  explicit = false;
-  assert.ok((await openEditor()).audience.every(entry => entry.assigned));
-  explicit = true;
-  missingRoster = true;
-  const fallback = await openEditor();
+  assert.ok((await openEditor(makeEditorHarness(false, false))).audience.every(entry => entry.assigned));
+  const fallback = await openEditor(makeEditorHarness(true, true));
   assert.equal(fallback.audienceRosterAvailable, false);
   assert.deepEqual(fallback.audience, [{ userId: actorId, assigned: true }, { userId: retained, assigned: true }]);
 });

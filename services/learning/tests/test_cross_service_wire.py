@@ -505,10 +505,10 @@ def test_learning_core_notification_delivery_and_lost_ack_retry(wire, monkeypatc
             )
         )
         assert len(events) == 5
-        for event in events:
-            assert event.status == "PENDING" and event.retry_count == 1
-            assert event.next_retry_at is not None and event.sent_at is None
-            event.next_retry_at = utcnow() - timedelta(seconds=1)
+        for outbox_event in events:
+            assert outbox_event.status == "PENDING" and outbox_event.retry_count == 1
+            assert outbox_event.next_retry_at is not None and outbox_event.sent_at is None
+            outbox_event.next_retry_at = utcnow() - timedelta(seconds=1)
 
     retry = wire.run(run_worker_cycle, wire.database, wire.core_client, correlation_id)
     assert (retry["notifications_sent"], retry["notifications_failed"]) == (5, 0)
