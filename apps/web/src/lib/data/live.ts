@@ -29,6 +29,7 @@ const practiceAuthoring = createLivePracticeAuthoring(session, core, liveAi);
 const learning = createLiveLearning(session, core, practiceAuthoring);
 const dashboard = createLiveDashboardEnricher(session, {
   listClassDocuments: document.listClassDocuments,
+  listRecentClassDocuments: document.listRecentClassDocuments,
 });
 
 export const adapter: DataAdapter = {
@@ -55,7 +56,10 @@ export const adapter: DataAdapter = {
       if (learning.workspace.handles(routeId)) return learning.workspace.load(routeId, params, signal);
       const docData = document.loadWorkspace(routeId, params, signal);
       if (docData) return docData;
-      return dashboard.enrich(routeId, params, await core.workspace.load(routeId, params, signal), signal);
+      const preloaded = dashboard.preload(routeId, params, signal);
+      if (preloaded) void preloaded.catch(() => undefined);
+      const baseData = await core.workspace.load(routeId, params, signal);
+      return dashboard.enrich(routeId, params, baseData, signal, preloaded);
     },
   },
 };

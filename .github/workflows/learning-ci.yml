@@ -44,7 +44,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: pip install -e ../../packages/service-auth
       - run: pip install -e '.[dev]'
+      - run: pip install 'pillow>=11,<14' 'opencv-python-headless>=4.10,<6' 'pymupdf>=1.25,<3'
       - name: Lint
         run: ruff check app migrations tests
       - name: Apply migrations and detect drift
@@ -53,6 +55,8 @@ jobs:
           alembic check
           alembic heads --verbose
       - name: Full Learning tests (including QAS-03 race & PostgreSQL migrations)
+        env:
+          PYTHONPATH: .:..:../rag
         run: pytest -q --junitxml=test-results.xml
       - name: Upload test evidence
         if: always()
@@ -67,7 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build Learning Docker image
-        run: docker build -t rag-course-learning:ci services/learning
+        run: docker build -f services/learning/Dockerfile -t rag-course-learning:ci .
   web-check-and-build:
     runs-on: ubuntu-latest
     timeout-minutes: 15

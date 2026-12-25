@@ -583,6 +583,11 @@ export function createLiveCore(session: LiveIdentitySession) {
 
   async function readClass(classId: string, _signal?: AbortSignal) {
     const current = await actor();
+    const listCached = classCache.get(current.id);
+    if (listCached && listCached.expiresAt > Date.now()) {
+      const hit = listCached.map.get(classId);
+      if (hit) return hit;
+    }
     return cachedRead(
       `classDetail:${current.id}:${classId}`,
       CLASS_TTL_MS,

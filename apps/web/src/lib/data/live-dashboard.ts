@@ -81,16 +81,44 @@ function practiceProgress(activity: PracticeActivity) {
 
 export function createLiveDashboardEnricher(
   session: LiveIdentitySession,
-  documentContext: Pick<LiveDocumentContext, 'listClassDocuments'>,
+  documentContext: Pick<LiveDocumentContext, 'listClassDocuments'> &
+    Partial<Pick<LiveDocumentContext, 'listRecentClassDocuments'>>,
 ) {
+  const DASHBOARD_TTL_MS = 20_000;
   const read = learningReader(session);
   const teacherActivities = createTeacherActivityReader(session);
   const gradingQueue = createGradingReader(session);
+  const cache = new Map<string, { expiresAt: number; value: unknown }>();
+  const inflight = new Map<string, Promise<unknown>>();
+
+  function cachedOptional<T>(keyPrefix: string, classId: string, loader: () => Promise<T>, fallback: T, signal?: AbortSignal): Promise<T> {
+    const actorId = session.currentUser()?.id;
+    if (!actorId) return optionalServiceRead(loader, fallback, signal);
+    const key = `${keyPrefix}:${actorId}:${classId}`;
+    const hit = cache.get(key);
+    if (hit && hit.expiresAt > Date.now()) return Promise.resolve(hit.value as T);
+    const pending = inflight.get(key);
+    if (pending) return pending as Promise<T>;
+    const promise = optionalServiceRead(
+      async () => {
+        const value = await loader();
+        cache.set(key, { expiresAt: Date.now() + DASHBOARD_TTL_MS, value });
+        return value;
+      },
+      fallback,
+    ).finally(() => {
+      if (inflight.get(key) === promise) inflight.delete(key);
+    });
+    inflight.set(key, promise);
+    return promise;
+  }
 
   function readAssessments(classId: string, signal?: AbortSignal) {
-    return optionalServiceRead(
+    return cachedOptional(
+      'assessments',
+      classId,
       () =>
-        read('assessments', { pathParams: { classId }, signal }, raw =>
+        read('assessments', { pathParams: { classId } }, raw =>
           list(record(raw).items, decodeSummary),
         ),
       [],
@@ -99,9 +127,11 @@ export function createLiveDashboardEnricher(
   }
 
   function readAssignments(classId: string, signal?: AbortSignal) {
-    return optionalServiceRead(
+    return cachedOptional(
+      'assignments',
+      classId,
       () =>
-        read('assignments', { pathParams: { classId }, signal }, raw =>
+        read('assignments', { pathParams: { classId } }, raw =>
           list(record(raw).items, decodeAssignmentSummary),
         ),
       [],
@@ -110,8 +140,30 @@ export function createLiveDashboardEnricher(
   }
 
   function readPractices(classId: string, signal?: AbortSignal) {
-    return optionalServiceRead(
-      () => read('practices', { pathParams: { classId }, signal }, decodePracticeList),
+    return cachedOptional(
+      'practices',
+      classId,
+      () => read('practices', { pathParams: { classId } }, decodePracticeList),
+      null,
+      signal,
+    );
+  }
+
+  function readTeacherActivitiesCached(classId: string, signal?: AbortSignal) {
+    return cachedOptional(
+      'teacherActivities',
+      classId,
+      () => teacherActivities(classId, undefined),
+      null,
+      signal,
+    );
+  }
+
+  function readGradingQueueCached(classId: string, signal?: AbortSignal) {
+    return cachedOptional(
+      'gradingQueue',
+      classId,
+      () => gradingQueue(classId),
       null,
       signal,
     );
@@ -286,9 +338,7 @@ export function createLiveDashboardEnricher(
     }
 
     const queues = await Promise.all(
-      activeClasses.map(cls =>
-        optionalServiceRead(() => gradingQueue(cls.id, signal), null, signal),
-      ),
+      activeClasses.map(cls => readGradingQueueCached(cls.id, signal)),
     );
     const succeeded = queues.filter(
       (queue): queue is NonNullable<(typeof queues)[number]> => queue !== null,
@@ -309,19 +359,48 @@ export function createLiveDashboardEnricher(
     };
   }
 
-  async function enrichStudentOverview(
-    data: Extract<WorkspaceData, { kind: 'ready' }>,
-    classId: string,
-    signal?: AbortSignal,
-  ): Promise<WorkspaceData> {
-    const overview = data.classOverview;
-    if (!overview) return data;
+  type StudentOverviewPayload = {
+    docs: Awaited<ReturnType<LiveDocumentContext['listClassDocuments']>>;
+    assessments: Awaited<ReturnType<typeof readAssessments>>;
+    assignments: Awaited<ReturnType<typeof readAssignments>>;
+    practices: Awaited<ReturnType<typeof readPractices>>;
+  };
+
+  type TeacherOverviewPayload = {
+    activityList: Awaited<ReturnType<typeof readTeacherActivitiesCached>>;
+    queue: Awaited<ReturnType<typeof readGradingQueueCached>>;
+  };
+
+  async function fetchStudentOverviewPayload(classId: string, signal?: AbortSignal): Promise<StudentOverviewPayload> {
+    const readDocs = documentContext.listRecentClassDocuments
+      ? () => documentContext.listRecentClassDocuments!(classId, 4, signal)
+      : () => documentContext.listClassDocuments(classId, signal);
     const [docs, assessments, assignments, practices] = await Promise.all([
-      optionalServiceRead(() => documentContext.listClassDocuments(classId, signal), [], signal),
+      optionalServiceRead(readDocs, [], signal),
       readAssessments(classId, signal),
       readAssignments(classId, signal),
       readPractices(classId, signal),
     ]);
+    return { docs, assessments, assignments, practices };
+  }
+
+  async function fetchTeacherOverviewPayload(classId: string, signal?: AbortSignal): Promise<TeacherOverviewPayload> {
+    const [activityList, queue] = await Promise.all([
+      readTeacherActivitiesCached(classId, signal),
+      readGradingQueueCached(classId, signal),
+    ]);
+    return { activityList, queue };
+  }
+
+  async function enrichStudentOverview(
+    data: Extract<WorkspaceData, { kind: 'ready' }>,
+    classId: string,
+    signal?: AbortSignal,
+    preloaded?: Promise<unknown>,
+  ): Promise<WorkspaceData> {
+    const overview = data.classOverview;
+    if (!overview) return data;
+    const { docs, assessments, assignments, practices } = (await (preloaded ?? fetchStudentOverviewPayload(classId, signal))) as StudentOverviewPayload;
 
     const recentMaterials: ClassOverviewData['recentMaterials'] = [...docs]
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -414,13 +493,11 @@ export function createLiveDashboardEnricher(
     data: Extract<WorkspaceData, { kind: 'ready' }>,
     classId: string,
     signal?: AbortSignal,
+    preloaded?: Promise<unknown>,
   ): Promise<WorkspaceData> {
     const overview = data.classOverview;
     if (!overview) return data;
-    const [activityList, queue] = await Promise.all([
-      optionalServiceRead(() => teacherActivities(classId, undefined, signal), null, signal),
-      optionalServiceRead(() => gradingQueue(classId, signal), null, signal),
-    ]);
+    const { activityList, queue } = (await (preloaded ?? fetchTeacherOverviewPayload(classId, signal))) as TeacherOverviewPayload;
 
     const upcomingActivities: ClassOverviewData['upcomingActivities'] = activityList
       ? activityList.slice(0, 5).map(item => ({
@@ -462,11 +539,23 @@ export function createLiveDashboardEnricher(
     };
   }
 
+  function preload(
+    routeId: string,
+    params: Record<string, string>,
+    signal?: AbortSignal,
+  ): Promise<unknown> | undefined {
+    if (!params.classId) return undefined;
+    if (routeId === 's.overview') return fetchStudentOverviewPayload(params.classId, signal);
+    if (routeId === 't.overview') return fetchTeacherOverviewPayload(params.classId, signal);
+    return undefined;
+  }
+
   async function enrich(
     routeId: string,
     params: Record<string, string>,
     baseData: WorkspaceData,
     signal?: AbortSignal,
+    preloaded?: Promise<unknown>,
   ): Promise<WorkspaceData> {
     if (baseData.kind !== 'ready') return baseData;
     const generation = session.sessionGeneration();
@@ -474,13 +563,13 @@ export function createLiveDashboardEnricher(
     if (routeId === 's.home') result = await enrichStudentHome(baseData, signal);
     else if (routeId === 't.home') result = await enrichTeacherHome(baseData, signal);
     else if (routeId === 's.overview' && params.classId) {
-      result = await enrichStudentOverview(baseData, params.classId, signal);
+      result = await enrichStudentOverview(baseData, params.classId, signal, preloaded);
     } else if (routeId === 't.overview' && params.classId) {
-      result = await enrichTeacherOverview(baseData, params.classId, signal);
+      result = await enrichTeacherOverview(baseData, params.classId, signal, preloaded);
     }
     requireLearningSession(session, generation);
     return result;
   }
 
-  return { enrich };
+  return { preload, enrich };
 }

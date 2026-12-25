@@ -217,6 +217,7 @@ def core_server(sibling_services, monkeypatch, tmp_path):
     try:
         yield SimpleNamespace(
             app=core_main.app,
+            settings=core_db.settings,
             school_id=school_id,
             class_id=class_id,
             primary=primary,
@@ -278,8 +279,51 @@ class Wire:
         return self.client.portal.call(lambda: method(*args, **kwargs))
 
 
+def _service_keypair(tmp_path: Path, service_id: str, audiences: list[str], scopes: list[str]):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key_path = tmp_path / f"{service_id}-service-jwt.pem"
+    key_path.write_bytes(
+        private_key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    public_pem = (
+        private_key.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode("utf-8")
+    )
+    key_id = f"{service_id}-wire-key"
+    issuer = f"urn:lumi:service:{service_id}"
+    return (
+        {
+            "service_jwt_identity": service_id,
+            "service_jwt_issuer": issuer,
+            "service_jwt_key_id": key_id,
+            "service_jwt_private_key_file": key_path,
+            "service_jwt_issued_audiences": audiences,
+            "service_jwt_issued_scopes": scopes,
+        },
+        key_id,
+        {
+            "issuer": issuer,
+            "subject": service_id,
+            "public_key_pem": public_pem,
+            "audiences": audiences,
+            "scopes": scopes,
+        },
+    )
+
+
 @pytest.fixture
-def wire(core_server, database, tmp_path):
+def wire(core_server, database, monkeypatch, tmp_path):
     ai_main = import_module("wire_ai.main")
     ai_config = import_module("wire_ai.config")
     ai_integration = import_module("wire_ai.integrations.learning_client")
@@ -288,9 +332,32 @@ def wire(core_server, database, tmp_path):
     ai_db = import_module("wire_ai.common.db")
     ai_tutor = import_module("wire_ai.modules.tutor.models")
     ai_quiz = import_module("wire_ai.modules.quiz.models")
+    ai_ingestion = import_module("wire_ai.modules.indexing.ingestion_models")
     ai_runtime_models = import_module("wire_ai.runtime.models")
     ai_worker = import_module("wire_ai.background_worker")
     ai_errors = import_module("wire_ai.common.errors")
+    ai_jwt, ai_kid, ai_trust = _service_keypair(
+        tmp_path,
+        "ai",
+        ["core", "learning"],
+        ["core:auth:introspect", "core:check_access", "learning:assessment-policy:check"],
+    )
+    learning_jwt, learning_kid, learning_trust = _service_keypair(
+        tmp_path,
+        "learning",
+        ["core"],
+        [
+            "core:auth:introspect",
+            "core:check_access",
+            "core:calendar:learning-deadlines:write",
+            "core:notifications:learning-events:write",
+        ],
+    )
+    monkeypatch.setattr(
+        core_server.settings,
+        "service_jwt_trusted_keys_json",
+        json.dumps({ai_kid: ai_trust, learning_kid: learning_trust}),
+    )
     ai_settings = ai_config.Settings(
         ai_database_url=None,
         ai_internal_service_secret=AI_KEY,
@@ -304,6 +371,7 @@ def wire(core_server, database, tmp_path):
         learning_service_key=INTERNAL["X-Service-Key"],
         learning_active_assessment_path="/internal/v1/assessment-lock",
         learning_quiz_export_path="/internal/v1/quiz-items/import",
+        **ai_jwt,
     )
     settings = Settings(
         core_jwt_secret=JWT_KEY,
@@ -314,6 +382,9 @@ def wire(core_server, database, tmp_path):
         ai_api_url="http://ai.test",
         ai_service_key=AI_KEY,
         blob_storage_dir=tmp_path / "wire-blobs",
+        service_jwt_expected_audience="learning",
+        service_jwt_trusted_keys_json=json.dumps({ai_kid: ai_trust}),
+        **learning_jwt,
     )
     document = ai_document.LocalDevDocumentClient(
         {
@@ -350,6 +421,7 @@ def wire(core_server, database, tmp_path):
                 ai_tutor.Message,
                 ai_quiz.QuizJob,
                 ai_quiz.QuizItemDraft,
+                ai_ingestion.IngestionJob,
                 ai_runtime_models.GenerationProvenance,
             ),
         )
@@ -505,10 +577,10 @@ def test_learning_core_notification_delivery_and_lost_ack_retry(wire, monkeypatc
             )
         )
         assert len(events) == 5
-        for event in events:
-            assert event.status == "PENDING" and event.retry_count == 1
-            assert event.next_retry_at is not None and event.sent_at is None
-            event.next_retry_at = utcnow() - timedelta(seconds=1)
+        for outbox_event in events:
+            assert outbox_event.status == "PENDING" and outbox_event.retry_count == 1
+            assert outbox_event.next_retry_at is not None and outbox_event.sent_at is None
+            outbox_event.next_retry_at = utcnow() - timedelta(seconds=1)
 
     retry = wire.run(run_worker_cycle, wire.database, wire.core_client, correlation_id)
     assert (retry["notifications_sent"], retry["notifications_failed"]) == (5, 0)
@@ -529,7 +601,7 @@ def test_learning_core_notification_delivery_and_lost_ack_retry(wire, monkeypatc
             wire.core_http.post,
             LEARNING_EVENT_PATH,
             json={**accepted, field: str(uuid4())},
-            headers={"X-Service-Key": CORE_KEY},
+            headers={"Authorization": forwarded[0].request.headers["authorization"]},
         )
         assert rejected.status_code == status
     expected_ids = {
@@ -785,13 +857,19 @@ def test_ai_core_tutor_config_and_learning_d6_lock_wire(wire):
     conversation = wire.base + "/tutor/conversations"
     body = {"title": "Geometry practice"}
     wire.call("POST", conversation, wire.student, client=wire.ai_http, expected=403, json=body)
-    assert wire.learning_responses[-1].request.url.path == "/internal/v1/assessment-lock"
-    assert wire.learning_responses[-1].json()["active_official_assessment"] is True
+    assert wire.learning_responses[-1].request.url.path == "/internal/v1/assessment-policy/check"
+    assert wire.learning_responses[-1].json() == {
+        "policy": "BLOCK",
+        "reason": "OFFICIAL_ASSESSMENT_IN_PROGRESS",
+    }
     submit_attempt(wire, attempt)
     created = wire.call(
         "POST", conversation, wire.student, client=wire.ai_http, expected=201, json=body
     )
-    assert wire.learning_responses[-1].json()["active_official_assessment"] is False
+    assert wire.learning_responses[-1].json() == {
+        "policy": "ALLOW",
+        "reason": "NO_OFFICIAL_ASSESSMENT_IN_PROGRESS",
+    }
     assert UUID(created.json()["id"])
     assert any(
         r.request.url.params.get("action") == "use_ai_tutor" and r.json()["allowed"]
@@ -805,21 +883,21 @@ def test_ai_learning_d6_lock_and_quiz_export_wire(wire):
     correlation = str(uuid4())
     tutor = wire.ai.client.require_tutor_available
     with pytest.raises(wire.ai.error) as blocked:
-        wire.run(tutor, wire.student.id, wire.core.school_id, correlation)
+        wire.run(tutor, wire.student.id, wire.core.class_id, correlation)
     assert blocked.value.status_code == 403
     lock = wire.learning_responses[-1]
-    assert lock.request.url.path == "/internal/v1/assessment-lock"
+    assert lock.request.url.path == "/internal/v1/assessment-policy/check"
     assert lock.headers["x-correlation-id"] == correlation
     assert lock.json() == {
-        "user_id": str(wire.student.id),
-        "school_id": str(wire.core.school_id),
-        "active_official_assessment": True,
-        "active_assessment_id": path.rsplit("/", 1)[-1],
-        "active_assessment_title": "Timed assessment",
+        "policy": "BLOCK",
+        "reason": "OFFICIAL_ASSESSMENT_IN_PROGRESS",
     }
     submit_attempt(wire, attempt)
-    assert wire.run(tutor, wire.student.id, wire.core.school_id, correlation) is None
-    assert wire.learning_responses[-1].json()["active_official_assessment"] is False
+    assert wire.run(tutor, wire.student.id, wire.core.class_id, correlation) is None
+    assert wire.learning_responses[-1].json() == {
+        "policy": "ALLOW",
+        "reason": "NO_OFFICIAL_ASSESSMENT_IN_PROGRESS",
+    }
 
     draft_id = uuid4()
     payload = review.export_payload(

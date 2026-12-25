@@ -416,6 +416,9 @@ async function loadDocumentItem(
   const documentId = identifier(dto.id);
   if (classId) {
     const active = dto.active_rag_version === null ? null : record(dto.active_rag_version);
+    if (active && ((typeof active.original_filename === 'string' && active.original_filename.length > 0) || (typeof active.mime_type === 'string' && active.mime_type.length > 0))) {
+      return runtimeDocumentItem(dto, [active], true);
+    }
     const versions = active
       ? [record(await request('documentVersion', {
           pathParams: { documentId, versionId: identifier(active.id) }, signal,
@@ -509,11 +512,15 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
   const DOCS_TTL_MS = 45_000;
   const docsCache = new Map<string, { expiresAt: number; value: DocumentItem[] }>();
   const docsInflight = new Map<string, Promise<DocumentItem[]>>();
+  const recentDocsCache = new Map<string, { expiresAt: number; value: DocumentItem[] }>();
+  const recentDocsInflight = new Map<string, Promise<DocumentItem[]>>();
 
   function invalidateDocs(classId?: string) {
     if (!classId) {
       docsCache.clear();
       docsInflight.clear();
+      recentDocsCache.clear();
+      recentDocsInflight.clear();
       return;
     }
     const suffix = `:${classId}`;
@@ -522,6 +529,12 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
     }
     for (const key of docsInflight.keys()) {
       if (key.endsWith(suffix)) docsInflight.delete(key);
+    }
+    for (const key of recentDocsCache.keys()) {
+      if (key.includes(`${suffix}:`)) recentDocsCache.delete(key);
+    }
+    for (const key of recentDocsInflight.keys()) {
+      if (key.includes(`${suffix}:`)) recentDocsInflight.delete(key);
     }
   }
 
@@ -721,6 +734,35 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
     return promise;
   }
 
+  function listRecentClassDocuments(classId: string, limit = 4, _signal?: AbortSignal): Promise<DocumentItem[]> {
+    const actorId = session.currentUser()?.id ?? 'anon';
+    const fullHit = docsCache.get(`${actorId}:${classId}`);
+    if (fullHit && fullHit.expiresAt > Date.now()) {
+      return Promise.resolve(
+        [...fullHit.value].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit),
+      );
+    }
+    const key = `${actorId}:${classId}:${limit}`;
+    const hit = recentDocsCache.get(key);
+    if (hit && hit.expiresAt > Date.now()) return Promise.resolve(hit.value);
+    const pending = recentDocsInflight.get(key);
+    if (pending) return pending;
+    const promise = session.authenticated(async request => {
+      const rows = await readPages(request, 'classDocuments', record, undefined, { classId });
+      const topRows = [...rows]
+        .sort((a, b) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')))
+        .slice(0, limit);
+      return Promise.all(topRows.map(row => loadDocumentItem(request, row, undefined, classId)));
+    }).then(items => {
+      recentDocsCache.set(key, { expiresAt: Date.now() + DOCS_TTL_MS, value: items });
+      return items;
+    }).finally(() => {
+      if (recentDocsInflight.get(key) === promise) recentDocsInflight.delete(key);
+    });
+    recentDocsInflight.set(key, promise);
+    return promise;
+  }
+
   async function listClassNotes(classId: string, signal?: AbortSignal): Promise<PersonalNoteItem[]> {
     const expectedClass = classId.toLowerCase();
     return session.authenticated(async request => {
@@ -826,7 +868,9 @@ export function createLiveDocument(session: LiveIdentitySession, classes: ClassR
     }
   }
 
-  return { document, loadWorkspace, listClassDocuments, listClassNotes };
+  return { document, loadWorkspace, listClassDocuments, listRecentClassDocuments, listClassNotes };
 }
 
-export type LiveDocumentContext = Pick<ReturnType<typeof createLiveDocument>, 'listClassDocuments' | 'listClassNotes'>;
+export type LiveDocumentContext = Pick<ReturnType<typeof createLiveDocument>, 'listClassDocuments' | 'listClassNotes'> & {
+  listRecentClassDocuments?: ReturnType<typeof createLiveDocument>['listRecentClassDocuments'];
+};

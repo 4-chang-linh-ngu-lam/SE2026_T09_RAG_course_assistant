@@ -68,7 +68,7 @@ export function operationUpstream(id: OperationId): UpstreamService {
 }
 
 export function operationTimeoutMs(id: OperationId): number {
-  if (id === 'refresh' || id === 'me') return 6_000;
+  if (id === 'refresh' || id === 'me') return 10_000;
   return id === 'createDocument' || id === 'uploadDocumentVersion' || id === 'classDocumentDownload' || id === 'documentVersionDownload' ? 60_000 : 15_000;
 }
 
