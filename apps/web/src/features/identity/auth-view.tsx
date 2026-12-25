@@ -89,7 +89,15 @@ export function AuthView({ route }: { route: RouteDefinition }) {
       setConfirm('');
       setCode('');
     } catch (value) {
-      setError(errorMessage(value));
+      if (isLogin && value instanceof ApiError && (value.status === 401 || value.code === 'INVALID_CREDENTIALS' || value.code === 'UNAUTHENTICATED')) {
+        setError(
+          audience === 'student'
+            ? 'Tên đăng nhập hoặc mật khẩu không đúng. Vui lòng thử lại.'
+            : 'Email công vụ hoặc mật khẩu không đúng. Vui lòng thử lại.',
+        );
+      } else {
+        setError(errorMessage(value));
+      }
       setUnknown(value instanceof ApiError && value.outcome === 'unknown');
       if ((isReset || isInvitation) && value instanceof ApiError && value.status === 400 && value.outcome !== 'unknown') setInvalidCredential(true);
     } finally {

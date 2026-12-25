@@ -7,8 +7,8 @@ import {getRoute,homeFor,type RouteId} from '@/config/routes';
 import {adapter} from '@/lib/data';
 import {canOpenRoute,SAFE_ROUTE_QUERY_KEYS,withSafeRouteQuery} from '@/lib/navigation';
 import {canonicalParams,featureOwnsRead,resourceParamsKey} from '@/lib/route-load-plan';
-import type {Role,RouteParams,WorkspaceData} from '@/lib/domain';
-import {errorMessage} from '@/lib/api/errors';
+import type {ClassSummary,Role,RouteParams,WorkspaceData} from '@/lib/domain';
+import {ApiError,errorMessage,isAbortError} from '@/lib/api/errors';
 import {useSession} from './session-provider';
 import {Brand,StatePanel} from './ui';
 import {PageShell} from './shell';
@@ -61,6 +61,37 @@ const LIVE_PERIODIC_REFRESH_ROUTES=new Set<string>([
   't.calendar',
 ]);
 
+const WORKSPACE_CACHE_TTL_MS=45_000;
+const WORKSPACE_CACHE_MAX_ENTRIES=40;
+let cachedActorKey='';
+const workspaceCache=new Map<string,{data:WorkspaceData;ts:number}>();
+const classSummaryCache=new Map<string,ClassSummary>();
+
+function syncWorkspaceCacheActor(actorKey:string){
+  if(cachedActorKey!==actorKey){
+    cachedActorKey=actorKey;
+    workspaceCache.clear();
+    classSummaryCache.clear();
+  }
+}
+function readWorkspaceCache(scopeKey:string):WorkspaceData|null{
+  const entry=workspaceCache.get(scopeKey);
+  if(!entry)return null;
+  if(Date.now()-entry.ts>WORKSPACE_CACHE_TTL_MS){workspaceCache.delete(scopeKey);return null;}
+  return entry.data;
+}
+function writeWorkspaceCache(scopeKey:string,data:WorkspaceData){
+  if(data.kind!=='ready')return;
+  if(workspaceCache.size>=WORKSPACE_CACHE_MAX_ENTRIES){
+    const oldest=workspaceCache.keys().next().value;
+    if(oldest)workspaceCache.delete(oldest);
+  }
+  workspaceCache.set(scopeKey,{data,ts:Date.now()});
+  if(data.classSummary?.id){
+    classSummaryCache.set(data.classSummary.id,data.classSummary);
+  }
+}
+
 function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams}){
   const session=useSession(),route=getRoute(routeId),searchParams=useSearchParams(),router=useRouter();
   const queryParams:RouteParams={};
@@ -78,11 +109,16 @@ function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams})
   const scopeKey=routeId==='s.tutor'?featureKey:summaryKey;
   const loadKey=routeId==='s.tutor'?JSON.stringify([routeId,tutorClassKey,actorKey,revision]):snapshotKey;
   const selfLoading=featureOwnsRead(routeId);
-  const [snapshot,setSnapshot]=useState<{key:string;scopeKey:string;data:WorkspaceData}|null>(null);
+  syncWorkspaceCacheActor(session.status==='authenticated'?actorKey:'');
+  const cachedInitial=session.status==='authenticated'&&!selfLoading?readWorkspaceCache(scopeKey):null;
+  const [snapshot,setSnapshot]=useState<{key:string;scopeKey:string;data:WorkspaceData}|null>(()=>(
+    cachedInitial?{key:loadKey,scopeKey,data:cachedInitial}:null
+  ));
   const [domain,setDomain]=useState<{key:string;value:ClassSummaryState}|null>(null);
   const publicRoute=route.allowedRoles.includes('public');
   const publish=useCallback((value:ClassSummaryState)=>{
     if(value.summary&&params.classId&&value.summary.id!==params.classId)return;
+    if(value.summary?.id)classSummaryCache.set(value.summary.id,value.summary);
     setDomain(previous=>previous?.key===summaryKey&&JSON.stringify(previous.value)===JSON.stringify(value)?previous:{key:summaryKey,value});
   },[summaryKey,params.classId]);
 
@@ -98,10 +134,31 @@ function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams})
     if(selfLoading||publicRoute||session.status!=='authenticated'||!session.user||!canOpenRoute(route,session.user.roles)){
       setSnapshot(null);return;
     }
+    const warm=readWorkspaceCache(scopeKey);
+    if(warm){
+      setSnapshot(prev=>prev?.scopeKey===scopeKey&&prev.data===warm?prev:{key:loadKey,scopeKey,data:warm});
+    }
     const controller=new AbortController();
     void adapter.workspace.load(routeId,effectiveParams,controller.signal)
-      .then(data=>{if(!controller.signal.aborted)setSnapshot({key:loadKey,scopeKey,data});})
-      .catch(error=>{if(!controller.signal.aborted)setSnapshot({key:loadKey,scopeKey,data:{kind:'unavailable',message:errorMessage(error)}});});
+      .then(data=>{
+        if(!controller.signal.aborted){
+          writeWorkspaceCache(scopeKey,data);
+          setSnapshot({key:loadKey,scopeKey,data});
+        }
+      })
+      .catch(error=>{
+        if(controller.signal.aborted||isAbortError(error))return;
+        const denied=error instanceof ApiError&&(error.status===401||error.status===403||error.status===404);
+        if(denied){
+          workspaceCache.delete(scopeKey);
+          if(params.classId)classSummaryCache.delete(params.classId);
+        }
+        setSnapshot(prev=>{
+          if(!denied&&prev&&prev.scopeKey===scopeKey&&prev.data.kind==='ready')return prev;
+          if(!denied&&warm&&warm.kind==='ready')return {key:loadKey,scopeKey,data:warm};
+          return {key:loadKey,scopeKey,data:{kind:'unavailable',message:errorMessage(error)}};
+        });
+      });
     return()=>controller.abort();
     // Position-only query updates keep the current resource; explicit reload reads current params.
   },[loadKey,scopeKey,selfLoading,publicRoute,session.status]);
@@ -158,10 +215,11 @@ function RouteScreenInner({routeId,params}:{routeId:RouteId;params:RouteParams})
   if(!canOpenRoute(route,session.user.roles))return <main id="main-content" tabIndex={-1} className="standalone"><Brand/><StatePanel title="Bạn không có quyền mở nội dung này"><Link href={homeFor(session.user.roles)}>Về trang chủ</Link></StatePanel></main>;
   const pathRole:Role|null=route.path.startsWith('/teacher')?'LECTURER':route.path.startsWith('/admin')?'ADMIN':route.path.startsWith('/student')?'STUDENT':null;
   const role=pathRole&&session.user.roles.includes(pathRole)?pathRole:session.user.roles.includes('ADMIN')?'ADMIN':session.user.roles.includes('LECTURER')?'LECTURER':'STUDENT';
-  const data=snapshot&&(snapshot.key===loadKey||snapshot.scopeKey===scopeKey)?snapshot.data:null;
+  const data=snapshot&&(snapshot.key===loadKey||snapshot.scopeKey===scopeKey)?snapshot.data:cachedInitial;
   const summaryState=domain?.key===summaryKey?domain.value:undefined;
-  const summary=selfLoading?summaryState?.summary:data?.kind==='ready'?data.classSummary:undefined;
-  const classLoading=Boolean(params.classId)&&(selfLoading?summaryState?.pending??true:data===null);
+  const cachedClassSummary=params.classId?classSummaryCache.get(params.classId):undefined;
+  const summary=(selfLoading?summaryState?.summary:data?.kind==='ready'?data.classSummary:undefined)??cachedClassSummary;
+  const classLoading=Boolean(params.classId)&&!summary&&(selfLoading?summaryState?.pending??true:data===null);
   const ownsHeading=['t.libraryDocument','s.progress','t.analytics','t.studentAnalytics','a.dataRequests','a.audit','a.reports','a.exports','s.reader','s.tutor','s.assessments','s.assessment','s.examAttempt','s.receipt','s.examResult','t.assessmentEditor','t.assessmentApproval','t.examGrading','s.assignments','s.assignment','s.historyResult','t.assignmentEditor','t.gradingQueue','t.assignmentGrading','t.correction','t.correctionApproval','t.activities','t.practiceEditor','t.examStudio'].includes(routeId);
   return <ClassSummaryProvider publish={publish}>
     <PageShell route={route} params={effectiveParams} role={role} user={session.user} summary={summary} classLoading={classLoading} resourceTitle={data?.kind==='ready'?data.readerModel?.document.title:undefined}>
